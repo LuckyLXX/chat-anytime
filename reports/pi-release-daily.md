@@ -401,3 +401,38 @@
 2026-11-24 | v1.6.0 | 无更新（沿用上次发布时间 2026-11-20T11:35:03Z）
 
 2026-11-25 | v1.6.0 | 无更新（沿用上次发布时间 2026-11-20T11:35:03Z）
+
+## 2026-11-26 · v1.6.1（较上次已报告版本 v1.6.0 的增量）
+
+### v1.6.1（2026-11-25T13:41:35Z）
+
+**✨ 新功能**
+
+- codemode：GitHub Copilot 的 `gpt-6-luna-decisions` 与 Radius 决策模型可在 `models.classify()` 调用（支持文本与图片），结果新增 `responseId`（OpenRouter System One 填其 generation ID，计费成本替换目录估价）。
+- transcript 提示拆成独立开关：cache misses、cache warming、compaction costs、reasoning drops 在 `/settings` 的 Notices 下各一项。
+- 扩展对话框新增 `blockedKind`：`ctx.ui.select()`、`ctx.ui.confirm()`、`ctx.ui.input()` 可指定 OSC 7501 程序状态类型（如 `permission`），供带程序状态的终端区分权限请求/提问/登录。
+
+**⚠️ 破坏性变更**
+
+- `showCacheMissNotices` 被拆分替换为 `notices.cacheMisses`、`notices.cacheWarming`、`notices.compactionCosts`、`notices.reasoningDrops`（旧值会迁移到四项）；`SettingsManager.getShowCacheMissNotices()` / `setShowCacheMissNotices()` 移除，改用 `getNotices()` / `setNotice()`。
+
+**📝 变更与默认值**
+
+- Mistral 默认模型由 `devstral-medium-latest` 改为 `mistral-medium-latest`（Devstral 已退役、目录不再列出）。
+- `after_provider_response` 现在对 HTTP 错误响应（4xx/5xx）与每次重试也触发（此前仅 OpenAI Codex、Mistral、Radius、Bedrock），扩展可读取 429 的状态与 `retry-after`。
+- 首次初始化只显示彩色 pi logo 且只询问 analytics；主题默认改为跟随终端的系统主题。
+- `models.json` 可为 `google-generative-ai` / `google-vertex` 设 `compat.supportsStrictMode`，ID 带前缀的 Gemini 3+ 也能用 strict 工具。
+- bash 工具结构化输出与 details 新增 `full_output_error` / `fullOutputError`，说明截断输出为何没能存到临时文件。
+- 模型目录移除已停用的 `gpt-5-chat-latest`（`openai`/`azure`）、Groq 的 `llama-3.1-8b-instant`、`llama-3.3-70b-versatile`、`qwen/qwen3.6-27b` 与未公开的 `mistral-medium-3.5`。
+
+**🐛 修复（要点）**
+
+- 工具链：bash 输出以 >50KB 单行加空行结尾时不再返回 `(no output)`；`/tmp` 满、超配额或不可写导致落盘失败不再崩溃（保留截断输出并说明原因），外部编辑器与 `/share` 也改为报错；Windows 关闭终端窗口/标签不再跳过 `session_shutdown` 或遗留 bash 工具起的命令（按 POSIX 处理 SIGHUP，`!` 命令运行中 Ctrl+D、`/quit` 或 RPC 结束同样收敛）；Windows 优先用 PATH 上 `git.exe` 的 Git Bash（Git 2.47+，`git var GIT_SHELL_PATH`），不再误经 `System32\bash.exe` 走 WSL。
+- 会话与扩展：上次压缩后条目极多（约 120k+）的会话加载不再 `Maximum call stack size exceeded`；`/tree` 导航不再每次把分支 prompt 重复塞进 Up 箭头历史；`ctx.ui.pasteToEditor()` / `setEditorText()` 在 `await` 之后调用也会重绘编辑器；`!` 命令输出在 ctrl+o 展开状态下不再于压缩、`/reload`、`/resume`、`/tree` 后折叠回去。
+- 渲染与终端：超宽 Mermaid 图回退源码时提示需要多少列；Wayland 复制固定按 `text/plain`（`wl-copy` 误判 `application/x-ruby` 等致 Klipper 丢弃）；Tabby on Windows 右键粘贴不再重复插入两次；未闭合 `$`（如 `+$50`）不再让整段 Markdown 变成纯文本；几 MB 长行里的裸 URL 不再耗尽堆；交互前弹出对话框（项目信任、会话目录缺失、首次初始化）现在上报 `blocked` 状态，多行标题只取首行。
+- 协议与模型：更多临时故障自动重试（Cloudflare 525、网关 "provider is temporarily unavailable" 与部分响应、Anthropic 流式 `api_error`、OpenRouter 空响应与无输出停止、`finish_reason: "error"`、请求过快限流）；`request_too_large` 嵌在更长标识符里（如 `plugin_request_too_large`）不再误触发压缩重试；Gemini 4 Hydrogen/Neon 选 `xhigh` thinking 不再报映射错误；Copilot 及 Cloudflare/Vercel 网关上的 Claude Sonnet/Opus 5.5 选 `off` thinking 不再 400（改用最低支持级别）；`openai-codex` 的 GPT-6 不再无视所选 thinking level 从 `medium` 起、WebSocket 连接过期后也不再丢 reasoning；Bedrock 在 `HTTPS_PROXY` + AWS SSO 下不再挂起；MCP 回显字符串 request ID 的服务器不再超时、大 Streamable HTTP 事件不再卡顿数秒；`/login` 对解析失败的 `!command` 存储 key 显示 `stored key did not resolve` 并可在重新输入时重跑；WSL 中运行 Windows 安装的 `pi update` 明确拒绝，不再用 Linux npm 重建；扩展 provider 的 `fetchModels` 在万级模型目录下不再二次方卡顿。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.6.1 ｜ 共 1 个新版本
+
+---
+2026-11-26 | v1.6.1 | 2026-11-25T13:41:35Z
