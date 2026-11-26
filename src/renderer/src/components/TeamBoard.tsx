@@ -21,6 +21,9 @@ export interface TeamBoardProps {
   onStopMember(name: string): void | Promise<void>;
   onSend(name: string, text: string): Promise<void>;
   onOpenArtifact(artifact: Artifact): void;
+  /** 单文件回滚成员最近回合的产物（经父会话 Checkpoint 确认框）。 */
+  onRollbackArtifact?(relativePath: string, settlementId: string): void;
+  rollbackStates?: ReadonlyMap<string, "restored" | "deleted">;
   /** 测试/静态预览用：固定编队页网络图宽度（缺省由容器测量）。 */
   graphWidth?: number;
 }
@@ -59,6 +62,8 @@ export function TeamBoard({
   onStopMember,
   onSend,
   onOpenArtifact,
+  onRollbackArtifact,
+  rollbackStates,
   graphWidth
 }: TeamBoardProps): ReactNode {
   const full = mode === "full";
@@ -229,6 +234,8 @@ export function TeamBoard({
           onStop={stopSelected}
           onOpenTranscript={() => selected && setTranscriptMember(selected)}
           onOpenArtifact={onOpenArtifact}
+          onRollbackArtifact={onRollbackArtifact}
+          rollbackStates={rollbackStates}
           {...(graphWidth === undefined ? {} : { graphWidth })}
         />
       ) : (
@@ -257,6 +264,8 @@ export function TeamBoard({
                   onStop={stopSelected}
                   onOpenTranscript={() => setTranscriptMember(selected)}
                   onOpenArtifact={onOpenArtifact}
+                  onRollbackArtifact={onRollbackArtifact}
+                  rollbackStates={rollbackStates}
                 />
               ) : <p className="team-board-empty">暂无成员。</p>}
             </div>

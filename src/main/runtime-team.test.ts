@@ -30,6 +30,7 @@ function fakeService(): TeamService {
     spawn: vi.fn(async () => memberView),
     send: vi.fn(async () => ({ sent: true as const })),
     list: vi.fn(() => [memberView]),
+    readReport: vi.fn(() => ({ member: memberView, report: "完整测试报告" })),
     wait: vi.fn(async () => ({ timedOut: false })),
     interrupt: vi.fn(() => ({ target: "member" as const, value: "reviewer", status: "delivered" as const, memberName: "reviewer", message: "已受理：正在停止成员「reviewer」" })),
     createTask: vi.fn(async () => taskView),
@@ -99,13 +100,26 @@ describe("team tool surface", () => {
     await execute(tools, "team_spawn", { name: "builder", description: "实现", prompt: "写代码", task_id: "task-9" });
     expect(service.spawn).toHaveBeenLastCalledWith({ role: "lead", name: "lead" }, { name: "builder", description: "实现", prompt: "写代码", taskId: "task-9" }, undefined);
 
+    // 可选 model + access_mode_cap 透传到 service.spawn。
+    await execute(tools, "team_spawn", { name: "auditor", description: "审计", prompt: "只读检查", subagent: "code-reviewer", model: "p/fast", access_mode_cap: "read-only" });
+    expect(service.spawn).toHaveBeenLastCalledWith(
+      { role: "lead", name: "lead" },
+      { name: "auditor", description: "审计", prompt: "只读检查", subagent: "code-reviewer", model: "p/fast", accessModeCap: "read-only" },
+      undefined
+    );
+
     expect(parsed(await execute(tools, "team_send", { target: "reviewer", message: "hi" }))).toEqual({ sent: true });
     expect(service.send).toHaveBeenCalledWith({ role: "lead", name: "lead" }, "reviewer", "hi", undefined, undefined);
     await execute(tools, "team_send", { target: "reviewer", message: "hi", task_id: "task-1" });
     expect(service.send).toHaveBeenLastCalledWith({ role: "lead", name: "lead" }, "reviewer", "hi", undefined, "task-1");
 
+    expect(parsed(await execute(tools, "team_list", { member: "reviewer" }))).toEqual({ member: memberView, report: "完整测试报告" });
+    expect(service.readReport).toHaveBeenCalledWith({ role: "lead", name: "lead" }, "reviewer");
+
     expect(parsed(await execute(tools, "team_wait", {}))).toEqual({ timedOut: false });
-    expect(service.wait).toHaveBeenCalledWith({ role: "lead", name: "lead" }, 30_000, expect.anything());
+    expect(service.wait).toHaveBeenCalledWith({ role: "lead", name: "lead" }, 180_000, expect.anything(), undefined);
+    await execute(tools, "team_wait", { timeout_ms: 60_000, mode: "all", targets: ["a", "b"] });
+    expect(service.wait).toHaveBeenLastCalledWith({ role: "lead", name: "lead" }, 60_000, expect.anything(), { mode: "all", targets: ["a", "b"] });
 
     expect(parsed(await execute(tools, "team_interrupt", { name: "reviewer" }))).toMatchObject({ status: "delivered", memberName: "reviewer" });
     expect(service.interrupt).toHaveBeenCalledWith({ role: "lead", name: "lead" }, { name: "reviewer" });

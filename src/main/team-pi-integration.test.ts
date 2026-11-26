@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,8 @@ import {
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { AgentProfile, ThinkingLevel } from "../shared/protocol.js";
 import type { TeamMemberSettlement } from "../shared/protocol.js";
+import { checkpointPathFor, readCheckpoints, resetCheckpointState } from "./checkpoint-store.js";
+import { rollbackPlan } from "./runtime-checkpoint.js";
 import type { PersistedSessionEntry } from "./session-history.js";
 import { TEAM_ENTRY_TYPE } from "./team-store.js";
 import { TeamRuntime, type TeamRuntimeOptions } from "./team-runtime.js";
@@ -26,6 +28,7 @@ import { TeamRuntime, type TeamRuntimeOptions } from "./team-runtime.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
+  resetCheckpointState();
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
@@ -223,4 +226,44 @@ describe("team MVP over a real AgentSession", () => {
       lead.dispose();
     }
   }, 40_000);
+
+  it("records pre-write Checkpoint snapshots for Pi team members keyed by settlement id and restores via rollbackPlan", async () => {
+    const { lead, faux, agentDir, root } = await makeLead();
+    writeFileSync(join(root, "target.ts"), "export const before = true;\n", "utf8");
+    const agentSessionRoot = join(agentDir, "chatanytime-sessions", "agent-1");
+    const runtime = makeRuntime(lead, root, agentDir, {
+      checkpoint: {
+        workspace: () => root,
+        sessionId: () => lead.sessionId,
+        agentSessionRoot: () => agentSessionRoot,
+        enabled: () => true,
+        warn: () => undefined
+      }
+    });
+    try {
+      faux.setResponses([
+        fauxAssistantMessage([
+          fauxText("改 target.ts"),
+          fauxToolCall("write", { path: "target.ts", content: "export const before = false;\n" })
+        ], { stopReason: "toolUse" }),
+        fauxAssistantMessage("target.ts 已更新")
+      ]);
+      await runtime.spawn({ role: "lead", name: "lead" }, { name: "builder", description: "改文件", prompt: "修改 target.ts" });
+      await waitFor(() => settlements(lead).some((item) => item.memberName === "builder"));
+      const settled = settlements(lead).find((item) => item.memberName === "builder")!;
+      expect(settled.artifacts).toContain("target.ts");
+      expect(readFileSync(join(root, "target.ts"), "utf8")).toBe("export const before = false;\n");
+
+      const entries = await readCheckpoints(checkpointPathFor(agentSessionRoot, lead.sessionId));
+      expect(entries.some((entry) => entry.toolCallId === settled.id && entry.relativePath === "target.ts" && entry.content === "export const before = true;\n")).toBe(true);
+
+      const results = await rollbackPlan(root, [{ relativePath: "target.ts", toolCallIds: [settled.id] }], entries);
+      expect(results).toEqual([{ relativePath: "target.ts", action: "restored" }]);
+      expect(readFileSync(join(root, "target.ts"), "utf8")).toBe("export const before = true;\n");
+    } finally {
+      runtime.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      lead.dispose();
+    }
+  }, 20_000);
 });

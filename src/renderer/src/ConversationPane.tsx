@@ -64,7 +64,7 @@ import { compactPath, extractMentionTokens, formatDuration, type Artifact } from
 import { contextUsageCacheLabel, contextUsagePercentLabel, contextUsageTone, contextUsageTooltip, formatTokenCount } from "./lib/context-usage";
 import { speedStatsGroups } from "./lib/speed-stats-format";
 import { actionTimelineSegments, actionTimelineStats, formatProcessDuration, type ActionTimelineSegment } from "./lib/action-timeline";
-import { changedFilesForMessage, type ReplyChangedFile } from "./lib/changed-files";
+import { artifactKindForPath, changedFilesForMessage, type ReplyChangedFile } from "./lib/changed-files";
 import { createAssistantMessageGrouper } from "./lib/chat-layout";
 import { createMessageExecutionSubsetter, EMPTY_EXECUTIONS } from "./lib/message-executions";
 import { commandErrorTargetsPane, localTurnDeadline, localTurnForPane, type LocalTurn } from "./lib/local-turn";
@@ -385,6 +385,8 @@ function DelegationSummaryBadge({ delegation, preview }: { delegation: Delegatio
       {delegation.subagentName
         ? <span className="delegation-badge" data-color={delegation.subagentColor} title={`自定义子智能体：${delegation.subagentName}`}><span className="delegation-dot" /><em>{delegation.subagentName}</em></span>
         : <span className="delegation-role">{delegationRoleLabels[delegation.role] ?? delegation.role}</span>}
+      {delegation.backend === "codex" && <span className="team-member-backend" title="运行来源：本机 Codex CLI（App Server）">Codex</span>}
+      {delegation.backend === "antigravity" && <span className="team-member-backend" title="运行来源：本机 Antigravity CLI（agy acp）">Antigravity</span>}
       {delegation.thinkingLevel && <span className="delegation-thinking" title="本次委派实际生效的思考等级（子模型不支持所设档位时自动降级；未设则继承主会话）">思考 {thinkingLevelLabels[delegation.thinkingLevel]}</span>}
       {preview && <span className="delegation-goal" title={preview.goal}>{preview.goal}</span>}
     </span>
@@ -662,8 +664,12 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
           const name = relativePath.split("/").at(-1) ?? relativePath;
           const hasDiff = Boolean(execution.patch);
           const isImage = kind === "image";
-          // 本文件已回滚：任一调用 id 命中即展示状态徽标，替换可点的回滚按钮。
-          const rollbackAction = file.toolCallIds.map((id) => rollbackStates?.get(id)).find((action) => action !== undefined);
+          // 本文件已回滚：优先按「调用id:路径」精确命中（支持单次委派/多产物调用独立回滚），
+          // 兼容不带路径后缀的旧键格式。
+          const pathKey = relativePath.toLowerCase();
+          const rollbackAction = file.toolCallIds
+            .map((id) => rollbackStates?.get(`${id}:${pathKey}`) ?? rollbackStates?.get(id))
+            .find((action) => action !== undefined);
           return (
             <div className="reply-file-row" key={relativePath}>
               <button
@@ -1121,7 +1127,7 @@ export const ConversationPane = memo(function ConversationPane({
       skillName: skill.name
     }));
     return [...fixed, ...commands, ...skills];
-  }, [resources.commands, resources.skills, data.planMode, data.computerMode]);
+  }, [resources.commands, resources.skills, data.planMode, data.computerMode, data.teamMode]);
 
   // 仅当光标前的最后一个 token 是 /xxx（/ 位于行首或空白之后）时才过滤指令——
   // 「空格 + /」即可重新匹配，与 @ 提及同一套光标规则（不再要求整串以 / 开头）。
@@ -2567,6 +2573,15 @@ export const ConversationPane = memo(function ConversationPane({
           onStopMember={stopTeamMember}
           onSend={sendTeamMessage}
           onOpenArtifact={onOpenArtifact}
+          onRollbackArtifact={onRollback && !data.busy
+            ? (relativePath, settlementId) => onRollback({
+              relativePath,
+              kind: artifactKindForPath(relativePath),
+              toolCallIds: [settlementId],
+              execution: { id: settlementId, name: "team", args: {}, status: "completed", startedAt: Date.now() }
+            })
+            : undefined}
+          rollbackStates={rollbackStates}
         />
       )}
       <ImageLightbox

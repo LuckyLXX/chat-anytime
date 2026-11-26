@@ -19,16 +19,19 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join } from "node:path";
+import { basename, extname, isAbsolute, join, relative } from "node:path";
+import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import {
   DEFAULT_CODEX_CLI_SETTINGS,
   normalizeCodexCliSettings,
   type CodexCliSettings,
   type CodexConnectionTestResult
 } from "../shared/codex.js";
-import type { AccessMode, CodexProcessStartOptions } from "../shared/protocol.js";
-import { CodexAppServerClient, type CodexServerRequest, type CodexServerRequestDecision } from "./codex-app-server.js";
+import type { AccessMode, CodexProcessStartOptions, DelegationRole, SubagentDefinition } from "../shared/protocol.js";
+import { CodexAppServerClient, readItemInfo, readThreadInfo, readTurnInfo, type CodexServerRequest, type CodexServerRequestDecision } from "./codex-app-server.js";
 import {
+  assertCodexTurnPolicy,
   buildCodexServerArgs,
   codexMcpDisableArgs,
   codexMcpServerNamesFromToml,
@@ -43,10 +46,13 @@ import type { CodexProcessHandle } from "./codex-process-client.js";
 import { validateCodexExecutable } from "./codex-process.js";
 import {
   CodexTeamChild,
+  toolStepForItem,
   type CodexConnection,
   type CodexTurnPolicy,
   type CodexTurnPolicyInput
 } from "./codex-team-child.js";
+import { summarizeArgs } from "./runtime-permissions.js";
+import { buildEmptyDelegationOutputError, DelegationTracker } from "./subagent.js";
 import type { TeamChildCreated, TeamCodexBackend, TeamCodexBackendAvailability, TeamCodexChildRequest } from "./team-runtime.js";
 import {
   codexThreadBindingPath,
@@ -320,6 +326,10 @@ export async function probeCodexConnection(input: {
     }
     const inspection = inspectCodexEffectiveConfig(await client.readEffectiveConfig(cwd));
     if (!inspection.ok) return { ok: false, state: "incompatible", ...base, message: inspection.reason ?? "无法确认 Codex 的生效配置" };
+    // 只读拉取模型列表（best-effort：老版本 Codex 不支持 model/list 时静默跳过，不影响连接成功）。
+    const modelList = await client.listModels().catch(() => undefined);
+    const currentModel = modelList?.currentModel;
+    const availableModels = modelList?.availableModels ?? [];
     const authText = handshake.auth.state === "signed-in"
       ? `已登录${handshake.auth.plan ? `（${handshake.auth.plan}）` : ""}`
       : handshake.auth.state === "api-key"
@@ -327,11 +337,15 @@ export async function probeCodexConnection(input: {
         : handshake.auth.state === "not-required"
           ? "当前配置不需要 OpenAI 登录"
           : "登录状态未知（握手正常）";
+    const modelNote = currentModel ? `，默认模型 ${currentModel}` : "";
+    const countNote = availableModels.length > 0 ? `（可用 ${availableModels.length} 个模型）` : "";
     return {
       ok: true,
       state: "ok",
       ...base,
-      message: `已连接 Codex${versionProbe.version ? `（${versionProbe.version}）` : ""}：${authText}${accessNote}`
+      ...(currentModel ? { currentModel } : {}),
+      ...(availableModels.length > 0 ? { availableModels } : {}),
+      message: `已连接 Codex${versionProbe.version ? `（${versionProbe.version}）` : ""}：${authText}${modelNote}${countNote}${accessNote}`
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -447,7 +461,13 @@ export class CodexTeamBackend implements TeamCodexBackend {
       }
     }
     const version = this.versionCache?.executable === executable ? this.versionCache.version : undefined;
-    return { available: true, access, executable, ...(version ? { version } : {}) };
+    return {
+      available: true,
+      access,
+      executable,
+      ...(config.model ? { model: config.model } : {}),
+      ...(version ? { version } : {})
+    };
   }
 
   /**
@@ -533,6 +553,7 @@ export class CodexTeamBackend implements TeamCodexBackend {
       sandbox: codex.sandbox,
       approvalPolicy: codex.approvalPolicy,
       ...(codex.model ? { model: codex.model } : {}),
+      ...(request.config.systemPrompt ? { systemPromptAppend: request.config.systemPrompt } : {}),
       ...(binding ? { threadId: binding.threadId } : {}),
       connect: async (onClosed) => {
         request.signal?.throwIfAborted();
@@ -619,5 +640,336 @@ export function listCodexExecutablesIn(directory: string): string[] {
       .map((name) => join(directory, name));
   } catch {
     return [];
+  }
+}
+
+export interface CodexDelegationInput {
+  goal: string;
+  role: DelegationRole;
+  subagentDef: SubagentDefinition;
+  workspace: string;
+  agentDir: string;
+  agentId: string;
+  modelOverride?: string;
+  signal?: AbortSignal;
+  onUpdate?: AgentToolUpdateCallback<unknown>;
+  readConfig(): CodexCliConfig | undefined;
+  readAccessMode(): AccessMode;
+  startProcess: CodexProcessStarter;
+  requestRoundApproval?(summary: string): Promise<boolean>;
+  sandboxCapability?: CodexSandboxCapability;
+  handleServerRequest?(request: CodexServerRequest): CodexServerRequestDecision;
+  buildServerArgs?(config: CodexCliConfig): string[];
+  clientVersion?: string;
+  searchDeps?: CodexExecutableSearchDeps;
+  /** 超时毫秒数（缺省 30 分钟）。 */
+  timeoutMs?: number;
+}
+
+const DELEGATION_TIMEOUT_MS = 30 * 60 * 1000;
+
+function normalizePathForCompare(path: string): string {
+  const unified = path.replaceAll("\\", "/").replace(/\/+$/u, "");
+  return process.platform === "win32" ? unified.toLowerCase() : unified;
+}
+
+/**
+ * 单次子智能体委派（`delegate_agent`）走 Codex CLI（app-server）执行，与 `runAntigravityDelegation` 同构：
+ * - 复用同一套受监管进程桥、配置加固参数、Windows 沙箱就绪校验与 fail-closed 服务端请求拒绝；
+ * - 若子智能体定义为只读（`write: false && edit: false`），自动将本次委派收紧为 `read-only`；
+ * - 通过 `developerInstructions` 注入子智能体人设与可选 AGENTS.md 指示；
+ * - 实时推送步骤进度到 `DelegationTracker`，转写落盘进 `delegations/<childSessionId>.jsonl`。
+ */
+export async function runCodexDelegation(input: CodexDelegationInput): Promise<AgentToolResult<unknown>> {
+  const config = input.readConfig();
+  if (!config?.enabled) {
+    throw new Error("Codex CLI 接入未启用：请先在「设置 → 子智能体 → Codex CLI」中启用后再委派");
+  }
+  const executable = resolveCodexExecutable(config, input.searchDeps);
+  const readOnlySubagent = input.subagentDef.tools !== "inherit" && !input.subagentDef.tools.write && !input.subagentDef.tools.edit;
+  const effectiveAccess: "read-only" | "workspace-write" = readOnlySubagent ? "read-only" : config.access;
+  if (effectiveAccess === "workspace-write") {
+    const capability = input.sandboxCapability ?? defaultCodexSandboxCapability(input.searchDeps?.platform);
+    if (!capability.workspaceWrite) {
+      throw new Error(`Codex 子智能体「${input.subagentDef.name}」需要「当前工作区可写」，但${capability.detail}`);
+    }
+  }
+  const resolution = resolveCodexTurnPolicy({
+    access: effectiveAccess,
+    leadMode: input.readAccessMode(),
+    workspace: input.workspace
+  });
+  if (resolution.requiresRoundApproval) {
+    if (!input.requestRoundApproval) {
+      throw new Error(`Codex 子智能体「${input.subagentDef.name}」未获得工作区写入授权（没有审批通道）`);
+    }
+    const approved = await input.requestRoundApproval(
+      `Codex 子智能体「${input.subagentDef.name}」请求在 ${input.workspace} 内编辑文件并执行命令（仅本次委派）`
+    );
+    if (!approved) {
+      throw new Error(`Codex 子智能体「${input.subagentDef.name}」未获得工作区写入授权（已拒绝或超时）`);
+    }
+  }
+  assertCodexTurnPolicy(resolution.policy, { access: resolution.access, workspace: input.workspace });
+  input.signal?.throwIfAborted();
+
+  const delegationsDir = join(input.agentDir, "chatanytime-sessions", input.agentId, "delegations");
+  const sessionManager = SessionManager.create(input.workspace, delegationsDir);
+  const childSessionId = sessionManager.getSessionId();
+  const childSessionFile = sessionManager.getSessionFile() ?? childSessionId;
+
+  const developerInstructions = [
+    input.subagentDef.systemPrompt,
+    input.subagentDef.injectAgentsMd ? "请阅读并遵循当前工作区的 AGENTS.md。" : null,
+    `你是被主会话委派的子代理“${input.subagentDef.name}”。${input.subagentDef.description}`.trim()
+  ].filter(Boolean).join("\n\n");
+
+  const requestedModel = input.modelOverride?.trim() || config.model?.trim() || undefined;
+  const serverArgs = input.buildServerArgs?.(config) ?? buildCodexLaunchArgs();
+  const handle = await input.startProcess({ executable, args: serverArgs, cwd: input.workspace });
+
+  let settled = false;
+  let activeThreadId: string | undefined;
+  let activeTurnId: string | undefined;
+  const texts: string[] = [];
+  const changedFilesMap = new Map<string, { relativePath: string }>();
+  const startedItemIds = new Set<string>();
+  let totalTokens = 0;
+
+  let resolveTurn!: (outcome: { status: string; error?: string; items?: unknown[] }) => void;
+  let rejectTurn!: (error: Error) => void;
+  const turnDone = new Promise<{ status: string; error?: string; items?: unknown[] }>((res, rej) => {
+    resolveTurn = res;
+    rejectTurn = rej;
+  });
+
+  const client = new CodexAppServerClient({
+    write: (frame) => handle.write(frame),
+    clientInfo: { name: "pidesktop", title: "PiDesktop", version: input.clientVersion ?? "1" },
+    onClose: (reason) => {
+      handle.stop(reason);
+      if (!settled) rejectTurn(new Error(`Codex 进程已退出：${reason}`));
+    },
+    onProtocolError: () => undefined
+  }, input.handleServerRequest ?? ((serverRequest) => decideCodexServerRequest(serverRequest, { workspace: input.workspace })));
+
+  handle.onEvent((event) => {
+    if (event.kind === "stdout") client.pushStdout(event.text);
+    else if (event.kind === "stderr") client.pushStderr(event.text);
+    else client.handleExit({ code: event.code, ...(event.signal ? { signal: event.signal } : {}), ...(event.error ? { error: event.error } : {}) });
+  });
+
+  const tracker = new DelegationTracker({
+    childSessionId,
+    childSessionFile,
+    subagentName: input.subagentDef.name,
+    ...(input.subagentDef.color ? { subagentColor: input.subagentDef.color } : {}),
+    role: input.role,
+    model: { provider: "codex", id: requestedModel ?? "default" },
+    backend: "codex"
+  });
+  const emitUpdate = (): void => {
+    if (!input.onUpdate || settled) return;
+    input.onUpdate({
+      content: [{ type: "text", text: tracker.logText() }],
+      details: { delegation: tracker.snapshot() }
+    });
+  };
+
+  const unsubscribe = client.onNotification((method, params) => {
+    const record = params && typeof params === "object" ? params as Record<string, unknown> : {};
+    const threadId = typeof record.threadId === "string" ? record.threadId : undefined;
+    if (threadId && activeThreadId && threadId !== activeThreadId) return;
+    if (method === "thread/tokenUsage/updated") {
+      const usage = record.tokenUsage && typeof record.tokenUsage === "object" ? record.tokenUsage as Record<string, unknown> : undefined;
+      const last = usage?.last && typeof usage.last === "object" ? usage.last as Record<string, unknown> : undefined;
+      const total = usage?.total && typeof usage.total === "object" ? usage.total as Record<string, unknown> : undefined;
+      const used = typeof last?.totalTokens === "number" ? last.totalTokens : typeof total?.totalTokens === "number" ? total.totalTokens : undefined;
+      if (typeof used === "number" && Number.isFinite(used)) totalTokens = used;
+      return;
+    }
+    if (method === "item/started") {
+      const item = readItemInfo(params);
+      if (!item) return;
+      const step = toolStepForItem(item);
+      if (!step || startedItemIds.has(item.id)) return;
+      startedItemIds.add(item.id);
+      tracker.onToolStart(item.id, step.toolName, summarizeArgs(step.toolName, step.args), Date.now());
+      emitUpdate();
+      return;
+    }
+    if (method === "item/completed") {
+      const item = readItemInfo(params);
+      if (!item) return;
+      if (item.type === "agentMessage" && item.text?.trim()) {
+        texts.push(item.text.trim());
+        return;
+      }
+      const step = toolStepForItem(item);
+      if (step) {
+        if (!startedItemIds.has(item.id)) {
+          startedItemIds.add(item.id);
+          tracker.onToolStart(item.id, step.toolName, summarizeArgs(step.toolName, step.args), Date.now());
+        }
+        const failed = item.status === "failed" || item.status === "declined";
+        tracker.onToolEnd(item.id, failed);
+        if (!failed && item.type === "fileChange" && item.changedPaths) {
+          for (const rawPath of item.changedPaths) {
+            const rel = (isAbsolute(rawPath) ? relative(input.workspace, rawPath) : rawPath).replaceAll("\\", "/").replace(/^\.\//u, "");
+            if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
+              changedFilesMap.set(rel.toLowerCase(), { relativePath: rel });
+            }
+          }
+        }
+        emitUpdate();
+      }
+      return;
+    }
+    if (method === "turn/started") {
+      const info = readTurnInfo(params);
+      if (info && !activeTurnId) activeTurnId = info.id;
+      return;
+    }
+    if (method === "turn/completed") {
+      const info = readTurnInfo(params);
+      if (!info) return;
+      if (activeTurnId && info.id !== activeTurnId) return;
+      const turnRecord = record.turn && typeof record.turn === "object" ? record.turn as Record<string, unknown> : undefined;
+      const items = Array.isArray(turnRecord?.items) ? turnRecord.items : undefined;
+      resolveTurn({ status: info.status ?? "completed", ...(info.error ? { error: info.error } : {}), ...(items ? { items } : {}) });
+    }
+  });
+
+  const onAbort = (): void => {
+    if (activeThreadId && activeTurnId && !client.isClosed) {
+      void client.request("turn/interrupt", { threadId: activeThreadId, turnId: activeTurnId }, { timeoutMs: 5_000 }).catch(() => undefined);
+    }
+    client.close("子代理被中止");
+  };
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  const timeoutMs = input.timeoutMs ?? DELEGATION_TIMEOUT_MS;
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    if (activeThreadId && activeTurnId && !client.isClosed) {
+      void client.request("turn/interrupt", { threadId: activeThreadId, turnId: activeTurnId }, { timeoutMs: 5_000 }).catch(() => undefined);
+    }
+    client.close(`子代理执行超时（${Math.round(timeoutMs / 60_000)} 分钟）`);
+  }, timeoutMs);
+  timeout.unref?.();
+
+  try {
+    const handshake = await client.handshake();
+    if (isCodexWindowsPlatform(handshake)) {
+      let readiness: ReturnType<typeof readCodexWindowsSandboxReadiness> | undefined;
+      let readinessError: string | undefined;
+      try {
+        readiness = readCodexWindowsSandboxReadiness(await client.readWindowsSandboxReadiness());
+      } catch (err) {
+        readinessError = err instanceof Error ? err.message : String(err);
+      }
+      const decision = decideCodexWindowsSandboxReadiness({
+        ...(readiness ? { readiness } : {}),
+        ...(readinessError ? { error: readinessError } : {})
+      });
+      if (!decision.ok) throw new Error(`Codex 运行时隔离校验失败：${decision.reason}`);
+    }
+    let inspection: ReturnType<typeof inspectCodexEffectiveConfig>;
+    try {
+      inspection = inspectCodexEffectiveConfig(await client.readEffectiveConfig(input.workspace));
+    } catch (configError) {
+      throw new Error(`Codex 运行时隔离校验失败：无法读取生效配置（config/read：${configError instanceof Error ? configError.message : String(configError)}）`);
+    }
+    if (!inspection.ok) throw new Error(`Codex 运行时隔离校验失败：${inspection.reason}`);
+
+    const thread = readThreadInfo(await client.request("thread/start", {
+      cwd: input.workspace,
+      sandbox: "read-only" as const,
+      approvalPolicy: "never" as const,
+      ...(requestedModel ? { model: requestedModel } : {}),
+      ...(developerInstructions ? { developerInstructions } : {})
+    }, { timeoutMs: 60_000 }));
+    if (!thread) throw new Error("Codex thread/start 返回缺少 thread id");
+    if (thread.cwd && normalizePathForCompare(thread.cwd) !== normalizePathForCompare(input.workspace)) {
+      throw new Error(`Codex thread/start 返回的 cwd 不是当前工作区（期望 ${input.workspace}，实际 ${thread.cwd}）`);
+    }
+    if (thread.approvalPolicy && thread.approvalPolicy !== "never") {
+      throw new Error(`Codex thread/start 返回的 approvalPolicy 不是 never（实际 ${thread.approvalPolicy}）`);
+    }
+    if (thread.sandboxType && thread.sandboxType !== "readOnly") {
+      throw new Error(`Codex thread/start 返回的 sandbox 不是 readOnly（实际 ${thread.sandboxType}）`);
+    }
+    activeThreadId = thread.id;
+    emitUpdate();
+    sessionManager.appendMessage({ role: "user", content: input.goal, timestamp: Date.now() } as never);
+    const turnResponse = await client.request("turn/start", {
+      threadId: thread.id,
+      input: [{ type: "text", text: input.goal }],
+      cwd: resolution.policy.cwd,
+      sandboxPolicy: resolution.policy.sandboxPolicy,
+      approvalPolicy: resolution.policy.approvalPolicy
+    }, { timeoutMs: 60_000 });
+    const startedTurn = readTurnInfo(turnResponse);
+    if (startedTurn && !activeTurnId) activeTurnId = startedTurn.id;
+
+    const outcome = await turnDone;
+    if (input.signal?.aborted || outcome.status === "interrupted") {
+      throw new Error("子代理被中止");
+    }
+    if (outcome.status === "failed") {
+      throw new Error(outcome.error ?? "Codex 子代理回合失败");
+    }
+    if (texts.length === 0 && outcome.items) {
+      for (const rawItem of outcome.items) {
+        const parsed = readItemInfo({ item: rawItem });
+        if (parsed?.type === "agentMessage" && parsed.text?.trim()) texts.push(parsed.text.trim());
+      }
+    }
+    tracker.seal();
+    emitUpdate();
+    const progress = tracker.snapshot();
+    const trimmed = texts.join("\n\n").trim();
+    sessionManager.appendMessage({
+      role: "assistant",
+      content: trimmed ? [{ type: "text", text: trimmed }] : [],
+      api: "codex",
+      provider: "codex",
+      model: requestedModel ?? "codex",
+      usage: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+      },
+      stopReason: trimmed ? "stop" : "error",
+      timestamp: Date.now()
+    } as never);
+    if (!trimmed) {
+      throw new Error(buildEmptyDelegationOutputError(input.subagentDef.name, progress.steps.length, progress.childSessionFile));
+    }
+    const changedFiles = [...changedFilesMap.values()];
+    return {
+      content: [{ type: "text", text: trimmed }],
+      details: {
+        goal: input.goal,
+        ...progress,
+        ...(changedFiles.length > 0 ? { changedFiles } : {})
+      }
+    };
+  } catch (error) {
+    tracker.seal();
+    emitUpdate();
+    if (timedOut) throw new Error("子代理执行超时（30 分钟）");
+    if (input.signal?.aborted) throw new Error("子代理被中止");
+    throw error;
+  } finally {
+    settled = true;
+    clearTimeout(timeout);
+    input.signal?.removeEventListener("abort", onAbort);
+    unsubscribe();
+    client.close("委派结束");
+    handle.stop("委派结束");
   }
 }

@@ -46,7 +46,7 @@ function caseBody(source: string, marker: string): string {
 
 describe("codex settings: 配置在四处之间往返", () => {
   it("settings.ts 的 migrateSettings 读回 codex（漏读 = 下次任意写入就删掉它）", () => {
-    const saved = { enabled: true, access: "workspace-write", executable: "C:\\tools\\codex.exe" } as const;
+    const saved = { enabled: true, access: "workspace-write", executable: "C:\\tools\\codex.exe", model: "gpt-5.3-codex" } as const;
     const migrated = migrateSettings({ codex: saved }).settings;
     expect(migrated.codex).toEqual(saved);
     // 坏值不阻断启动，只退回「没有这份配置」。
@@ -119,7 +119,9 @@ describe("codex settings: 独立命令与回执", () => {
     expect(subagentSettingsSource).toMatch(/type: "codex\.connection\.test", requestId, codex/u);
     expect(subagentSettingsSource).toMatch(/data-codex-test/u);
     expect(subagentSettingsSource).toMatch(/data-codex-enable/u);
+    expect(subagentSettingsSource).toMatch(/data-codex-model/u);
     expect(storeSource).toMatch(/case "codex-test-result": \{/u);
+    expect(storeSource).toMatch(/codexAvailableModels/u);
     expect(storeSource).toMatch(/get\(\)\.codexTestRequestId !== message\.requestId/u);
   });
 

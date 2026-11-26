@@ -234,6 +234,35 @@ export function readItemInfo(value: unknown): CodexItemInfo | undefined {
   };
 }
 
+/** `model/list` 的最小投影：当前默认模型 + 去重截断后的可见模型 id 列表。 */
+export interface CodexModelListResult {
+  currentModel?: string;
+  availableModels: string[];
+}
+
+export function readModelList(value: unknown): CodexModelListResult {
+  if (!isRecord(value) || !Array.isArray(value.data)) return { availableModels: [] };
+  let currentModel: string | undefined;
+  const seen = new Set<string>();
+  const availableModels: string[] = [];
+  for (const raw of value.data) {
+    if (!isRecord(raw)) continue;
+    const modelId = typeof raw.model === "string" && raw.model.trim()
+      ? raw.model.trim()
+      : typeof raw.id === "string" && raw.id.trim()
+        ? raw.id.trim()
+        : undefined;
+    if (!modelId) continue;
+    if (raw.isDefault === true && !currentModel) currentModel = modelId;
+    if (raw.hidden === true) continue;
+    if (seen.has(modelId)) continue;
+    seen.add(modelId);
+    availableModels.push(modelId);
+    if (availableModels.length >= 64) break;
+  }
+  return { ...(currentModel ? { currentModel } : {}), availableModels };
+}
+
 /**
  * 一条 app-server 连接（一个成员进程一条）。
  *
@@ -349,6 +378,11 @@ export class CodexAppServerClient {
   /** `config/read`：读**生效**配置（含 cwd 的项目层），隔离检查据此 fail closed。 */
   readEffectiveConfig(cwd: string): Promise<unknown> {
     return this.request("config/read", { cwd, includeLayers: false }, { timeoutMs: this.requestTimeoutMs });
+  }
+
+  /** `model/list`：只读拉取本机 Codex 可用模型与默认模型（不建线程、不跑模型）。 */
+  async listModels(): Promise<CodexModelListResult> {
+    return readModelList(await this.request("model/list", { limit: 100 }, { timeoutMs: this.requestTimeoutMs }));
   }
 
   /** 发一个请求并等响应；超时/关闭/JSON-RPC error 都以 CodexRpcError 抛出。 */

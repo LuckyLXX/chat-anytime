@@ -7,6 +7,7 @@ import {
   Coins,
   Cpu,
   FileText,
+  History,
   Layers,
   LoaderCircle,
   MessageSquare,
@@ -77,17 +78,52 @@ export function blockerLabel(kind: NonNullable<TeamMemberSettlement["blocker"]>[
   }
 }
 
-/** 成员最近一个回合的结算行：结局 + 卡点（看板与详情共用）。 */
-export function SettlementLine({ settlement }: { settlement?: TeamMemberSettlement }): ReactNode {
+/** 成员最近一个回合的结算行：结局 + 卡点 + 产物（Pi 成员支持单文件 Checkpoint 回滚）。 */
+export function SettlementLine({
+  settlement,
+  canRollback = false,
+  onRollbackArtifact,
+  rollbackStates
+}: {
+  settlement?: TeamMemberSettlement;
+  canRollback?: boolean;
+  onRollbackArtifact?(relativePath: string, settlementId: string): void;
+  rollbackStates?: ReadonlyMap<string, "restored" | "deleted">;
+}): ReactNode {
   if (!settlement) return null;
   const outcome = settlement.outcome === "completed" ? "已完成" : settlement.outcome === "failed" ? "失败" : "已中止";
   return (
-    <p className={`team-settlement ${settlement.outcome}`}>
+    <div className={`team-settlement ${settlement.outcome}`}>
       <span className="team-settlement-outcome">上回合{outcome}</span>
       {settlement.blocker && <span className="team-settlement-blocker">{blockerLabel(settlement.blocker.kind)}：{settlement.blocker.summary}</span>}
       {settlement.summary && <span className="team-settlement-summary" title={settlement.summary}>{settlement.summary}</span>}
       {settlement.artifacts.length > 0 && <span className="team-settlement-artifacts">产物 {settlement.artifacts.length}</span>}
-    </p>
+      {settlement.artifacts.length > 0 && canRollback && onRollbackArtifact && (
+        <div className="team-settlement-artifact-list">
+          {settlement.artifacts.map((relativePath) => {
+            const action = rollbackStates?.get(`${settlement.id}:${relativePath.toLowerCase()}`) ?? rollbackStates?.get(settlement.id);
+            return (
+              <span className="team-settlement-artifact" key={relativePath}>
+                <code title={relativePath}>{relativePath}</code>
+                {action
+                  ? <span className="team-settlement-rolled-back">{action === "deleted" ? "已删除" : "已回滚"}</span>
+                  : (
+                    <button
+                      type="button"
+                      className="team-settlement-rollback"
+                      title={`回滚 ${relativePath} 到该成员本回合改动前`}
+                      aria-label={`回滚 ${relativePath}`}
+                      onClick={() => onRollbackArtifact(relativePath, settlement.id)}
+                    >
+                      <History size={11} />回滚
+                    </button>
+                  )}
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -234,8 +270,9 @@ export function MemberRow({ member, selected, now, onSelect }: {
       <span className="team-member-copy">
         <span className="team-member-line">
           <strong>{member.name}</strong>
-          {/* 运行来源：Codex 成员的模型不是 Pi 的 provider/model，靠这个标识区分（缺省 = Pi 子会话）。 */}
+          {/* 运行来源：外部 CLI 成员的模型不是 Pi 的 provider/model，靠这个标识区分（缺省 = Pi 子会话）。 */}
           {member.backend === "codex" && <span className="team-member-backend" title="运行来源：本机 Codex CLI（App Server），转写与结算由运行时回传">Codex</span>}
+          {member.backend === "antigravity" && <span className="team-member-backend" title="运行来源：本机 Antigravity CLI（agy acp），转写与结算由运行时回传">Antigravity</span>}
           <span className={`team-status-badge ${member.status}`}>{statusLabel(member.status)}</span>
           <span className="team-member-time">{member.status === "running" ? formatElapsed(activity?.startedAt, now) : activity ? `${activity.steps} 步` : "—"}</span>
         </span>
@@ -264,6 +301,8 @@ export interface TeamMemberDetailProps {
   onStop(): void;
   onOpenTranscript(): void;
   onOpenArtifact(artifact: Artifact): void;
+  onRollbackArtifact?(relativePath: string, settlementId: string): void;
+  rollbackStates?: ReadonlyMap<string, "restored" | "deleted">;
 }
 
 /** 成员详情（dock 右侧 / full 控制台共用）：统计、步骤或完整记录、停止与发消息。 */
@@ -280,7 +319,9 @@ export function TeamMemberDetail({
   onSubmitSend,
   onStop,
   onOpenTranscript,
-  onOpenArtifact
+  onOpenArtifact,
+  onRollbackArtifact,
+  rollbackStates
 }: TeamMemberDetailProps): ReactNode {
   const full = mode === "full";
   return (
@@ -290,8 +331,14 @@ export function TeamMemberDetail({
         <strong>{selected.name}</strong>
         <span className={`team-status-badge ${selected.status}`}>{statusLabel(selected.status)}</span>
         {selected.backend === "codex" && <span className="team-member-backend" title="运行来源：本机 Codex CLI（App Server）">Codex</span>}
+        {selected.backend === "antigravity" && <span className="team-member-backend" title="运行来源：本机 Antigravity CLI（agy acp）">Antigravity</span>}
         <span className="team-detail-meta">
-          {[selected.backend === "codex" ? undefined : selected.model, selected.thinkingLevel ? `思考 ${thinkingLevelLabels[selected.thinkingLevel]}` : ""]
+          {[
+            selected.backend === "codex" || selected.backend === "antigravity"
+              ? (selected.model && selected.model.startsWith(`${selected.backend}/`) && !selected.model.endsWith("/default") ? selected.model : undefined)
+              : selected.model,
+            selected.thinkingLevel ? `思考 ${thinkingLevelLabels[selected.thinkingLevel]}` : ""
+          ]
             .filter(Boolean)
             .join(" · ")}
         </span>
@@ -304,7 +351,12 @@ export function TeamMemberDetail({
         {selected.taskSubject && <span className="team-detail-task"><Layers size={10} />{selected.taskId ? `${selected.taskId} ` : ""}{selected.taskSubject}</span>}
       </div>
       {selected.error && <p className="team-detail-error"><AlertTriangle size={11} />{selected.error}</p>}
-      <SettlementLine settlement={selected.settlement} />
+      <SettlementLine
+        settlement={selected.settlement}
+        canRollback={!selected.backend && selected.status !== "running"}
+        onRollbackArtifact={onRollbackArtifact}
+        rollbackStates={rollbackStates}
+      />
       {full ? (
         <div className="team-transcript-panel">
           {transcript && transcript.length > 0

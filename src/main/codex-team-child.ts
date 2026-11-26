@@ -103,6 +103,8 @@ export interface CodexTeamChildOptions {
   approvalPolicy?: "never" | "on-request";
   /** 可选的 Codex 模型（缺省用用户本机配置的模型）。 */
   model?: string;
+  /** 可选人设/指令追加（来自子智能体定义，经 thread/start|resume 的 developerInstructions 注入）。 */
+  systemPromptAppend?: string;
   /** 已存在的线程（冷恢复入口）。 */
   threadId?: string;
   /** thread 绑定成功后回调（调用方原子落盘）。 */
@@ -487,7 +489,8 @@ export class CodexTeamChild implements TeamChildSession {
       cwd: this.options.workspace,
       sandbox: "read-only" as const,
       approvalPolicy: "never" as const,
-      ...(this.options.model ? { model: this.options.model } : {})
+      ...(this.options.model ? { model: this.options.model } : {}),
+      ...(this.options.systemPromptAppend?.trim() ? { developerInstructions: this.options.systemPromptAppend.trim() } : {})
     };
     try {
       if (this.thread?.id) {

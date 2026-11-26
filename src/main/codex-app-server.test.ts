@@ -6,6 +6,7 @@ import {
   readAuthStatus,
   readHandshake,
   readItemInfo,
+  readModelList,
   readThreadInfo,
   readTurnInfo
 } from "./codex-app-server.js";
@@ -73,6 +74,27 @@ describe("read helpers", () => {
     expect(readAuthStatus({ account: null, requiresOpenaiAuth: true })).toEqual({ state: "signed-out" });
     expect(readAuthStatus({ account: null, requiresOpenaiAuth: false })).toEqual({ state: "not-required" });
     expect(readAuthStatus(undefined)).toEqual({ state: "unknown" });
+  });
+
+  it("reads visible models and default model from model/list", async () => {
+    expect(readModelList({
+      data: [
+        { id: "m1", model: "gpt-5.3-codex", isDefault: true, hidden: false },
+        { id: "m2", model: "gpt-5.4", isDefault: false, hidden: false },
+        { id: "m3", model: "internal-hidden", isDefault: false, hidden: true },
+        { id: "m1-dup", model: "gpt-5.3-codex", isDefault: false, hidden: false }
+      ]
+    })).toEqual({
+      currentModel: "gpt-5.3-codex",
+      availableModels: ["gpt-5.3-codex", "gpt-5.4"]
+    });
+    expect(readModelList(undefined)).toEqual({ availableModels: [] });
+
+    const h = harness();
+    const pending = h.client.listModels();
+    const req = nextFrame(h, "model/list");
+    respond(h.client, { id: req.id, result: { data: [{ id: "m1", model: "gpt-5.3-codex", isDefault: true, hidden: false }] } });
+    expect(await pending).toEqual({ currentModel: "gpt-5.3-codex", availableModels: ["gpt-5.3-codex"] });
   });
 });
 

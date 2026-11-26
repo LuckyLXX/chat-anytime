@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { CodexProcessEvent, CodexProcessStartOptions } from "../shared/protocol.js";
+import type { CodexProcessEvent, CodexProcessStartOptions, SubagentDefinition } from "../shared/protocol.js";
 import type { CodexProcessHandle } from "./codex-process-client.js";
 import {
   CodexTeamBackend,
@@ -13,6 +13,7 @@ import {
   normalizeCodexCliConfig,
   probeCodexConnection,
   resolveCodexExecutable,
+  runCodexDelegation,
   type CodexCliConfig
 } from "./runtime-codex.js";
 import { codexThreadBindingPath } from "./team-store.js";
@@ -67,6 +68,7 @@ class FakeHandle implements CodexProcessHandle {
   /** Windows 沙箱就绪读数（默认 ready：隔离闸门与真实运行时同口径）。 */
   readinessStatus: "ready" | "notConfigured" | "updateRequired" | "unknown" = "ready";
   effectiveConfig: unknown = { config: { features: { hooks: false, apps: false, plugins: false }, mcp_servers: {}, notify: [] } };
+  onTurnStart?: (handle: FakeHandle, frame: { id?: string; params?: Record<string, unknown> }, turnId: string) => void;
   private listeners = new Set<(event: CodexProcessEvent) => void>();
   private seq = 0;
 
@@ -94,6 +96,19 @@ class FakeHandle implements CodexProcessHandle {
       this.emit({ id: frame.id, result: this.effectiveConfig });
       return;
     }
+    if (frame.method === "model/list") {
+      this.emit({
+        id: frame.id,
+        result: {
+          data: [
+            { id: "codex-1", model: "gpt-5.3-codex", isDefault: true, hidden: false },
+            { id: "codex-2", model: "gpt-5.4", isDefault: false, hidden: false },
+            { id: "codex-hidden", model: "hidden-beta", isDefault: false, hidden: true }
+          ]
+        }
+      });
+      return;
+    }
     if (frame.method === "thread/start") {
       this.emit({ id: frame.id, result: { thread: { id: this.threadId } } });
       return;
@@ -106,6 +121,7 @@ class FakeHandle implements CodexProcessHandle {
       this.seq += 1;
       const turnId = `turn-${this.seq}`;
       this.emit({ method: "turn/started", params: { threadId: this.threadId, turn: { id: turnId, status: "inProgress" } } });
+      this.onTurnStart?.(this, frame, turnId);
       this.emit({ method: "turn/completed", params: { threadId: this.threadId, turn: { id: turnId, status: "completed" } } });
       this.emit({ id: frame.id, result: { turn: { id: turnId, status: "completed" } } });
       return;
@@ -161,9 +177,9 @@ describe("config normalization", () => {
     expect(normalizeCodexCliConfig(undefined)).toBeUndefined();
     expect(normalizeCodexCliConfig("x")).toBeUndefined();
     expect(normalizeCodexCliConfig({})).toEqual({ enabled: false, access: "read-only" });
-    expect(normalizeCodexCliConfig({ enabled: true, access: "workspace-write", executable: " C:\\tools\\codex.exe " }))
-      .toEqual({ enabled: true, access: "workspace-write", executable: "C:\\tools\\codex.exe" });
-    expect(normalizeCodexCliConfig({ enabled: "yes", access: "danger-full-access", executable: 7 }))
+    expect(normalizeCodexCliConfig({ enabled: true, access: "workspace-write", executable: " C:\\tools\\codex.exe ", model: " gpt-5.3-codex " }))
+      .toEqual({ enabled: true, access: "workspace-write", executable: "C:\\tools\\codex.exe", model: "gpt-5.3-codex" });
+    expect(normalizeCodexCliConfig({ enabled: "yes", access: "danger-full-access", executable: 7, model: "   " }))
       .toEqual({ enabled: false, access: "read-only" });
   });
 
@@ -238,7 +254,8 @@ describe("availability (fail closed)", () => {
 
   it("reports availability for an enabled read-only install", () => {
     const executable = fakeExecutable(tempDir("read"));
-    expect(backend({ enabled: true, access: "read-only", executable }).availability()).toMatchObject({ available: true, access: "read-only", executable });
+    expect(backend({ enabled: true, access: "read-only", executable, model: "gpt-5.3-codex" }).availability())
+      .toMatchObject({ available: true, access: "read-only", executable, model: "gpt-5.3-codex" });
   });
 });
 
@@ -249,8 +266,16 @@ describe("connection test", () => {
     const cli = fakeCli();
     const executable = fakeExecutable(tempDir("probe"));
     const result = await probeCodexConnection({ config: { enabled: true, access: "read-only", executable }, startProcess: cli.start, cwd });
-    expect(result).toMatchObject({ ok: true, state: "ok", version: "codex-cli 0.171.0", auth: { state: "not-required" } });
+    expect(result).toMatchObject({
+      ok: true,
+      state: "ok",
+      version: "codex-cli 0.171.0",
+      auth: { state: "not-required" },
+      currentModel: "gpt-5.3-codex",
+      availableModels: ["gpt-5.3-codex", "gpt-5.4"]
+    });
     expect(result.message).toContain("已连接 Codex");
+    expect(result.message).toContain("gpt-5.3-codex");
     // 进程都被回收（版本探测 + app-server）。
     expect(cli.handles.every((handle) => handle.stopped.length > 0)).toBe(true);
   });
@@ -493,5 +518,172 @@ describe("runtime readiness gate (no hardcoded platform prohibition)", () => {
     const methods = cli.appHandles().flatMap((handle) => handle.written.map((frame) => (JSON.parse(frame) as { method?: string }).method));
     expect(methods).not.toContain("thread/start");
     created.dispose();
+  });
+});
+
+describe("runCodexDelegation", () => {
+  it("runs a writable subagent with developerInstructions, streams steps, tracks changedFiles, and persists transcript", async () => {
+    const root = tempDir("delegate-write");
+    const workspace = join(root, "workspace");
+    const agentDir = join(root, "agent-dir");
+    const executable = fakeExecutable(root);
+    const cli = fakeCli();
+    const updates: unknown[] = [];
+
+    const subagentDef: SubagentDefinition = {
+      id: "tester",
+      name: "tester",
+      description: "测试与验证专家",
+      systemPrompt: "只修改测试文件，禁止修改业务源码。",
+      tools: { read: true, bash: true, edit: true, write: true, grep: true, find: true, ls: true, powershell: false },
+      scope: "bundled",
+      builtin: true,
+      color: "emerald",
+      injectAgentsMd: true,
+      backend: "codex"
+    };
+
+    const result = await runCodexDelegation({
+      goal: "为登录逻辑补充回归测试",
+      role: "implement",
+      subagentDef,
+      workspace,
+      agentDir,
+      agentId: "default",
+      modelOverride: "gpt-5.3-codex",
+      readConfig: () => ({ enabled: true, access: "workspace-write", executable }),
+      readAccessMode: () => "workspace",
+      sandboxCapability: { workspaceWrite: true, detail: "可运行时校验" },
+      onUpdate: (partial) => updates.push(partial),
+      startProcess: async (options) => {
+        const handle = await cli.start(options) as FakeHandle;
+        handle.onTurnStart = (h) => {
+          h.emit({
+            method: "item/started",
+            params: { threadId: h.threadId, item: { id: "cmd-1", type: "commandExecution", command: "npm test", status: "inProgress" } }
+          });
+          h.emit({
+            method: "item/completed",
+            params: { threadId: h.threadId, item: { id: "cmd-1", type: "commandExecution", command: "npm test", status: "completed" } }
+          });
+          h.emit({
+            method: "item/completed",
+            params: {
+              threadId: h.threadId,
+              item: {
+                id: "fc-1",
+                type: "fileChange",
+                status: "completed",
+                changes: [{ path: join(workspace, "src/auth.test.ts") }]
+              }
+            }
+          });
+          h.emit({
+            method: "item/completed",
+            params: { threadId: h.threadId, item: { id: "msg-1", type: "agentMessage", text: "已补充 3 条登录回归测试并全部通过。" } }
+          });
+        };
+        return handle;
+      }
+    });
+
+    expect((result.content[0] as { text: string }).text).toContain("已补充 3 条登录回归测试并全部通过");
+    const details = result.details as {
+      backend?: string;
+      childSessionFile?: string;
+      changedFiles?: Array<{ relativePath: string }>;
+      steps?: Array<{ tool: string }>;
+    };
+    expect(details.backend).toBe("codex");
+    expect(details.changedFiles).toEqual([{ relativePath: "src/auth.test.ts" }]);
+    expect(details.steps?.map((step) => step.tool)).toEqual(["commandExecution", "fileChange"]);
+    expect(updates.length).toBeGreaterThan(0);
+    expect(details.childSessionFile && existsSync(details.childSessionFile)).toBe(true);
+    expect(readFileSync(details.childSessionFile!, "utf8")).toContain("已补充 3 条登录回归测试");
+
+    const frames = cli.appHandles()[0]!.written.map((raw) => JSON.parse(raw) as { method?: string; params?: Record<string, unknown> });
+    const threadStart = frames.find((f) => f.method === "thread/start");
+    expect(threadStart?.params?.model).toBe("gpt-5.3-codex");
+    expect(threadStart?.params?.developerInstructions).toContain("只修改测试文件，禁止修改业务源码");
+    expect(threadStart?.params?.developerInstructions).toContain("AGENTS.md");
+    const turnStart = frames.find((f) => f.method === "turn/start");
+    expect((turnStart?.params?.sandboxPolicy as { type?: string } | undefined)?.type).toBe("workspaceWrite");
+  });
+
+  it("auto-caps read-only subagents to readOnly sandbox without requesting write approval", async () => {
+    const root = tempDir("delegate-ro");
+    const workspace = join(root, "workspace");
+    const agentDir = join(root, "agent-dir");
+    const executable = fakeExecutable(root);
+    const cli = fakeCli();
+    let approvalCalled = false;
+
+    const readOnlyDef: SubagentDefinition = {
+      id: "code-reviewer",
+      name: "code-reviewer",
+      description: "只读代码审查",
+      systemPrompt: "只读审查，不修改文件。",
+      tools: { read: true, bash: false, edit: false, write: false, grep: true, find: true, ls: true, powershell: false },
+      scope: "bundled",
+      builtin: true
+    };
+
+    const result = await runCodexDelegation({
+      goal: "审查最近改动",
+      role: "review",
+      subagentDef: readOnlyDef,
+      workspace,
+      agentDir,
+      agentId: "default",
+      readConfig: () => ({ enabled: true, access: "workspace-write", executable, model: "gpt-5.4-mini" }),
+      // 即便主会话处于 ask 且全局允许 workspace-write，只读子智能体也不应升权或弹写入审批。
+      readAccessMode: () => "ask",
+      requestRoundApproval: async () => {
+        approvalCalled = true;
+        return false;
+      },
+      startProcess: async (options) => {
+        const handle = await cli.start(options) as FakeHandle;
+        handle.onTurnStart = (h) => {
+          h.emit({
+            method: "item/completed",
+            params: { threadId: h.threadId, item: { id: "msg-1", type: "agentMessage", text: "审查通过，无问题。" } }
+          });
+        };
+        return handle;
+      }
+    });
+
+    expect(approvalCalled).toBe(false);
+    expect((result.content[0] as { text: string }).text).toContain("审查通过");
+    const frames = cli.appHandles()[0]!.written.map((raw) => JSON.parse(raw) as { method?: string; params?: Record<string, unknown> });
+    const threadStart = frames.find((f) => f.method === "thread/start");
+    expect(threadStart?.params?.model).toBe("gpt-5.4-mini");
+    const turnStart = frames.find((f) => f.method === "turn/start");
+    expect((turnStart?.params?.sandboxPolicy as { type?: string } | undefined)?.type).toBe("readOnly");
+  });
+
+  it("fails closed when Codex CLI is disabled", async () => {
+    const root = tempDir("delegate-disabled");
+    const subagentDef: SubagentDefinition = {
+      id: "explorer",
+      name: "explorer",
+      description: "探索",
+      systemPrompt: "只读探索",
+      tools: { read: true, bash: false, edit: false, write: false, grep: true, find: true, ls: true, powershell: false },
+      scope: "bundled",
+      builtin: true
+    };
+    await expect(runCodexDelegation({
+      goal: "查文件",
+      role: "explore",
+      subagentDef,
+      workspace: join(root, "ws"),
+      agentDir: join(root, "agent"),
+      agentId: "default",
+      readConfig: () => ({ enabled: false, access: "read-only" }),
+      readAccessMode: () => "read-only",
+      startProcess: async () => { throw new Error("should not start"); }
+    })).rejects.toThrow(/Codex CLI 接入未启用/u);
   });
 });

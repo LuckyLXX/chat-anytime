@@ -36,7 +36,7 @@ describe("codex wiring", () => {
     expect(protocolSource).toMatch(/export type CodexProcessEvent =/u);
     expect(protocolSource).toMatch(/export interface CodexProcessStartOptions/u);
     // 看板要能标出运行来源。
-    expect(protocolSource).toMatch(/backend\?: "codex"/u);
+    expect(protocolSource).toMatch(/backend\?: "codex"(?: \| "antigravity")?/u);
   });
 
   it("supervises the process tree in main (spawn, stdio relay, reclaim on utility exit and app quit)", () => {
@@ -91,7 +91,7 @@ describe("codex wiring", () => {
     expect(teamContractSource).toMatch(/backend\?: "codex"/u);
     expect(teamContractSource).toMatch(/backends\(\): TeamBackendView\[\];/u);
     expect(teamRuntimeSource).toMatch(/backendOfMemberConfig/mu);
-    expect(teamRuntimeSource).toMatch(/private codexConfigFor\(name: string, subagentKey: string \| undefined\): TeamMemberConfig/u);
+    expect(teamRuntimeSource).toMatch(/private codexConfigFor\(name: string, subagentKey: string \| undefined(?:, accessModeCap\?: AccessMode)?(?:, explicitModelRaw\?: string)?\): TeamMemberConfig/u);
     expect(teamRuntimeSource).toMatch(/created = await this\.createChildFor\(reservation\.member, reservation\.manager, signal\);/u);
     expect(teamRuntimeSource).toMatch(/const created = await this\.createChildFor\(member\.record, manager, signal\);/u);
     // 预检必须在 replaceMember（占用名字）之前。
@@ -111,11 +111,11 @@ describe("codex wiring", () => {
     // 绑定必须校验成员与工作区（不能把两个项目的线程混用）。
     expect(teamStoreSource).toMatch(/parsed\.memberId !== expected\.memberId \|\| parsed\.workspace !== expected\.workspace/u);
     // 旧 Pi 记录没有 mode/codex 时照旧按 Pi 读。
-    expect(teamStoreSource).toMatch(/return config\.mode === "codex" \? "codex" : "pi";/u);
+    expect(teamStoreSource).toMatch(/if \(config\.mode === "codex"\) return "codex";/u);
   });
 
   it("exposes the backend on the Lead tool surface within the schema budget", () => {
-    expect(runtimeTeamSource).toMatch(/backend: Type\.Optional\(Type\.Literal\("codex"/u);
+    expect(runtimeTeamSource).toMatch(/Type\.Literal\("codex"\)/u);
     expect(runtimeTeamSource).toMatch(/\.\.\.\(args\.backend === undefined \? \{\} : \{ backend: args\.backend \}\)/u);
     expect(runtimeTeamSource).toMatch(/const backends = service\.backends\(\);/u);
   });
@@ -174,5 +174,21 @@ describe("codex wiring", () => {
     expect(processClientSource).toMatch(/if \(!live\) return true; \/\/ 已回收句柄的迟到事件/u);
     expect(processClientSource).toMatch(/this\.handles\.delete\(live\.handle\);/u);
     expect(processClientSource).toMatch(/live\.buffer\.push\(event\);/u);
+  });
+
+  it("supports Codex single delegation, subagent backend binding, and developerInstructions persona injection", () => {
+    const subagentStoreSource = read("subagents-store.ts");
+    const subagentSettingsSource = read("../renderer/src/SubagentSettings.tsx");
+    const conversationSource = read("../renderer/src/ConversationPane.tsx");
+    expect(runtimeSource).toMatch(/runCodexDelegation: \(input\) => runCodexDelegation\(/u);
+    expect(runtimeCodexSource).toMatch(/export async function runCodexDelegation/u);
+    expect(childSource).toMatch(/developerInstructions:/u);
+    expect(subagentStoreSource).toMatch(/value\.backend === "codex"/u);
+    expect(subagentStoreSource).toMatch(/export function saveSubagentBackendOverride/u);
+    expect(subagentSettingsSource).toMatch(/<option value="codex">/u);
+    expect(subagentSettingsSource).toMatch(/data-codex-model/u);
+    expect(subagentSettingsSource).toMatch(/data-subagent-external-model/u);
+    expect(subagentSettingsSource).toMatch(/data-bundled-backend/u);
+    expect(conversationSource).toMatch(/delegation\.backend === "codex"/u);
   });
 });

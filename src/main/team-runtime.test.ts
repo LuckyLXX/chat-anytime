@@ -934,4 +934,106 @@ describe("stop by task and stopping state", () => {
     expect(settlementEntries(h.lead).at(-1)).toMatchObject({ outcome: "aborted" });
     expect(child.disposed).toBe(true);
   });
+
+  it("prevents accidental Lead-model inheritance when catalog exists, and supports explicit model + accessModeCap", async () => {
+    const configs: Array<{ model?: { provider: string; id: string }; accessModeCap?: string; mode: string }> = [];
+    const h = harness([], {
+      getSubagentCatalog: () => [{
+        id: "gp",
+        name: "general-purpose",
+        description: "实现",
+        systemPrompt: "写代码",
+        tools: "inherit",
+        scope: "bundled",
+        model: { provider: "fast", id: "coder-mini" }
+      }],
+      createChildSession: async (request) => {
+        configs.push({ model: request.config.model, accessModeCap: request.config.accessModeCap, mode: request.config.mode });
+        const file = request.manager.getSessionFile()!;
+        const child = new FakeChild(request.manager.getSessionId(), file);
+        return { handle: child, sessionId: child.sessionId, sessionFile: file, dispose: () => child.dispose() };
+      }
+    });
+    // 目录非空且漏传 subagent 与 model → 拒绝（防误用 Lead 强模型），且不占用成员名。
+    await expect(h.runtime.spawn(leadMembership, { name: "coder", description: "实现", prompt: "写功能" }))
+      .rejects.toThrow(/请指定 subagent.*general-purpose/u);
+    expect(h.runtime.snapshot().members).toHaveLength(0);
+
+    // 指定 subagent → 使用 subagent 定义的模型，冻结 accessModeCap。
+    await h.runtime.spawn(leadMembership, { name: "coder", description: "实现", prompt: "写功能", subagent: "general-purpose", accessModeCap: "workspace" });
+    expect(configs[0]).toEqual({ mode: "subagent", model: { provider: "fast", id: "coder-mini" }, accessModeCap: "workspace" });
+    expect(h.runtime.memberAccessModeCap(h.runtime.snapshot().members[0]!.sessionId!)).toBe("workspace");
+
+    // 显式覆写 model + read-only 上限。
+    await h.runtime.spawn(leadMembership, { name: "auditor", description: "审计", prompt: "检查", model: "cheap/audit-1", accessModeCap: "read-only" });
+    expect(configs[1]).toEqual({ mode: "inherit", model: { provider: "cheap", id: "audit-1" }, accessModeCap: "read-only" });
+  });
+
+  it("keeps up to 2000 chars in settlement summary and exposes full report via readReport (in-memory & cold JSONL)", async () => {
+    const h = harness();
+    await h.runtime.spawn(leadMembership, { name: "tester", description: "测试", prompt: "跑全量单测" });
+    const child = h.created[0]!;
+    const longReport = `测试报告首行\n${"细节行-".repeat(600)}末尾结论`;
+    child.emit({ type: "agent_start" });
+    child.emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: longReport }] } as never });
+    child.emit({ type: "agent_settled", aborted: false });
+
+    const settlement = settlementEntries(h.lead).at(-1)!;
+    // 结算摘要大于旧 400 字符上限但受 2000 上限约束，且收件箱带查阅完整报告提示。
+    expect(settlement.summary!.length).toBeGreaterThan(400);
+    expect(settlement.summary!.length).toBeLessThanOrEqual(2_000);
+    const inboxText = ((h.lead.delivered.at(-1)?.message as { content?: { text?: string }[] })?.content?.[0]?.text) ?? "";
+    expect(inboxText).toContain('team_list({ member: "tester" })');
+
+    // readReport 返回未截断的完整报告。
+    const full = h.runtime.readReport(leadMembership, "tester");
+    expect(full.report).toBe(longReport);
+    expect(full.truncated).toBeUndefined();
+
+    // 冷恢复场景：新运行时内存无 lastFullReport，从成员 JSONL 回读最后一条 assistant 正文。
+    await writeFile(child.sessionFile, `${JSON.stringify({ type: "message", message: { role: "assistant", content: [{ type: "text", text: "冷恢复后的完整测试日志" }] } })}\n`, "utf8");
+    const restored = harness(h.lead.entries);
+    expect(restored.runtime.readReport(leadMembership, "tester").report).toBe("冷恢复后的完整测试日志");
+  });
+
+  it("waits for all targets in mode=all, waking early on failure or pending approval", async () => {
+    const h = harness();
+    await h.runtime.spawn(leadMembership, { name: "coder-a", description: "模块 A", prompt: "实现 A" });
+    await h.runtime.spawn(leadMembership, { name: "coder-b", description: "模块 B", prompt: "实现 B" });
+    const a = h.created[0]!;
+    const b = h.created[1]!;
+    a.emit({ type: "agent_start" });
+    b.emit({ type: "agent_start" });
+
+    let resolved = false;
+    const waitAll = h.runtime.wait(leadMembership, 10_000, new AbortController().signal, { mode: "all", targets: ["coder-a", "coder-b"] })
+      .then((res) => { resolved = true; return res; });
+
+    // 仅 coder-a 正常完成：mode="all" 不提前唤醒，继续等 coder-b。
+    a.isStreaming = false;
+    a.emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "A 完成" }] } as never });
+    a.emit({ type: "agent_settled", aborted: false });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(resolved).toBe(false);
+
+    // coder-b 完成：一次性唤醒并带回两个成员的结算。
+    b.isStreaming = false;
+    b.emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "B 完成" }] } as never });
+    b.emit({ type: "agent_settled", aborted: false });
+    const result = await waitAll;
+    expect(result.timedOut).toBe(false);
+    expect(result.settlements?.map((s) => s.memberName)).toEqual(["coder-a", "coder-b"]);
+
+    // 第二波：任一目标失败时 mode="all" 必须立刻提前唤醒，不等其余成员。
+    await h.runtime.send(leadMembership, "coder-a", "第二轮 A");
+    await h.runtime.send(leadMembership, "coder-b", "第二轮 B");
+    a.emit({ type: "agent_start" });
+    b.emit({ type: "agent_start" });
+    const waitEarly = h.runtime.wait(leadMembership, 10_000, new AbortController().signal, { mode: "all" });
+    a.isStreaming = false;
+    a.emit({ type: "pidesktop_run_failed", error: "单测失败" } as never);
+    const earlyResult = await waitEarly;
+    expect(earlyResult.timedOut).toBe(false);
+    expect(earlyResult.settlements?.some((s) => s.memberName === "coder-a" && s.outcome === "failed")).toBe(true);
+  });
 });

@@ -35,6 +35,8 @@ export interface TeamFormationProps {
   onStop(): void;
   onOpenTranscript(): void;
   onOpenArtifact(artifact: Artifact): void;
+  onRollbackArtifact?(relativePath: string, settlementId: string): void;
+  rollbackStates?: ReadonlyMap<string, "restored" | "deleted">;
   /** 测试/静态预览用：固定网络图宽度（缺省由容器测量）。 */
   graphWidth?: number;
 }
@@ -83,6 +85,8 @@ export function TeamFormation({
   onStop,
   onOpenTranscript,
   onOpenArtifact,
+  onRollbackArtifact,
+  rollbackStates,
   graphWidth
 }: TeamFormationProps): ReactNode {
   const members = snapshot.members;
@@ -281,6 +285,8 @@ export function TeamFormation({
                     onStop={onStop}
                     onOpenTranscript={onOpenTranscript}
                     onOpenArtifact={onOpenArtifact}
+                    onRollbackArtifact={onRollbackArtifact}
+                    rollbackStates={rollbackStates}
                   />
                 )
                 : <p className="team-board-empty">暂无成员。</p>}

@@ -658,6 +658,12 @@ interface DesktopState {
   codexTestMessage?: string;
   /** 进行中/最近一次请求的 id：迟到的旧回执按它丢弃（用户连点两次时不会串台）。 */
   codexTestRequestId?: string;
+  codexAvailableModels?: string[];
+  /** Antigravity CLI 连接测试（`antigravity.connection.test`）：按 requestId 归位。 */
+  antigravityTestStatus: "idle" | "loading" | "success" | "error";
+  antigravityTestMessage?: string;
+  antigravityTestRequestId?: string;
+  antigravityAvailableModels?: string[];
   customModels: CustomProviderModel[];
   customModelFetchStatus: "idle" | "loading" | "success" | "error";
   customModelFetchError?: string;
@@ -964,6 +970,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   jevKeyConfigured: false,
   jevTestStatus: "idle",
   codexTestStatus: "idle",
+  antigravityTestStatus: "idle",
   customModels: [],
   customModelFetchStatus: "idle",
   modelRefreshStatus: "idle",
@@ -1347,7 +1354,20 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       // 直接丢掉——否则界面上会出现「新配置 + 旧结果」的错配。
       case "codex-test-result": {
         if (get().codexTestRequestId !== undefined && get().codexTestRequestId !== message.requestId) break;
-        set({ codexTestStatus: message.ok ? "success" : "error", codexTestMessage: message.message });
+        set({
+          codexTestStatus: message.ok ? "success" : "error",
+          codexTestMessage: message.message,
+          ...(message.availableModels ? { codexAvailableModels: message.availableModels } : {})
+        });
+        break;
+      }
+      case "antigravity-test-result": {
+        if (get().antigravityTestRequestId !== undefined && get().antigravityTestRequestId !== message.requestId) break;
+        set({
+          antigravityTestStatus: message.ok ? "success" : "error",
+          antigravityTestMessage: message.message,
+          ...(message.availableModels ? { antigravityAvailableModels: message.availableModels } : {})
+        });
         break;
       }
       case "models-refreshed":        set({ modelRefreshStatus: "success", modelRefreshError: undefined, modelRefreshProvider: message.providerId });
@@ -1397,8 +1417,11 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           const rollbacks = { ...state.rollbacks };
           for (const result of message.results) {
             if (result.action === "skipped") continue;
+            const pathKey = result.relativePath.toLowerCase();
             for (const toolCallId of result.toolCallIds ?? []) {
-              rollbacks[`${message.sessionId}:${toolCallId}`] = result.action;
+              // 同时带路径键：同一调用（如 delegate_agent / bash / 团队回合）改动多个文件时，
+              // 回滚单个文件不会把同一次调用下的其他文件误标为「已回滚」。
+              rollbacks[`${message.sessionId}:${toolCallId}:${pathKey}`] = result.action;
             }
           }
           return {

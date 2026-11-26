@@ -3,7 +3,7 @@
  * 避免 `runtime-team.ts` ↔ `team-runtime.ts` 之间出现值循环。
  */
 
-import type { TeamMemberSettlement, TeamMemberSummary, TeamSnapshot, TeamStopResult } from "../shared/protocol.js";
+import type { AccessMode, TeamMemberSettlement, TeamMemberSummary, TeamSnapshot, TeamStopResult } from "../shared/protocol.js";
 import type { PermissionSettlement } from "./permission-broker.js";
 import type { TeamTaskAction, TeamTaskCreateInput, TeamTaskMutation, TeamTaskView } from "./team-tasks.js";
 
@@ -23,16 +23,16 @@ export interface TeamMemberView {
   description?: string;
   subagent?: string;
   model?: string;
-  /** 运行来源：`codex` = 外部 Codex App Server（Pi 成员缺省不带）。 */
-  backend?: "codex";
+  /** 运行来源：`codex` / `antigravity` = 外部 CLI 运行时（Pi 成员缺省不带）。 */
+  backend?: "codex" | "antigravity";
   diagnostics: string[];
   /** 最近一个回合的结算（回合结果 / 短结论 / 任务 / 产物 / 卡点），旧会话缺省。 */
   settlement?: TeamMemberSettlement;
 }
 
-/** 外部运行时（首版只有 Codex）的轻量可用性标识：进 `team_list`，让 Lead 知道能派给谁。 */
+/** 外部运行时（Codex / Antigravity）的轻量可用性标识：进 `team_list`，让 Lead 知道能派给谁。 */
 export interface TeamBackendView {
-  backend: "codex";
+  backend: "codex" | "antigravity";
   /** 设置里启用、CLI 可执行文件可解析、协议版本已知：三者都满足才 true。 */
   available: boolean;
   /** 探测到的 CLI 版本（`codex-cli 0.171.0` 这种可读串）。 */
@@ -90,11 +90,27 @@ export interface TeamPermissionHooks {
   onSettled(settlement: PermissionSettlement & { request: TeamPermissionNotice }): void;
 }
 
+export interface TeamWaitOptions {
+  /** any（默认）= 任一事件即醒；all = 等目标全部空闲（失败/待审批/用户输入仍立即醒）。 */
+  mode?: "any" | "all";
+  /** 可选：只等待指定成员名；缺省等待全部活跃同伴。 */
+  targets?: string[];
+}
+
+export interface TeamMemberReportView {
+  member: TeamMemberView;
+  /** 成员最近一条完整 assistant 输出（有界上限，内存优先，冷恢复回读 JSONL）。 */
+  report: string;
+  truncated?: boolean;
+}
+
 export interface TeamService {
-  spawn(membership: TeamMembership, params: { name: string; description: string; prompt: string; subagent?: string; taskId?: string; backend?: "codex" }, signal?: AbortSignal): Promise<TeamMemberView>;
+  spawn(membership: TeamMembership, params: { name: string; description: string; prompt: string; subagent?: string; model?: string; accessModeCap?: AccessMode; taskId?: string; backend?: "codex" | "antigravity" }, signal?: AbortSignal): Promise<TeamMemberView>;
   send(membership: TeamMembership, target: string, text: string, signal?: AbortSignal, taskId?: string): Promise<{ sent: true }>;
   list(membership: TeamMembership): TeamMemberView[];
-  wait(membership: TeamMembership, timeoutMs: number, signal: AbortSignal): Promise<TeamWaitResult>;
+  /** 读取单个成员的最近完整报告（解决结算短摘要截断与外部 CLI 无法 team_send 的问题）。 */
+  readReport(membership: TeamMembership, memberName: string): TeamMemberReportView;
+  wait(membership: TeamMembership, timeoutMs: number, signal: AbortSignal, options?: TeamWaitOptions): Promise<TeamWaitResult>;
   /** 按成员名或任务 id 停止（二选一）；完成任务/未绑定/无活跃执行时如实返回状态。 */
   interrupt(membership: TeamMembership, target: { name?: string; taskId?: string }): TeamStopResult;
   createTask(membership: TeamMembership, input: TeamTaskCreateInput): Promise<TeamTaskView>;

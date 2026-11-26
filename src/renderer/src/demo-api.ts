@@ -1347,6 +1347,21 @@ export function createDemoApi(): DesktopApi {
             message: "演示环境不会拉起真实的 Codex 进程：请在桌面应用里测试连接。"
           });
           break;
+        // Antigravity CLI 接入：demo 里只做配置往返，连接测试如实拒绝（不假装成功）。
+        case "antigravity.settings.save":
+          demoSettings.antigravity = { ...command.antigravity };
+          emit({ type: "settings", settings: structuredClone(demoSettings) });
+          break;
+        case "antigravity.connection.test":
+          emit({
+            type: "antigravity-test-result",
+            requestId: command.requestId,
+            ok: false,
+            state: "spawn-failed",
+            access: command.antigravity?.access ?? demoSettings.antigravity?.access ?? "read-only",
+            message: "演示环境不会拉起真实的 Antigravity CLI 进程：请在桌面应用里测试连接。"
+          });
+          break;
         // Jev（TypeSafe）通路：demo 只做配置往返（真实 HTTP 在主进程，demo 里没有）。
         case "jev.save":
           demoSettings.jev = { ...command.jev };
@@ -1515,6 +1530,15 @@ export function createDemoApi(): DesktopApi {
           if (entry) {
             if (command.thinkingLevel) entry.thinkingLevel = command.thinkingLevel;
             else delete entry.thinkingLevel;
+          }
+          emit({ type: "resources", resources: structuredClone(demoResources) });
+          break;
+        }
+        case "subagent.backend": {
+          const entry = demoResources.subagents.find((item) => item.id === command.id);
+          if (entry) {
+            if (command.backend === "codex" || command.backend === "antigravity") entry.backend = command.backend;
+            else delete entry.backend;
           }
           emit({ type: "resources", resources: structuredClone(demoResources) });
           break;

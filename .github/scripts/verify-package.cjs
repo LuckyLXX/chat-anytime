@@ -305,7 +305,8 @@ const REQUIRED_SKILLS = [
 const REQUIRED_SUBAGENTS = [
   'code-reviewer.json',
   'explorer.json',
-  'general-purpose.json'
+  'general-purpose.json',
+  'tester.json'
 ]
 
 check('内置 skill / subagent 资产齐备', () => {

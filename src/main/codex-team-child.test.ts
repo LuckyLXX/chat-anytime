@@ -119,6 +119,7 @@ interface Harness {
 function harness(options: {
   threadId?: string;
   sandbox?: "read-only" | "workspace-write";
+  systemPromptAppend?: string;
   interruptConfirmMs?: number;
   turnRequestTimeoutMs?: number;
   resolveTurnPolicy?: CodexTurnPolicyResolver;
@@ -141,6 +142,7 @@ function harness(options: {
     workspace: join(root, "workspace"),
     manager,
     sandbox: options.sandbox ?? "read-only",
+    ...(options.systemPromptAppend ? { systemPromptAppend: options.systemPromptAppend } : {}),
     ...(options.threadId ? { threadId: options.threadId } : {}),
     ...(options.interruptConfirmMs ? { interruptConfirmMs: options.interruptConfirmMs } : {}),
     connect: async (onClosed): Promise<CodexConnection> => {
@@ -259,6 +261,30 @@ describe("thread binding", () => {
     await second;
     expect(h.server.methods().filter((method) => method === "thread/start")).toHaveLength(1);
     expect(h.server.methods()).toContain("thread/resume");
+  });
+
+  it("injects systemPromptAppend as developerInstructions on thread/start and thread/resume", async () => {
+    const h = harness({ systemPromptAppend: "你是独立审查者，只读核验。" });
+    h.server.handlers.set("thread/start", (_params, id, server) => server.reply(id, { thread: { id: server.threadId } }));
+    h.server.handlers.set("thread/resume", (_params, id, server) => server.reply(id, { thread: { id: server.threadId } }));
+    h.server.handlers.set("turn/start", turnStartHandler("turn-1"));
+    const first = h.child.prompt("审查 diff");
+    await waitForMethod(h.server, "turn/start");
+    completeTurn(h.server, "turn-1");
+    await first;
+    expect(h.server.last("thread/start")?.params).toMatchObject({
+      developerInstructions: "你是独立审查者，只读核验。"
+    });
+    // 进程断开后重连走 thread/resume，同样应携带 developerInstructions。
+    h.server.client!.close("模拟重启");
+    h.server.handlers.set("turn/start", turnStartHandler("turn-2"));
+    const second = h.child.prompt("再审一次");
+    await waitFor(() => h.server.methods().filter((method) => method === "turn/start").length === 2);
+    completeTurn(h.server, "turn-2");
+    await second;
+    expect(h.server.last("thread/resume")?.params).toMatchObject({
+      developerInstructions: "你是独立审查者，只读核验。"
+    });
   });
 });
 

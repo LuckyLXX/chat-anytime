@@ -40,6 +40,14 @@ export interface CheckpointExtensionDeps {
   agentSessionRoot: () => string | undefined;
   enabled: () => boolean;
   warn: (message: string) => void;
+  /**
+   * 可选覆盖快照记录的 toolCallId：子代理（delegate_agent）传父会话的 toolCallId，
+   * 团队成员传当前回合的结算 id（`<memberId>:<turnSeq>`），从而在父会话按单文件
+   * 一键回滚时能准确匹配到动手前的最早快照。缺省使用工具自身的 event.toolCallId。
+   */
+  toolCallIdOverride?: () => string | undefined;
+  /** 可选回调：某工作区文件已成功写入动手前快照时通知调用方（子代理用来聚合改动文件清单）。 */
+  onSnapshot?: (relativePath: string) => void;
 }
 
 /** 单个目标的快照：读「改之前」内容并追加；返回追加是否发生。 */
@@ -77,6 +85,7 @@ export async function snapshotTarget(deps: CheckpointExtensionDeps, ts: string, 
     entry,
     warn: deps.warn
   });
+  deps.onSnapshot?.(target.relativePath);
   return true;
 }
 
@@ -121,8 +130,9 @@ export function createCheckpointExtension(deps: CheckpointExtensionDeps): Inline
         const targets = snapshotTargetsFor(workspace, event.toolName, event.args);
         if (targets.length === 0) return;
         const ts = new Date().toISOString();
+        const effectiveToolCallId = deps.toolCallIdOverride?.() ?? event.toolCallId;
         // 并行快照各目标后整体落定；Pi 等待本 handler 完成才执行工具。
-        return Promise.all(targets.map((target) => snapshotTarget(deps, ts, event.toolCallId, event.toolName, target)))
+        return Promise.all(targets.map((target) => snapshotTarget(deps, ts, effectiveToolCallId, event.toolName, target)))
           .then(() => undefined);
       });
     }

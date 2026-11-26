@@ -28,15 +28,15 @@ export const MAX_TEAM_TASKS = 256;
 export const MAX_TEAM_MESSAGE_BYTES = 65_536;
 export const TEAM_WAIT_MIN_MS = 10_000;
 export const TEAM_WAIT_MAX_MS = 3_600_000;
-export const TEAM_WAIT_DEFAULT_MS = 30_000;
+export const TEAM_WAIT_DEFAULT_MS = 180_000;
 /** 成员空闲这么久后释放子会话（只断开，不删文件；下次 send 冷恢复）。 */
 export const TEAM_IDLE_DISPOSE_MS = 30 * 60_000;
 /** spawn 等「首条 prompt 已被接受」的上限；超时按 failed 处理。 */
 export const TEAM_SPAWN_START_TIMEOUT_MS = 30_000;
 
 export type TeamMemberPhase = "provisioning" | "active" | "failed";
-/** 成员的运行来源：`inherit`/`subagent` 是 Pi 子会话，`codex` 是外部 Codex App Server。 */
-export type TeamMemberBackend = "pi" | "codex";
+/** 成员的运行来源：`inherit`/`subagent` 是 Pi 子会话，`codex` / `antigravity` 是外部 CLI 运行时。 */
+export type TeamMemberBackend = "pi" | "codex" | "antigravity";
 export type TeamTaskStatus = "pending" | "in_progress" | "completed" | "deleted";
 
 /**
@@ -60,17 +60,32 @@ export interface TeamCodexMemberConfig {
   version?: string;
 }
 
+/**
+ * Antigravity CLI（`agy acp`）成员的编制（冻结）。ACP sessionId 单独原子落在成员目录
+ * （见 `writeAntigravitySessionBinding`），成员编制保持不可变。
+ */
+export interface TeamAntigravityMemberConfig {
+  /** 创建时冻结的可执行文件（`agy.exe` / `agy`）。 */
+  executable: string;
+  /** 创建时冻结的访问上限；每轮实时与设置及 Lead 模式取严。 */
+  sandbox: "read-only" | "workspace-write";
+  /** 可选模型 id；缺省跟随本机 agy 默认模型。 */
+  model?: string;
+  /** 探测到的 CLI 版本（展示/诊断用）。 */
+  version?: string;
+}
+
 export interface TeamMemberConfig {
   /**
-   * `inherit` / `subagent` = Pi 子会话（旧记录的读法完全不变）；`codex` = 外部运行时，
+   * `inherit` / `subagent` = Pi 子会话（旧记录的读法完全不变）；`codex` / `antigravity` = 外部运行时，
    * 不要求虚构的 Pi provider/model。
    */
-  mode: "inherit" | "subagent" | "codex";
+  mode: "inherit" | "subagent" | "codex" | "antigravity";
   subagentId?: string;
   subagentName?: string;
   systemPrompt: string;
   tools: string[];
-  /** Codex 成员没有 Pi 模型（只有 `codex.model` / 本机配置）。 */
+  /** 外部 CLI 成员没有 Pi 模型。 */
   model?: { provider: string; id: string };
   thinkingLevel: ThinkingLevel;
   browserTools: boolean;
@@ -82,11 +97,15 @@ export interface TeamMemberConfig {
   accessModeCap?: AccessMode;
   /** `mode: "codex"` 时的 Codex 编制。 */
   codex?: TeamCodexMemberConfig;
+  /** `mode: "antigravity"` 时的 Antigravity 编制。 */
+  antigravity?: TeamAntigravityMemberConfig;
 }
 
-/** 成员的运行来源（旧记录没有 mode/codex 之外的信息 → 一律按 Pi 读）。 */
+/** 成员的运行来源（旧记录没有外部 mode 时一律按 Pi 读）。 */
 export function backendOfMemberConfig(config: TeamMemberConfig): TeamMemberBackend {
-  return config.mode === "codex" ? "codex" : "pi";
+  if (config.mode === "codex") return "codex";
+  if (config.mode === "antigravity") return "antigravity";
+  return "pi";
 }
 
 /** 一个 teammate 的持久记录。 */
@@ -160,14 +179,26 @@ function isTeamCodexMemberConfig(value: unknown): value is TeamCodexMemberConfig
   return true;
 }
 
+function isTeamAntigravityMemberConfig(value: unknown): value is TeamAntigravityMemberConfig {
+  if (!isRecord(value)) return false;
+  if (typeof value.executable !== "string" || !value.executable) return false;
+  if (value.sandbox !== "read-only" && value.sandbox !== "workspace-write") return false;
+  if (value.model !== undefined && typeof value.model !== "string") return false;
+  if (value.version !== undefined && typeof value.version !== "string") return false;
+  return true;
+}
+
 function isTeamMemberConfig(value: unknown): value is TeamMemberConfig {
   if (!isRecord(value)) return false;
-  if (value.mode !== "inherit" && value.mode !== "subagent" && value.mode !== "codex") return false;
+  if (value.mode !== "inherit" && value.mode !== "subagent" && value.mode !== "codex" && value.mode !== "antigravity") return false;
   if (typeof value.systemPrompt !== "string") return false;
   if (stringArray(value.tools) === undefined) return false;
   if (value.mode === "codex") {
     // Codex 成员不要求 Pi 的 provider/model；model 若出现仍要合法（导出/迁移时容错）。
     if (!isTeamCodexMemberConfig(value.codex)) return false;
+    if (value.model !== undefined && !isModelRef(value.model)) return false;
+  } else if (value.mode === "antigravity") {
+    if (!isTeamAntigravityMemberConfig(value.antigravity)) return false;
     if (value.model !== undefined && !isModelRef(value.model)) return false;
   } else if (!isModelRef(value.model)) {
     return false;
@@ -180,7 +211,7 @@ function isTeamMemberConfig(value: unknown): value is TeamMemberConfig {
   if (value.accessModeCap !== undefined
     && value.accessModeCap !== "read-only" && value.accessModeCap !== "ask"
     && value.accessModeCap !== "workspace" && value.accessModeCap !== "full") return false;
-  if (value.mode === "codex" && value.accessModeCap !== undefined) return false;
+  if ((value.mode === "codex" || value.mode === "antigravity") && value.accessModeCap !== undefined) return false;
   return true;
 }
 
@@ -360,5 +391,50 @@ export function writeCodexThreadBinding(path: string, binding: CodexThreadBindin
   const temporary = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   writeFileSync(temporary, `${JSON.stringify(binding, null, 2)}
 `, "utf8");
+  renameSync(temporary, path);
+}
+
+/** Antigravity ACP 会话绑定文件（成员目录内，与成员转写并列）。 */
+export interface AntigravitySessionBinding {
+  memberId: string;
+  memberName: string;
+  workspace: string;
+  sessionId: string;
+  cwd: string;
+  sandbox: "read-only" | "workspace-write";
+  updatedAt: number;
+}
+
+export function antigravitySessionBindingPath(memberDir: string, memberId: string): string {
+  return join(memberDir, `${memberId}.antigravity-session.json`);
+}
+
+function isAntigravitySessionBinding(value: unknown): value is AntigravitySessionBinding {
+  if (!isRecord(value)) return false;
+  return typeof value.memberId === "string"
+    && typeof value.memberName === "string"
+    && typeof value.workspace === "string"
+    && typeof value.sessionId === "string"
+    && value.sessionId.length > 0
+    && typeof value.cwd === "string"
+    && (value.sandbox === "read-only" || value.sandbox === "workspace-write")
+    && typeof value.updatedAt === "number";
+}
+
+export function readAntigravitySessionBinding(path: string, expected: { memberId: string; workspace: string }): AntigravitySessionBinding | undefined {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+    if (!isAntigravitySessionBinding(parsed)) return undefined;
+    if (parsed.memberId !== expected.memberId || parsed.workspace !== expected.workspace) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+export function writeAntigravitySessionBinding(path: string, binding: AntigravitySessionBinding): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
+  writeFileSync(temporary, `${JSON.stringify(binding, null, 2)}\n`, "utf8");
   renameSync(temporary, path);
 }

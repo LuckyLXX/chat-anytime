@@ -99,6 +99,33 @@ describe("persisted activity history", () => {
     }]);
   });
 
+  it("restores delegation changedFiles from toolResult details for rollback panels", () => {
+    const messages: PersistedSessionMessage[] = [
+      { role: "assistant", timestamp: 100, content: [{ type: "toolCall", id: "call-del", name: "delegate_agent", arguments: { goal: "修 bug", subagent: "general-purpose" } }] },
+      {
+        role: "toolResult",
+        timestamp: 200,
+        toolCallId: "call-del",
+        toolName: "delegate_agent",
+        content: [{ type: "text", text: "已修复" }],
+        details: {
+          goal: "修 bug",
+          childSessionId: "child-9",
+          childSessionFile: "C:/agent/delegations/child-9.jsonl",
+          role: "implement",
+          model: { provider: "p", id: "m" },
+          steps: [],
+          changedFiles: [{ relativePath: "src/fix.ts" }, { relativePath: "src/fix.test.ts" }]
+        },
+        isError: false
+      }
+    ];
+    expect(restoreToolExecutions(messages, "C:/work/demo")[0]?.changedFiles).toEqual([
+      { relativePath: "src/fix.ts" },
+      { relativePath: "src/fix.test.ts" }
+    ]);
+  });
+
   it("falls back to the generic view when a persisted result carries no delegation details", () => {
     const messages: PersistedSessionMessage[] = [
       { role: "assistant", timestamp: 100, content: [{ type: "toolCall", id: "call-1", name: "delegate_agent", arguments: { goal: "x" } }] },

@@ -132,4 +132,71 @@ describe("TeamBoard", () => {
     expect(html).toContain("通讯记录");
     expect(html).toContain("本次运行还没有团队消息");
   });
+
+  it("renders single-file rollback buttons for settled Pi member artifacts and hides them for external backends", () => {
+    const piHtml = renderToStaticMarkup(
+      <TeamBoard
+        snapshot={snapshot}
+        mode="dock"
+        width={420}
+        selectedName="portrait-review"
+        onSelect={() => undefined}
+        onResize={() => undefined}
+        onToggleMode={() => undefined}
+        onClose={() => undefined}
+        onStopAll={() => undefined}
+        onStopMember={() => undefined}
+        onSend={() => Promise.resolve()}
+        onOpenArtifact={() => undefined}
+        onRollbackArtifact={() => undefined}
+      />
+    );
+    expect(piHtml).toContain("team-settlement-artifact-list");
+    expect(piHtml).toContain("src/portrait/report.md");
+    expect(piHtml).toContain("team-settlement-rollback");
+
+    const rolledHtml = renderToStaticMarkup(
+      <TeamBoard
+        snapshot={snapshot}
+        mode="dock"
+        width={420}
+        selectedName="portrait-review"
+        onSelect={() => undefined}
+        onResize={() => undefined}
+        onToggleMode={() => undefined}
+        onClose={() => undefined}
+        onStopAll={() => undefined}
+        onStopMember={() => undefined}
+        onSend={() => Promise.resolve()}
+        onOpenArtifact={() => undefined}
+        onRollbackArtifact={() => undefined}
+        rollbackStates={new Map([["child-3:2:src/portrait/report.md", "restored"]])}
+      />
+    );
+    expect(rolledHtml).toContain("已回滚");
+    expect(rolledHtml).not.toContain("team-settlement-rollback");
+
+    const codexSnapshot: TeamSnapshot = {
+      ...snapshot,
+      members: [{ ...snapshot.members[2]!, backend: "codex" }]
+    };
+    const codexHtml = renderToStaticMarkup(
+      <TeamBoard
+        snapshot={codexSnapshot}
+        mode="dock"
+        width={420}
+        selectedName="portrait-review"
+        onSelect={() => undefined}
+        onResize={() => undefined}
+        onToggleMode={() => undefined}
+        onClose={() => undefined}
+        onStopAll={() => undefined}
+        onStopMember={() => undefined}
+        onSend={() => Promise.resolve()}
+        onOpenArtifact={() => undefined}
+        onRollbackArtifact={() => undefined}
+      />
+    );
+    expect(codexHtml).not.toContain("team-settlement-rollback");
+  });
 });

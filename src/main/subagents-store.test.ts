@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, mkdirSync
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { normalizeSubagent, readBundledSubagents, readSubagentModelOverrides, readSubagentThinkingOverrides, readSubagents, saveSubagent, saveSubagentModelOverride, saveSubagentThinkingOverride, subagentModelOverridesPath, deleteSubagent, subagentPathsFor } from "./subagents-store.js";
+import { normalizeSubagent, readBundledSubagents, readSubagentBackendOverrides, readSubagentModelOverrides, readSubagentThinkingOverrides, readSubagents, saveSubagent, saveSubagentBackendOverride, saveSubagentModelOverride, saveSubagentThinkingOverride, subagentModelOverridesPath, deleteSubagent, subagentPathsFor } from "./subagents-store.js";
 import type { SubagentDefinition } from "../shared/protocol.js";
 
 let agentDir: string;
@@ -90,6 +90,13 @@ describe("normalizeSubagent", () => {
     expect(normalizeSubagent({ id: "a", name: "A", systemPrompt: "x", thinkingLevel: "ultra" }).thinkingLevel).toBeUndefined();
     expect(normalizeSubagent({ id: "a", name: "A", systemPrompt: "x", thinkingLevel: 3 }).thinkingLevel).toBeUndefined();
     expect(normalizeSubagent({ id: "a", name: "A", systemPrompt: "x" }).thinkingLevel).toBeUndefined();
+  });
+
+  it("keeps codex and antigravity backends and omits pi/unknown values", () => {
+    expect(normalizeSubagent({ id: "a", name: "A", systemPrompt: "x", backend: "codex" }).backend).toBe("codex");
+    expect(normalizeSubagent({ id: "a", name: "A", systemPrompt: "x", backend: "antigravity" }).backend).toBe("antigravity");
+    expect("backend" in normalizeSubagent({ id: "a", name: "A", systemPrompt: "x", backend: "pi" })).toBe(false);
+    expect("backend" in normalizeSubagent({ id: "a", name: "A", systemPrompt: "x", backend: "unknown" })).toBe(false);
   });
 });
 
@@ -216,6 +223,23 @@ describe("bundled (内置) definitions", () => {
     expect(entry.description).toBe("原描述");
     expect(entry.systemPrompt).toBe("内置提示词");
     expect(entry.scope).toBe("bundled");
+  });
+
+  it("applies bundled backend override alongside model and thinking overrides without clobbering", () => {
+    writeBundled("tester");
+    saveSubagentBackendOverride(agentDir, "tester", "codex");
+    saveSubagentModelOverride(agentDir, "tester", { provider: "codex", id: "gpt-5.3-codex" });
+    saveSubagentThinkingOverride(agentDir, "tester", "high");
+    expect(readSubagentBackendOverrides(agentDir)).toEqual({ tester: "codex" });
+    const entry = readSubagents(workspace, agentDir, bundledDir).find((item) => item.id === "tester")!;
+    expect(entry.backend).toBe("codex");
+    expect(entry.model).toEqual({ provider: "codex", id: "gpt-5.3-codex" });
+    expect(entry.thinkingLevel).toBe("high");
+    // 切回 pi 时清掉后端条目，同时不碰其它表。
+    saveSubagentBackendOverride(agentDir, "tester", "pi");
+    expect(readSubagentBackendOverrides(agentDir)).toEqual({});
+    expect(readSubagentThinkingOverrides(agentDir)).toEqual({ tester: "high" });
+    expect(readSubagents(workspace, agentDir, bundledDir).find((item) => item.id === "tester")?.backend).toBeUndefined();
   });
 });
 

@@ -6,6 +6,7 @@ import {
   PLAN_MODE_GUIDANCE_FULL,
   PLAN_MODE_GUIDANCE_REMINDER,
   PLAN_REVISE_OPTION,
+  PLAN_TEAM_OPTION,
   buildPlanHandoffPrompt,
   buildPlanTools,
   createPlanModeExtension,
@@ -98,12 +99,19 @@ describe("plan review question", () => {
     const plan = "# 计划\n\n## 步骤";
     const question = planReviewQuestion(plan);
     expect(question.type).toBe("single");
-    expect(question.options).toEqual([PLAN_APPROVE_OPTION, PLAN_HANDOFF_OPTION, PLAN_KEEP_OPTION, PLAN_REVISE_OPTION]);
+    expect(question.options).toEqual([PLAN_APPROVE_OPTION, PLAN_TEAM_OPTION, PLAN_HANDOFF_OPTION, PLAN_KEEP_OPTION, PLAN_REVISE_OPTION]);
     expect(question.detail).toBe(plan);
     expect(question.handoffOption).toBe(PLAN_HANDOFF_OPTION);
     expect(question.feedbackOption).toBe(PLAN_REVISE_OPTION);
+    expect(question.text).toContain("开启团队模式实施");
     expect(question.text).toContain("保留计划文档");
     expect(question.text).toContain("意见输入框");
+  });
+
+  it("matches the team option exactly", () => {
+    expect(parsePlanReview([PLAN_TEAM_OPTION])).toEqual({ status: "approved-team" });
+    expect(parsePlanReview([`  ${PLAN_TEAM_OPTION}  `])).toEqual({ status: "approved-team" });
+    expect(parsePlanReview([`${PLAN_TEAM_OPTION} 补充说明`])).toEqual({ status: "rejected", feedback: `${PLAN_TEAM_OPTION} 补充说明` });
   });
 
   it("parses answers: only the exact approve option consents", () => {
@@ -225,6 +233,7 @@ describe("plan mode tools", () => {
   interface FakeDeps {
     deps: PlanToolDeps;
     enabled: boolean;
+    teamEnabled: boolean;
     calls: string[];
     saved: string[];
     handoffs: Array<{ plan: string; planPath?: string; title: string; model: { provider: string; id: string } }>;
@@ -235,6 +244,7 @@ describe("plan mode tools", () => {
 
   function makeDeps(): FakeDeps {
     let enabled = false;
+    let teamEnabled = false;
     let outcome: QuestionOutcome = { status: "cancelled" };
     let failHandoff: Error | undefined;
     let failSave: Error | undefined;
@@ -248,6 +258,7 @@ describe("plan mode tools", () => {
       getSessionId: () => "session-1",
       getEnabled: () => enabled,
       setEnabled: (value) => { enabled = value; calls.push(`set:${value}`); },
+      enableTeamMode: () => { teamEnabled = true; calls.push("team:true"); },
       broker,
       workspace: () => "/workspace",
       savePlan: (plan) => {
@@ -263,6 +274,7 @@ describe("plan mode tools", () => {
     return {
       deps,
       get enabled() { return enabled; },
+      get teamEnabled() { return teamEnabled; },
       get calls() { return calls; },
       get saved() { return saved; },
       get handoffs() { return handoffs; },
@@ -337,6 +349,25 @@ describe("plan mode tools", () => {
     expect(fake.saved).toEqual(["# 实施计划\n\n步骤"]);
     expect(resultText(result)).toContain("已退出计划模式");
     expect(resultText(result)).toContain("docs/plans/计划.md");
+    expect(fake.handoffs).toEqual([]);
+  });
+
+  it("team approval exits plan mode, enables team mode, archives the plan and guides Lead orchestration", async () => {
+    const fake = makeDeps();
+    fake.deps.setEnabled(true);
+    fake.setOutcome({ status: "answered", answers: [PLAN_TEAM_OPTION] });
+    const tools = buildPlanTools(fake.deps);
+    const result = await runTool(tools[1], "1", { plan: "# 团队实施计划\n\n步骤" });
+    expect(result.isError).toBeUndefined();
+    expect(result.details?.status).toBe("approved-team");
+    expect(fake.enabled).toBe(false);
+    expect(fake.teamEnabled).toBe(true);
+    expect(fake.calls).toEqual(["set:true", "set:false", "team:true"]);
+    expect(fake.saved).toEqual(["# 团队实施计划\n\n步骤"]);
+    expect(resultText(result)).toContain("开启团队模式");
+    expect(resultText(result)).toContain("team_task_create");
+    expect(resultText(result)).toContain("team_spawn");
+    expect(resultText(result)).toContain("team_wait");
     expect(fake.handoffs).toEqual([]);
   });
 

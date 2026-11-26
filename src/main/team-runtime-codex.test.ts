@@ -244,16 +244,82 @@ describe("codex backend routing", () => {
     await expect(h.runtime.spawn(leadMembership, { name: "reviewer", description: "审查", prompt: "看 diff", backend: "codex" }))
       .rejects.toThrow(/Codex 接入未启用/u);
     // 名字没有被 failed 记录占掉：同一名字仍可用于 Pi 成员（这里让 Pi 工厂报错以证明进了 Pi 分支）。
-    await expect(h.runtime.spawn(leadMembership, { name: "reviewer", description: "审查", prompt: "看 diff" }))
+    await expect(h.runtime.spawn(leadMembership, { name: "reviewer", description: "审查", prompt: "看 diff", subagent: "reviewer" }))
       .rejects.toThrow(/Pi 子会话不应为 Codex 成员创建|成员会话/u);
     expect(h.runtime.snapshot().members.every((member) => member.backend !== "codex")).toBe(true);
   });
 
-  it("rejects subagent + codex before allocating the name", async () => {
-    const h = harness();
-    await expect(h.runtime.spawn(leadMembership, { name: "reviewer", description: "审查", prompt: "看 diff", backend: "codex", subagent: "reviewer" }))
-      .rejects.toThrow(/不支持 subagent/u);
+  it("caps Codex member sandbox to read-only when accessModeCap=read-only", async () => {
+    const h = harness({ availability: { access: "workspace-write" } });
+    await h.runtime.spawn(leadMembership, { name: "auditor", description: "只读审计", prompt: "查改动", backend: "codex", accessModeCap: "read-only" });
+    expect(h.childRequests[0]!.config.codex?.sandbox).toBe("read-only");
+    expect(h.childRequests[0]!.config.accessModeCap).toBeUndefined();
+  });
+
+  it("absorbs subagent persona into Codex member config and rejects unknown subagent before allocating the name", async () => {
+    const h = harness({ availability: { access: "workspace-write" } });
+    // 未知 subagent 必须在占名前拒绝。
+    await expect(h.runtime.spawn(leadMembership, { name: "bad", description: "审查", prompt: "看 diff", backend: "codex", subagent: "not-found" }))
+      .rejects.toThrow(/没有名为「not-found」的子智能体定义/u);
     expect(h.runtime.snapshot().members).toHaveLength(0);
+
+    // 命中已有 subagent 时吸收人设提示词与颜色/名称。
+    await h.runtime.spawn(leadMembership, { name: "reviewer", description: "审查", prompt: "看 diff", backend: "codex", subagent: "reviewer" });
+    expect(h.childRequests[0]!.config).toMatchObject({
+      mode: "codex",
+      subagentId: "def-1",
+      subagentName: "reviewer",
+      systemPrompt: "你是审查者",
+      color: "#fff"
+    });
+  });
+
+  it("auto-routes subagents bound to backend=codex and auto-caps read-only subagents to read-only sandbox", async () => {
+    const h = harness({ availability: { access: "workspace-write" } });
+    // 改用只读且绑定 codex 后端的子智能体目录：不显式传 backend 也自动走 Codex 且强锁只读。
+    const roCatalog = [{
+      id: "codex-ro",
+      name: "codex-reviewer",
+      description: "只读 Codex 审查",
+      scope: "project" as const,
+      systemPrompt: "严格只读审查",
+      tools: { read: true, bash: true, powershell: false, edit: false, write: false, grep: true, find: true, ls: true },
+      backend: "codex" as const,
+      injectAgentsMd: true
+    }];
+    (h.runtime as unknown as { options: { getSubagentCatalog: () => typeof roCatalog } }).options.getSubagentCatalog = () => roCatalog;
+    await h.runtime.spawn(leadMembership, { name: "codex-rev", description: "审查", prompt: "查改动", subagent: "codex-reviewer" });
+    expect(h.childRequests[0]!.config.mode).toBe("codex");
+    expect(h.childRequests[0]!.config.codex?.sandbox).toBe("read-only");
+    expect(h.childRequests[0]!.config.systemPrompt).toContain("严格只读审查");
+    expect(h.childRequests[0]!.config.systemPrompt).toContain("AGENTS.md");
+  });
+
+  it("resolves Codex model with precedence: explicit spawn model > subagent model > global default", async () => {
+    const h = harness({ availability: { access: "workspace-write", model: "gpt-5.3-codex" } });
+    const catalog = [{
+      id: "codex-fast",
+      name: "codex-fast",
+      description: "快速 Codex 探索",
+      scope: "project" as const,
+      systemPrompt: "快速探索",
+      tools: "inherit" as const,
+      backend: "codex" as const,
+      model: { provider: "codex", id: "gpt-5.4-mini" }
+    }];
+    (h.runtime as unknown as { options: { getSubagentCatalog: () => typeof catalog } }).options.getSubagentCatalog = () => catalog;
+    // 1. 不带 subagent / model → 落全局默认模型
+    const v1 = await h.runtime.spawn(leadMembership, { name: "global-def", description: "默认", prompt: "干活", backend: "codex" });
+    expect(h.childRequests[0]!.config.codex?.model).toBe("gpt-5.3-codex");
+    expect(v1.model).toBe("codex/gpt-5.3-codex");
+    // 2. 带子智能体专属模型 → 覆盖全局默认
+    const v2 = await h.runtime.spawn(leadMembership, { name: "sub-def", description: "子定义", prompt: "干活", subagent: "codex-fast" });
+    expect(h.childRequests[1]!.config.codex?.model).toBe("gpt-5.4-mini");
+    expect(v2.model).toBe("codex/gpt-5.4-mini");
+    // 3. 显式传 model → 覆盖子智能体模型（自动剥离 codex/ 前缀）
+    const v3 = await h.runtime.spawn(leadMembership, { name: "explicit-def", description: "显式", prompt: "干活", subagent: "codex-fast", model: "codex/gpt-5.4" });
+    expect(h.childRequests[2]!.config.codex?.model).toBe("gpt-5.4");
+    expect(v3.model).toBe("codex/gpt-5.4");
   });
 
   it("says explicitly when the backend is not wired at all", async () => {

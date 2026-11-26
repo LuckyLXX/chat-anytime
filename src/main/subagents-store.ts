@@ -40,6 +40,12 @@ export function normalizeSubagent(value: unknown): SubagentDefinition {
   const injectAgentsMd = value.injectAgentsMd === true;
   // 浏览器能力开关：非布尔/缺省一律按关闭归一化（不落字段，保持 JSON 紧凑）。
   const browserTools = value.browserTools === true;
+  // 运行后端：缺省或 "pi" 不落字段（与存量定义零差异）；"codex" / "antigravity" 走本机外部 CLI。
+  const backend = value.backend === "codex"
+    ? "codex" as const
+    : value.backend === "antigravity"
+      ? "antigravity" as const
+      : undefined;
   // tools: "inherit" 原样保留；否则归一化到完整的 BuiltinToolName 启停表。
   let tools: SubagentDefinition["tools"];
   if (value.tools === "inherit") {
@@ -63,7 +69,8 @@ export function normalizeSubagent(value: unknown): SubagentDefinition {
     ...(model ? { model } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
     ...(injectAgentsMd ? { injectAgentsMd: true } : {}),
-    ...(browserTools ? { browserTools: true } : {})
+    ...(browserTools ? { browserTools: true } : {}),
+    ...(backend ? { backend } : {})
   };
   return result;
 }
@@ -223,6 +230,41 @@ export function saveSubagentThinkingOverride(agentDir: string, id: string, think
   writeConfig(filePath, config);
 }
 
+/**
+ * 读取内置定义的「运行后端」覆盖表（id → "codex" | "antigravity"）；缺省为空（= Pi）。
+ * 与模型/思考等级共用 pidesktop-subagent-models.json，互不覆盖。
+ */
+export function readSubagentBackendOverrides(agentDir: string): Record<string, "codex" | "antigravity"> {
+  const filePath = subagentModelOverridesPath(agentDir);
+  if (!existsSync(filePath)) return {};
+  try {
+    const config = readConfig(filePath);
+    const backends = config.backends;
+    if (!isRecord(backends)) return {};
+    const result: Record<string, "codex" | "antigravity"> = {};
+    for (const [id, value] of Object.entries(backends)) {
+      if (value === "codex" || value === "antigravity") result[id] = value;
+    }
+    return result;
+  } catch (error) {
+    console.warn(`读取内置子智能体运行后端覆盖失败：${error instanceof Error ? error.message : String(error)}`);
+    return {};
+  }
+}
+
+/**
+ * 写入内置子智能体（按 id）的运行后端；设为 "pi" 或 undefined 则删除该条（回到默认 Pi）。
+ */
+export function saveSubagentBackendOverride(agentDir: string, id: string, backend: "pi" | "codex" | "antigravity" | undefined): void {
+  const filePath = subagentModelOverridesPath(agentDir);
+  const config = existsSync(filePath) ? readConfig(filePath) : {};
+  const backends = isRecord(config.backends) ? { ...config.backends } : {};
+  if (backend === "codex" || backend === "antigravity") backends[id] = backend;
+  else delete backends[id];
+  config.backends = backends;
+  writeConfig(filePath, config);
+}
+
 /** 模型引用的归一化：provider/id 均为非空字符串才有效。 */
 function normalizeModel(value: unknown): { provider: string; id: string } | undefined {
   return isRecord(value) && typeof value.provider === "string" && typeof value.id === "string" && value.provider.trim() && value.id.trim()
@@ -253,8 +295,15 @@ export function readSubagents(workspace: string | undefined, agentDir: string, b
   if (bundled) {
     const overrides = readSubagentModelOverrides(agentDir);
     const thinkingOverrides = readSubagentThinkingOverrides(agentDir);
+    const backendOverrides = readSubagentBackendOverrides(agentDir);
     for (const entry of readBundledSubagents(bundled)) {
-      upsert({ ...entry, model: overrides[entry.id] ?? entry.model, thinkingLevel: thinkingOverrides[entry.id] ?? entry.thinkingLevel });
+      const backend = backendOverrides[entry.id] ?? entry.backend;
+      upsert({
+        ...entry,
+        ...(backend ? { backend } : {}),
+        model: overrides[entry.id] ?? entry.model,
+        thinkingLevel: thinkingOverrides[entry.id] ?? entry.thinkingLevel
+      });
     }
   }
   for (const [scope, path] of [["global", global], ["project", project]] as const) {

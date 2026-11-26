@@ -14,9 +14,9 @@ import { normalizeSubagent } from "./subagents-store.js";
 describe("bundled subagent assets (repo contract)", () => {
   const repoRoot = resolve(__dirname, "../..");
   const subagentsRoot = join(repoRoot, "resources", "subagents");
-  const expected = ["code-reviewer", "explorer", "general-purpose"];
+  const expected = ["code-reviewer", "explorer", "general-purpose", "tester"];
 
-  it("ships exactly the three built-in definitions, one json file each", () => {
+  it("ships exactly the four built-in definitions, one json file each", () => {
     expect(existsSync(subagentsRoot), "resources/subagents 缺失").toBe(true);
     const files = readdirSync(subagentsRoot).filter((name) => name.endsWith(".json")).sort();
     expect(files).toEqual(expected.map((id) => `${id}.json`).sort());
@@ -34,7 +34,7 @@ describe("bundled subagent assets (repo contract)", () => {
     }
   });
 
-  it("keeps the tool sets role-differentiated (审查/探索只读，通用可写)", () => {
+  it("keeps the tool sets role-differentiated (审查/探索只读，通用与测试可写且测试者禁止改业务源码)", () => {
     const byId = new Map(readBundledSubagents(subagentsRoot).map((entry) => [entry.id, entry]));
     for (const id of ["code-reviewer", "explorer"]) {
       const tools = byId.get(id)!.tools;
@@ -48,14 +48,19 @@ describe("bundled subagent assets (repo contract)", () => {
     }
     const general = byId.get("general-purpose")!.tools;
     expect(general === "inherit" ? undefined : general.edit).toBe(true);
+    const tester = byId.get("tester")!;
+    expect(tester.tools === "inherit" ? undefined : tester.tools.edit).toBe(true);
+    expect(tester.tools === "inherit" ? undefined : tester.tools.write).toBe(true);
+    expect(tester.tools === "inherit" ? undefined : tester.tools.bash).toBe(true);
+    expect(tester.systemPrompt).toContain("绝不修改业务源码");
   });
 
-  it("declares browser capability on the implementer only (实施者能自己验证页面，审查/探索不需要)", () => {
-    // 实施型子代理的典型循环是「改代码 → 打开 localhost 验证 → 再改」；没有
-    // browser_* 它只能盲改（前端任务卡在人工验证）。审查/探索是只读角色，刻意
+  it("declares browser capability on implementer and tester only (审查/探索保持只读最小权限)", () => {
+    // 实施型与测试型子代理都需要能打开 localhost 验证页面；审查/探索是只读角色，刻意
     // 保持最小权限。这是升级会改变既有行为的开关，锁死在这里防回退。
     const byId = new Map(readBundledSubagents(subagentsRoot).map((entry) => [entry.id, entry]));
     expect(byId.get("general-purpose")!.browserTools, "general-purpose 应声明 browserTools").toBe(true);
+    expect(byId.get("tester")!.browserTools, "tester 应声明 browserTools").toBe(true);
     expect(byId.get("code-reviewer")!.browserTools, "code-reviewer 不应声明 browserTools").toBeUndefined();
     expect(byId.get("explorer")!.browserTools, "explorer 不应声明 browserTools").toBeUndefined();
   });

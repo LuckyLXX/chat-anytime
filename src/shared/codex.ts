@@ -20,6 +20,8 @@ export interface CodexCliSettings {
    * 凭据（ChatGPT 登录 / API key）由用户已有的 Codex 安装管理，这里**不存任何凭据**。
    */
   access: "read-only" | "workspace-write";
+  /** 可选默认模型 id（如 `gpt-5.3-codex` / `gpt-5.4`；留空跟随本机 Codex 默认模型）。 */
+  model?: string;
 }
 
 export const DEFAULT_CODEX_CLI_SETTINGS: CodexCliSettings = { enabled: false, access: "read-only" };
@@ -37,7 +39,15 @@ export function normalizeCodexCliSettings(value: unknown): CodexCliSettings | un
   const executable = typeof record.executable === "string" && record.executable.trim()
     ? record.executable.trim()
     : undefined;
-  return { enabled, access, ...(executable ? { executable } : {}) };
+  const model = typeof record.model === "string" && record.model.trim()
+    ? record.model.trim().slice(0, 128)
+    : undefined;
+  return {
+    enabled,
+    access,
+    ...(executable ? { executable } : {}),
+    ...(model ? { model } : {})
+  };
 }
 
 /** Codex 的登录状态（只保留 UI 需要的档位与套餐标识，**不带身份字段**）。 */
@@ -71,6 +81,10 @@ export interface CodexConnectionTestResult {
   version?: string;
   auth?: CodexAuthStatus;
   platformOs?: string;
+  /** 本机 Codex 当前默认模型 id（`model/list` 返回 `isDefault: true` 的那条）。 */
+  currentModel?: string;
+  /** 探测到的可用模型 id 列表（只留展示与下拉联想用的有限摘要）。 */
+  availableModels?: string[];
   access: CodexCliSettings["access"];
 }
 

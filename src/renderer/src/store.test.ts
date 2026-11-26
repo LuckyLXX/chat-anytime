@@ -343,19 +343,19 @@ describe("checkpoint rollback markers", () => {
       message: "已回滚"
     });
     const rollbacks = useDesktopStore.getState().rollbacks;
-    // 每个调用 id 独立标记（产物行内任一命中即显示徽标）。
+    // 每个调用 id + 路径独立标记（同一调用改动多文件时互不误标）。
     expect(rollbacks).toEqual({
-      "session-a:call-1": "restored",
-      "session-a:call-2": "restored",
-      "session-a:call-3": "deleted"
+      "session-a:call-1:a.txt": "restored",
+      "session-a:call-2:a.txt": "restored",
+      "session-a:call-3:created.txt": "deleted"
     });
     // skipped 不标记（按钮保持可点）。
     expect(Object.keys(rollbacks).some((key) => key.includes("huge"))).toBe(false);
     expect(useDesktopStore.getState().checkpointResult?.sessionId).toBe("session-a");
   });
 
-  it("scopes markers by session so a new turn's fresh call ids are unaffected", () => {
-    useDesktopStore.setState({ rollbacks: { "session-a:call-1": "restored" } });
+  it("scopes markers by session and path so sibling files or fresh call ids are unaffected", () => {
+    useDesktopStore.setState({ rollbacks: { "session-a:call-1:a.txt": "restored" } });
     useDesktopStore.getState().handleRuntimeMessage({
       type: "checkpoint-result",
       sessionId: "session-b",
@@ -363,10 +363,11 @@ describe("checkpoint rollback markers", () => {
       message: "已回滚"
     });
     const rollbacks = useDesktopStore.getState().rollbacks;
-    expect(rollbacks["session-a:call-1"]).toBe("restored");
-    expect(rollbacks["session-b:call-9"]).toBe("restored");
+    expect(rollbacks["session-a:call-1:a.txt"]).toBe("restored");
+    expect(rollbacks["session-a:call-1:b.txt"]).toBeUndefined();
+    expect(rollbacks["session-b:call-9:a.txt"]).toBe("restored");
     // 同会话同文件的新回复（新 call id）不会命中旧标记。
-    expect(rollbacks["session-a:call-2"]).toBeUndefined();
+    expect(rollbacks["session-a:call-2:a.txt"]).toBeUndefined();
   });
 });
 

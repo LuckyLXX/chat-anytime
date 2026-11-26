@@ -131,6 +131,24 @@ describe("checkpoint extension", () => {
     expect(happened).toBe(false);
     expect(warnings).toHaveLength(1);
   });
+
+  it("supports toolCallIdOverride and onSnapshot callbacks for delegated child sessions", async () => {
+    const workspace = await makeWorkspace();
+    const root = await makeWorkspace();
+    await writeFile(join(workspace, "child.txt"), "before-child", "utf8");
+    const snapped: string[] = [];
+    const pi = bind(createCheckpointExtension({
+      ...makeDeps(workspace, root),
+      toolCallIdOverride: () => "parent-call-9",
+      onSnapshot: (relativePath) => snapped.push(relativePath)
+    }));
+    await pi.handlers.get("tool_execution_start")!({ type: "tool_execution_start", toolCallId: "child-call-1", toolName: "edit", args: { path: "child.txt" } });
+    const store = await import("./checkpoint-store.js");
+    const entries = await store.readCheckpoints(store.checkpointPathFor(root, "session-1"));
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ toolCallId: "parent-call-9", relativePath: "child.txt", content: "before-child" });
+    expect(snapped).toEqual(["child.txt"]);
+  });
 });
 
 describe("rollbackPlan", () => {

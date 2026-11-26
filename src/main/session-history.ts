@@ -104,6 +104,17 @@ function delegationFromDetails(message: PersistedToolResultMessage): DelegationP
   return isDelegationProgress(delegation) ? delegation : undefined;
 }
 
+/** 从 toolResult.details 提取显式回传的 changedFiles（如子代理委派落盘的文件清单）。 */
+function changedFilesFromDetails(message: PersistedToolResultMessage): { relativePath: string }[] | undefined {
+  if (!message.details || typeof message.details !== "object") return undefined;
+  const raw = (message.details as { changedFiles?: unknown }).changedFiles;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const valid = raw.filter((item): item is { relativePath: string } =>
+    Boolean(item && typeof item === "object" && typeof (item as { relativePath?: unknown }).relativePath === "string" && (item as { relativePath: string }).relativePath.trim())
+  );
+  return valid.length > 0 ? valid : undefined;
+}
+
 /**
  * 子代理完整记录查看：把 delegations/*.jsonl 的 message entries 归一化为
  * ChatMessage[]（与主会话同构，经 normalizeMessages 走同一渲染管线）。
@@ -159,6 +170,7 @@ export function restoreToolExecutions(messages: readonly PersistedSessionMessage
     const output = resultText(message);
     const delegation = delegationFromDetails(message);
     const aborted = isAbortedOutcome(nextAssistant[index]);
+    const detailChangedFiles = changedFilesFromDetails(message);
     executions.set(message.toolCallId, {
       id: message.toolCallId,
       name: previous?.name ?? message.toolName,
@@ -167,7 +179,7 @@ export function restoreToolExecutions(messages: readonly PersistedSessionMessage
       startedAt: previous?.startedAt ?? message.timestamp,
       completedAt: message.timestamp,
       changedFile: previous?.changedFile ?? changedWorkspaceFile(workspace, message.toolName, previous?.args),
-      changedFiles: previous?.changedFiles ?? changedWorkspaceFiles(workspace, message.toolName, previous?.args),
+      changedFiles: detailChangedFiles ?? previous?.changedFiles ?? changedWorkspaceFiles(workspace, message.toolName, previous?.args),
       ...(output ? { output } : {}),
       ...(resultPatch(message) ? { patch: resultPatch(message) } : {}),
       ...(delegation ? { delegation } : {})

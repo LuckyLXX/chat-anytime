@@ -11,6 +11,7 @@ import { normalizeThinkingLevelMap } from "../shared/thinking-levels.js";
 import { normalizeShortcuts } from "../shared/shortcuts.js";
 import { parseImSettings } from "../shared/im.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
+import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
 import { normalizeArchivedSessionPaths, normalizePinnedSessionPaths } from "./session-scope.js";
 import type {
   AccessMode,
@@ -66,8 +67,8 @@ export function createDefaultAgent(): AgentProfile {
   return {
     id: DEFAULT_AGENT_ID,
     name: "默认助手",
-    description: "使用 Pi 工具协助完成项目开发任务",
-    systemPrompt: "你是 ChatAnyTime 的默认开发助手。请先理解项目结构，再谨慎地检查、修改和验证代码。",
+    description: "统筹规划、委派协作与代码交付的默认开发助手",
+    systemPrompt: "你是 PiDesktop 的默认开发助手。处理任务前先厘清现状与边界，再决定最合适的执行方式：简单明确的改动直接完成并验证；中等独立子任务可善用 delegate_agent 按角色委派探索/实现/测试/审查（返工优先 resumeSessionId 续接）；跨模块复杂大任务优先先规划拆解，在团队模式下作为 Team Lead 拆分任务板并按角色派发实现与独立验证，最终核验交付质量。",
     divMode: "auto",
     defaultThinkingLevel: "medium",
     tools: defaultTools()
@@ -580,6 +581,8 @@ export function defaultSettings(): DesktopSettings {
     // Codex CLI 接入缺省未配置（`undefined` = 没有这份配置，不落键）；显式列出这个键，
     // 好让 settings-store 的「新增顶层字段必须进脏字段夹具」契约测试盯住它。
     codex: undefined,
+    // Antigravity CLI 接入缺省未配置（`undefined` = 不落键）；显式列出键以接入脏字段契约测试。
+    antigravity: undefined,
     thinkingLevel: "medium",
     accessMode: "ask",
     providers: [],
@@ -674,6 +677,8 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     // Codex CLI 接入（`codex.settings.save` 是唯一写入口）：migrateSettings 是唯一读入口，
     // 漏读 = 下一次任意设置写入把它从磁盘抹掉（同 pinnedSessionPaths / ssh / jev 的纪律）。
     codex: normalizeCodexCliSettings(source.codex),
+    // Antigravity CLI 接入（`antigravity.settings.save` 是唯一写入口）：migrateSettings 是唯一读入口。
+    antigravity: normalizeAntigravityCliSettings(source.antigravity),
     intranetStore: normalizeIntranetStore(source.intranetStore),
     im: normalizeIm(source.im),
     ...(pinnedSessionPaths ? { pinnedSessionPaths } : {}),

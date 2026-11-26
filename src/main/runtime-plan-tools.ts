@@ -44,6 +44,8 @@ export const PLAN_MODE_GUIDANCE_REMINDER =
 
 /** 审查单选选项；第一个会被审查面板标注「（推荐）」——模型提交计划即推荐批准。 */
 export const PLAN_APPROVE_OPTION = "批准计划，开始实施";
+/** 团队出口：退出计划模式、立即开启当前会话的团队模式，由强模型 Lead 拆任务板并派发成员实施与测试。 */
+export const PLAN_TEAM_OPTION = "批准计划，开启团队模式实施";
 /** 移交出口：选中后在面板内先选实施模型，批准时新建前台会话以该模型按计划实施。 */
 export const PLAN_HANDOFF_OPTION = "批准计划，移交新会话实施";
 /** 保留出口：只把计划文档留档到 docs/plans/，退出计划模式但不实施（单步提交，无二级面板）。 */
@@ -139,6 +141,8 @@ export interface PlanToolDeps {
   getEnabled(): boolean;
   /** 切换模式：写盘 + 设置 narrate 标记 + 广播快照（主进程侧实现）。 */
   setEnabled(enabled: boolean): void;
+  /** 批准并进入团队实施时开启当前会话的团队模式（激活 team_* 工具并落盘）。 */
+  enableTeamMode?: () => void;
   broker: QuestionBroker;
   /** 当前工作区（批准落盘目标目录的基座）。 */
   workspace: () => string | undefined;
@@ -152,12 +156,12 @@ export interface PlanToolDeps {
   handoff: (input: { plan: string; planPath?: string; title: string; model: { provider: string; id: string } }) => Promise<{ sessionId: string }>;
 }
 
-/** 审查问题：四选项单选批准/移交/保留文档/继续完善，计划全文作为 detail 展示，自定义输入即反馈。 */
+/** 审查问题：五选项单选批准/开启团队实施/移交/保留文档/继续完善，计划全文作为 detail 展示，自定义输入即反馈。 */
 export function planReviewQuestion(plan: string): QuestionItem {
   return {
-    text: "请审查这份计划：批准后我将退出计划模式并严格按计划开始实施。（「移交新会话实施」会先让你选择实施模型；「保留计划文档」只留档、不实施；「不批准」会展开意见输入框，写下修改意见后提交。）",
+    text: "请审查这份计划：批准后我将退出计划模式并严格按计划开始实施。（「开启团队模式实施」会在当前会话激活团队工具，由 Lead 拆任务板并派发成员实现与测试；「移交新会话实施」会先让你选择实施模型；「保留计划文档」只留档、不实施；「不批准」会展开意见输入框，写下修改意见后提交。）",
     type: "single",
-    options: [PLAN_APPROVE_OPTION, PLAN_HANDOFF_OPTION, PLAN_KEEP_OPTION, PLAN_REVISE_OPTION],
+    options: [PLAN_APPROVE_OPTION, PLAN_TEAM_OPTION, PLAN_HANDOFF_OPTION, PLAN_KEEP_OPTION, PLAN_REVISE_OPTION],
     detail: plan,
     handoffOption: PLAN_HANDOFF_OPTION,
     feedbackOption: PLAN_REVISE_OPTION
@@ -166,14 +170,15 @@ export function planReviewQuestion(plan: string): QuestionItem {
 
 export type PlanReviewOutcome =
   | { status: "approved" }
+  | { status: "approved-team" }
   | { status: "approved-handoff"; model?: { provider: string; id: string } }
   | { status: "kept" }
   | { status: "rejected"; feedback: string }
   | { status: "cancelled" };
 
 /**
- * 判定审查结果：只有恰好选中「批准」选项才算批准；批准移交须精确匹配移交选项
- * 且 model 形状完整，model 缺失/不完整仍返回 approved-handoff（由 execute 按
+ * 判定审查结果：只有恰好选中「批准」选项才算批准；「开启团队模式实施」精确匹配团队选项；
+ * 批准移交须精确匹配移交选项且 model 形状完整，model 缺失/不完整仍返回 approved-handoff（由 execute 按
  * 「模型无效」降级处理）；保留出口精确匹配保留选项（只留档不实施）；其他任何
  * 作答（含自定义反馈文本）都是拒绝并携带反馈；answers 缺省/空视为用户忽略
  * （保持计划模式）。
@@ -182,6 +187,7 @@ export function parsePlanReview(answers: string[] | undefined, model?: { provide
   if (!answers || answers.length === 0) return { status: "cancelled" };
   const answer = answers[0]!.trim();
   if (answer === PLAN_APPROVE_OPTION) return { status: "approved" };
+  if (answer === PLAN_TEAM_OPTION) return { status: "approved-team" };
   if (answer === PLAN_HANDOFF_OPTION) {
     return model && model.provider && model.id ? { status: "approved-handoff", model } : { status: "approved-handoff" };
   }
@@ -287,6 +293,19 @@ export function buildPlanTools(deps: PlanToolDeps): ToolDefinition[] {
           return {
             content: [{ type: "text" as const, text: `计划已批准，本会话已退出计划模式。${archive}请严格按照计划从第一步开始实施，全部完成后总结结果。` }],
             details: { status: "approved", saved: "path" in saved ? saved.path : undefined }
+          };
+        }
+        if (verdict.status === "approved-team") {
+          deps.setEnabled(false);
+          deps.enableTeamMode?.();
+          const saved = deps.savePlan(plan);
+          const archive = "path" in saved ? `计划已留档至 ${saved.path}；` : `计划留档失败（${saved.error}），但不影响实施；`;
+          return {
+            content: [{
+              type: "text" as const,
+              text: `计划已批准，本会话已退出计划模式并开启团队模式（team_* 工具现已激活）。${archive}请作为 Team Lead 编排交付：1) 先用 team_task_create 把计划拆成共享任务板（写清 blocked_by 依赖、write_scopes 与验收标准）；2) 按角色指定合适的 subagent 调用 team_spawn 派发实现与测试/审查成员（绑定 task_id，避免漏传 subagent 或亲自下场写大段代码）；3) 用 team_wait(mode="all") 等待波次完成，结合产物与完整报告（team_list(member=...)）验收后再向用户汇总交付。`
+            }],
+            details: { status: "approved-team", saved: "path" in saved ? saved.path : undefined }
           };
         }
         if (verdict.status === "kept") {

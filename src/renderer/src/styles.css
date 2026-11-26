@@ -1317,13 +1317,17 @@ html[data-ui-blur="off"] *::after {
 .subagent-color-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 0; }
 /* 内置子智能体：只读行——行内模型选择与用户定义行在观感上区分开（主题只认 data-* 钩子）。 */
 .resource-item[data-subagent-scope="bundled"] { border-style: dashed; }
-.subagent-model-edit { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.subagent-model-edit { display: flex; flex: 0 0 auto; flex-wrap: wrap; align-items: center; gap: 6px; }
 /* 两级前缀 + 显式尺寸：压过 .settings-dialog 的通用 select 规则（0,1,1）。 */
 .subagent-model-edit select { width: auto; min-width: 132px; max-width: 210px; height: 26px; margin: 0; padding: 0 6px; font-size: 10.5px; }
+.subagent-model-edit input { flex: 1; min-width: 150px; max-width: 260px; height: 26px; margin: 0; padding: 0 8px; font-size: 10.5px; }
 /* 行内是两个下拉 + 一个按钮：思考等级收窄一点，避免把描述挤没。 */
 .subagent-model-edit select.subagent-thinking-select { min-width: 104px; max-width: 132px; }
 /* 窄行里「完成」会被挤断成两行（实测）——按钮不换行。 */
 .subagent-model-edit button { white-space: nowrap; }
+.subagent-external-model-row { display: flex; align-items: center; gap: 6px; }
+.subagent-external-model-row input { flex: 1; min-width: 0; }
+.subagent-external-model-row button { white-space: nowrap; }
 .subagent-color-swatch { width: 20px; height: 20px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; margin: 0; background-clip: padding-box; transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease; }
 .subagent-color-swatch:hover { transform: scale(1.15); }
 .subagent-color-swatch.selected { border-color: var(--text); box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--text); }
@@ -4695,6 +4699,12 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .team-settlement-blocker { padding: 0 5px; border: 1px solid var(--danger-border); border-radius: 5px; color: var(--danger-text); background: var(--danger-soft); }
 .team-settlement-summary { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .team-settlement-artifacts { color: var(--text-muted); }
+.team-settlement-artifact-list { display: flex; flex-wrap: wrap; gap: 5px; flex-basis: 100%; margin-top: 2px; }
+.team-settlement-artifact { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface-subtle, transparent); }
+.team-settlement-artifact code { overflow: hidden; max-width: 220px; text-overflow: ellipsis; white-space: nowrap; font-size: var(--tb-fs-micro); color: var(--text); }
+.team-settlement-rollback { display: inline-flex; align-items: center; gap: 2px; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--text-muted); font-size: var(--tb-fs-micro); cursor: pointer; }
+.team-settlement-rollback:hover { color: var(--text); border-color: var(--accent); }
+.team-settlement-rolled-back { font-size: var(--tb-fs-micro); color: var(--accent); }
 .team-member-blocker { flex: 0 0 auto; padding: 0 4px; border: 1px solid var(--danger-border); border-radius: 4px; color: var(--danger-text); font-size: var(--tb-fs-micro); }
 /* 运行来源标识（外部运行时，例如 Codex）：中性配色，不与状态徽标抢视线。 */
 .team-member-backend { flex: 0 0 auto; height: 18px; padding: 0 5px; border: 1px solid var(--border); border-radius: 5px; color: var(--text-muted); font-size: var(--tb-fs-micro); line-height: 17px; white-space: nowrap; }

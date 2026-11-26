@@ -84,4 +84,13 @@ describe("settingsAfterDialogClose", () => {
     expect(restored.codex).toBeUndefined();
     expect("codex" in restored).toBe(false);
   });
+
+  it("弹窗打开期间保存的 Antigravity 配置不会被回滚掉，清空后也不会被复活", () => {
+    const baseline = settings();
+    const live = settings({ antigravity: { enabled: true, access: "workspace-write", executable: "C:\\tools\\agy.exe" } });
+    expect(settingsAfterDialogClose(baseline, live).antigravity).toEqual(live.antigravity);
+    const cleared = settingsAfterDialogClose(live, settings());
+    expect(cleared.antigravity).toBeUndefined();
+    expect("antigravity" in cleared).toBe(false);
+  });
 });

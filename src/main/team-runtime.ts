@@ -29,7 +29,8 @@ import {
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { AccessMode, AgentProfile, PermissionDecision, SubagentDefinition, TeamLeadSummary, TeamMemberActivityStep, TeamMemberBlocker, TeamMemberReport, TeamMemberSettlement, TeamMemberSummary, TeamMessageSummary, TeamSnapshot, TeamTaskSummary, ThinkingLevel } from "../shared/protocol.js";
 import type { PermissionSettlement } from "./permission-broker.js";
-import { createChildPermissionExtension, resolveSubagentDefinition } from "./subagent.js";
+import { createCheckpointExtension, type CheckpointExtensionDeps } from "./runtime-checkpoint.js";
+import { createChildPermissionExtension, parseModelId, resolveSubagentDefinition } from "./subagent.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
 import { createTeamTools } from "./runtime-team.js";
 import type { PersistedSessionEntry } from "./session-history.js";
@@ -70,11 +71,13 @@ import {
   type TeamListTaskFilter,
   type TeamMembership,
   type TeamMemberIdentity,
+  type TeamMemberReportView,
   type TeamMemberView,
   type TeamPermissionHooks,
   type TeamPermissionNotice,
   type TeamService,
   type TeamStopResult,
+  type TeamWaitOptions,
   type TeamWaitResult
 } from "./team-contract.js";
 
@@ -143,6 +146,8 @@ export interface TeamCodexBackendAvailability {
   reason?: string;
   /** 已解析的可执行文件（预检通过时给出；写进成员编制冻结下来）。 */
   executable?: string;
+  /** 可选默认模型 id（`settings.codex.model`）。 */
+  model?: string;
   access: "read-only" | "workspace-write";
 }
 
@@ -162,6 +167,32 @@ export interface TeamCodexChildRequest {
 export interface TeamCodexBackend {
   availability(): TeamCodexBackendAvailability;
   createChild(request: TeamCodexChildRequest): Promise<TeamChildCreated>;
+}
+
+/** 外部运行时（Antigravity CLI）的可用性投影。 */
+export interface TeamAntigravityBackendAvailability {
+  available: boolean;
+  version?: string;
+  reason?: string;
+  executable?: string;
+  model?: string;
+  access: "read-only" | "workspace-write";
+}
+
+/** 为一个 Antigravity 成员建子会话（首次 session/new、冷恢复 session/resume）。 */
+export interface TeamAntigravityChildRequest {
+  memberId: string;
+  memberName: string;
+  workspace: string;
+  memberDir: string;
+  manager: SessionManager;
+  config: TeamMemberConfig;
+  signal?: AbortSignal;
+}
+
+export interface TeamAntigravityBackend {
+  availability(): TeamAntigravityBackendAvailability;
+  createChild(request: TeamAntigravityChildRequest): Promise<TeamChildCreated>;
 }
 
 export interface TeamRuntimeOptions {
@@ -190,11 +221,21 @@ export interface TeamRuntimeOptions {
    * `team_list` 的 backends 为空（零提示词成本）。
    */
   codex?: TeamCodexBackend;
+  /** 外部运行时（Antigravity CLI）：缺省未接入。 */
+  antigravity?: TeamAntigravityBackend;
   now?(): number;
   /** 状态变化（成员/任务/投递）时回调，pi-runtime 据此推快照。 */
   onChange?(): void;
   /** 设置关闭接入 / 权限收紧主动停掉的 Codex 成员（诊断日志用；缺省静默）。 */
   onCodexMemberStopped?(memberName: string, reason: string): void;
+  /** 设置关闭接入 / 权限收紧主动停掉的 Antigravity 成员（诊断日志用；缺省静默）。 */
+  onAntigravityMemberStopped?(memberName: string, reason: string): void;
+  /**
+   * Lead 会话的 Checkpoint 快照依赖（缺省不挂）：Pi 团队成员执行 write/edit/显式输出 bash 前
+   * 写入 Lead 的 checkpoints/<leadSessionId>.jsonl，toolCallId 记为成员当前回合的结算 id
+   * （`<memberId>:<turnSeq>`），供看板按产物单文件一键回滚。
+   */
+  checkpoint?: Omit<CheckpointExtensionDeps, "toolCallIdOverride" | "onSnapshot">;
 }
 
 interface MemberRuntime {
@@ -214,6 +255,8 @@ interface MemberRuntime {
   recent: TeamMemberActivityStep[];
   /** 最后一条 assistant 文本（「最新回报」，仅本次运行）。 */
   lastReport?: TeamMemberReport;
+  /** 最近一条完整 assistant 输出（有界上限，供 team_list({ member }) 查阅完整报告）。 */
+  lastFullReport?: string;
   /** 停止已受理、等待 agent_settled 或资源回收（状态显示「正在停止」，不谎报已停止）。 */
   stopping: boolean;
   /** 已结算的回合数（结算 id 的后半段）。 */
@@ -238,6 +281,8 @@ interface MemberTurn {
   reportedToLead: boolean;
   /** 本回合最后一条 assistant 文本（截断后进结算）。 */
   lastReport?: string;
+  /** 本回合最后一条 assistant 原文是否超出结算摘要上限（供结算正文提醒查阅完整报告）。 */
+  reportTruncated?: boolean;
   /** 卡点：权限被拒 / 模式拦截 / 等审批超时。 */
   blocker?: TeamMemberBlocker;
   /** 正在等审批的请求（id → 摘要），停止时逐条取消。 */
@@ -249,6 +294,10 @@ const TEAM_MESSAGE_TYPE = "pidesktop-team-message";
 /** 通讯记录只留最近 80 条；单条截 400 字符——快照每帧都会带，不能无限长。 */
 const TEAM_LOG_LIMIT = 80;
 const TEAM_LOG_TEXT_LIMIT = 400;
+/** 结算摘要上限（比看板气泡 400 字更充裕，保留多行测试/审查要点，同时控制日志体积）。 */
+const SETTLEMENT_SUMMARY_LIMIT = 2_000;
+/** `team_list({ member })` 返回的完整报告上限（字符）。 */
+const FULL_REPORT_MAX_CHARS = 16_000;
 /** Lead 统计要遍历整条会话日志，活动期快照约 8 次/秒 ⇒ 最多每秒重算一次。 */
 const LEAD_STATS_TTL_MS = 1_000;
 /** 结算里最多带 8 个产物引用（快照与工具回执都按帧带，不能无限长）。 */
@@ -258,8 +307,8 @@ const TEAM_STOP_SETTLE_TIMEOUT_MS = 30_000;
 /** 待被 Lead 消费的结算环形缓冲上限（超出丢最老；持久化副本仍在 Lead 日志里）。 */
 const SETTLEMENT_QUEUE_LIMIT = 50;
 
-/** 取 assistant 消息里的可读文本（忽略 thinking / tool 块），折叠空白。 */
-function assistantText(message: unknown): string {
+/** 取 assistant 消息里的可读文本原文（保留换行，忽略 thinking / tool 块）。 */
+function rawAssistantText(message: unknown): string {
   if (!message || typeof message !== "object") return "";
   const record = message as { role?: unknown; content?: unknown };
   if (record.role !== "assistant") return "";
@@ -276,12 +325,24 @@ function assistantText(message: unknown): string {
         .filter(Boolean)
         .join("\n")
       : "";
-  return raw.replace(/\s+/gu, " ").trim();
+  return raw.trim();
 }
 
 function clipTeamText(text: string): string {
   const compact = text.replace(/\s+/gu, " ").trim();
   return compact.length > TEAM_LOG_TEXT_LIMIT ? `${compact.slice(0, TEAM_LOG_TEXT_LIMIT - 1)}…` : compact;
+}
+
+function clipSettlementSummary(text: string): { summary: string; truncated: boolean } {
+  const trimmed = text.trim();
+  if (trimmed.length <= SETTLEMENT_SUMMARY_LIMIT) return { summary: trimmed, truncated: false };
+  return { summary: `${trimmed.slice(0, SETTLEMENT_SUMMARY_LIMIT - 1)}…`, truncated: true };
+}
+
+function clipFullReport(text: string): { report: string; truncated: boolean } {
+  const trimmed = text.trim();
+  if (trimmed.length <= FULL_REPORT_MAX_CHARS) return { report: trimmed, truncated: false };
+  return { report: `${trimmed.slice(0, FULL_REPORT_MAX_CHARS - 1)}…`, truncated: true };
 }
 
 function errorText(error: unknown): string {
@@ -315,9 +376,10 @@ function mentionedArtifacts(text: string): string[] {
 }
 
 /** Lead 收件箱里的结算正文：结论 / 任务 / 产物 / 卡点各一行，模型可直接照做。 */
-function settlementText(settlement: TeamMemberSettlement): string {
+function settlementText(settlement: TeamMemberSettlement, truncated = false): string {
   const lines = [`成员「${settlement.memberName}」回合结束：${settlement.outcome === "completed" ? "已完成" : settlement.outcome === "failed" ? "失败" : "已中止"}`];
   if (settlement.summary) lines.push(`结论：${settlement.summary}`);
+  if (truncated) lines.push(`（结论已截断，可调用 team_list({ member: "${settlement.memberName}" }) 查看完整报告）`);
   if (settlement.error) lines.push(`错误：${settlement.error}`);
   if (settlement.taskIds.length > 0) lines.push(`任务：${settlement.taskIds.join("、")}`);
   if (settlement.artifacts.length > 0) lines.push(`产物：${settlement.artifacts.join("、")}`);
@@ -462,7 +524,7 @@ export class TeamRuntime implements TeamService {
 
   async spawn(
     membership: TeamMembership,
-    params: { name: string; description: string; prompt: string; subagent?: string; taskId?: string; backend?: "codex" },
+    params: { name: string; description: string; prompt: string; subagent?: string; model?: string; accessModeCap?: AccessMode; taskId?: string; backend?: "codex" | "antigravity" },
     signal?: AbortSignal
   ): Promise<TeamMemberView> {
     this.assertNotDisposed();
@@ -523,6 +585,25 @@ export class TeamRuntime implements TeamService {
     ];
   }
 
+  readReport(membership: TeamMembership, memberName: string): TeamMemberReportView {
+    this.assertMembership(membership);
+    const name = String(memberName ?? "").trim();
+    if (!name || name === "lead") throw new Error("请指定有效的团队成员名（不能是 lead）");
+    const record = this.state.members.find((candidate) => candidate.name === name);
+    if (!record) throw new Error(`找不到团队成员「${name}」；先用 team_list 查看成员`);
+    const runtime = this.members.get(record.id);
+    const raw = runtime?.lastFullReport
+      ?? this.readLastAssistantFromFile(record.sessionFile)
+      ?? runtime?.settlement?.summary
+      ?? "";
+    const clipped = clipFullReport(raw);
+    return {
+      member: this.viewFor(record.id),
+      report: clipped.report,
+      ...(clipped.truncated ? { truncated: true } : {})
+    };
+  }
+
   async send(membership: TeamMembership, target: string, text: string, signal?: AbortSignal, taskId?: string): Promise<{ sent: true }> {
     this.assertNotDisposed();
     this.assertMembership(membership);
@@ -568,34 +649,107 @@ export class TeamRuntime implements TeamService {
     return { sent: true };
   }
 
-  async wait(membership: TeamMembership, timeoutMs: number, signal: AbortSignal): Promise<TeamWaitResult> {
+  async wait(membership: TeamMembership, timeoutMs: number, signal: AbortSignal, options?: TeamWaitOptions): Promise<TeamWaitResult> {
     this.assertNotDisposed();
     this.assertMembership(membership);
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < TEAM_WAIT_MIN_MS || timeoutMs > TEAM_WAIT_MAX_MS) {
       throw new Error(`timeout_ms 必须是 ${TEAM_WAIT_MIN_MS} 到 ${TEAM_WAIT_MAX_MS} 之间的整数`);
     }
+    const mode = options?.mode ?? "any";
+    if (mode !== "any" && mode !== "all") {
+      throw new Error("team_wait 的 mode 只支持 any 或 all");
+    }
+    let targetSet: Set<string> | undefined;
+    if (options?.targets !== undefined) {
+      const normalized = [...new Set(options.targets.map((name) => String(name ?? "").trim()).filter(Boolean))];
+      if (normalized.length > 0) {
+        for (const name of normalized) {
+          if (name === "lead" || name === membership.name) {
+            throw new Error(`team_wait 的 targets 不能包含「${name}」`);
+          }
+          if (!this.state.members.some((member) => member.name === name)) {
+            throw new Error(`team_wait 找不到目标成员「${name}」；先用 team_list 查看成员`);
+          }
+        }
+        targetSet = new Set(normalized);
+      }
+    }
     signal.throwIfAborted();
-    // 活跃同伴判断与 waiter 注册必须在同一个同步区间内，否则会丢掉唯一的边。
-    // 只数 teammate：Lead 不是同伴（teammate 等 Lead 没有意义，Lead 等自己更不会发生）。
-    const activePeer = this.state.members.some((member) => {
+    const matchesTarget = (name: string): boolean => !targetSet || targetSet.has(name);
+    const hasActiveCandidate = (): boolean => this.state.members.some((member) => {
       if (member.name === membership.name) return false;
+      if (!matchesTarget(member.name)) return false;
       const status = this.statusOf(member, this.members.get(member.id));
       return status === "running" || status === "provisioning" || status === "stopping";
     });
     // 先结算「在开始等待之前就已经发生」的回合结束：漏掉这一步，成员在 Lead 调用
     // team_wait 之前就结束时会静默丢失（用户看到的是一次白等）。游标保证不重复返回。
-    const fresh = this.drainSettlements(membership);
-    const approvals = this.pendingApprovals();
-    if (!activePeer) {
+    const collected = this.drainSettlements(membership);
+    const initialApprovals = this.pendingApprovals();
+    if (!hasActiveCandidate()) {
       return {
         timedOut: false,
         noProgress: { reason: "no-active-peer", message: TEAM_NO_ACTIVE_PEER_MESSAGE },
-        ...(fresh.length > 0 ? { settlements: fresh } : {}),
-        ...(approvals.length > 0 ? { pendingApprovals: approvals } : {})
+        ...(collected.length > 0 ? { settlements: collected } : {}),
+        ...(initialApprovals.length > 0 ? { pendingApprovals: initialApprovals } : {})
       };
     }
+    // 兼容默认单次等待语义（mode="any" 且未指定 targets）：任一团队变化即醒。
+    if (mode === "any" && !targetSet) {
+      const step = await this.waitOnce(timeoutMs, signal);
+      const after = [...collected, ...this.drainSettlements(membership)];
+      const stillPending = this.pendingApprovals();
+      return {
+        timedOut: !step.changed,
+        ...(after.length > 0 ? { settlements: after } : {}),
+        ...(stillPending.length > 0 ? { pendingApprovals: stillPending } : {}),
+        ...(step.userInput ? { userInput: true as const } : {})
+      };
+    }
+    // mode="all" 或指定 targets：循环等待直到目标全部完成（或任一目标产生事件），
+    // 但用户输入、待审批、目标失败/权限卡点始终立即提前唤醒。
+    const deadline = Date.now() + timeoutMs;
+    let timedOut = false;
     let userInput = false;
-    const changed = await new Promise<boolean>((resolve, reject) => {
+    while (true) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        timedOut = true;
+        break;
+      }
+      const step = await this.waitOnce(remaining, signal);
+      const newlySettled = this.drainSettlements(membership);
+      if (newlySettled.length > 0) collected.push(...newlySettled);
+      const approvals = this.pendingApprovals();
+      if (step.userInput) {
+        userInput = true;
+        break;
+      }
+      if (!step.changed) {
+        timedOut = true;
+        break;
+      }
+      if (approvals.some((notice) => matchesTarget(notice.memberName))) break;
+      if (mode === "any") {
+        if (newlySettled.some((item) => matchesTarget(item.memberName)) || !hasActiveCandidate()) break;
+        continue;
+      }
+      // mode === "all"：目标出现失败/卡点或全部已空闲即结束等待，正常单个完成继续等其余目标。
+      if (newlySettled.some((item) => matchesTarget(item.memberName) && (item.outcome === "failed" || Boolean(item.blocker)))) break;
+      if (!hasActiveCandidate()) break;
+    }
+    const stillPending = this.pendingApprovals();
+    return {
+      timedOut,
+      ...(collected.length > 0 ? { settlements: collected } : {}),
+      ...(stillPending.length > 0 ? { pendingApprovals: stillPending } : {}),
+      ...(userInput ? { userInput: true as const } : {})
+    };
+  }
+
+  /** 注册一次性事件等待者（被 notify / wakeForUserInput / 超时 / abort 任一收口）。 */
+  private waitOnce(timeoutMs: number, signal: AbortSignal): Promise<{ changed: boolean; userInput: boolean }> {
+    return new Promise((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const finish = (action: () => void): void => {
@@ -608,8 +762,7 @@ export class TeamRuntime implements TeamService {
         action();
       };
       const waiter = (input?: "user"): void => finish(() => {
-        if (input === "user") userInput = true;
-        resolve(true);
+        resolve({ changed: true, userInput: input === "user" });
       });
       const onAbort = (): void => finish(() => {
         const reason: unknown = signal.reason;
@@ -617,21 +770,11 @@ export class TeamRuntime implements TeamService {
       });
       this.waiters.add(waiter);
       this.userWaiters.add(waiter);
-      timer = setTimeout(() => finish(() => resolve(false)), timeoutMs);
+      timer = setTimeout(() => finish(() => resolve({ changed: false, userInput: false })), timeoutMs);
       timer.unref?.();
       signal.addEventListener("abort", onAbort, { once: true });
       if (signal.aborted) onAbort();
     });
-    // fresh（开始等待之前就已结束的回合）与 after（等待期间结束的回合）都要返回：
-    // 游标只在 drain 时前进，两段之间不会重叠，也不会重复。
-    const after = [...fresh, ...this.drainSettlements(membership)];
-    const stillPending = this.pendingApprovals();
-    return {
-      timedOut: !changed,
-      ...(after.length > 0 ? { settlements: after } : {}),
-      ...(stillPending.length > 0 ? { pendingApprovals: stillPending } : {}),
-      ...(userInput ? { userInput: true as const } : {})
-    };
   }
 
   interrupt(membership: TeamMembership, target: { name?: string; taskId?: string }): TeamStopResult {
@@ -685,6 +828,23 @@ export class TeamRuntime implements TeamService {
       if (result.status === "delivered") {
         stopped += 1;
         this.options.onCodexMemberStopped?.(member.record.name, reason);
+      }
+    }
+    if (stopped > 0) this.notify();
+    return stopped;
+  }
+
+  /** 设置关闭接入 / 权限收紧时停掉正在跑的 Antigravity 成员（同 Codex 口径）。 */
+  stopAntigravityMembers(reason: string): number {
+    if (this.disposed) return 0;
+    let stopped = 0;
+    for (const member of this.members.values()) {
+      if (backendOfMemberConfig(member.record.config) !== "antigravity") continue;
+      if (!member.running && !member.stopping) continue;
+      const result = this.stopMember(member, { target: "member", value: member.record.name });
+      if (result.status === "delivered") {
+        stopped += 1;
+        this.options.onAntigravityMemberStopped?.(member.record.name, reason);
       }
     }
     if (stopped > 0) this.notify();
@@ -764,16 +924,30 @@ export class TeamRuntime implements TeamService {
   // ── 渲染端快照 ──────────────────────────────────────────────────────────
 
   backends(): TeamBackendView[] {
-    const backend = this.options.codex;
-    if (!backend) return [];
-    const availability = backend.availability();
-    return [{
-      backend: "codex",
-      available: availability.available,
-      access: availability.access,
-      ...(availability.version ? { version: availability.version } : {}),
-      ...(availability.reason ? { reason: availability.reason } : {})
-    }];
+    const list: TeamBackendView[] = [];
+    const codex = this.options.codex;
+    if (codex) {
+      const availability = codex.availability();
+      list.push({
+        backend: "codex",
+        available: availability.available,
+        access: availability.access,
+        ...(availability.version ? { version: availability.version } : {}),
+        ...(availability.reason ? { reason: availability.reason } : {})
+      });
+    }
+    const antigravity = this.options.antigravity;
+    if (antigravity) {
+      const availability = antigravity.availability();
+      list.push({
+        backend: "antigravity",
+        available: availability.available,
+        access: availability.access,
+        ...(availability.version ? { version: availability.version } : {}),
+        ...(availability.reason ? { reason: availability.reason } : {})
+      });
+    }
+    return list;
   }
 
   snapshot(): TeamSnapshot {
@@ -796,7 +970,7 @@ export class TeamRuntime implements TeamService {
         sessionId: record.id,
         sessionFile: record.sessionFile,
         ...(this.modelLabel(record.config) ? { model: this.modelLabel(record.config) } : {}),
-        ...(backendOfMemberConfig(record.config) === "codex" ? { backend: "codex" as const } : {}),
+        ...(backendOfMemberConfig(record.config) !== "pi" ? { backend: backendOfMemberConfig(record.config) as "codex" | "antigravity" } : {}),
         thinkingLevel: record.config.thinkingLevel,
         ...(task ? { taskId: task.id, taskSubject: task.subject } : {}),
         ...(activity ? { activity } : {}),
@@ -948,7 +1122,7 @@ export class TeamRuntime implements TeamService {
 
   // ── 内部：创建 / 恢复 ───────────────────────────────────────────────────
 
-  private prepareSpawn(params: { name: string; description: string; prompt: string; subagent?: string; backend?: "codex" }): { member: TeamMemberRecord; manager: SessionManager; prompt: string } {
+  private prepareSpawn(params: { name: string; description: string; prompt: string; subagent?: string; model?: string; accessModeCap?: AccessMode; backend?: "codex" | "antigravity" }): { member: TeamMemberRecord; manager: SessionManager; prompt: string } {
     this.assertNotDisposed();
     const name = String(params.name ?? "").trim();
     if (!MEMBER_NAME.test(name) || name.length > 64 || name === "lead") {
@@ -966,12 +1140,26 @@ export class TeamRuntime implements TeamService {
     if (Buffer.byteLength(prompt, "utf8") > MAX_TEAM_MESSAGE_BYTES) {
       throw new Error(`成员首条 prompt 超过 ${MAX_TEAM_MESSAGE_BYTES} 字节上限`);
     }
-    // 后端预检留在「占用成员名」之前：Codex 未启用/CLI 解析不出来时，成员名不该被
+    const accessModeCap = params.accessModeCap;
+    if (accessModeCap !== undefined && accessModeCap !== "read-only" && accessModeCap !== "ask" && accessModeCap !== "workspace" && accessModeCap !== "full") {
+      throw new Error(`无效的 access_mode_cap：${String(accessModeCap)}`);
+    }
+    // 后端预检留在「占用成员名」之前：外部 CLI 未启用/解析不出来时，成员名不该被
     // 一条 failed 记录永久占掉（用户修好设置后可以直接用同一个名字重试）。
-    const backend = params.backend === "codex" ? "codex" : "pi";
+    // 若未显式传 backend，但指定的 subagent 定义本身绑定了 codex / antigravity，则自动走对应外部 CLI。
+    const subagentBackend = !params.backend && params.subagent?.trim()
+      ? resolveSubagentDefinition(this.options.getSubagentCatalog?.(), params.subagent.trim())?.backend
+      : undefined;
+    const backend = params.backend === "codex" || subagentBackend === "codex"
+      ? "codex"
+      : params.backend === "antigravity" || subagentBackend === "antigravity"
+        ? "antigravity"
+        : "pi";
     const config = backend === "codex"
-      ? this.codexConfigFor(name, params.subagent)
-      : this.configFor(name, params.subagent);
+      ? this.codexConfigFor(name, params.subagent, accessModeCap, params.model)
+      : backend === "antigravity"
+        ? this.antigravityConfigFor(name, params.subagent, accessModeCap, params.model)
+        : this.configFor(name, params.subagent, params.model, accessModeCap);
     const id = randomUUID();
     const manager = SessionManager.create(this.options.workspace, this.teamDir, {
       id,
@@ -1065,9 +1253,9 @@ export class TeamRuntime implements TeamService {
       throw new Error(`成员「${member.record.name}」的会话未能恢复`);
     }
     member.livePromise = (async () => {
-      const isCodex = backendOfMemberConfig(member.record.config) === "codex";
+      const isExternal = backendOfMemberConfig(member.record.config) !== "pi";
       const hasFile = existsSync(member.record.sessionFile);
-      if (!hasFile && !isCodex) {
+      if (!hasFile && !isExternal) {
         throw new Error(`成员「${member.record.name}」的会话文件不存在，无法冷恢复`);
       }
       // Codex 成员的转写文件可能还没落（首回合之前）：这时新建一个同 id 的 manager，
@@ -1163,7 +1351,8 @@ export class TeamRuntime implements TeamService {
         return;
       }
       if (event.type === "tool_execution_end") {
-        if (member.record.config.mode === "codex" && event.toolName === "fileChange" && !event.isError) {
+        const mode = member.record.config.mode;
+        if (((mode === "codex" && event.toolName === "fileChange") || mode === "antigravity") && !event.isError) {
           const result = event.result as { changedPaths?: unknown } | undefined;
           if (Array.isArray(result?.changedPaths)) {
             for (const path of result.changedPaths) {
@@ -1177,12 +1366,15 @@ export class TeamRuntime implements TeamService {
         return;
       }
       if (event.type === "message_end") {
-        const report = assistantText(event.message);
-        if (report) {
-          member.lastReport = { text: clipTeamText(report), at: now };
+        const raw = rawAssistantText(event.message);
+        if (raw) {
+          member.lastReport = { text: clipTeamText(raw), at: now };
+          member.lastFullReport = clipFullReport(raw).report;
           if (member.turn) {
-            member.turn.lastReport = clipTeamText(report);
-            for (const path of mentionedArtifacts(report)) this.noteArtifactValue(member, path);
+            const clipped = clipSettlementSummary(raw);
+            member.turn.lastReport = clipped.summary;
+            member.turn.reportTruncated = clipped.truncated;
+            for (const path of mentionedArtifacts(raw)) this.noteArtifactValue(member, path);
           }
         }
         this.notifyActivity();
@@ -1328,7 +1520,7 @@ export class TeamRuntime implements TeamService {
     // 已经主动汇报过的正常结算不再往 Lead 收件箱塞一条重复正文；失败/中止必须通知
     // （成员自己没法汇报），卡点也在正文里点明，Lead 才知道该改派还是补授权。
     if (!settlement.reported || outcome !== "completed" || settlement.blocker) {
-      const delivery = this.deliverToLead(settlementText(settlement), member.record.name);
+      const delivery = this.deliverToLead(settlementText(settlement, turn.reportTruncated === true), member.record.name);
       void delivery.catch(() => undefined);
     }
     this.refreshTaskBinding(member);
@@ -1524,30 +1716,49 @@ export class TeamRuntime implements TeamService {
 
   // ── 内部：编制 / 子会话工厂 ─────────────────────────────────────────────
 
-  private configFor(name: string, subagentKey: string | undefined): TeamMemberConfig {
+  private configFor(_name: string, subagentKey: string | undefined, explicitModelRaw?: string, accessModeCap?: AccessMode): TeamMemberConfig {
     const leadModel = this.leadSession.model
       ? { provider: this.leadSession.model.provider, id: this.leadSession.model.id }
       : undefined;
     const fallbackThinking = this.options.getThinkingLevel();
+    let explicitModel: { provider: string; id: string } | undefined;
+    if (explicitModelRaw !== undefined && explicitModelRaw.trim()) {
+      const trimmed = explicitModelRaw.trim();
+      if (!trimmed.includes("/") || trimmed.startsWith("/") || trimmed.endsWith("/")) {
+        throw new Error(`team_spawn 的 model 格式必须为 provider/id（收到：${trimmed}）`);
+      }
+      explicitModel = parseModelId(trimmed, leadModel ?? { provider: "", id: "" });
+      if (this.options.isModelEnabled && !this.options.isModelEnabled(explicitModel.provider, explicitModel.id)) {
+        throw new Error(`指定的成员模型不可用或未勾选：${explicitModel.provider}/${explicitModel.id}`);
+      }
+    }
+    const catalog = this.options.getSubagentCatalog?.() ?? [];
     if (subagentKey === undefined || !subagentKey.trim()) {
-      if (!leadModel) throw new Error("Lead 会话没有可用模型，无法创建成员");
+      // 防呆：存在自定义/内置子智能体目录且未显式指定 model 时，拒绝静默回退到 Lead 强模型
+      // （避免 Lead 漏传 subagent 导致所有编码/测试成员全部烧强模型配额）。
+      if (!explicitModel && catalog.length > 0) {
+        const available = catalog.map((entry) => `${entry.name}${entry.model ? `（${entry.model.id}）` : ""}`).join("、");
+        throw new Error(`创建 Pi 团队成员请指定 subagent（可用：${available}），或显式传 model（provider/id），以避免无意继承 Lead 模型。`);
+      }
+      const chosenModel = explicitModel ?? leadModel;
+      if (!chosenModel) throw new Error("Lead 会话没有可用模型，无法创建成员");
       return {
         mode: "inherit",
         systemPrompt: this.options.agent.systemPrompt ?? "",
         tools: enabledTools(this.options.agent),
-        model: leadModel,
+        model: chosenModel,
         thinkingLevel: fallbackThinking,
-        browserTools: false
+        browserTools: false,
+        ...(accessModeCap ? { accessModeCap } : {})
       };
     }
-    const catalog = this.options.getSubagentCatalog?.() ?? [];
     const definition = resolveSubagentDefinition(catalog, subagentKey.trim());
     if (!definition) {
       const available = catalog.length > 0 ? catalog.map((entry) => entry.name).join("、") : "（当前没有可用的子智能体定义）";
       throw new Error(`没有名为「${subagentKey}」的子智能体定义；可用：${available}`);
     }
     const tools = definition.tools === "inherit" ? enabledTools(this.options.agent) : Object.entries(definition.tools).filter(([, enabled]) => enabled).map(([tool]) => tool);
-    const requested = definition.model ?? leadModel;
+    const requested = explicitModel ?? definition.model ?? leadModel;
     if (!requested) throw new Error("Lead 会话没有可用模型，无法创建成员");
     const model = this.options.isModelEnabled && !this.options.isModelEnabled(requested.provider, requested.id) && leadModel
       ? leadModel
@@ -1563,14 +1774,22 @@ export class TeamRuntime implements TeamService {
       model,
       thinkingLevel: definition.thinkingLevel ?? fallbackThinking,
       browserTools: definition.browserTools === true,
-      ...(definition.color ? { color: definition.color } : {})
+      ...(definition.color ? { color: definition.color } : {}),
+      ...(accessModeCap ? { accessModeCap } : {})
     };
   }
 
-  /** Codex 成员的编制：不伪造 Pi provider/model，冻结 CLI 与访问上限。 */
-  private codexConfigFor(name: string, subagentKey: string | undefined): TeamMemberConfig {
+  /** Codex 成员的编制：不伪造 Pi provider/model，冻结 CLI 与访问上限，可选吸收 subagent 的人设提示词、模型与只读边界。 */
+  private codexConfigFor(name: string, subagentKey: string | undefined, accessModeCap?: AccessMode, explicitModelRaw?: string): TeamMemberConfig {
+    void name;
+    let subagentDef: SubagentDefinition | undefined;
     if (subagentKey !== undefined && subagentKey.trim()) {
-      throw new Error("Codex 成员不支持 subagent（那是 Pi 子智能体定义）：请把角色要求写进 prompt 或成员的 description");
+      const catalog = this.options.getSubagentCatalog?.() ?? [];
+      subagentDef = resolveSubagentDefinition(catalog, subagentKey.trim());
+      if (!subagentDef) {
+        const available = catalog.length > 0 ? catalog.map((entry) => entry.name).join("、") : "（当前没有可用的子智能体定义）";
+        throw new Error(`没有名为「${subagentKey}」的子智能体定义；可用：${available}`);
+      }
     }
     const backend = this.options.codex;
     if (!backend) throw new Error("Codex 后端未接入：请在「设置 → 子智能体 → Codex CLI」启用并选择可执行文件");
@@ -1578,28 +1797,105 @@ export class TeamRuntime implements TeamService {
     if (!availability.available || !availability.executable) {
       throw new Error(`Codex 后端不可用：${availability.reason ?? "未检测到可用的 Codex CLI"}`);
     }
+    const systemPrompt = subagentDef
+      ? [subagentDef.systemPrompt, subagentDef.injectAgentsMd ? "请阅读并遵循当前工作区的 AGENTS.md。" : null]
+        .filter((part): part is string => Boolean(part))
+        .join("\n\n")
+      : "";
+    const readOnlySubagent = Boolean(subagentDef && subagentDef.tools !== "inherit" && !subagentDef.tools.write && !subagentDef.tools.edit);
+    const sandbox = accessModeCap === "read-only" || readOnlySubagent ? "read-only" : availability.access;
+    const trimmedExplicit = explicitModelRaw?.trim();
+    const explicitModel = trimmedExplicit
+      ? (trimmedExplicit.startsWith("codex/") ? trimmedExplicit.slice("codex/".length).trim() : trimmedExplicit)
+      : undefined;
+    const defModel = subagentDef?.model?.provider === "codex" ? subagentDef.model.id : undefined;
+    const model = explicitModel || defModel || availability.model;
     return {
       mode: "codex",
-      systemPrompt: "",
+      ...(subagentDef ? { subagentId: subagentDef.id, subagentName: subagentDef.name } : {}),
+      ...(subagentDef?.color ? { color: subagentDef.color } : {}),
+      systemPrompt,
       tools: [],
-      thinkingLevel: this.options.getThinkingLevel(),
+      thinkingLevel: subagentDef?.thinkingLevel ?? this.options.getThinkingLevel(),
       browserTools: false,
       codex: {
         executable: availability.executable,
-        sandbox: availability.access,
+        sandbox,
         approvalPolicy: "never",
+        ...(model ? { model } : {}),
         ...(availability.version ? { version: availability.version } : {})
       }
     };
   }
 
-  /** 按成员编制选后端：Codex 走外部运行时，其余（含旧记录）走 Pi 子会话。 */
+  /** Antigravity 成员的编制：冻结 CLI 与访问上限，可选吸收 subagent 的系统提示词人设、模型与只读边界。 */
+  private antigravityConfigFor(_name: string, subagentKey: string | undefined, accessModeCap?: AccessMode, explicitModelRaw?: string): TeamMemberConfig {
+    let subagentDef: SubagentDefinition | undefined;
+    if (subagentKey !== undefined && subagentKey.trim()) {
+      const catalog = this.options.getSubagentCatalog?.() ?? [];
+      subagentDef = resolveSubagentDefinition(catalog, subagentKey.trim());
+      if (!subagentDef) {
+        const available = catalog.length > 0 ? catalog.map((entry) => entry.name).join("、") : "（当前没有可用的子智能体定义）";
+        throw new Error(`没有名为「${subagentKey}」的子智能体定义；可用：${available}`);
+      }
+    }
+    const backend = this.options.antigravity;
+    if (!backend) throw new Error("Antigravity 后端未接入：请在「设置 → 子智能体 → Antigravity CLI」启用并配置可执行文件");
+    const availability = backend.availability();
+    if (!availability.available || !availability.executable) {
+      throw new Error(`Antigravity 后端不可用：${availability.reason ?? "未检测到可用的 agy CLI"}`);
+    }
+    const systemPrompt = subagentDef
+      ? [subagentDef.systemPrompt, subagentDef.injectAgentsMd ? "请阅读并遵循当前工作区的 AGENTS.md。" : null]
+        .filter((part): part is string => Boolean(part))
+        .join("\n\n")
+      : "";
+    const readOnlySubagent = Boolean(subagentDef && subagentDef.tools !== "inherit" && !subagentDef.tools.write && !subagentDef.tools.edit);
+    const sandbox = accessModeCap === "read-only" || readOnlySubagent ? "read-only" : availability.access;
+    const trimmedExplicit = explicitModelRaw?.trim();
+    const explicitModel = trimmedExplicit
+      ? (trimmedExplicit.startsWith("antigravity/") ? trimmedExplicit.slice("antigravity/".length).trim() : trimmedExplicit)
+      : undefined;
+    const defModel = subagentDef?.model?.provider === "antigravity" ? subagentDef.model.id : undefined;
+    const model = explicitModel || defModel || availability.model;
+    return {
+      mode: "antigravity",
+      ...(subagentDef ? { subagentId: subagentDef.id, subagentName: subagentDef.name } : {}),
+      ...(subagentDef?.color ? { color: subagentDef.color } : {}),
+      systemPrompt,
+      tools: [],
+      thinkingLevel: subagentDef?.thinkingLevel ?? this.options.getThinkingLevel(),
+      browserTools: false,
+      antigravity: {
+        executable: availability.executable,
+        sandbox,
+        ...(model ? { model } : {}),
+        ...(availability.version ? { version: availability.version } : {})
+      }
+    };
+  }
+
+  /** 按成员编制选后端：Codex / Antigravity 走外部运行时，其余（含旧记录）走 Pi 子会话。 */
   private async createChildFor(member: TeamMemberRecord, manager: SessionManager, signal?: AbortSignal): Promise<TeamChildCreated> {
-    if (backendOfMemberConfig(member.config) !== "codex") {
+    const memberBackend = backendOfMemberConfig(member.config);
+    if (memberBackend === "pi") {
       return await this.createChild({
         manager,
         config: member.config,
         name: member.name,
+        ...(signal === undefined ? {} : { signal })
+      });
+    }
+    if (memberBackend === "antigravity") {
+      const backend = this.options.antigravity;
+      if (!backend) throw new Error(`成员「${member.name}」是 Antigravity 成员，但 Antigravity 后端当前未接入（设置里未启用）`);
+      return await backend.createChild({
+        memberId: member.id,
+        memberName: member.name,
+        workspace: this.options.workspace,
+        memberDir: this.teamDir,
+        manager,
+        config: member.config,
         ...(signal === undefined ? {} : { signal })
       });
     }
@@ -1616,9 +1912,11 @@ export class TeamRuntime implements TeamService {
     });
   }
 
-  /** 成员模型的可读标签（Codex 成员没有 Pi provider/model）。 */
+  /** 成员模型的可读标签（外部 CLI 成员没有 Pi provider/model）。 */
   private modelLabel(config: TeamMemberConfig): string | undefined {
-    if (backendOfMemberConfig(config) === "codex") return `codex/${config.codex?.model ?? "default"}`;
+    const backend = backendOfMemberConfig(config);
+    if (backend === "codex") return `codex/${config.codex?.model ?? "default"}`;
+    if (backend === "antigravity") return `antigravity/${config.antigravity?.model ?? "default"}`;
     return config.model ? `${config.model.provider}/${config.model.id}` : undefined;
   }
 
@@ -1684,6 +1982,17 @@ export class TeamRuntime implements TeamService {
     const requestForMember = (toolName: string, args: Record<string, unknown>, toolCallId: string): Promise<PermissionDecision> =>
       this.memberPermissionRequest(member, toolName, args, toolCallId);
     const settingsManager = withCacheWarmingOff(SettingsManager.create(this.options.workspace, this.options.agentDir));
+    const extensions = [
+      createChildPermissionExtension(requestForMember, "用户已在 PiDesktop 中拒绝该团队成员操作"),
+      ...(this.options.checkpoint
+        ? [createCheckpointExtension({
+          ...this.options.checkpoint,
+          // 快照按当前成员回合的结算 id（`<memberId>:<turnSeq>`）归档进 Lead 的 checkpoints JSONL，
+          // 看板里对成员产物点一键回滚即可精确恢复到该回合动手前的最早状态。
+          toolCallIdOverride: () => this.members.get(memberId)?.turn?.id
+        })]
+        : [])
+    ];
     const resourceLoader = new DefaultResourceLoader({
       cwd: this.options.workspace,
       agentDir: this.options.agentDir,
@@ -1692,7 +2001,7 @@ export class TeamRuntime implements TeamService {
       noSkills: true,
       noThemes: true,
       noContextFiles: true,
-      extensionFactories: [createChildPermissionExtension(requestForMember, "用户已在 PiDesktop 中拒绝该团队成员操作")],
+      extensionFactories: extensions,
       systemPromptOverride: (base) => [base, request.config.systemPrompt, teamIdentityBlock(request.name)].filter(Boolean).join("\n\n")
     });
     await resourceLoader.reload();
@@ -1746,7 +2055,7 @@ export class TeamRuntime implements TeamService {
       ...(record.description ? { description: record.description } : {}),
       ...(record.config.subagentName ? { subagent: record.config.subagentName } : {}),
       ...(this.modelLabel(record.config) ? { model: this.modelLabel(record.config) } : {}),
-      ...(backendOfMemberConfig(record.config) === "codex" ? { backend: "codex" as const } : {}),
+      ...(backendOfMemberConfig(record.config) !== "pi" ? { backend: backendOfMemberConfig(record.config) as "codex" | "antigravity" } : {}),
       diagnostics,
       ...(memberRuntime?.settlement ? { settlement: { ...memberRuntime.settlement } } : {})
     };
@@ -1827,6 +2136,30 @@ export class TeamRuntime implements TeamService {
     const runtime = this.members.get(record.id);
     if (runtime) runtime.record = record;
     else this.members.set(record.id, this.emptyMemberRuntime(record));
+  }
+
+  /** 冷恢复/进程重启后从成员 JSONL 倒序读取最后一条带正文的 assistant 输出。 */
+  private readLastAssistantFromFile(path: string): string | undefined {
+    try {
+      if (!existsSync(path)) return undefined;
+      if (statSync(path).size > 8 * 1024 * 1024) return undefined;
+      const lines = readFileSync(path, "utf8").split("\n");
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const line = lines[index]?.trim();
+        if (!line || !line.includes('"assistant"')) continue;
+        try {
+          const entry = JSON.parse(line) as { type?: unknown; message?: unknown };
+          if (entry.type !== "message") continue;
+          const text = rawAssistantText(entry.message);
+          if (text) return text;
+        } catch {
+          // 跳过坏行
+        }
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private childHasUserMessage(path: string): boolean {

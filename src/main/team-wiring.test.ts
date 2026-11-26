@@ -122,4 +122,14 @@ describe("team wiring", () => {
     expect(cssSource).not.toMatch(/\.composer\.has-team \{/u);
     expect(cssSource).toMatch(/\.composer-team-strip \{/u);
   });
+
+  it("wires plan-to-team exit, live subagent context getters, /team memo dep, and child checkpoints", () => {
+    expect(runtimeSource).toMatch(/enableTeamMode: \(\) => \{\s*if \(recordBox\) setTeamMode\(recordBox, true\);/u);
+    expect(runtimeSource).toMatch(/get thinkingLevel\(\)/u);
+    expect(runtimeSource).toMatch(/get model\(\)/u);
+    expect(runtimeSource).toMatch(/readReport: \(membership, memberName\) => get\(\)\.readReport/u);
+    expect(runtimeSource).toMatch(/send: \(membership, target, text, signal, taskId\) => get\(\)\.send\(membership, target, text, signal, taskId\)/u);
+    expect(paneSource).toMatch(/\[resources\.commands, resources\.skills, data\.planMode, data\.computerMode, data\.teamMode\]/u);
+    expect(teamRuntimeSource).toMatch(/createCheckpointExtension\(\{/u);
+  });
 });

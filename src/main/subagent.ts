@@ -1,3 +1,4 @@
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AgentToolResult, AgentToolUpdateCallback } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
@@ -15,6 +16,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { AccessMode, AgentProfile, DelegationProgress, DelegationRole, DelegationStep, PermissionDecision, SubagentDefinition, ThinkingLevel } from "../shared/protocol.js";
+import { createCheckpointExtension, snapshotTargetsFor, type CheckpointExtensionDeps } from "./runtime-checkpoint.js";
 import { summarizeArgs } from "./runtime-permissions.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
 
@@ -60,6 +62,36 @@ export interface SubagentContext {
    * 上传目录与父会话同源。缺省（测试/演示）视为浏览器能力不可用。
    */
   buildBrowserTools?: () => ToolDefinition[];
+  /**
+   * 外部 Codex CLI（app-server）单次委派执行器：当命中的子智能体定义绑定了
+   * `backend: "codex"` 或调用方显式传 `backend: "codex"` 时走此路径。
+   */
+  runCodexDelegation?: (input: {
+    goal: string;
+    role: DelegationRole;
+    subagentDef: SubagentDefinition;
+    modelOverride?: string;
+    signal?: AbortSignal;
+    onUpdate?: AgentToolUpdateCallback<unknown>;
+  }) => Promise<AgentToolResult<unknown>>;
+  /**
+   * 外部 Antigravity CLI（`agy acp`）单次委派执行器：当命中的子智能体定义绑定了
+   * `backend: "antigravity"` 或调用方显式传 `backend: "antigravity"` 时走此路径。
+   */
+  runAntigravityDelegation?: (input: {
+    goal: string;
+    role: DelegationRole;
+    subagentDef: SubagentDefinition;
+    modelOverride?: string;
+    signal?: AbortSignal;
+    onUpdate?: AgentToolUpdateCallback<unknown>;
+  }) => Promise<AgentToolResult<unknown>>;
+  /**
+   * 父会话的 Checkpoint 快照依赖（缺省不挂）：子代理执行 write/edit/显式输出 bash 前
+   * 快照进父会话的 checkpoints/<parentSessionId>.jsonl，toolCallId 记为父会话的
+   * delegate_agent 调用 id，让父回复里的单文件一键回滚能直接撤销子代理改动。
+   */
+  checkpoint?: Omit<CheckpointExtensionDeps, "toolCallIdOverride" | "onSnapshot">;
   /** True when this context itself is a delegation child (blocks nesting). */
   isDelegationChild: boolean;
 }
@@ -200,10 +232,19 @@ export function createChildPermissionExtension(
   };
 }
 
-function runChildToCompletion(child: AgentSession, goal: string, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined, tracker: DelegationTracker): Promise<string> {
+function runChildToCompletion(
+  child: AgentSession,
+  goal: string,
+  signal: AbortSignal | undefined,
+  onUpdate: AgentToolUpdateCallback<unknown> | undefined,
+  tracker: DelegationTracker,
+  workspace: string,
+  onChangedFile?: (relativePath: string) => void
+): Promise<string> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let lastText = "";
+    const pendingWrites = new Map<string, string[]>();
     // 每次 tracker 变更后转发一次：content=累计日志行（UI 兜底文本），details=结构化进度。
     const emit = (): void => {
       if (!onUpdate || settled) return;
@@ -224,13 +265,24 @@ function runChildToCompletion(child: AgentSession, goal: string, signal: AbortSi
         case "tool_execution_start": {
           const args = (event.args ?? {}) as Record<string, unknown>;
           tracker.onToolStart(event.toolCallId, event.toolName, summarizeArgs(event.toolName, args), Date.now());
+          if (onChangedFile && workspace) {
+            const targets = snapshotTargetsFor(workspace, event.toolName, args).map((item) => item.relativePath);
+            if (targets.length > 0) pendingWrites.set(event.toolCallId, targets);
+          }
           emit();
           break;
         }
-        case "tool_execution_end":
-          tracker.onToolEnd(event.toolCallId, Boolean(event.isError));
+        case "tool_execution_end": {
+          const isError = Boolean(event.isError);
+          tracker.onToolEnd(event.toolCallId, isError);
+          const targets = pendingWrites.get(event.toolCallId);
+          pendingWrites.delete(event.toolCallId);
+          if (!isError && targets && onChangedFile) {
+            for (const relativePath of targets) onChangedFile(relativePath);
+          }
           emit();
           break;
+        }
         case "message_end":
           if (event.message.role === "assistant") {
             lastText = assistantText(event.message) || lastText;
@@ -268,6 +320,42 @@ function runChildToCompletion(child: AgentSession, goal: string, signal: AbortSi
   });
 }
 
+const SAFE_DELEGATION_SESSION_ID = /^[A-Za-z0-9._-]{1,128}$/u;
+
+/**
+ * 在当前助手的 delegations/ 顶层目录下按 sessionId 查找可续接的子代理 JSONL。
+ * 只认安全字符 id、不递归进入 teams/，杜绝路径穿越与跨会话误开。
+ */
+export function findDelegationSessionFile(delegationsDir: string, sessionId: string): string | undefined {
+  const trimmed = sessionId.trim();
+  if (!trimmed || !SAFE_DELEGATION_SESSION_ID.test(trimmed)) return undefined;
+  if (!existsSync(delegationsDir)) return undefined;
+  let entries: string[];
+  try {
+    entries = readdirSync(delegationsDir);
+  } catch {
+    return undefined;
+  }
+  const exact = `${trimmed}.jsonl`;
+  const suffix = `_${trimmed}.jsonl`;
+  const direct = entries.find((name) => name === exact || name.endsWith(suffix));
+  if (direct) return join(delegationsDir, direct);
+  // 兜底：若文件名格式与 sessionId 不同，按首行 session header 的 id 匹配。
+  for (const name of entries) {
+    if (!name.toLowerCase().endsWith(".jsonl")) continue;
+    const candidate = join(delegationsDir, name);
+    try {
+      const firstLine = readFileSync(candidate, "utf8").split("\n", 1)[0]?.trim();
+      if (!firstLine) continue;
+      const header = JSON.parse(firstLine) as { type?: unknown; id?: unknown };
+      if (header.type === "session" && header.id === trimmed) return candidate;
+    } catch {
+      // 跳过不可读或损坏文件
+    }
+  }
+  return undefined;
+}
+
 /**
  * 未提供 / 未命中 subagent 时的中文报错：把可用名称直接摆出来，避免模型再次
  * 凭空发明一个子代理。纯函数，供 runDelegation 使用并独立单测。
@@ -293,18 +381,65 @@ export function buildEmptyDelegationOutputError(subagentName: string, stepCount:
   return `${detail}子智能体：${subagentName}；完整记录：${childSessionFile}`;
 }
 
-async function runDelegation(ctx: SubagentContext, params: { goal?: unknown; role?: unknown; modelId?: unknown; subagent?: unknown }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined): Promise<AgentToolResult<unknown>> {
+async function runDelegation(ctx: SubagentContext, parentToolCallId: string, params: { goal?: unknown; role?: unknown; modelId?: unknown; subagent?: unknown; backend?: unknown; resumeSessionId?: unknown }, signal: AbortSignal | undefined, onUpdate: AgentToolUpdateCallback<unknown> | undefined): Promise<AgentToolResult<unknown>> {
   if (ctx.isDelegationChild) throw new Error("子代理不能再创建子代理（仅支持一层委派）");
   const goal = String(params.goal ?? "").trim();
   if (!goal) throw new Error("delegate_agent 需要 goal 参数");
   const role = (typeof params.role === "string" ? params.role : "custom") as DelegationRole;
   const modelIdRaw = typeof params.modelId === "string" ? params.modelId.trim() : "";
   const subagentRaw = typeof params.subagent === "string" ? params.subagent.trim() : "";
+  const resumeSessionId = typeof params.resumeSessionId === "string" ? params.resumeSessionId.trim() : "";
+  const backendParam = params.backend === "codex" || params.backend === "antigravity" || params.backend === "pi" ? params.backend : undefined;
   // 唯一执行路径：必须命中自定义子智能体定义（按 id 或名称），否则直接拒绝并列出
   // 可用名称（旧行为是静默降级成 role 通用提示词，见文件头注释）。
   const catalog = ctx.getSubagentCatalog?.();
   const subagentDef = resolveSubagentDefinition(catalog, subagentRaw);
   if (!subagentDef) throw new Error(buildSubagentReferenceError(subagentRaw, catalog));
+  // 外部 CLI 路由：调用方显式传 backend，或定义本身绑定了 codex / antigravity 时走对应适配器。
+  const effectiveBackend = backendParam
+    ?? (subagentDef.backend === "codex" ? "codex" : subagentDef.backend === "antigravity" ? "antigravity" : "pi");
+  if (effectiveBackend === "codex") {
+    if (resumeSessionId) {
+      throw new Error("Codex CLI 单次委派暂不支持 resumeSessionId；如需多轮续聊请开启团队模式并调用 team_spawn(backend=\"codex\")");
+    }
+    if (!ctx.runCodexDelegation) {
+      throw new Error("Codex CLI 接入不可用：请先在「设置 → 子智能体 → Codex CLI」中启用并配置");
+    }
+    const defModel = subagentDef.model?.provider === "codex" ? subagentDef.model.id : undefined;
+    const explicitModel = modelIdRaw
+      ? (modelIdRaw.startsWith("codex/") ? modelIdRaw.slice("codex/".length) : modelIdRaw)
+      : undefined;
+    const modelOverride = explicitModel || defModel;
+    return await ctx.runCodexDelegation({
+      goal,
+      role,
+      subagentDef,
+      ...(modelOverride ? { modelOverride } : {}),
+      ...(signal ? { signal } : {}),
+      ...(onUpdate ? { onUpdate } : {})
+    });
+  }
+  if (effectiveBackend === "antigravity") {
+    if (resumeSessionId) {
+      throw new Error("Antigravity CLI 单次委派暂不支持 resumeSessionId；如需多轮续聊请开启团队模式并调用 team_spawn(backend=\"antigravity\")");
+    }
+    if (!ctx.runAntigravityDelegation) {
+      throw new Error("Antigravity CLI 接入不可用：请先在「设置 → 子智能体 → Antigravity CLI」中启用并配置");
+    }
+    const defModel = subagentDef.model?.provider === "antigravity" ? subagentDef.model.id : undefined;
+    const explicitModel = modelIdRaw
+      ? (modelIdRaw.startsWith("antigravity/") ? modelIdRaw.slice("antigravity/".length) : modelIdRaw)
+      : undefined;
+    const modelOverride = explicitModel || defModel;
+    return await ctx.runAntigravityDelegation({
+      goal,
+      role,
+      subagentDef,
+      ...(modelOverride ? { modelOverride } : {}),
+      ...(signal ? { signal } : {}),
+      ...(onUpdate ? { onUpdate } : {})
+    });
+  }
   const requestedTarget = subagentDef.model ?? (modelIdRaw ? parseModelId(modelIdRaw, ctx.model) : ctx.model);
   // 显式指定的模型已被取消勾选时回退主会话模型（2026-09-02 审查：与设置页模型
   // 下拉同口径——被移除的模型不应再被委派使用；主会话模型通常不可能被移除）。
@@ -320,8 +455,30 @@ async function runDelegation(ctx: SubagentContext, params: { goal?: unknown; rol
   const childInstruction = [`你是被主会话委派的子代理“${subagentDef.name}”。${subagentDef.description}`.trim()];
 
   const delegationsDir = join(ctx.agentDir, "chatanytime-sessions", ctx.agent.id, "delegations");
-  const sessionManager = SessionManager.create(ctx.workspace, delegationsDir);
+  let sessionManager: SessionManager;
+  if (resumeSessionId) {
+    const existingFile = findDelegationSessionFile(delegationsDir, resumeSessionId);
+    if (!existingFile) {
+      throw new Error(`找不到可续接的子代理会话「${resumeSessionId}」（可能已被删除或不属于当前助手）；请省略 resumeSessionId 发起新委派。`);
+    }
+    sessionManager = SessionManager.open(existingFile, delegationsDir);
+  } else {
+    sessionManager = SessionManager.create(ctx.workspace, delegationsDir);
+  }
   const settingsManager = withCacheWarmingOff(SettingsManager.create(ctx.workspace, ctx.agentDir));
+  const changedFilesMap = new Map<string, { relativePath: string }>();
+  const recordChangedFile = (relativePath: string): void => {
+    changedFilesMap.set(relativePath.toLowerCase(), { relativePath });
+  };
+  const extensions: InlineExtension[] = [
+    createChildPermissionExtension(ctx.requestPermission),
+    ...(ctx.checkpoint
+      ? [createCheckpointExtension({
+        ...ctx.checkpoint,
+        toolCallIdOverride: () => parentToolCallId
+      })]
+      : [])
+  ];
   const resourceLoader = new DefaultResourceLoader({
     cwd: ctx.workspace,
     agentDir: ctx.agentDir,
@@ -330,7 +487,7 @@ async function runDelegation(ctx: SubagentContext, params: { goal?: unknown; rol
     noSkills: true,
     noThemes: true,
     noContextFiles: true,
-    extensionFactories: [createChildPermissionExtension(ctx.requestPermission)],
+    extensionFactories: extensions,
     systemPromptOverride: (base) => [base, childSystemPrompt, ...childInstruction].filter(Boolean).join("\n\n")
   });
   await resourceLoader.reload();
@@ -372,15 +529,20 @@ async function runDelegation(ctx: SubagentContext, params: { goal?: unknown; rol
       // 「设了最高但子模型只到 high」这类降级。
       thinkingLevel: child.thinkingLevel
     });
-    const result = await runChildToCompletion(child, goal, signal, onUpdate, tracker);
+    const result = await runChildToCompletion(child, goal, signal, onUpdate, tracker, ctx.workspace, recordChangedFile);
     const progress = tracker.snapshot();
     // 空产出不再伪装成成功结果（旧行为返回 `(子代理未返回文本)` 占位文本）。
     if (!result.trim()) {
       throw new Error(buildEmptyDelegationOutputError(subagentDef.name, progress.steps.length, progress.childSessionFile));
     }
+    const changedFiles = [...changedFilesMap.values()];
     return {
-      content: [{ type: "text", text: result }],
-      details: { goal, ...progress }
+      content: [{ type: "text", text: `${result}\n\n[subagent_session: ${progress.childSessionId}]` }],
+      details: {
+        goal,
+        ...progress,
+        ...(changedFiles.length > 0 ? { changedFiles } : {})
+      }
     };
   } finally {
     child.dispose();
@@ -434,10 +596,21 @@ export function childBrowserToolsFor(
  */
 export function buildSubagentPromptBlock(catalog: SubagentDefinition[] | undefined): string | undefined {
   if (!catalog || catalog.length === 0) return undefined;
-  const lines = catalog.map((entry) => `- ${entry.name}${entry.color ? ` （${entry.color}）` : ""} — ${entry.description || "自定义子智能体"}`);
+  const lines = catalog.map((entry) => {
+    const modeTag = entry.tools !== "inherit" && !entry.tools.write && !entry.tools.edit ? "只读" : "可写";
+    const runtimeTag = entry.backend === "codex"
+      ? (entry.model?.provider === "codex" ? `Codex CLI · ${entry.model.id}` : "Codex CLI")
+      : entry.backend === "antigravity"
+        ? (entry.model?.provider === "antigravity" ? `Antigravity CLI · ${entry.model.id}` : "Antigravity CLI")
+        : entry.model
+          ? `模型: ${entry.model.id}`
+          : undefined;
+    const tags = [modeTag, runtimeTag].filter(Boolean).join(" · ");
+    return `- ${entry.name}${entry.color ? ` （${entry.color}）` : ""} [${tags}] — ${entry.description || "自定义子智能体"}`;
+  });
   return [
-    "以下自定义子智能体是 delegate_agent 的唯一委派对象：subagent 参数必填，且只能填下面清单里的名称或 id，名字对不上会被直接拒绝。没有合适的子智能体时不要委派，也不要自己发明名称或改用 role。",
-    "（role 只是展示用标签，不构成一条独立的委派路径。）",
+    "以下自定义子智能体是 delegate_agent 的唯一委派对象（同时可供团队模式 team_spawn 选用）：subagent 参数必填，且只能填下面清单里的名称或 id，名字对不上会被直接拒绝。没有合适的子智能体时不要委派，也不要自己发明名称或改用 role。",
+    "（role 只是展示用标签，不构成一条独立的委派路径；小任务返工修复时可传上次返回的 subagent_session 给 resumeSessionId 续接原上下文。）",
     ...lines
   ].join("\n");
 }
@@ -449,8 +622,8 @@ export function createSubagentTools(ctx: SubagentContext): ToolDefinition[] {
     defineTool({
       name: "delegate_agent",
       label: "委派子代理",
-      description: "把一个独立子任务委派给子代理执行并等待结果返回。subagent 必填，取值为系统提示「可用子智能体」清单里的名称或 id，未命中会被拒绝。子代理在同一工作区内运行，不能再创建子代理。适用于可并行/隔离的子任务。",
-      promptSnippet: "delegate_agent: 委派独立子任务给子代理并等待结果",
+      description: "把一个独立子任务委派给子代理执行并等待结果返回。subagent 必填，取值为系统提示「可用子智能体」清单里的名称或 id，未命中会被拒绝。子代理在同一工作区内运行，不能再创建子代理。小任务返工修复时可传 resumeSessionId 续接原会话上下文。",
+      promptSnippet: "delegate_agent: 委派独立子任务给子代理并等待结果（支持 resumeSessionId 续聊）",
       parameters: Type.Object({
         goal: Type.String({ description: "子代理要完成的具体目标，应足够独立、可单独完成" }),
         role: Type.Optional(Type.Union([
@@ -461,9 +634,15 @@ export function createSubagentTools(ctx: SubagentContext): ToolDefinition[] {
           Type.Literal("custom")
         ], { description: "可选展示标签，仅用于委派节点上的文字，不影响子代理行为" })),
         modelId: Type.Optional(Type.String({ description: "可选，provider/id 形式的模型；缺省沿用子智能体定义或当前会话模型" })),
-        subagent: Type.String({ description: "必填：可用子智能体的名称或 id（见系统提示的「可用子智能体」清单）" })
+        subagent: Type.String({ description: "必填：可用子智能体的名称或 id（见系统提示的「可用子智能体」清单）" }),
+        resumeSessionId: Type.Optional(Type.String({ description: "可选：续接之前 delegate_agent 返回的 subagent_session id，在同一子代理上下文中继续修复或追问（仅 Pi 后端）" })),
+        backend: Type.Optional(Type.Union([
+          Type.Literal("pi"),
+          Type.Literal("codex"),
+          Type.Literal("antigravity")
+        ], { description: "可选：运行后端（缺省按子智能体定义，默认 pi；支持 codex 或 antigravity 外部 CLI）" }))
       }),
-      execute: async (_toolCallId, params, signal, onUpdate) => runDelegation(ctx, (params ?? {}) as { goal?: unknown; role?: unknown; modelId?: unknown; subagent?: unknown }, signal, onUpdate)
+      execute: async (toolCallId, params, signal, onUpdate) => runDelegation(ctx, toolCallId, (params ?? {}) as { goal?: unknown; role?: unknown; modelId?: unknown; subagent?: unknown; backend?: unknown; resumeSessionId?: unknown }, signal, onUpdate)
     })
   ];
 }

@@ -134,11 +134,13 @@ import { assistantText, createSubagentTools, buildSubagentPromptBlock, type Suba
 import { TeamRuntime } from "./team-runtime.js";
 import { createTeamTools } from "./runtime-team.js";
 import { CodexProcessBridge } from "./codex-process-client.js";
-import { CodexTeamBackend, normalizeCodexCliConfig, probeCodexConnection, type CodexCliConfig } from "./runtime-codex.js";
+import { CodexTeamBackend, normalizeCodexCliConfig, probeCodexConnection, runCodexDelegation, type CodexCliConfig } from "./runtime-codex.js";
+import { AntigravityProcessBridge } from "./antigravity-process-client.js";
+import { AntigravityTeamBackend, normalizeAntigravityCliConfig, probeAntigravityConnection, runAntigravityDelegation, type AntigravityCliConfig } from "./runtime-antigravity.js";
 import { readTeamMode, writeTeamMode } from "./team-mode-store.js";
 import type { TeamService } from "./team-contract.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
-import { readSubagents, saveSubagent, deleteSubagent, saveSubagentModelOverride, saveSubagentThinkingOverride } from "./subagents-store.js";
+import { readSubagents, saveSubagent, deleteSubagent, saveSubagentBackendOverride, saveSubagentModelOverride, saveSubagentThinkingOverride } from "./subagents-store.js";
 import type { SubagentDefinition, SubagentScope, DelegationProgress, SlashInvocation } from "../shared/protocol.js";
 import type { SkillStoreResult } from "../shared/skill-store.js";
 import { SKILL_STORE_BASE_URL } from "../shared/skill-store.js";
@@ -777,6 +779,17 @@ function readCodexCliConfig(): CodexCliConfig | undefined {
   return normalizeCodexCliConfig(settings?.codex);
 }
 
+/** Antigravity CLI（`agy acp`）受监管子进程的 utility 侧句柄表。 */
+const antigravityBridge = new AntigravityProcessBridge({ post });
+
+/** 读 settings 里的 Antigravity CLI 配置（`settings.antigravity`，由 `antigravity.settings.save` 维护）。 */
+function readAntigravityCliConfig(): AntigravityCliConfig | undefined {
+  return normalizeAntigravityCliConfig(settings?.antigravity);
+}
+
+/** Antigravity 本轮写入确认的逐轮序号（确保一张卡只覆盖一轮，不复用 allow-session）。 */
+let antigravityApprovalSeq = 0;
+
 // Browser automation RPC: the utility process asks the main process to drive
 // the visible preview tabs (CDP lives there); results come back as
 // browser-automation.result commands handled outside the serial command
@@ -965,9 +978,10 @@ function buildTeamTools(teamRef: { runtime?: TeamRuntime }): ToolDefinition[] {
   };
   const service: TeamService = {
     spawn: (membership, params, signal) => get().spawn(membership, params, signal),
-    send: (membership, target, text, signal) => get().send(membership, target, text, signal),
+    send: (membership, target, text, signal, taskId) => get().send(membership, target, text, signal, taskId),
     list: (membership) => get().list(membership),
-    wait: (membership, timeoutMs, signal) => get().wait(membership, timeoutMs, signal),
+    readReport: (membership, memberName) => get().readReport(membership, memberName),
+    wait: (membership, timeoutMs, signal, options) => get().wait(membership, timeoutMs, signal, options),
     interrupt: (membership, target) => get().interrupt(membership, target),
     createTask: (membership, input) => get().createTask(membership, input),
     listTasks: (membership, filter) => get().listTasks(membership, filter),
@@ -991,16 +1005,31 @@ function buildTeamTools(teamRef: { runtime?: TeamRuntime }): ToolDefinition[] {
  * 工具始终注册（注册≠激活的纪律，也让会话内前缀字节稳定），定义清单在 execute
  * 时经 getSubagentCatalog 实读：定义为空时调用只会拿到一条明确的报错。
  */
-function buildSubagentTools(record: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps">, sessionId: string | undefined, model: { provider: string; id: string } | undefined, isDelegationChild: boolean): ToolDefinition[] {
+function buildSubagentTools(
+  record: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps">,
+  sessionId: string | undefined,
+  model: { provider: string; id: string } | undefined,
+  isDelegationChild: boolean,
+  getSession?: () => AgentSession | undefined
+): ToolDefinition[] {
   if (!modelRuntime) return [];
   const ctx: SubagentContext = {
     modelRuntime,
     workspace: record.workspace,
     agentDir: getAgentDir(),
     agent: record.agent,
-    thinkingLevel,
-    accessMode,
-    model: model ?? { provider: "", id: "" },
+    // 实时 getter：会话中途切模型 / 切思考等级 / 切访问模式，或 parked 后台会话触发委派时，
+    // 都读该会话自身的最新状态，不再沿用创建会话时按值冻结的旧快照。
+    get thinkingLevel() {
+      return getSession?.()?.thinkingLevel ?? thinkingLevel;
+    },
+    get accessMode() {
+      return record.permissionDeps ? record.permissionDeps.accessMode() : accessMode;
+    },
+    get model() {
+      const live = getSession?.()?.model;
+      return live ? { provider: live.provider, id: live.id } : (model ?? { provider: "", id: "" });
+    },
     // 读器而非快照：refreshSubagents() 会换掉模块级数组引用，旧会话必须总能看到
     // 最新定义（否则设置页新增子智能体后，已打开的会话引用不到）。
     getSubagentCatalog: () => workspaceResources.load(record.workspace).subagents,
@@ -1010,6 +1039,15 @@ function buildSubagentTools(record: Pick<SessionRuntimeRecord, "workspace" | "ag
     transformModel: (candidate) => applyModelOverrides(candidate),
     parentSessionId: sessionId,
     requestPermission: (toolName, args, toolCallId) => runtimePermissions.requestPermission(record.permissionDeps, toolName, args, toolCallId, "subagent"),
+    // 子代理写操作快照进父会话的 checkpoints/<parentSessionId>.jsonl（按 delegate_agent 调用 id 归档），
+    // 让父回复产物面板的单文件一键回滚同样保护子代理改动。
+    checkpoint: {
+      workspace: () => record.workspace,
+      sessionId: () => getSession?.()?.sessionId ?? sessionId ?? "",
+      agentSessionRoot: () => join(getAgentDir(), "chatanytime-sessions", record.agent.id),
+      enabled: () => settings?.checkpoint?.enabled !== false,
+      warn: (message) => void post({ type: "log", level: "warn", message })
+    },
     // 浏览器能力构建器（定义 browserTools=true 时子代理才能用 browser_*）：与主会话
     // 同一控制器与串行锁；sessionKey 用父会话 id——权限弹卡、浏览器横幅与下载部
     // 归属到用户正在看的会话；总闸/工作区/截图目录与父会话完全同源。
@@ -1019,6 +1057,72 @@ function buildSubagentTools(record: Pick<SessionRuntimeRecord, "workspace" | "ag
       workspace: () => record.workspace || undefined,
       resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(record.workspace, files)),
       saveScreenshot: (data, mimeType) => saveBrowserScreenshot(record.workspace, data, mimeType)
+    }),
+    // 单次子智能体委派走 Codex CLI：复用受监管进程桥、逐轮访问模式、沙箱隔离校验与共享权限卡。
+    runCodexDelegation: (input) => runCodexDelegation({
+      goal: input.goal,
+      role: input.role,
+      subagentDef: input.subagentDef,
+      workspace: record.workspace,
+      agentDir: getAgentDir(),
+      agentId: record.agent.id,
+      ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.onUpdate ? { onUpdate: input.onUpdate } : {}),
+      readConfig: readCodexCliConfig,
+      readAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
+      startProcess: (options) => codexBridge.start(options),
+      requestRoundApproval: async (summary) => {
+        codexApprovalSeq += 1;
+        const decision = await permissionBroker.request({
+          accessMode: "ask",
+          toolName: `codex_delegation_${codexApprovalSeq}`,
+          summary,
+          args: { subagent: input.subagentDef.name, workspace: record.workspace },
+          risk: "write",
+          principal: {
+            kind: "subagent",
+            sessionId: sessionId ?? "",
+            ...(sessionId ? { parentSessionId: sessionId } : {}),
+            agentId: record.agent.id
+          },
+          timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
+        });
+        return decision !== "deny";
+      }
+    }),
+    // 单次子智能体委派走 Antigravity CLI：复用受监管进程桥、逐轮访问模式与共享权限卡。
+    runAntigravityDelegation: (input) => runAntigravityDelegation({
+      goal: input.goal,
+      role: input.role,
+      subagentDef: input.subagentDef,
+      workspace: record.workspace,
+      agentDir: getAgentDir(),
+      agentId: record.agent.id,
+      ...(input.modelOverride ? { modelOverride: input.modelOverride } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.onUpdate ? { onUpdate: input.onUpdate } : {}),
+      readConfig: readAntigravityCliConfig,
+      readAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
+      startProcess: (options) => antigravityBridge.start(options),
+      requestRoundApproval: async (summary) => {
+        antigravityApprovalSeq += 1;
+        const decision = await permissionBroker.request({
+          accessMode: "ask",
+          toolName: `antigravity_delegation_${antigravityApprovalSeq}`,
+          summary,
+          args: { subagent: input.subagentDef.name, workspace: record.workspace },
+          risk: "write",
+          principal: {
+            kind: "subagent",
+            sessionId: sessionId ?? "",
+            ...(sessionId ? { parentSessionId: sessionId } : {}),
+            agentId: record.agent.id
+          },
+          timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
+        });
+        return decision !== "deny";
+      }
     }),
     isDelegationChild
   };
@@ -3864,6 +3968,19 @@ function delegationFromToolResult(result: unknown): DelegationProgress | undefin
   return isDelegationProgress(delegation) ? delegation : undefined;
 }
 
+/** 从工具结果的 details 提取显式回传的 changedFiles（例如 delegate_agent 落盘的文件）。 */
+function changedFilesFromToolResult(result: unknown): { relativePath: string }[] | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  const details = (result as { details?: unknown }).details;
+  if (!details || typeof details !== "object") return undefined;
+  const raw = (details as { changedFiles?: unknown }).changedFiles;
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const valid = raw.filter((item): item is { relativePath: string } =>
+    Boolean(item && typeof item === "object" && typeof (item as { relativePath?: unknown }).relativePath === "string" && (item as { relativePath: string }).relativePath.trim())
+  );
+  return valid.length > 0 ? valid : undefined;
+}
+
 /**
  * Resolve the sidebar dot at the end of a run: aborted（用户中止）/ failed
  * （真实错误）/ completed。判定口径见 run-outcome.ts——中止不靠英文文案识别。
@@ -4155,7 +4272,9 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       const aborted = current?.status === "aborted";
       // 工具耗时累计（dsh 口径：单次调用 end − start；与 LLM 耗时互斥配对）。
       record.speedStats = speedStats.addSpeedToolMs(record.speedStats, completedAt - startedAt);
-      const changedFiles = current?.changedFiles
+      const detailChangedFiles = changedFilesFromToolResult(event.result);
+      const changedFiles = detailChangedFiles
+        ?? current?.changedFiles
         ?? (current?.changedFile
           ? [current.changedFile]
           : changedWorkspaceFiles(record.workspace, event.toolName, current?.args));
@@ -5123,7 +5242,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   sessionsPromise = hasSessionList ? undefined : refreshSessions();
   emitResourceCatalog();
   const sessionRecordSeed: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps"> = { workspace: recordWorkspace, agent: recordAgent, permissionDeps };
-  const subagentTools = buildSubagentTools(sessionRecordSeed, activeSessionManager.getSessionId(), requested ?? selectedModel, false);
+  const subagentTools = buildSubagentTools(sessionRecordSeed, activeSessionManager.getSessionId(), requested ?? selectedModel, false, () => sessionHolder.session);
   const recordTodoPace = runtimeTodoTools.createTodoPaceTracker();
   const todoVerifyContext = {
     ...sessionRecordSeed,
@@ -5191,6 +5310,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     getEnabled: () => recordBox?.planState.enabled ?? false,
     setEnabled: (enabled) => {
       if (recordBox) setPlanMode(recordBox, enabled);
+    },
+    enableTeamMode: () => {
+      if (recordBox) setTeamMode(recordBox, true);
     },
     broker: questionBroker,
     workspace: () => recordWorkspace,
@@ -5614,6 +5736,47 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       },
       log: (level, message) => post({ type: "log", level, message: `Codex：${message}` })
     }),
+    // Antigravity CLI 外部运行时（与 Codex 同口径：逐轮读 Lead 模式、ask 弹本轮确认卡、收紧即停）。
+    antigravity: new AntigravityTeamBackend({
+      readConfig: readAntigravityCliConfig,
+      startProcess: (options) => antigravityBridge.start(options),
+      leadAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
+      requestRoundApproval: async (input) => {
+        antigravityApprovalSeq += 1;
+        const toolName = `antigravity_round_${antigravityApprovalSeq}`;
+        const notice = { memberName: input.memberName, toolName: "antigravity", summary: input.summary };
+        let pendingId: string | undefined;
+        const decision = await permissionBroker.request({
+          accessMode: "ask",
+          toolName,
+          summary: input.summary,
+          args: { memberName: input.memberName, workspace: input.workspace, turn: input.turn },
+          risk: "write",
+          principal: {
+            kind: "subagent",
+            sessionId: record.session.sessionId,
+            parentSessionId: record.session.sessionId,
+            agentId: record.agent.id,
+            team: {
+              leadSessionId: record.session.sessionId,
+              memberId: input.memberId,
+              memberName: input.memberName
+            }
+          },
+          onPending: (id) => {
+            pendingId = id;
+            teamRef.runtime?.noteCodexApprovalPending(input.memberId, notice, id);
+          },
+          onSettled: (settlement) => {
+            const id = settlement.id || pendingId;
+            if (id) teamRef.runtime?.noteCodexApprovalSettled(input.memberId, id);
+          },
+          timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
+        });
+        return decision !== "deny";
+      },
+      log: (level, message) => post({ type: "log", level, message: `Antigravity：${message}` })
+    }),
     buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
       request: (op) => requestBrowserAutomation(record.session.sessionId, op),
       enabled: () => settings?.browser?.enabled !== false,
@@ -5621,7 +5784,17 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(recordWorkspace, files)),
       saveScreenshot: (data, mimeType) => saveBrowserScreenshot(recordWorkspace, data, mimeType)
     }),
+    // Pi 团队成员的写操作快照同样归档进 Lead 的 checkpoints/<leadSessionId>.jsonl
+    // （按成员回合结算 id 标识），看板产物列表可直接一键回滚。
+    checkpoint: {
+      workspace: () => recordWorkspace,
+      sessionId: () => record.session.sessionId,
+      agentSessionRoot: () => join(getAgentDir(), "chatanytime-sessions", recordAgent.id),
+      enabled: () => settings?.checkpoint?.enabled !== false,
+      warn: (message) => void post({ type: "log", level: "warn", message })
+    },
     onCodexMemberStopped: (memberName, reason) => post({ type: "log", level: "info", message: `Codex 成员「${memberName}」已要求停止：${reason}` }),
+    onAntigravityMemberStopped: (memberName, reason) => post({ type: "log", level: "info", message: `Antigravity 成员「${memberName}」已要求停止：${reason}` }),
     onChange: () => {
       if (record === activeRuntime) emitState();
       else emitPaneStateFor(record);
@@ -7724,7 +7897,50 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         ...(result.executable ? { executable: result.executable } : {}),
         ...(result.version ? { version: result.version } : {}),
         ...(result.auth ? { auth: result.auth } : {}),
-        ...(result.platformOs ? { platformOs: result.platformOs } : {})
+        ...(result.platformOs ? { platformOs: result.platformOs } : {}),
+        ...(result.currentModel ? { currentModel: result.currentModel } : {}),
+        ...(result.availableModels ? { availableModels: result.availableModels } : {})
+      });
+      break;
+    }
+    // Antigravity CLI 接入配置（独立写入口，与 codex.settings.save 同口径）。
+    case "antigravity.settings.save": {
+      const previous = settings?.antigravity;
+      const next = normalizeAntigravityCliConfig(command.antigravity);
+      if (settings) settings.antigravity = next;
+      const disabled = Boolean(previous?.enabled) && next?.enabled !== true;
+      const tightened = previous?.access === "workspace-write" && next?.access !== "workspace-write";
+      if (disabled || tightened) {
+        const reason = disabled
+          ? "设置里关闭了 Antigravity CLI 接入，正在运行的 Antigravity 回合已按新配置停止"
+          : "访问上限从「当前工作区可写」收紧为「只读」，正在运行的 Antigravity 回合已停止（下一轮按只读重算）";
+        for (const live of liveSessions.values()) live.teamRuntime?.stopAntigravityMembers(reason);
+      }
+      break;
+    }
+    // Antigravity CLI「测试连接」：用草稿配置握手 + 建会话后立即关闭（不跑模型、不写配置）。
+    case "antigravity.connection.test": {
+      const config = normalizeAntigravityCliConfig(command.antigravity) ?? readAntigravityCliConfig();
+      if (!config) {
+        post({ type: "antigravity-test-result", requestId: command.requestId, ok: false, state: "not-enabled", access: "read-only", message: "还没配置 Antigravity CLI：先在设置 → 子智能体 → Antigravity CLI 里启用接入" });
+        break;
+      }
+      const result = await probeAntigravityConnection({
+        config,
+        startProcess: (options) => antigravityBridge.start(options),
+        cwd: workspace ?? process.cwd()
+      });
+      post({
+        type: "antigravity-test-result",
+        requestId: command.requestId,
+        ok: result.ok,
+        state: result.state,
+        message: result.message,
+        access: result.access,
+        ...(result.executable ? { executable: result.executable } : {}),
+        ...(result.version ? { version: result.version } : {}),
+        ...(result.currentModel ? { currentModel: result.currentModel } : {}),
+        ...(result.availableModels ? { availableModels: result.availableModels } : {})
       });
       break;
     }
@@ -7935,8 +8151,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       thinkingLevel = command.settings.thinkingLevel;
       accessMode = command.settings.accessMode;
       if (accessModeTightened) {
-        const reason = "访问模式已收紧，正在停止 Codex 回合。继续时按新权限执行。";
-        for (const record of liveSessions.values()) record.teamRuntime?.stopCodexMembers(reason);
+        const reason = "访问模式已收紧，正在停止外部 CLI 回合。继续时按新权限执行。";
+        for (const record of liveSessions.values()) {
+          record.teamRuntime?.stopCodexMembers(reason);
+          record.teamRuntime?.stopAntigravityMembers(reason);
+        }
       }
       selectedModel = command.settings.model;
       if (activeRuntime) {
@@ -8270,6 +8489,13 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       emitResourceCatalog();
       break;
     }
+    case "subagent.backend": {
+      // 内置定义只读，用户可通过覆盖表切换运行后端（pi / codex / antigravity），实读生效。
+      saveSubagentBackendOverride(getAgentDir(), command.id, command.backend);
+      refreshSubagents();
+      emitResourceCatalog();
+      break;
+    }
     case "subagent.transcript": {
       // 只读子代理完整记录：校验路径落在当前 Agent 的 delegations/ 内（防目录逃逸，
       // pathIsWithin 现成），逐行 parse JSONL 的 message entries，经 normalizeMessages
@@ -8548,13 +8774,14 @@ let commandQueue = Promise.resolve();
 // unref，进程被 kill 时由操作系统回收，这里的 dispose 只是优雅路径。
 // （Electron 类型只声明了 message 事件，close 需按通用 EventEmitter 挂。）
 (parentPort as unknown as NodeJS.EventEmitter).on("close", () => {
-  // utility 要退出：尽力停掉自己拉起的 Codex 进程（main 在 utility 退出时还会兜底回收）。
+  // utility 要退出：尽力停掉自己拉起的外部 CLI 进程（main 在 utility 退出时还会兜底回收）。
   codexBridge.shutdown();
+  antigravityBridge.shutdown();
 });
 parentPort.on("message", (event: { data: RuntimeCommand }) => {
-  // Codex 进程桥的内部消息（启动回执 / stdio 事件）：必须最先消费——它们直接喂给
-  // 正在 await 的握手/回合，排在命令队列后面会把回合拖死。
+  // 外部 CLI 进程桥的内部消息（启动回执 / stdio 事件）：必须最先消费，不入串行命令队列。
   if (codexBridge.handleMessage(event.data)) return;
+  if (antigravityBridge.handleMessage(event.data)) return;
   // Browser RPC results resolve tool executions directly — queueing them
   // behind serialized commands would stall the run for no reason.
   if (event.data.type === "browser-automation.result") {

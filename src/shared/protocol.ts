@@ -14,6 +14,8 @@ import type { MemoryLayer, MemorySnapshot } from "./memory.js";
 export type { MemoryLayer, MemorySnapshot, MemorySnapshotEntry } from "./memory.js";
 import type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult } from "./codex.js";
 export type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult, CodexAuthStatus } from "./codex.js";
+import type { AntigravityCliSettings, AntigravityConnectionState, AntigravityConnectionTestResult } from "./antigravity.js";
+export type { AntigravityCliSettings, AntigravityConnectionState, AntigravityConnectionTestResult } from "./antigravity.js";
 import type { MemoryHealth } from "./memory-health.js";
 export type { MemoryDuplicateGroup, MemoryHealth, MemoryHealthIssue, MemoryHealthIssueKind } from "./memory-health.js";
 import type { ThemeImportOutcome } from "./theme-assets.js";
@@ -231,6 +233,13 @@ export interface SubagentDefinition {
    */
   browserTools?: boolean;
   scope: SubagentScope;
+  /**
+   * 运行后端：缺省 = Pi 内置子会话；`"codex"` = 本机 Codex CLI（app-server）；
+   * `"antigravity"` = 本机 Antigravity CLI（`agy acp`）。
+   * 仅作用于该子智能体被 `delegate_agent` 或 `team_spawn` 选中时的默认执行路由；
+   * 实际执行仍受对应外部 CLI 设置的总开关与访问上限约束。
+   */
+  backend?: "pi" | "codex" | "antigravity";
   /** 是否注入工作区 AGENTS.md 作为子代理系统提示的一部分。 */
   injectAgentsMd?: boolean;
   builtin?: boolean;
@@ -528,6 +537,13 @@ export interface DesktopSettings {
    * `migrateSettings` 必须读回，否则下次任意设置写入会把它从磁盘删掉。
    */
   codex?: CodexCliSettings;
+  /**
+   * 全局 Antigravity CLI（`agy`）接入配置：开关 + 可执行文件路径 + 访问上限 + 可选默认模型。
+   * 由独立的 `antigravity.settings.save` 维护（刻意**不进** settings.save 的 Pick：日常保存
+   * 其它设置不能把这份配置抹掉）；`normalizeAntigravityCliSettings`（shared/antigravity.ts）
+   * 是唯一读入口，`migrateSettings` 必须读回，否则下次任意设置写入会把它从磁盘删掉。
+   */
+  antigravity?: AntigravityCliSettings;
   computer?: ComputerSettings;
   design?: DesignSettings;
   checkpoint?: CheckpointSettings;
@@ -911,6 +927,8 @@ export interface DelegationProgress {
    * 定义未设档位时为继承来的主会话档位；旧记录无此字段（可选）。
    */
   thinkingLevel?: ThinkingLevel;
+  /** 运行来源：缺省 = Pi 内置子会话；`"codex"` = 本机 Codex CLI；`"antigravity"` = 本机 Antigravity CLI（`agy acp`）。 */
+  backend?: "codex" | "antigravity";
   steps: DelegationStep[];
 }
 
@@ -2628,8 +2646,8 @@ export interface TeamMemberSummary {
   description?: string;
   /** 命中的自定义子智能体定义名（inherit 模式缺省）。 */
   subagent?: string;
-  /** 运行来源：缺省（Pi 子会话）不带这项；`codex` = 外部 Codex App Server 成员（看板据此标注来源）。 */
-  backend?: "codex";
+  /** 运行来源：缺省（Pi 子会话）不带这项；`codex` / `antigravity` = 外部 CLI 运行时成员（看板据此标注来源）。 */
+  backend?: "codex" | "antigravity";
   color?: string;
   /** failed 时的原因（渲染端 title 展示）。 */
   error?: string;
@@ -2911,6 +2929,26 @@ export interface CodexProcessStartOptions {
   cwd: string;
 }
 
+/**
+ * Antigravity CLI（`agy acp`）受监管子进程（utility ⇄ main）。
+ * 与 Codex 进程桥同构：进程树生命周期、utility 崩溃与退出孤儿清理均在 main 进程监管，
+ * utility 只持有按 handle 隔离的 stdio 帧流。
+ */
+export type AntigravityProcessEvent =
+  | { kind: "stdout"; text: string }
+  | { kind: "stderr"; text: string }
+  | { kind: "exit"; code: number | null; signal?: string; error?: string };
+
+/** 启动一条 Antigravity CLI 进程的受限入参（main 会按白名单再校验一次）。 */
+export interface AntigravityProcessStartOptions {
+  /** `agy` 本地可执行文件的绝对路径（`agy.exe` / `agy.cmd` / POSIX `agy`）。 */
+  executable: string;
+  /** 只允许 `acp`（带白名单安全开关，绝不允许 `--dangerously-skip-permissions`）或 `--version`。 */
+  args: string[];
+  /** 会话/成员绑定的工作区（绝对路径）。 */
+  cwd: string;
+}
+
 export type RuntimeCommand =
   /** bundledSkillsDir / bundledSubagentsDir：随安装包分发的内置资产目录（
    * <安装目录>/skills 与 <安装目录>/subagents，dev 下为仓库 resources/ 下同名目录），
@@ -3031,6 +3069,16 @@ export type RuntimeCommand =
    * 用表单里的**草稿配置**（尚未保存也能测），`requestId` 用于丢弃迟到/过期回执。
    */
   | { type: "codex.connection.test"; requestId: string; codex?: CodexCliSettings }
+  /**
+   * Antigravity CLI 接入配置（原子替换整份配置）。走独立命令而不是 settings.save 的一个键：
+   * 这条命令是这份配置的**唯一**写入口，日常保存其它设置（settings.save）碰不到它。
+   */
+  | { type: "antigravity.settings.save"; antigravity: AntigravityCliSettings }
+  /**
+   * 测试 Antigravity CLI 连接：initialize + 建会话后立即关闭（**不发 prompt、不跑模型、不改配置**）。
+   * 用表单里的**草稿配置**（尚未保存也能测），`requestId` 用于丢弃迟到/过期回执。
+   */
+  | { type: "antigravity.connection.test"; requestId: string; antigravity?: AntigravityCliSettings }
   | { type: "memory.save"; memory: MemorySettings }
   | { type: "memory.create"; topic: string; description: string; content: string; layer?: MemoryLayer; summary?: string; triggers?: string[]; workspaceScoped?: boolean; sessionId?: string; /** 目标助手（缺省 = 当前会话的助手）。 */ agentId?: string }
   /** 面板更新：正文/描述至少传一个；layer/summary/triggers 可单独改（缺省保留既有值）。 */
@@ -3050,6 +3098,8 @@ export type RuntimeCommand =
   | { type: "subagent.model"; id: string; model?: { provider: string; id: string } }
   /** 仅改内置子智能体的思考等级（内置定义本体只读）；thinkingLevel 缺省 = 回到继承主会话档位。 */
   | { type: "subagent.thinking"; id: string; thinkingLevel?: ThinkingLevel }
+  /** 仅改内置子智能体的运行后端（内置定义本体只读）；backend 缺省或 "pi" = 回到默认 Pi 内置子会话。 */
+  | { type: "subagent.backend"; id: string; backend?: "pi" | "codex" | "antigravity" }
   /** 读取子代理完整记录（JSONL 转 ChatMessage[]，结果经 subagent.transcript-result 推送）。 */
   | { type: "subagent.transcript"; childSessionId: string; path: string; kind?: "subagent" | "team" }
   | { type: "appearance.save"; appearance: AppearanceSettings }
@@ -3152,6 +3202,11 @@ export type RuntimeCommand =
   | { type: "codex.process.start-result"; requestId: string; ok: false; error: string }
   /** main 进程转发的 Codex 子进程事件（stdout/stderr/exit）；handle 由 utility 分配。 */
   | { type: "codex.process.event"; handle: string; event: CodexProcessEvent }
+  /** main 进程受理 Antigravity 子进程启动（响应 antigravity.process.start；失败时带可读原因）。 */
+  | { type: "antigravity.process.start-result"; requestId: string; ok: true; pid?: number }
+  | { type: "antigravity.process.start-result"; requestId: string; ok: false; error: string }
+  /** main 进程转发的 Antigravity 子进程事件（stdout/stderr/exit）；handle 由 utility 分配。 */
+  | { type: "antigravity.process.event"; handle: string; event: AntigravityProcessEvent }
   // —— 设计模式（Design Studio）：画布 ↔ utility 会话的文档命令。sessionId 走
   // resolveTargetRecord（缺省激活会话）；designDoc 绑定是会话级，画布跟随激活会话。 ——
   /** 列出工作区设计文档（结果经 design.docs 推送）。 */
@@ -3190,6 +3245,8 @@ export type RuntimeMessage =
   | { type: "jev-test-result"; ok: boolean; message: string; model?: string; latencyMs?: number }
   /** Codex 「测试连接」回执：原样回 `requestId`，渲染端据此丢弃过期结果。 */
   | ({ type: "codex-test-result"; requestId: string } & CodexConnectionTestResult)
+  /** Antigravity 「测试连接」回执：原样回 `requestId`，渲染端据此丢弃过期结果。 */
+  | ({ type: "antigravity-test-result"; requestId: string } & AntigravityConnectionTestResult)
 
   | { type: "state"; snapshot: RuntimeSnapshot }
   /** 主进程设置写入后的权威回推，避免设置弹窗持有旧草稿覆盖 live settings。 */
@@ -3313,6 +3370,12 @@ export type RuntimeMessage =
   | { type: "codex.process.write"; handle: string; data: string }
   /** 停止一条 Codex 进程（结束整棵进程树；迟到的 write/事件按 handle 丢弃）。 */
   | { type: "codex.process.stop"; handle: string; reason?: string }
+  /** utility 进程请求 main 拉起一条受监管的 Antigravity 子进程（main 负责进程树回收）。 */
+  | { type: "antigravity.process.start"; requestId: string; handle: string; options: AntigravityProcessStartOptions }
+  /** 向 Antigravity 子进程的 stdin 写一帧（NDJSON 文本；单帧上限由 main 再校验）。 */
+  | { type: "antigravity.process.write"; handle: string; data: string }
+  /** 停止一条 Antigravity 进程（结束整棵进程树；迟到的 write/事件按 handle 丢弃）。 */
+  | { type: "antigravity.process.stop"; handle: string; reason?: string }
   /**
    * 失败提示。`sessionId` 只在**命令级失败**（utility 的命令分发 catch，命令本身带着会话）时给出：
    * `runtime:send` 是「发了就不回」的通道（main 侧 handler 返回 void），渲染端 `await send()`
