@@ -50,7 +50,20 @@ interface RenderHandlers {
   ssh: ReturnType<typeof vi.fn>;
 }
 
-async function renderHosts(hosts: SshHostSummary[], groups: SshGroupSummary[] = []): Promise<RenderHandlers> {
+/** happy-dom 的 localStorage 拿不到时（本文件 stub 了 window）自己造一个最小实现。 */
+function memoryStorage(seed: Record<string, string> = {}): Storage {
+  const map = new Map(Object.entries(seed));
+  return {
+    get length() { return map.size; },
+    clear: () => map.clear(),
+    getItem: (key: string) => map.get(key) ?? null,
+    key: (index: number) => [...map.keys()][index] ?? null,
+    removeItem: (key: string) => { map.delete(key); },
+    setItem: (key: string, value: string) => { map.set(key, value); }
+  } as Storage;
+}
+
+async function renderHosts(hosts: SshHostSummary[], groups: SshGroupSummary[] = [], storage?: Storage): Promise<RenderHandlers> {
   let notifyHostsChanged: (() => void) | undefined;
   const ssh = vi.fn(async (command: { type: string }) => {
     // 连接测试走异步入口（主进程握手 + 一条 echo 往返），桩一个固定结果。
@@ -61,6 +74,7 @@ async function renderHosts(hosts: SshHostSummary[], groups: SshGroupSummary[] = 
   });
   vi.stubGlobal("window", {
     ...globalThis.window,
+    ...(storage ? { localStorage: storage } : {}),
     piDesktop: {
       ssh,
       onSshHostsChanged: (listener: () => void) => {
@@ -122,5 +136,97 @@ describe("SshPanel theme hooks", () => {
     await handlers.emitHostsChanged();
     expect(handlers.ssh).toHaveBeenCalledTimes(2);
     expect((handlers.ssh.mock.calls[1] as unknown[])[0]).toEqual({ type: "hosts" });
+  });
+});
+
+/** 在受控输入框里敲字（React 19 的 onChange 走原生 input 事件）。 */
+async function typeSearch(text: string): Promise<void> {
+  const input = container.querySelector("input[aria-label=\"搜索 SSH 主机\"]") as HTMLInputElement | null;
+  expect(input, "搜索输入框缺失").not.toBeNull();
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+  await act(async () => {
+    setter?.call(input, text);
+    input!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+const groupProd: SshGroupSummary = { id: "g-prod", name: "生产环境" };
+const groupStage: SshGroupSummary = { id: "g-stage", name: "预发" };
+const prodHost: SshHostSummary = { ...host, id: "host-prod", name: "web-01", host: "10.1.1.5", port: 22, groupId: groupProd.id };
+const stageHost: SshHostSummary = { ...host, id: "host-stage", name: "cache-02", host: "192.168.7.9", port: 2222, username: "deploy", groupId: groupStage.id };
+
+/**
+ * 分组默认折叠 + 面板内搜索（issue #4）。
+ * 用户原话：每次打开都全部展开，连接数多时要找很久，希望默认折叠；并希望能按
+ * ip / 命名 / 文件夹名搜索。这两条都是纯渲染端行为，不能靠人工点点点验收。
+ */
+describe("SshPanel group collapse & search", () => {
+  it("collapses every group by default and expands on header click", async () => {
+    await renderHosts([prodHost, stageHost], [groupProd, groupStage], memoryStorage());
+    expect(container.textContent).toContain("生产环境");
+    // 默认折叠：主机行不渲染，但分组头与计数在
+    expect(container.textContent).not.toContain("web-01");
+    const head = container.querySelector(".ssh-group-head") as HTMLElement;
+    await act(async () => { head.click(); });
+    expect(container.textContent).toContain("web-01");
+  });
+
+  it("restores the groups the user expanded last time", async () => {
+    // 只钉「展开态跨面板重开保留」：存的是展开键而非折叠键，没记录 = 全折叠。
+    await renderHosts([prodHost, stageHost], [groupProd, groupStage], memoryStorage({ "pidesktop.sshExpandedGroups": JSON.stringify([groupStage.id]) }));
+    expect(container.textContent).toContain("cache-02");
+    expect(container.textContent).not.toContain("web-01");
+  });
+
+  it("persists the expanded set when a header is clicked", async () => {
+    const storage = memoryStorage();
+    await renderHosts([prodHost], [groupProd], storage);
+    const head = container.querySelector(".ssh-group-head") as HTMLElement;
+    await act(async () => { head.click(); });
+    expect(JSON.parse(storage.getItem("pidesktop.sshExpandedGroups") ?? "[]")).toEqual([groupProd.id]);
+  });
+
+  it("keeps the single ungrouped bucket expanded (nothing to collapse yet)", async () => {
+    // 还没建分组时只有一个「主机」桶，折叠等于把所有主机藏起来——那不是 issue 的诉求。
+    await renderHosts([host], [], memoryStorage());
+    expect(container.textContent).toContain(host.name);
+  });
+
+  it("filters hosts by ip, name, port, username and group name", async () => {
+    await renderHosts([prodHost, stageHost], [groupProd, groupStage], memoryStorage());
+
+    await typeSearch("192.168");
+    expect(container.textContent).toContain("cache-02");
+    expect(container.textContent).not.toContain("web-01");
+
+    await typeSearch("web-01");
+    expect(container.textContent).toContain("web-01");
+    expect(container.textContent).not.toContain("cache-02");
+
+    await typeSearch("deploy");
+    expect(container.textContent).toContain("cache-02");
+
+    // 分组名命中：整组露出，组名与组内主机都在
+    await typeSearch("生产");
+    expect(container.textContent).toContain("生产环境");
+    expect(container.textContent).toContain("web-01");
+    expect(container.textContent).not.toContain("预发");
+  });
+
+  it("tells the user when nothing matches instead of showing an empty list", async () => {
+    await renderHosts([prodHost, stageHost], [groupProd, groupStage], memoryStorage());
+    await typeSearch("不存在的机器");
+    expect(container.textContent).toContain("没有匹配「不存在的机器」的主机");
+    expect(container.querySelector(".ssh-group-list")).toBeNull();
+  });
+
+  it("clears the query on Escape", async () => {
+    await renderHosts([prodHost, stageHost], [groupProd, groupStage], memoryStorage());
+    await typeSearch("192.168");
+    expect(container.textContent).not.toContain("web-01");
+    const input = container.querySelector("input[aria-label=\"搜索 SSH 主机\"]") as HTMLInputElement;
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(input.value).toBe("");
+    expect(container.textContent).toContain("生产环境");
   });
 });

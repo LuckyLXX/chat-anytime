@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, ChevronRight, Folder, LoaderCircle, Pencil, Plus, Server, Trash2, TriangleAlert, X } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, Folder, LoaderCircle, Pencil, Plus, Search, Server, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import type { SshGroupSummary, SshHostSummary } from "../../../shared/protocol";
 import { sshEndpointKey } from "../../../shared/ssh-triage";
@@ -11,6 +11,10 @@ import { SshTriagePanel } from "./SshTriagePanel";
  * 主机条目归属分组（编辑表单可改归属），未分组主机归入固定尾节。密码只存
  * 主进程，编辑「留空 = 保留原密码」；credentialInsecure（safeStorage 不可用
  * 的明文降级）置顶警告。连接动作经 onConnect 回调交给 App 开终端 tab。
+ *
+ * 分组**默认折叠**、用户展开过的分组记在 localStorage（issue #4：主机多了每次
+ * 都要在长列表里找）；面板内搜索纯前端过滤主机名 / IP / 端口 / 用户名 / 分组名，
+ * 命中分组名时整组露出，搜索期间强制全展开。
  */
 type HostDraftState =
   | { mode: "idle" }
@@ -34,6 +38,33 @@ const EMPTY_HOST_DRAFT: Omit<Extract<HostDraftState, { mode: "editing" }>, "mode
 /** 未分组的 bucket 键（真实分组用其 id）。 */
 const UNGROUPED_KEY = "__ungrouped__";
 
+/**
+ * 展开态记忆：分组**默认折叠**（主机多了每次都要在长列表里找，issue #4），
+ * 只把用户手动展开过的分组键存在本地，面板重开/切 tab 卸载都能恢复。
+ * 存「展开」而不是「折叠」：没有记录 = 全部折叠，正好是新的默认行为。
+ */
+const EXPANDED_GROUPS_STORAGE_KEY = "pidesktop.sshExpandedGroups";
+
+function readExpandedGroups(): Set<string> {
+  try {
+    const raw = window.localStorage?.getItem(EXPANDED_GROUPS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === "string") : []);
+  } catch {
+    // 记录坏了或 localStorage 不可用（隐私模式/受限环境）：退回「全部折叠」，不影响功能。
+    return new Set();
+  }
+}
+
+function writeExpandedGroups(keys: Set<string>): void {
+  try {
+    window.localStorage?.setItem(EXPANDED_GROUPS_STORAGE_KEY, JSON.stringify([...keys]));
+  } catch {
+    // 存不下只影响记忆，不影响本次会话的折叠交互。
+  }
+}
+
 export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initialPath?: string): void }): ReactNode {
   const [section, setSection] = useState<"hosts" | "tasks" | "card">("hosts");
   const [cardHostId, setCardHostId] = useState("");
@@ -41,7 +72,8 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
   const [hosts, setHosts] = useState<SshHostSummary[] | undefined>(undefined);
   const [groups, setGroups] = useState<SshGroupSummary[]>([]);
   const [connectedIds, setConnectedIds] = useState<string[]>([]);
-  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => readExpandedGroups());
+  const [searchText, setSearchText] = useState("");
   const [draft, setDraft] = useState<HostDraftState>({ mode: "idle" });
   const [groupDraft, setGroupDraft] = useState<GroupDraftState>({ mode: "idle" });
   const [listError, setListError] = useState<string | undefined>(undefined);
@@ -165,8 +197,13 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
     }
   };
 
+  // 展开态落盘（副作用放 effect 里，不塞进 state updater）。
+  useEffect(() => {
+    writeExpandedGroups(expandedGroups);
+  }, [expandedGroups]);
+
   const toggleGroup = (key: string): void => {
-    setCollapsed((current) => {
+    setExpandedGroups((current) => {
       const next = new Set(current);
       if (next.has(key)) next.delete(key);
       else next.add(key);
@@ -236,6 +273,33 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
     buckets.push({ key: UNGROUPED_KEY, label: groups.length > 0 ? "未分组" : "主机", hosts: ungrouped });
   }
 
+  // 搜索（issue #4）：主机名 / IP(地址) / 端口 / 用户名 / 分组名都能命中。
+  // 命中**分组名**时整组都要露出来（用户是按环境找的，不是按单台主机）；
+  // 纯前端过滤，不重拉清单、不动主进程。
+  const searchQuery = searchText.trim().toLowerCase();
+  const searching = searchQuery.length > 0;
+  const filterBucketHosts = (bucket: { label: string; hosts: SshHostSummary[]; group?: SshGroupSummary }): SshHostSummary[] => {
+    if (!searching) return bucket.hosts;
+    if (bucket.group !== undefined && bucket.label.toLowerCase().includes(searchQuery)) return bucket.hosts;
+    return bucket.hosts.filter((host) => [host.name, host.host, host.username, String(host.port), bucket.label]
+      .some((field) => field.toLowerCase().includes(searchQuery)));
+  };
+  const shownBuckets = buckets
+    .map((bucket) => ({ bucket, hosts: filterBucketHosts(bucket) }))
+    .filter((entry) => !searching || entry.hosts.length > 0);
+  /**
+   * 是否展开：搜索时必须全展开（否则命中的主机藏在折叠分组里，等于搜不到）；
+   * 记过展开的分组保持展开；其余折叠。只有一个「主机」桶（还没建分组）时默认
+   * 展开——那里收起来等于把全部主机藏掉，不是这个 issue 想解决的问题。
+   */
+  const isBucketExpanded = (bucket: { key: string; group?: SshGroupSummary }): boolean => {
+    if (searching) return true;
+    if (expandedGroups.has(bucket.key)) return true;
+    return bucket.group === undefined && groups.length === 0;
+  };
+  // 一台主机都没有时才给「还没有 SSH 主机」的引导；搜索无结果走另一条提示。
+  const showWelcome = buckets.length === 0 || buckets.every((bucket) => bucket.hosts.length === 0 && bucket.group !== undefined);
+
   return (
     <div className="preview-scroll ssh-panel" data-pane="ssh">
       <div className="ssh-panel-head">
@@ -266,6 +330,20 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
         </div>
       )}
       {listError && <div className="ssh-list-error">{listError}</div>}
+      {/* 搜索框放在警告/错误之后、列表之前：警告该置顶，过滤器紧贴它要过滤的列表。 */}
+      {(hosts === undefined || hosts.length > 0) && (
+        <label className="sidebar-search">
+          <Search size={14} />
+          <input
+            type="text"
+            aria-label="搜索 SSH 主机"
+            placeholder="搜索主机名 / IP / 端口 / 用户名 / 分组"
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Escape") setSearchText(""); }}
+          />
+        </label>
+      )}
       {groupDraft.mode === "editing" && (
         <form className="ssh-host-form ssh-group-form" onSubmit={(event) => { event.preventDefault(); void saveGroupDraft(); }}>
           <div className="ssh-form-title">{groupDraft.id ? `重命名分组：${groupNameOf(groupDraft.id) ?? ""}` : "新建分组"}</div>
@@ -329,22 +407,27 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
       )}
       {hosts === undefined ? (
         <div className="ssh-panel-loading"><LoaderCircle className="spinning" size={16} /><span>正在读取主机配置…</span></div>
-      ) : buckets.length === 0 || buckets.every((bucket) => bucket.hosts.length === 0 && bucket.group) ? (
+      ) : showWelcome ? (
         <div className="ssh-panel-empty">
           <Server size={28} />
           <p>还没有 SSH 主机。新建一台主机（地址 / 端口 / 用户名 / 密码），即可在预览面板里打开远程终端；AI 也能通过 ssh_* 工具操作同一终端。可用「新建分组」按环境归类管理。</p>
         </div>
+      ) : shownBuckets.length === 0 ? (
+        <div className="ssh-panel-empty">
+          <Search size={28} />
+          <p>没有匹配「{searchText.trim()}」的主机。试试主机名、IP、端口、用户名或分组名。</p>
+        </div>
       ) : (
         <div className="ssh-group-list">
-          {buckets.map((bucket) => {
-            const isCollapsed = collapsed.has(bucket.key);
+          {shownBuckets.map(({ bucket, hosts: visibleHosts }) => {
+            const expanded = isBucketExpanded(bucket);
             return (
               <section key={bucket.key} className="ssh-group">
-                <header className="ssh-group-head" onClick={() => toggleGroup(bucket.key)}>
-                  {isCollapsed ? <ChevronRight size={14} /> : <ChevronDown size={14} />}
+                <header className="ssh-group-head" onClick={searching ? undefined : () => toggleGroup(bucket.key)}>
+                  {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   {bucket.group ? <Folder size={14} /> : null}
                   <strong className="ssh-group-name">{bucket.label}</strong>
-                  <span className="ssh-group-count">{bucket.hosts.length}</span>
+                  <span className="ssh-group-count">{searching ? `${visibleHosts.length}/${bucket.hosts.length}` : bucket.hosts.length}</span>
                   {bucket.group && (
                     <span className="ssh-group-actions" onClick={(event) => event.stopPropagation()}>
                       <button type="button" className="ghost-button ghost-icon" title="重命名分组" aria-label={`重命名分组 ${bucket.label}`} onClick={() => setGroupDraft({ mode: "editing", id: bucket.group!.id, name: bucket.group!.name, saving: false })}><Pencil size={14} /></button>
@@ -355,9 +438,9 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
                     <button type="button" className="ghost-button ghost-icon ssh-group-add" title="在未分组中新建主机" aria-label="新建主机" onClick={(event) => { event.stopPropagation(); beginCreateHost(); }}><Plus size={14} /></button>
                   )}
                 </header>
-                {!isCollapsed && (
+                {expanded && (
                   <ul className="ssh-host-list">
-                    {bucket.hosts.map(renderHostRow)}
+                    {visibleHosts.map(renderHostRow)}
                     {bucket.hosts.length === 0 && <li className="ssh-group-empty">暂无主机，点击右上 + 新建</li>}
                   </ul>
                 )}
