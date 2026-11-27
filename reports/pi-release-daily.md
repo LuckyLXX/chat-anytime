@@ -438,3 +438,45 @@
 2026-11-26 | v1.6.1 | 2026-11-25T13:41:35Z
 
 2026-11-27 | v1.6.1 | 无更新（沿用上次发布时间 2026-11-25T13:41:35Z）
+
+---
+## 2026-11-27 · v1.7.0（较上次已报告版本 v1.6.1 的增量）
+
+### v1.7.0（2026-11-27T17:01:43Z）
+
+**✨ 新功能**
+
+- 终端会话恢复：支持 Program Resume Protocol（`OSC7577_TOKEN`）的终端在重启后可用 `pi --session <id>` 重新打开当前会话，保留原 profile、工具限制与指令；pi 会把令牌从它启动的每个进程环境里删掉。
+- 新增 `--agent-dir <dir>`，是 `PI_CODING_AGENT_DIR` 的命令行形式；配置目录不是 `~/.pi/agent` 时，退出提示与 OSC 7577 上报的恢复命令会带上它，避免恢复出默认目录的设置与认证。
+- OSC 7577 恢复命令现在按原样重复启动时的限制与资源参数（`--tools`、`--no-extensions`、`-e`、`--skill`、`--system-prompt` 等），终端无法用别的工具/指令（可能更大权限）恢复会话；退出时打印的命令不变。
+- codemode `models.generateImages()` 第三个参数支持可选的 `{ aspectRatio, size }`；新增 Radius 图片生成，Radius 的图像与 classifier 模型进入内置目录。
+- GitHub Copilot 提示缓存：受支持的 Claude 5.x / GPT-6 改 thinking level 不再丢缓存；Claude 5.x 改工具也保留缓存，并支持 cache warming；GPT-5.3 Codex 与 MAI-Code 现在接收对话中途的 system 消息。
+
+**⚠️ 破坏性变更**
+
+- 移除安装遥测：不再向 `/api/report-install` 上报，移除 `enableInstallTelemetry` 设置与 `SettingsManager.getEnableInstallTelemetry()` / `setEnableInstallTelemetry()`，以及 `PI_TELEMETRY`。
+
+**📝 变更与默认值**
+
+- `cloudflare-workers-ai` / `cloudflare-ai-gateway` 默认模型改为 `@cf/zai-org/glm-5.3`（Cloudflare 弃用 Workers AI Kimi K2.6 与 K2.7 Code）。
+- `ant-ling` 默认模型由退役的 `Ring-2.6-1T` 改为 `Ling-3.1-flash`；既有 `models.json` 可继续把 `thinkingFormat: "ant-ling"` 当 `"deepseek"` 的弃用别名。
+- Qwen Token Plan Individual 用 `qwen4-max` 替换已退役的 `qwen4-max-preview`。
+
+**🐛 修复**
+
+- Windows 控制台收到 Ctrl+Break（同控制台的子进程也能发）时不再不还原终端就退出，不再把 shell 卡在备用屏、把鼠标上报敲进提示符。
+- print / JSON / RPC 模式现在会报告失效的 `models.json`（如 `"contextWindow": "32000"`）：`createAgentSessionServices()` 把错误放进 `diagnostics` 警告，不再是只剩 `Model "..." not found` / `No API key found`。
+- `app.message.followUp`（Alt+Enter）不再忽略打开的自动补全菜单把半截文本入队，改为与 Enter 一致：命令名补全后入队，其他补全只插入。
+- 运行 `!` 命令时提示的取消快捷键改为配置的 `app.interrupt`。
+- `!!` 命令输出不再计入上下文估算，大输出不再提前触发压缩或挤掉近期历史。
+- Konsole 中 Kitty 图片消失；追加图片超出屏幕底部时常规模式清屏并清掉滚动历史。
+- Bedrock 上 Kimi K3.1 与 GLM 5.3 忽略所选 thinking level；Kimi K3/K3.1 不再把早期 reasoning 回传（此前会让后续轮次失败）。
+- Copilot 走 `openai-completions` 的模型轮次之间丢失 reasoning 状态。
+- `/llama`「Download model」在查询形如 `owner/repository` 且用方向键移动过选择时会下载输入文本而非高亮结果。
+- 键位提示改为跟随重映射：扩展编辑器与会话重命名用 `tui.input.submit`，`/hotkeys` 自动补全取消用 `tui.select.cancel`，设置子菜单、`/config` 选择器、会话选择器与全屏复制设置也不再硬编码按键。
+- codemode 图片生成对失败的 OpenRouter 响应不再报成功；图片与 classifier 用量计入 reasoning tokens，图片用量区分输出图片 token，OpenRouter 成本按上报总额或模型图片输出单价估算。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.7.0 ｜ 共 1 个新版本
+
+---
+2026-11-27 | v1.7.0 | 2026-11-27T17:01:43Z
