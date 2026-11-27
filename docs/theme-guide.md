@@ -33,7 +33,7 @@
 
 类名属于实现细节，可能随版本变化；以下属性是稳定契约，结构化主题请只依赖它们：
 
-**区域钩子 `data-pane`**：`sidebar` `topbar` `workspace` `work-area` `conversation` `timeline` `composer` `composer-status-stack` `task-panel` `memory-panel` `preview` `terminal` `ssh` `ssh-files` `question-panel` `settings-dialog` `permission-dialog` `landing` `turn-minimap` `markdown-outline` `design` `design-toolbar` `design-tools` `design-canvas` `design-layers` `design-inspector` `gallery-menu` `gallery-wall` `gallery-services` `automation-settings` `automation-dialog` `automation-panel` `automation-center` `memory-center` `context-center` `agent-settings` `general-settings` `model-settings` `resource-settings` `skill-store` `intranet-skill-store` `im-channel-settings` `appearance-settings` `subagent-settings` `hooks-settings` `usage-settings`
+**区域钩子 `data-pane`**：`sidebar` `topbar` `workspace` `work-area` `conversation` `timeline` `composer` `composer-status-stack` `task-panel` `memory-panel` `preview` `terminal` `ssh` `ssh-files` `question-panel` `settings-dialog` `permission-dialog` `landing` `turn-minimap` `markdown-outline` `design` `design-toolbar` `design-tools` `design-canvas` `design-layers` `design-inspector` `gallery-menu` `gallery-wall` `gallery-services` `automation-settings` `automation-dialog` `automation-center` `memory-center` `context-center` `agent-settings` `general-settings` `model-settings` `resource-settings` `skill-store` `intranet-skill-store` `im-channel-settings` `appearance-settings` `subagent-settings` `hooks-settings` `usage-settings`
 
 > `design` 是设计模式（Design Studio，顶栏调色板按钮进入）的工作台外壳——顶栏工具栏 + 左侧图层树（`design-layers`）+ 中部无限画布（`design-canvas`）+ 右侧属性检查器（`design-inspector`）。工作台底色走 `--panel-bg-preview`（缺省 `--panel-bg`）与既有表面 token，跟随主题；画布点阵/参考线/选择框用 `--border`/`--accent` 派生，主题可用 `[data-pane="design"]` 后代选择器重设计。 `design-tools` 是画布顶部居中的浮动绘图工具胶囊（选择/画板/矩形/文本），激活按钮带 `aria-pressed="true"`。
 
@@ -84,7 +84,7 @@
 
 > `usage-settings` 是设置页「用量统计」tab（2026-09-23 重设计）——纯只读页：顶部固定条（标题 + 范围筛选 `data-control="usage-agent-filter"` + 刷新）+ 可滚动正文（三张总览卡 `.usage-summary-card` + 四张 `.usage-card`：活跃热力 / 按天 / 按模型 / 最近会话）；**没有操作条**。
 
-> `automation-settings` 是设置页「自动化任务」tab（双子页：「任务」列表 + 搜索 + 过滤器 / 「运行记录」历史面板，位于 `settings-dialog` 内）；`automation-dialog` 是「创建/编辑定时任务」弹窗。二者都随设置页/弹窗配色走，主题可用 `--panel-bg` 派生背景与 `--border`/`--surface-*` 控制排版。相关控件钩子：`data-control="automation-open"`（侧栏「新建话题」下方的「自动化」入口 + 折叠态窄条图标；2026-11-02 起打开右侧 `automation-panel`，设置页 tab 作为完整管理入口保留）、`automation-run`（任务行/面板卡内的「运行一次」）、`automation-toggle`（启停开关，`role="switch"` + `aria-checked` 标记两态）、`automation-runs-tab`（设置页子页「运行记录」）、`automation-stop`（面板中运行中任务的「停止本次」，只中止本次后台运行）、`automation-panel-close`（关闭面板）、`automation-panel-manage`（面板底部「管理全部」，打开 `automation-center` 管理页）、`automation-sessions-toggle`（侧栏底部「自动化会话 N」收纳开关，默认隐藏运行会话）。未在控件列枚举的地方（如编辑/删除按钮）用类名 `.automation-*` 命中。`automation-panel` 是 work-area 内右侧绝对定位 dock，宽度 `--automation-panel-width`（缺省 386px），打开时单窗口 `.timeline` / `.composer` 会让出宽度；与预览面板互斥。`automation-center` 是面板底部「管理全部」进入的完整管理页（work-area 覆盖层，左侧任务列表 + 右侧详情/运行记录/参数栏），`automation-center-back` 返回对话；打开时隐藏会话区的待办/记忆浮层。
+> `automation-settings` 是设置页「自动化任务」tab（位于 `settings-dialog` 内，2026-11-26 收口为全局并发与超时策略卡 + 直达任务工作台入口）；`automation-dialog` 是「创建/编辑自动化任务」弹窗；`automation-center` 是统一的全页「任务工作台」（work-area 覆盖页，含运转总览、快速派发栏、任务与排期、运行记录及就地转写预览），打开时隐藏会话区的待办/记忆浮层。相关控件钩子：`data-control="automation-open"`（侧栏「工作台」入口 + 折叠态窄条图标，直接打开全页 `automation-center` 并带运行中/需关注角标）、`automation-dispatch`（工作台快速派发提交按钮）、`automation-run`（运行一次/重跑）、`automation-toggle`（启停开关，`role="switch"` + `aria-checked` 标记两态）、`automation-runs-tab`（工作台「运行记录」视图 tab）、`automation-stop`（运行中任务的「停止本次」）、`automation-center-back`（返回对话）、`automation-sessions-toggle`（侧栏底部「自动化会话 N」收纳开关，默认隐藏历史流水，但侧栏顶部「运行中」默认露出正在执行的后台任务）。未在控件列枚举的地方用类名 `.automation-*` / `.workbench-*` 命中。
 
 > `ssh` 是预览面板的 SSH 主机管理 tab（`data-pane="ssh"`，与 `terminal` 同层；远程终端 tab 本体也是 `terminal` 区域）。主机列表/表单/指纹确认卡用类名 `.ssh-host-*` / `.ssh-fingerprint-*` 命中，安全存储警告条 `.ssh-insecure-warning`；主机清单按分组折叠展示（`.ssh-group-*` 类名，未分组为固定尾节）。相关控件钩子：`data-control="ssh-open"`（侧栏「新建话题」下方的「SSH」入口 + 折叠态窄条图标）、`ssh-host-create` / `ssh-host-save` / `ssh-host-delete` / `ssh-host-connect`（主机面板动作；`ssh-host-save` 只在编辑表单里出现）、`ssh-host-test`（主机行「测试」：连一次并显示往返延迟，成功/失败都写在行内）、`ssh-trust-fingerprint`（首次连接指纹确认卡）、`ssh-password-submit` / `ssh-password-cancel`（主机没有可用密码时弹出的密码输入卡，含「密码被拒后重弹」）、`ssh-group-create` / `ssh-group-save`（分组新建/保存）；删除分组等未枚举的图标按钮用 `.ssh-host-*` / `.ssh-group-*` 区域内的按钮通用选择器命中。
 
@@ -103,11 +103,10 @@
 | 控件                                        | 值                                               |
 | ------------------------------------------- | ------------------------------------------------ |
 | 新建话题（侧栏）                            | `new-session`                                    |
-| 自动化任务（侧栏新建话题下方 + 折叠窄条）   | `automation-open`                               |
-| 自动化右侧面板：关闭 / 管理全部 / 停止本次 / 自动化会话开关 | `automation-panel-close` / `automation-panel-manage` / `automation-stop` / `automation-sessions-toggle` |
-| 自动化管理页：返回对话 | `automation-center-back` |
-| 自动化任务行：运行一次 / 启停开关（`role="switch"` + `aria-checked`） | `automation-run` / `automation-toggle` |
-| 自动化任务「运行记录」子页 tab（设置页内）   | `automation-runs-tab`                           |
+| 任务工作台（侧栏新建话题下方 + 折叠窄条）   | `automation-open`                               |
+| 任务工作台：快速派发 / 停止本次 / 返回对话 / 自动化会话开关 | `automation-dispatch` / `automation-stop` / `automation-center-back` / `automation-sessions-toggle` |
+| 自动化任务：运行一次 / 启停开关（`role="switch"` + `aria-checked`） | `automation-run` / `automation-toggle` |
+| 任务工作台「运行记录」视图 tab              | `automation-runs-tab`                           |
 | SSH 远程终端（侧栏新建话题下方 + 折叠窄条） | `ssh-open`                                      |
 | SSH 主机面板：新建/保存/删除/连接/测试       | `ssh-host-create` `ssh-host-save` `ssh-host-delete` `ssh-host-connect` `ssh-host-test`（`ssh-host-save` 只在编辑表单里） |
 | SSH 首次连接指纹确认卡的「信任并连接」      | `ssh-trust-fingerprint`                          |
@@ -175,6 +174,8 @@
 **输入框分区钩子 `data-composer-zone`**：`queue`（排队列表）`status-stack`（计划 / 团队两条状态条**共用**的自适应容器，同一元素上带 `data-pane="composer-status-stack"`；它只占 composer 的一个网格行，主题不要再假设「每条状态条各占一行」）`plan`（计划模式状态条）`team`（团队状态条）`attachments`（附件预览条）`error`（附件错误条）`input`（输入行）`footer`（工具栏行）`stats`（dsh 风格会话性能统计行；渲染在输入框卡片**上方**、时间线底部呼吸区内，绝对定位 `bottom: calc(var(--composer-space) - 34px)`，流式时行首带主色实时速度组；空数据整行隐藏，分屏窄格同样隐藏）`popup`（斜杠/引用/访问模式/模型/思考/上下文明细菜单）。
 
 > `popup` 是绝对定位浮层：主题**不得修改其 `position`**（改成 `relative` 会落入网格隐式行并把排布打乱）；给浮层加层级请只改 `z-index`。
+
+**自动化右侧抽屉退役（2026-11-26 迁移说明）**：独立的右侧 `automation-panel` 抽屉已收敛进全页任务工作台 `automation-center`，退役区域 `data-pane="automation-panel"` 与退役控件 `data-control="automation-panel-close"`、`data-control="automation-panel-manage"` 由 `scripts/check_theme.py` 提示为已退役警告（不阻断通过）。
 
 **工作流编排退役（2026-11-23 迁移说明）**：独立的「工作流中心」已下线，下列钩子不再命中任何元素，旧主题里的对应选择器请直接删除——`scripts/check_theme.py` 会把它们提示为「已退役的钩子」（警告，不阻断通过），而真正未知的钩子仍严格报错。退役区域 `data-pane`：`workflow-center` `workflow-list` `workflow-main` `workflow-canvas` `workflow-inspector` `workflow-runs` `workflow-run-details` `workflow-run-strip`；退役输入框分区 `data-composer-zone="workflow"`；退役控件 `data-control`：`workflow-center-open` `workflow-center-close` `workflow-view-edit` `workflow-view-runs` `workflow-refresh` `workflow-open` `workflow-create` `workflow-create-blank` `workflow-copy` `workflow-name` `workflow-save` `workflow-delete` `workflow-delete-confirm` `workflow-delete-cancel` `workflow-dirty-save` `workflow-dirty-discard` `workflow-dirty-cancel` `workflow-run` `workflow-run-start` `workflow-run-cancel` `workflow-run-input` `workflow-run-open` `workflow-run-details` `workflow-run-dismiss` `workflow-run-close` `workflow-run-stop` `workflow-run-execution` `workflow-run-content-artifact` `workflow-run-content-transcript` `workflow-runs-refresh` `workflow-runs-more` `workflow-stop` `workflow-pending-locate` `workflow-node-add` `workflow-layout-auto` `workflow-view-fit` `workflow-zoom-out` `workflow-zoom-in` `workflow-zoom-reset` `workflow-inspector-toggle` `workflow-connect` `workflow-edge-delete` `workflow-node-delete` `workflow-node-kind` `workflow-node-source` `workflow-node-subagent` `workflow-node-thinking` `workflow-node-tools-inherit` `workflow-node-tool` `workflow-node-access` `workflow-node-execution` `workflow-node-artifact-load` `workflow-node-run-details` `workflow-rework-toggle` `workflow-rework-entry` `workflow-rework-gate` `workflow-rework-attempts` `workflow-inspector-workflow-tab`；命令面板动作 `view.workflow`。`composer-status-stack` 与 `data-composer-zone="team"` 仍在契约内（计划 / 团队状态条继续共用该容器）。
 

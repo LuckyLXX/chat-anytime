@@ -34,7 +34,20 @@ PiDesktop 的「自动化任务」让用户配置「在什么时间、让 Agent 
 | `model` | 可选。执行时用哪个模型；**不传则用该 Agent 默认模型**。 |
 | `workspace` | 可选。后台任务的「空间」元数据；会话绑定任务使用目标会话自己的工作区。 |
 | `accessMode` | 可选。`read-only` / `ask` / `workspace` / `full`；**后台无人值守任务建议 `full`**。会话绑定任务沿用原会话权限。 |
-| `skillName` / `subagentName` | 可选。绑定技能/子智能体，v1 仅存为元数据。 |
+| `skillName` / `subagentName` | 可选。绑定技能名（触发时自动按技能规范展开）/ 绑定子智能体名（沿用其角色规范与默认模型）。 |
+| `teamMode` | 可选布尔值。后台执行时开启团队模式（激活 `team_*` 工具，允许后台 Lead 拉起成员协作）。 |
+| `sessionPolicy` | 可选。`new`（每次新建会话，默认）或 `daily`（同任务当日复用同一条专属会话，适合高频值守/日报）。 |
+| `timeoutMinutes` / `maxRetries` | 可选。单次超时分钟数（0=不限时，缺省继承工作台默认）/ 失败自动重试次数（0–3）。 |
+| `misfirePolicy` | 可选。cron 错过触发点策略：`skip`（记录跳过，默认）或 `catchup`（4 小时内开机自动补跑一次）。 |
+
+## 独立后台派单（工作台 `task_dispatch` / `task_status`）
+
+当用户说「**帮我后台派一个任务去做 X，别占用当前对话**」或需要把独立长任务交给其他角色/其他工作区并行执行时，优先使用 **`task_dispatch`**：
+
+- 立刻入队执行（不需等下一分钟 tick），也可传 `delay_seconds` 做延时派发；
+- 受工作台全局并发上限与「同工作区互斥锁」保护，跨工作区自动并行、同工作区自动排队不打架；
+- 支持跨角色指定 `agentId`、指定 `workspace`、绑定 `skillName` / `subagentName`、开启 `teamMode`；
+- 派发后可用 **`task_status`** 查看当前活跃运行、排队原因与近期运行摘要。
 
 ## 一次性任务与会话绑定（重点）
 

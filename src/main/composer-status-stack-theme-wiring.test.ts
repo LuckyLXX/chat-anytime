@@ -108,8 +108,11 @@ describe("主题钩子：五处镜像一次同步", () => {
     for (const name of ["KNOWN_PANES", "KNOWN_CONTROLS", "KNOWN_COMPOSER_ZONES"]) {
       expect([...checkerSet(checker, name)].some((value) => value.startsWith("workflow")), `${name} 仍含 workflow-*`).toBe(false);
     }
-    expect(retiredSet(checker, "pane").size).toBe(8);
-    expect(retiredSet(checker, "control").size).toBe(58);
+    expect(retiredSet(checker, "pane").size).toBe(9);
+    expect(retiredSet(checker, "pane")).toContain("automation-panel");
+    expect(retiredSet(checker, "control").size).toBe(60);
+    expect(retiredSet(checker, "control")).toContain("automation-panel-close");
+    expect(retiredSet(checker, "control")).toContain("automation-panel-manage");
     expect(retiredSet(checker, "composer-zone")).toEqual(new Set(["workflow"]));
   });
 });
