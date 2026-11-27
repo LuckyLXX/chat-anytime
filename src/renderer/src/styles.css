@@ -159,7 +159,7 @@ button, input, select, textarea, summary, label {
    带 transform 的 keyframes 会覆盖它、让面板停在原地。 */
 @keyframes preview-panel-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes preview-panel-out { from { opacity: 1; } to { opacity: 0; } }
-@keyframes dock-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-8px); } }
+@keyframes dock-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(6px); } }
 @keyframes fab-in { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
 @keyframes flyout-in { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
 @keyframes flyout-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateX(-6px); } }
@@ -687,10 +687,8 @@ html[data-ui-blur="off"] *::after {
 .conversation-pane.pane-compact .conversation-stats-line { display: none; }
 .conversation-pane.pane-compact .thinking-control .composer-menu-trigger > span { display: none; }
 .conversation-pane.pane-compact .composer-footer { gap: 4px 8px; }
-/* 分屏格子头部（split-pane-header，30px）在顶部右侧有最大化/关闭按钮，
-   面板坞（待办/记忆）下移避开，否则与其重叠。单窗口无头部、保持 14px。 */
-.conversation-pane.pane-compact .panel-dock-fab,
-.conversation-pane.pane-compact .panel-dock { top: 44px; }
+/* 分屏格子紧凑化：待办/记忆按钮只保留图标与数字徽标，为模型与发送腾出空间。 */
+.conversation-pane.pane-compact .panel-dock-trigger > span { display: none; }
 
 /* 宽度跟随轨道（展开 7px、收起态收到 0）：固定 7px 会在收起的最后半程溢出轨道、
    压到面板左缘上。 */
@@ -1154,6 +1152,7 @@ html[data-ui-blur="off"] *::after {
    以 --composer-space 预留底部空间（含 56px 呼吸区）——本行锚定在呼吸区内，
    无需额外留白；提问面板出现时由 JSX 条件让位隐藏。 */
 .conversation-stats-line { position: absolute; z-index: 9; left: 50%; bottom: calc(var(--composer-space, 122px) - 34px); display: flex; align-items: center; justify-content: center; gap: 8px; max-width: min(962px, calc(100% - 48px)); overflow: hidden; padding: 2px 8px; transform: translateX(-50%); color: var(--text-muted); font-size: 11px; line-height: 18px; white-space: nowrap; user-select: none; pointer-events: none; }
+[data-theme-wallpaper="true"] .conversation-stats-line { padding: 2px 10px; border-radius: 999px; background: color-mix(in oklab, var(--surface) 78%, transparent); backdrop-filter: blur(8px); }
 .conversation-stats-group { overflow: hidden; min-width: 0; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .conversation-stats-group.live { color: var(--accent); }
 .conversation-stats-sep { flex: none; width: 1px; height: 10px; background: var(--border); }
@@ -1479,14 +1478,21 @@ html[data-ui-blur="off"] *::after {
 .hook-sample-field input { width: 100%; min-width: 0; margin: 0; }
 .resource-diagnostics { margin-top: 16px; padding: 9px 10px; border: 1px solid var(--danger-border); border-radius: 6px; color: var(--danger-text); background: var(--danger-soft); font-size: 10px; }
 .resource-diagnostics strong { font-size: 10px; }
-/* 面板坞（待办 + 记忆合并浮动面板）：FAB 开关 + tab 页外壳，原 TaskPanel 与 MemoryPanel 合并 */
-.panel-dock-fab { position: absolute; top: 14px; right: 14px; z-index: 40; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 38px; height: 36px; padding: 0 11px; border: 1px solid var(--border-strong); border-radius: 999px; color: var(--text); background: var(--surface); box-shadow: var(--shadow-md); cursor: pointer; animation: fab-in .15s var(--motion-ease); }
-.panel-dock-fab:hover { border-color: var(--accent); color: var(--accent-text); background: var(--surface-button-hover); }
+/* 面板坞（待办 + 记忆）：底部输入栏内联触发按钮 + 向上贴合输入卡左缘弹出的浮动面板。
+   锚点容器保持 position: static，使 .panel-dock 相对 .composer 定位，窄分屏也不会溢出右缘，
+   且彻底消除旧右上角 FAB 与自动化来源条、个人总控条、分屏头部、作品墙的重叠。 */
+.panel-dock-anchor { display: inline-flex; align-items: center; gap: 2px; min-width: 0; margin-left: 2px; padding-left: 6px; border-left: 1px solid var(--border); }
+.panel-dock-trigger { display: inline-flex; align-items: center; gap: 4px; min-height: 29px; padding: 0 7px; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; font-size: 11px; cursor: pointer; white-space: nowrap; transition: background-color 140ms ease, color 140ms ease; }
+.panel-dock-trigger:hover { color: var(--text); background: var(--surface-button-hover); }
+.panel-dock-trigger.active { color: var(--accent-text); background: var(--accent-soft); font-weight: 600; }
+.panel-dock-count { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 999px; color: var(--on-accent); background: var(--accent); font-size: 9.5px; font-style: normal; font-weight: 700; font-variant-numeric: tabular-nums; }
+.panel-dock-count.neutral { color: var(--text-muted); background: var(--surface-raised); box-shadow: inset 0 0 0 1px var(--border); }
+.panel-dock-trigger.active .panel-dock-count.neutral { color: var(--accent-text); background: var(--surface); box-shadow: inset 0 0 0 1px var(--accent-border); }
 .task-panel-badge { display: grid; place-items: center; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; color: var(--on-accent); background: var(--accent); font-size: 10px; font-weight: 700; }
 .task-panel-badge.neutral { background: var(--surface-raised); color: var(--text-muted); box-shadow: inset 0 0 0 1px var(--border-strong); }
 .task-panel-fab-running { flex: 0 0 auto; color: var(--warning); }
-.panel-dock { position: absolute; top: 14px; right: 14px; z-index: 41; display: flex; flex-direction: column; width: 340px; max-width: calc(100% - 28px); max-height: min(70vh, 560px, calc(100% - 28px)); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-lg); animation: dock-slide-in .22s cubic-bezier(0.16, 1, 0.3, 1); }
-@keyframes dock-slide-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+.panel-dock { position: absolute; bottom: calc(100% + 10px); left: 0; z-index: 41; display: flex; flex-direction: column; width: min(360px, 100%); max-height: min(64vh, 520px); overflow: hidden; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-lg); animation: dock-slide-in .18s cubic-bezier(0.16, 1, 0.3, 1); }
+@keyframes dock-slide-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .panel-dock-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 6px 6px 8px; border-bottom: 1px solid var(--border); }
 .panel-dock-tab { display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; font-size: 11px; font-weight: 650; cursor: pointer; }
 .panel-dock-tab:hover { color: var(--text); background: var(--surface-button-hover); }
@@ -4468,13 +4474,8 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .gallery-data-spacer { flex: 1; }
 .gallery-data-warn { color: var(--danger); font-size: 11px; }
 .gallery-wall-count { color: var(--text-muted); font-size: 11.5px; }
-/* 空态 landing 里的作品墙：原空态是「水平垂直居中」，而作品墙是顶部对齐的
-   网格——上边缘要留出与 topbar 的呼吸间距，且**右侧要给 .panel-dock-fab
-   （position:absolute top:14px right:14px z-index:40）让出位置**：居中的旧空态
-   天然不会与它重叠，顶部对齐后「登记新作品」按钮会正好落在它下面被盖住（实测
-   elementFromPoint 命中 fab）。留白由内边距给，而不是缩小内容。 */
+/* 空态 landing 里的作品墙：顶部对齐网格，上边缘留出与 topbar 的呼吸间距。 */
 .gallery-wall-landing { padding: 18px 6px 6px; }
-.gallery-wall-landing .gallery-wall-head { padding-right: 64px; }
 .gallery-wall-embedded { height: 100%; }
 
 /* 命令面板（Ctrl/Cmd+K）：固定遮罩 + 居中面板；不新增 data-pane，主题用类名定制。 */
