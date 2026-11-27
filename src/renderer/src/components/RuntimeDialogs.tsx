@@ -19,8 +19,14 @@ interface PermissionDialogProps {
 
 export function PermissionDialog({ request, sessionTitle }: PermissionDialogProps): ReactNode {
   const team = request.principal.team;
-  const principalLabel = team ? `团队成员「${team.memberName}」` : permissionPrincipalLabel(request.principal.kind);
-  const contextLabel = [principalLabel, sessionTitle, request.summary].filter(Boolean).join(" · ");
+  const dispatch = request.principal.dispatch;
+  const dispatchWorkspace = dispatch?.workspace.split(/[\\/]/u).filter(Boolean).at(-1);
+  const principalLabel = dispatch
+    ? `后台助手「${dispatch.agentName}」· ${dispatch.taskName}${dispatchWorkspace ? `（${dispatchWorkspace}）` : ""}`
+    : team
+      ? `团队成员「${team.memberName}」`
+      : permissionPrincipalLabel(request.principal.kind);
+  const contextLabel = [principalLabel, dispatch ? undefined : sessionTitle, request.summary].filter(Boolean).join(" · ");
 
   async function resolve(decision: PermissionDecision): Promise<void> {
     await window.piDesktop.send({ type: "permission.resolve", id: request.id, decision });

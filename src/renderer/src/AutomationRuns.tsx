@@ -1,11 +1,11 @@
-// 设置页「自动化任务」→「运行记录」子页：全角色运行历史面板。
-// 数据源 store.automationRuns（automation-runs 推送全量替换）；运行中条目由
-// automation-run running 推送合成置顶。「查看会话」只发 runId，主进程负责
-// 跨角色切换/定位/激活恢复（automation.run.open）。
+// 自动化运行记录列表：支持全角色筛选、活跃并发置顶、清洗摘要展示与就地预览选中。
+// 数据源 store.automationRuns（automation-runs 全量替换）+ store.automationQueue.active（多路并发运行中）。
 
-import { CheckCircle2, CheckCheck, ChevronDown, CircleSlash, CircleStop, Clock, Loader2, MessageSquare, XCircle } from "lucide-react";
+import { CheckCircle2, CheckCheck, ChevronDown, CircleSlash, CircleStop, Clock, ExternalLink, Loader2, MessageSquare, Users, XCircle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AutomationRunRecord, DesktopSettings } from "../../shared/protocol";
+import { plainTextAutomationPreview } from "../../shared/automation";
+import { workspaceDisplayName } from "./lib/automation-task-view";
 import { useDesktopStore } from "./store";
 
 export interface AutomationRunsHighlight {
@@ -17,14 +17,19 @@ export interface AutomationRunsProps {
   settings: DesktopSettings;
   /** 激活会话的助手 id（快照 agentId）；缺省读 store 快照。 */
   activeAgentId?: string;
-  /** toast「查看结果」直达信号：切到本子页后滚动+描边高亮该条（描边 2s 后消隐，展开保留）。 */
+  /** toast「查看结果」直达信号：切到本视图后滚动+描边高亮该条（描边 2s 后消隐）。 */
   highlight?: AutomationRunsHighlight;
-  /** 「查看会话/切换角色查看」：由宿主先关设置页（跳转后的会话不被弹窗遮挡）。 */
+  /** 进入完整会话后通知宿主收起覆盖页。 */
   onOpenSession: () => void;
-  /** 右侧自动化面板的紧凑形态：只保留 全部/成功/失败，隐藏任务筛选与计数。 */
+  /** 就地预览选中回调：提供时点击行选中预览，行尾图标按钮直接打开完整会话。 */
+  selectedRunId?: string;
+  onSelectRun?: (run: AutomationRunRecord) => void;
+  /** 紧凑形态（仅保留全部/成功/失败）。 */
   compact?: boolean;
-  /** 宿主选中的任务：进入运行记录时默认把任务筛选切到它（管理页用）。 */
+  /** 宿主选中的任务：进入运行记录时默认把任务筛选切到它。 */
   initialTaskFilter?: string;
+  /** 隐藏任务下拉（已在任务详情内按单任务展示时）。 */
+  hideTaskFilter?: boolean;
 }
 
 type StatusFilter = "all" | "ok" | "error" | "aborted" | "skipped" | "delivered";
@@ -39,7 +44,7 @@ function formatTime(ts: number): string {
 }
 
 /** 用时：少于 1 分钟显示秒（12s），否则 1m32s / 2m。 */
-function formatDuration(ms: number): string {
+export function formatRunDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -72,11 +77,31 @@ function groupByDay(runs: AutomationRunRecord[]): [string, AutomationRunRecord[]
   return [...groups.entries()];
 }
 
-export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSession, compact = false, initialTaskFilter }: AutomationRunsProps): ReactNode {
+/** 提取行内可读摘要（清洗 HTML 标签，不泄露原始 div/style 源码）。 */
+export function runSummaryLine(run: AutomationRunRecord): string | undefined {
+  if (run.status === "error") return run.error?.trim() || undefined;
+  if (run.status === "aborted") return run.error?.trim() || undefined;
+  if (run.status === "skipped") return run.skipReason?.trim() || undefined;
+  if (!run.preview) return undefined;
+  const cleaned = plainTextAutomationPreview(run.preview, 140);
+  return cleaned || undefined;
+}
+
+export function AutomationRuns({
+  settings,
+  activeAgentId,
+  highlight,
+  onOpenSession,
+  selectedRunId,
+  onSelectRun,
+  compact = false,
+  initialTaskFilter,
+  hideTaskFilter = false
+}: AutomationRunsProps): ReactNode {
   const runs = useDesktopStore((state) => state.automationRuns);
   const automation = useDesktopStore((state) => state.automation);
   const automationRun = useDesktopStore((state) => state.automationRun);
-  // 跨角色判断以激活会话快照为准；旧调用未传 activeAgentId 时直接读 store 快照。
+  const automationQueue = useDesktopStore((state) => state.automationQueue);
   const snapshotAgentId = useDesktopStore((state) => state.snapshot.agentId);
   const currentAgentId = activeAgentId ?? snapshotAgentId;
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -84,9 +109,6 @@ export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSessi
   const [highlightRunId, setHighlightRunId] = useState<string | undefined>(undefined);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  // 直达信号：滚动到该行并描边高亮（2s 后描边消隐）。
-  // at 是每次点击的唯一时间戳：同 runId 再次点击（新 at）也能重新触发；
-  // 仅依赖 at——highlight 对象每次渲染都是新引用，不能作为依赖。
   const highlightAt = highlight?.at;
   useEffect(() => {
     if (!highlight) return;
@@ -103,15 +125,12 @@ export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSessi
     // eslint-disable-next-line react-hooks/exhaustive-deps -- highlight 仅用于读取，at 唯一驱动
   }, [highlightAt]);
 
-  // 管理页切换任务时把筛选跟过去；用户在记录里再手动改就是用户自己的选择。
   useEffect(() => {
     if (initialTaskFilter) setTaskFilter(initialTaskFilter);
   }, [initialTaskFilter]);
 
   const taskOptions = useMemo(() => {
-    // 任务筛选数据源 = 当前全角色任务；运行记录里已删除任务的行不受筛选影响。
     return automation
-      // 当前选中任务即使还没有运行记录也要出现在下拉里，否则 value 落空会看起来「筛选到了不存在的任务」。
       .filter((task) => task.id === initialTaskFilter || runs.some((run) => run.taskId === task.id))
       .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))
       .map((task) => ({ id: task.id, name: task.name, agentId: task.agentId, agentName: settings.agents.find((agent) => agent.id === task.agentId)?.name ?? task.agentId }));
@@ -126,24 +145,41 @@ export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSessi
   }, [runs, statusFilter, taskFilter]);
 
   const groups = useMemo(() => groupByDay(filtered), [filtered]);
-  const runningNow = automationRun?.status === "running";
-  const filteredCount = filtered.length + (runningNow ? 1 : 0);
+  const activeEntries = useMemo(() => {
+    const filteredActive = taskFilter === "all"
+      ? automationQueue.active
+      : automationQueue.active.filter((item) => item.taskId === taskFilter);
+    if (filteredActive.length > 0) return filteredActive;
+    if (automationRun?.status === "running" && (taskFilter === "all" || automationRun.id === taskFilter)) {
+      return [{
+        taskId: automationRun.id,
+        taskName: automationRun.taskName ?? "定时任务",
+        agentId: currentAgentId,
+        agentName: settings.agents.find((a) => a.id === currentAgentId)?.name ?? currentAgentId,
+        trigger: "cron" as const,
+        startedAt: automationRun.at,
+        attempt: 1,
+        maxAttempts: 1
+      }];
+    }
+    return [];
+  }, [automationQueue.active, automationRun, taskFilter, currentAgentId, settings.agents]);
+
+  const filteredCount = filtered.length + activeEntries.length;
 
   function send(command: Parameters<typeof window.piDesktop.send>[0]): void { void window.piDesktop.send(command); }
 
-  /** 运行记录是导航入口而不是详情容器：有会话的运行直接打开，跳过记录没有可看的会话。 */
   function openRun(run: AutomationRunRecord): void {
     if (run.status === "skipped" || !run.sessionId) return;
     send({ type: "automation.run.open", runId: run.id });
     onOpenSession();
   }
 
-  /** 行内只保留「状态 + 用时」，不再展示提示词/结果摘要。 */
   function outcomeText(run: AutomationRunRecord): string {
     if (run.status === "skipped") return "未运行";
     if (run.status === "delivered") return "已投递";
-    const status = run.status === "ok" ? "成功" : run.status === "aborted" ? "已中止" : "失败";
-    return `${status} · 用时 ${formatDuration(run.durationMs)}`;
+    const status = run.status === "ok" ? "成功" : run.status === "aborted" ? "已中止" : run.timedOut ? "超时" : "失败";
+    return `${status} · 用时 ${formatRunDuration(run.durationMs)}`;
   }
 
   return (
@@ -157,7 +193,7 @@ export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSessi
           <button type="button" className={statusFilter === "skipped" ? "active" : ""} role="tab" aria-selected={statusFilter === "skipped"} onClick={() => setStatusFilter("skipped")}>已跳过</button>
           <button type="button" className={statusFilter === "delivered" ? "active" : ""} role="tab" aria-selected={statusFilter === "delivered"} onClick={() => setStatusFilter("delivered")}>已投递</button></>}
         </div>
-        {!compact && <label className="automation-runs-task-filter" aria-label="任务筛选"><span>任务</span>
+        {!compact && !hideTaskFilter && <label className="automation-runs-task-filter" aria-label="任务筛选"><span>任务</span>
           <select value={taskFilter} onChange={(event) => setTaskFilter(event.target.value)}>
             <option value="all">全部任务</option>
             {taskOptions.map((task) => <option key={task.id} value={task.id}>{task.name}{task.agentName !== task.agentId ? ` · ${task.agentName}` : ""}</option>)}
@@ -167,19 +203,21 @@ export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSessi
         {!compact && <span className="automation-runs-count">共 {filteredCount} 条 · 保留最近 200 条</span>}
       </div>
 
-      {runningNow && (
-        <div className="automation-runs-row running" data-role="automation-running" aria-live="polite">
-          <span className="automation-runs-status running"><Loader2 size={14} className="spinning" /></span>
-          <strong>{automationRun.taskName ?? "定时任务"}</strong>
-          <span className="automation-runs-running-since">运行中 · {formatTime(automationRun.at)} 起</span>
+      {activeEntries.map((entry) => (
+        <div className="automation-runs-row running" key={`live-${entry.taskId}`} data-role="automation-running" aria-live="polite">
+          <div className="automation-runs-row-line">
+            <span className="automation-runs-status running"><Loader2 size={14} className="spinning" /></span>
+            <strong>{entry.taskName}</strong>
+            <span className="automation-runs-running-since">运行中 · {formatTime(entry.startedAt)} 起</span>
+          </div>
         </div>
-      )}
+      ))}
 
       {groups.length === 0
         ? <div className="automation-empty">
             <Clock size={22} />
-            <strong>{runningNow ? "没有匹配的运行记录" : "还没有运行记录"}</strong>
-            <p>{runningNow ? "换个筛选条件试试。" : "任务下一次触发后会出现在这里——保留任务名、时间与结果状态。"}</p>
+            <strong>{activeEntries.length > 0 ? "没有匹配的运行记录" : "还没有运行记录"}</strong>
+            <p>{activeEntries.length > 0 ? "换个筛选条件试试。" : "任务下一次触发或派发后会出现在这里，点击即可就地查看执行摘要与转写。"}</p>
           </div>
         : <div className="automation-runs-groups">
             {groups.map(([label, dayRuns]) => (
@@ -188,28 +226,60 @@ export function AutomationRuns({ settings, activeAgentId, highlight, onOpenSessi
                 <div className="automation-runs-list">
                   {dayRuns.map((run) => {
                     const canOpen = run.status !== "skipped" && Boolean(run.sessionId);
+                    const clickable = Boolean(onSelectRun) || canOpen;
                     const crossRole = run.agentId !== currentAgentId;
+                    const summary = runSummaryLine(run);
+                    const where = workspaceDisplayName(run.workspace);
+                    const isSelected = selectedRunId === run.id;
                     return (
                       <div
-                        className={`automation-runs-row ${run.status}${canOpen ? " clickable" : " static"}${highlightRunId === run.id ? " highlight" : ""}`}
+                        className={`automation-runs-row ${run.status}${clickable ? " clickable" : " static"}${isSelected ? " selected" : ""}${highlightRunId === run.id ? " highlight" : ""}`}
                         key={run.id}
                         data-run-id={run.id}
-                        role={canOpen ? "button" : undefined}
-                        tabIndex={canOpen ? 0 : undefined}
-                        title={canOpen
-                          ? (crossRole ? "打开会话（将切换到该运行所属角色）" : "打开该运行的会话")
-                          : run.status === "skipped" ? (run.skipReason ?? "本轮未运行") : undefined}
-                        onClick={canOpen ? () => openRun(run) : undefined}
-                        onKeyDown={canOpen ? (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openRun(run); } } : undefined}
+                        role={clickable ? "button" : undefined}
+                        tabIndex={clickable ? 0 : undefined}
+                        title={onSelectRun
+                          ? "点击就地查看运行摘要与对话记录"
+                          : canOpen
+                            ? (crossRole ? "打开会话（将切换到该运行所属角色）" : "打开该运行的会话")
+                            : run.status === "skipped" ? (run.skipReason ?? "本轮未运行") : undefined}
+                        onClick={clickable ? () => {
+                          if (onSelectRun) onSelectRun(run);
+                          else openRun(run);
+                        } : undefined}
+                        onKeyDown={clickable ? (event) => {
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            if (onSelectRun) onSelectRun(run);
+                            else openRun(run);
+                          }
+                        } : undefined}
                       >
                         <div className="automation-runs-row-line">
-                          {/* skipped 用中性图标（CircleSlash），delivered 用 CheckCheck：跳过/投递都不是失败 */}
                           <span className={`automation-runs-status ${run.status}`} aria-hidden="true">{run.status === "ok" ? <CheckCircle2 size={14} /> : run.status === "aborted" ? <CircleStop size={14} /> : run.status === "skipped" ? <CircleSlash size={14} /> : run.status === "delivered" ? <CheckCheck size={14} /> : <XCircle size={14} />}</span>
                           <strong>{run.taskName}</strong>
+                          {run.teamMode && <span className="automation-runs-chip" title="团队模式执行"><Users size={10} />团队</span>}
+                          {run.trigger === "dispatch" && <span className="automation-runs-chip">派发</span>}
                           <span className="automation-runs-time">{formatTime(run.startedAt)}</span>
                           <span className={`automation-runs-duration ${run.status}`}>{outcomeText(run)}</span>
-                          {canOpen && <MessageSquare size={13} className="automation-runs-open-icon" aria-hidden="true" />}
+                          {canOpen && (onSelectRun ? (
+                            <button
+                              type="button"
+                              className="automation-runs-open-btn"
+                              title={crossRole ? "进入会话接管（将切换角色）" : "进入会话接管"}
+                              aria-label="进入会话"
+                              onClick={(event) => { event.stopPropagation(); openRun(run); }}
+                            ><ExternalLink size={12} /></button>
+                          ) : (
+                            <MessageSquare size={13} className="automation-runs-open-icon" aria-hidden="true" />
+                          ))}
                         </div>
+                        {(summary || where || run.agentName) && (
+                          <div className="automation-runs-row-sub">
+                            <span className="automation-runs-meta-tag">{run.agentName}{where ? ` · ${where}` : ""}</span>
+                            {summary && <span className={`automation-runs-summary ${run.status}`}>{summary}</span>}
+                          </div>
+                        )}
                       </div>
                     );
                   })}

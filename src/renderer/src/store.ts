@@ -2,7 +2,10 @@ import { create } from "zustand";
 import { memoryCacheKey } from "./lib/memory-format";
 import { applyResumeStatePatch, applyRuntimeStatePatch, applySessionStatePatch } from "../../shared/snapshot-patch";
 import { MAX_SESSION_BASELINES, createSessionBaselineCache } from "../../shared/session-baseline-cache";
+import { DEFAULT_AUTOMATION_CONFIG } from "../../shared/automation";
 import type {
+  AutomationConfig,
+  AutomationQueueState,
   AutomationRunRecord,
   AutomationTask,
   ChatMessage,
@@ -337,7 +340,9 @@ export function mergeRecentWorkspacesPreservingIdentity(previous: RuntimeSnapsho
  */
 export function currentPermissionRequest(permissions: PermissionRequest[], sessionId: string | undefined): PermissionRequest | undefined {
   if (!sessionId) return undefined;
-  return permissions.find((request) => request.principal.sessionId === sessionId);
+  return permissions.find((request) =>
+    request.principal.sessionId === sessionId || request.principal.dispatch?.replySessionId === sessionId
+  );
 }
 
 /** 当前激活会话应展示的提问（ask_question）请求；与非激活会话的权限弹窗同理做会话过滤。 */
@@ -635,15 +640,25 @@ interface DesktopState {
   memoryHealth?: MemoryHealth;
   /** 记忆中心图谱：所有助手的主题 + 索引快照 + 健康（响应 memory.overview）。 */
   memoryOverview?: MemoryOverview;
-  /** 全部角色的自动化定时任务列表（automation 推送/目录下发维护，设置页按角色分组）。 */
+  /** 全部角色的自动化定时任务与派发任务列表（automation 推送/目录下发维护）。 */
   automation: AutomationTask[];
-  /** 全角色自动化运行历史（automation-runs 推送全量替换；设置页「运行记录」子页）。 */
+  /** 全角色自动化运行历史（automation-runs 推送全量替换）。 */
   automationRuns: AutomationRunRecord[];
+  /** 自动化工作台全局运行策略（并发上限/默认超时）。 */
+  automationConfig: AutomationConfig;
+  /** 自动化调度器实时队列状态（活跃运行 + 排队等待）。 */
+  automationQueue: AutomationQueueState;
+  /** 工作台内就地预览的运行转写缓存：key = runId 或 sessionId。 */
+  automationTranscripts: Record<string, { messages: ChatMessage[]; live?: boolean }>;
+  /** 运行转写读取错误：key = runId 或 sessionId。 */
+  automationTranscriptErrors: Record<string, string>;
+  /** 上次打开工作台审阅异常的时间戳（用于侧栏工作台徽标计数，打开后清零）。 */
+  automationSeenAttentionAt: number;
   /** 最近一次自动化任务运行结果；App 监听变化，仅在失败/中止时弹 toast。 */
   automationRun?: AutomationRunInfo;
-  /** toast「查看结果」直达信号：AutomationSettings 监听后切「运行记录」子页并高亮该条。 */
+  /** toast「查看结果」直达信号。 */
   automationRunsSignal?: { runId: string; at: number };
-  /** 聊天里「打开定时任务」信号：App 监听后打开设置页自动化 tab（任务列表）。 */
+  /** 聊天里「打开定时任务」信号：App 监听后打开任务工作台。 */
   automationOpenSignal?: number;
   settings: DesktopSettings;
   customProvider?: ProviderSettings;
@@ -948,6 +963,19 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   memoryOverview: undefined,
   automation: [],
   automationRuns: [],
+  automationConfig: { ...DEFAULT_AUTOMATION_CONFIG },
+  automationQueue: { active: [], queued: [] },
+  automationTranscripts: {},
+  automationTranscriptErrors: {},
+  automationSeenAttentionAt: (() => {
+    try {
+      const raw = window.localStorage.getItem("pidesktop.automation-seen-attention-at");
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  })(),
   permissions: [],
   questions: [],
   hookRuns: {},
@@ -997,6 +1025,8 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       memory: bootstrap.resources?.memory ?? get().memory,
       automation: bootstrap.resources?.automation ?? [],
       automationRuns: bootstrap.resources?.automationRuns ?? [],
+      automationConfig: bootstrap.resources?.automationConfig ?? get().automationConfig,
+      automationQueue: bootstrap.resources?.automationQueue ?? get().automationQueue,
       // 作品清单必须从 bootstrap 水合一帧：utility 的启动推送早于本订阅（main 先
       // fork runtime 再建窗口），只靠推送则冷启动后作品墙一直空到下一次变更。
       galleryApps: bootstrap.resources?.gallery ?? get().galleryApps,
@@ -1218,7 +1248,13 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         });
         break;
       case "resources":
-        set({ resources: message.resources });
+        set((state) => ({
+          resources: message.resources,
+          ...(message.resources.automationConfig ? { automationConfig: message.resources.automationConfig } : {}),
+          ...(message.resources.automationQueue ? { automationQueue: message.resources.automationQueue } : {}),
+          ...(state.automation.length === 0 && message.resources.automation.length > 0 ? { automation: message.resources.automation } : {}),
+          ...(state.automationRuns.length === 0 && message.resources.automationRuns.length > 0 ? { automationRuns: message.resources.automationRuns } : {})
+        }));
         break;
       case "skill-detail":
         // 按 id 归位：用户连点不同条目时，晚到的旧回执不会覆盖当前选中项。
@@ -1229,6 +1265,27 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "automation-runs":
         set({ automationRuns: message.runs });
+        break;
+      case "automation-config":
+        set({ automationConfig: message.config });
+        break;
+      case "automation-queue":
+        set({ automationQueue: message.queue });
+        break;
+      case "automation.run.transcript-result":
+        set((state) => {
+          const automationTranscriptErrors = { ...state.automationTranscriptErrors };
+          delete automationTranscriptErrors[message.key];
+          return {
+            automationTranscripts: { ...state.automationTranscripts, [message.key]: { messages: message.messages, live: message.live } },
+            automationTranscriptErrors
+          };
+        });
+        break;
+      case "automation.run.transcript-error":
+        set((state) => ({
+          automationTranscriptErrors: { ...state.automationTranscriptErrors, [message.key]: message.message }
+        }));
         break;
       case "automation-run":
         set({ automationRun: { id: message.id, status: message.status, taskName: message.taskName, runId: message.runId, message: message.message, at: Date.now() } });
@@ -1497,6 +1554,15 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           const next = { ...state.settings };
           if (message.im) next.im = message.im;
           else delete next.im;
+          return { settings: next };
+        });
+        break;
+      case "personal.settings":
+        // Personal Agent 单入口总控模式的权威快照：同步到 store，关闭设置弹窗不回滚。
+        set((state) => {
+          const next = { ...state.settings };
+          if (message.personal) next.personal = message.personal;
+          else delete next.personal;
           return { settings: next };
         });
         break;

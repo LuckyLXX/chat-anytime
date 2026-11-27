@@ -93,4 +93,13 @@ describe("settingsAfterDialogClose", () => {
     expect(cleared.antigravity).toBeUndefined();
     expect("antigravity" in cleared).toBe(false);
   });
+
+  it("弹窗打开期间保存的 Personal 模式配置不会被回滚掉，清空后也不会被复活", () => {
+    const baseline = settings();
+    const live = settings({ personal: { enabled: true, primaryChannelId: "feishu-main", workerAccessMode: "workspace" } });
+    expect(settingsAfterDialogClose(baseline, live).personal).toEqual(live.personal);
+    const cleared = settingsAfterDialogClose(live, settings());
+    expect(cleared.personal).toBeUndefined();
+    expect("personal" in cleared).toBe(false);
+  });
 });

@@ -6,6 +6,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Circle,
   CircleStop,
   Clock,
@@ -23,6 +24,8 @@ import {
   LayoutGrid,
   Search,
   Server,
+  SlidersHorizontal,
+  Square,
   SquarePen,
   SquareTerminal,
   Zap,
@@ -47,11 +50,14 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import type {
   AccessMode,
+  AutomationActiveRun,
+  AutomationQueuedRun,
   BrowserElementPick,
   AgentProfile,
   BuiltinToolName,
   ModelOption,
   MemoryTopicSummary,
+  PersonalModeSettings,
   ProviderOption,
   DivBubbleMode,
   ThinkingLevel,
@@ -74,6 +80,14 @@ import { WorkspaceTree } from "./components/WorkspaceTree";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { ExitWrap, useExitPresence, useExitPresenceValue } from "./components/Presence";
 import { PermissionDialog } from "./components/RuntimeDialogs";
+import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
+import { PersonalSettings } from "./PersonalSettings";
+import {
+  PERSONAL_BUILTIN_AGENT_ID,
+  resolvePersonalDisplayName,
+  resolvePersonalPrimaryChannel,
+  resolvePersonalTagline
+} from "../../shared/personal";
 import { DelegationTranscript } from "./components/DelegationTranscript";
 import { detailTitle } from "./components/QuestionPanel";
 import { compactPath, type Artifact } from "./lib/content";
@@ -88,8 +102,7 @@ import { GalleryDataDialog, GalleryPublishDialog, GalleryWallDialog } from "./co
 import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
 import { SessionSearchResults } from "./components/SessionSearchResults";
-import { AutomationPanel, type AutomationPanelTab } from "./AutomationPanel";
-import { AutomationCenter } from "./AutomationCenter";
+import { AutomationCenter, type AutomationCenterTab } from "./AutomationCenter";
 import { MemoryCenter } from "./MemoryCenter";
 import { ContextCenter } from "./ContextCenter";
 import type { AutomationRunsHighlight } from "./AutomationRuns";
@@ -278,7 +291,7 @@ function PreviewDivider({ split, dragging, onStart, onMove, onEnd, onCancel, onK
     />
   );
 }
-type SettingsTab = "general" | "models" | "agents" | "subagents" | "appearance" | "resources" | "skill-store" | "intranet-store" | "im" | "hooks" | "usage" | "automation" | "mcp" | "skills" | "commands";
+type SettingsTab = "general" | "models" | "agents" | "subagents" | "appearance" | "resources" | "skill-store" | "intranet-store" | "im" | "hooks" | "usage" | "automation" | "mcp" | "skills" | "commands" | "personal";
 
 interface WorkspaceMenuEntry {
   path: string;
@@ -381,7 +394,7 @@ function WorkspaceMenu({ activeWorkspace, recentWorkspaces, sessions, onOpen, on
 }
 
 
-function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void }): ReactNode {
+function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onOpenWorkbench }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onOpenWorkbench(): void }): ReactNode {
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
   // 命令面板/侧栏入口：设置页已打开（初始 tab 已固定）时也能切到指定 tab。
   useEffect(() => {
@@ -473,7 +486,7 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
     <div className="modal-backdrop" role="presentation" onMouseDown={closeSettings}>
       <section className="settings-dialog settings-center settings-wide" data-pane="settings-dialog" onMouseDown={(event) => event.stopPropagation()}>
         <header><div><Settings size={19} /><div><h2>ChatAnyTime 设置</h2><p>模型服务和 Agent 角色配置保存在本机。</p></div></div><button className="icon-button" type="button" title="关闭设置" aria-label="关闭设置" onClick={closeSettings}><X size={18} /></button></header>
-        <div className="settings-body"><nav className="settings-tabs"><button type="button" className={tab === "general" ? "active" : ""} onClick={() => setTab("general")}>通用</button><button type="button" className={tab === "models" ? "active" : ""} onClick={() => setTab("models")}>模型服务</button><button type="button" className={tab === "agents" ? "active" : ""} onClick={() => setTab("agents")}>Agent 角色</button><button type="button" className={tab === "subagents" ? "active" : ""} onClick={() => setTab("subagents")}>子智能体</button><button type="button" className={tab === "mcp" ? "active" : ""} onClick={() => setTab("mcp")}>MCP Server</button><button type="button" className={tab === "skills" ? "active" : ""} onClick={() => setTab("skills")}>Skill</button><button type="button" className={tab === "commands" ? "active" : ""} onClick={() => setTab("commands")}>自定义命令</button><button type="button" className={tab === "skill-store" ? "active" : ""} onClick={() => setTab("skill-store")}>Skill 商店</button><button type="button" className={tab === "intranet-store" ? "active" : ""} onClick={() => setTab("intranet-store")}>内网 Skill 商店</button><button type="button" className={tab === "im" ? "active" : ""} onClick={() => setTab("im")}>消息通道</button><button type="button" className={tab === "hooks" ? "active" : ""} onClick={() => setTab("hooks")}>钩子</button><button type="button" className={tab === "appearance" ? "active" : ""} onClick={() => setTab("appearance")}>外观</button><button type="button" className={tab === "usage" ? "active" : ""} onClick={() => setTab("usage")}>用量统计</button><button type="button" className={tab === "automation" ? "active" : ""} onClick={() => setTab("automation")}>自动化任务</button><div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div></nav><div className="settings-content">{tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}</div></div>
+        <div className="settings-body"><nav className="settings-tabs"><button type="button" className={tab === "general" ? "active" : ""} onClick={() => setTab("general")}>通用</button><button type="button" className={tab === "models" ? "active" : ""} onClick={() => setTab("models")}>模型服务</button><button type="button" className={tab === "agents" ? "active" : ""} onClick={() => setTab("agents")}>Agent 角色</button><button type="button" className={tab === "personal" ? "active" : ""} onClick={() => setTab("personal")}>个人总控</button><button type="button" className={tab === "subagents" ? "active" : ""} onClick={() => setTab("subagents")}>子智能体</button><button type="button" className={tab === "mcp" ? "active" : ""} onClick={() => setTab("mcp")}>MCP Server</button><button type="button" className={tab === "skills" ? "active" : ""} onClick={() => setTab("skills")}>Skill</button><button type="button" className={tab === "commands" ? "active" : ""} onClick={() => setTab("commands")}>自定义命令</button><button type="button" className={tab === "skill-store" ? "active" : ""} onClick={() => setTab("skill-store")}>Skill 商店</button><button type="button" className={tab === "intranet-store" ? "active" : ""} onClick={() => setTab("intranet-store")}>内网 Skill 商店</button><button type="button" className={tab === "im" ? "active" : ""} onClick={() => setTab("im")}>消息通道</button><button type="button" className={tab === "hooks" ? "active" : ""} onClick={() => setTab("hooks")}>钩子</button><button type="button" className={tab === "appearance" ? "active" : ""} onClick={() => setTab("appearance")}>外观</button><button type="button" className={tab === "usage" ? "active" : ""} onClick={() => setTab("usage")}>用量统计</button><button type="button" className={tab === "automation" ? "active" : ""} onClick={() => setTab("automation")}>自动化任务</button><div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div></nav><div className="settings-content">{tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}</div></div>
       </section>
     </div>
   );
@@ -495,12 +508,17 @@ export function App(): ReactNode {
   const checkpointResult = useDesktopStore((state) => state.checkpointResult);
   const automationRun = useDesktopStore((state) => state.automationRun);
   const automation = useDesktopStore((state) => state.automation);
+  const automationRuns = useDesktopStore((state) => state.automationRuns);
+  const automationQueue = useDesktopStore((state) => state.automationQueue);
+  const automationSeenAttentionAt = useDesktopStore((state) => state.automationSeenAttentionAt);
   const automationOpenSignal = useDesktopStore((state) => state.automationOpenSignal);
+  const imStatus = useDesktopStore((state) => state.imStatus);
   const initialize = useDesktopStore((state) => state.initialize);
   const clearError = useDesktopStore((state) => state.clearError);
   // snapshot 字段级订阅。sessions/recentWorkspaces 在 store 合并层做了身份保留
   // （内容不变则复用旧引用），流式帧不会触发这些选择器。
   const activeSessionId = useDesktopStore((state) => state.snapshot.sessionId);
+  const activeSessionFile = useDesktopStore((state) => state.snapshot.sessionFile);
   const planMode = useDesktopStore((state) => state.snapshot.planMode === true);
   const paletteOpenTick = useDesktopStore((state) => state.paletteOpenTick);
   const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
@@ -546,6 +564,60 @@ export function App(): ReactNode {
   const permission = panePermissionRequest(permissions, paneFocusOrder);
   const question = paneQuestionRequest(questions, paneFocusOrder);
   const settings = useDesktopStore((state) => state.settings);
+  const [personalDrawerOpen, setPersonalDrawerOpen] = useState(true);
+  const personalSettings = settings.personal;
+  const personalModeActive = personalSettings?.enabled === true;
+  const personalDisplayName = useMemo(
+    () => resolvePersonalDisplayName(settings.agents, personalSettings),
+    [settings.agents, personalSettings]
+  );
+  const personalTagline = useMemo(
+    () => resolvePersonalTagline(settings.agents, personalSettings),
+    [settings.agents, personalSettings]
+  );
+  const personalPrimaryChannel = personalModeActive ? resolvePersonalPrimaryChannel(settings.im, personalSettings) : undefined;
+  const personalPrimaryStatus = personalPrimaryChannel
+    ? imStatus?.channels.find((item) => item.channelId === personalPrimaryChannel.id)
+    : undefined;
+  const personalPendingApprovalCount = permissions.filter((item) => Boolean(item.principal.dispatch)).length;
+  const activeSessionSummary = useMemo(
+    () => sessionSummaries.find((item) => item.id === activeSessionId),
+    [sessionSummaries, activeSessionId]
+  );
+  const viewingActiveQueueTask = useMemo(
+    () => (activeSessionId ? automationQueue.active.find((item) => item.sessionId === activeSessionId) : undefined),
+    [automationQueue.active, activeSessionId]
+  );
+  const viewingRecentRun = useMemo(
+    () => (activeSessionId ? automationRuns.find((run) => run.sessionId === activeSessionId) : undefined),
+    [automationRuns, activeSessionId]
+  );
+  const viewingWorkerRunNav = useMemo(() => {
+    const taskId = viewingActiveQueueTask?.taskId
+      ?? viewingRecentRun?.taskId
+      ?? (activeSessionSummary?.origin?.kind === "automation" ? activeSessionSummary.origin.taskId : undefined);
+    const task = taskId ? automation.find((item) => item.id === taskId) : undefined;
+    if (!taskId || !viewingRecentRun) return { task, olderRun: undefined, newerRun: undefined };
+    const taskRuns = automationRuns.filter((run) => run.taskId === taskId && run.status !== "skipped" && Boolean(run.sessionId));
+    const idx = taskRuns.findIndex((run) => run.id === viewingRecentRun.id);
+    return {
+      task,
+      newerRun: idx > 0 ? taskRuns[idx - 1] : undefined,
+      olderRun: idx >= 0 && idx + 1 < taskRuns.length ? taskRuns[idx + 1] : undefined
+    };
+  }, [viewingActiveQueueTask, viewingRecentRun, activeSessionSummary, automation, automationRuns]);
+  const isViewingPersonalMain = useMemo(() => {
+    if (!personalModeActive) return true;
+    if (viewingActiveQueueTask || viewingRecentRun) return false;
+    if (activeSessionSummary?.origin?.kind === "personal") return true;
+    if (activeAgentId === PERSONAL_BUILTIN_AGENT_ID) return true;
+    const saved = personalSettings?.mainSessionPath?.trim();
+    const current = activeSessionFile?.trim();
+    if (saved && current) {
+      return saved.replace(/\\/gu, "/").toLowerCase() === current.replace(/\\/gu, "/").toLowerCase();
+    }
+    return !activeSessionSummary || activeSessionSummary.origin?.kind !== "automation";
+  }, [personalModeActive, viewingActiveQueueTask, viewingRecentRun, activeSessionSummary, activeAgentId, personalSettings?.mainSessionPath, activeSessionFile]);
   const galleryApps = useDesktopStore((state) => state.galleryApps);
   // 后台服务看板的数据（主进程推送；进程不随页面/主窗口关闭而停）。
   const galleryServices = useDesktopStore((state) => state.galleryServices);
@@ -645,6 +717,44 @@ export function App(): ReactNode {
   const blurEnabled = resolveBlurEnabled(settings.appearance.blur, softwareRendering);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab | undefined>(undefined);
   function openSettingsOn(tab: SettingsTab): void { openSettings(tab); }
+  function savePersonalSettings(next: PersonalModeSettings): void {
+    if (next.enabled) {
+      setPreviewOpened(false);
+      setAutomationCenterOpen(false);
+      setMemoryCenterOpen(false);
+      setContextCenterOpen(false);
+    }
+    void window.piDesktop.send({ type: "personal.save", settings: next }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "切换 Personal Agent 模式失败");
+    });
+  }
+  function focusPersonalMain(): void {
+    void window.piDesktop.send({ type: "personal.focusMain" }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "返回个人总控主线失败");
+    });
+  }
+  function openPersonalQueueTask(item: AutomationActiveRun | AutomationQueuedRun): void {
+    void window.piDesktop.send({
+      type: "automation.session.open",
+      taskId: item.taskId,
+      ...(item.sessionId ? { sessionId: item.sessionId } : {}),
+      agentId: item.agentId
+    }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "切换至后台任务对话失败");
+    });
+  }
+  function openPersonalRunInPlace(runId: string): void {
+    void window.piDesktop.send({ type: "automation.run.open", runId }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "打开后台任务对话失败");
+    });
+  }
+  function openRunInWorkbench(runId: string): void {
+    void window.piDesktop.send({ type: "automation.run.open", runId })
+      .then(() => savePersonalSettings({ ...(personalSettings ?? { enabled: false }), enabled: false }))
+      .catch((cause: unknown) => {
+        setMessageActionError(cause instanceof Error ? cause.message : "打开后台任务会话失败");
+      });
+  }
   function toggleAutomationSessions(): void {
     setShowAutomationSessions((current) => {
       const next = !current;
@@ -654,12 +764,11 @@ export function App(): ReactNode {
     setSelectedSessionPaths({});
   }
   const [previewOpened, setPreviewOpened] = useState(false);
-  // 自动化面板：B 默认形态（右侧 dock）；与预览面板互斥，P0 固定 386px。
-  const [automationPanelOpen, setAutomationPanelOpen] = useState(false);
-  const [automationPanelTab, setAutomationPanelTab] = useState<AutomationPanelTab>("tasks");
-  const [automationPanelHighlight, setAutomationPanelHighlight] = useState<AutomationRunsHighlight>();
+  // 统一全页任务工作台（替代旧右侧抽屉）：与预览、记忆中心、上下文中心互斥。
   const [automationCenterOpen, setAutomationCenterOpen] = useState(false);
+  const [automationCenterTab, setAutomationCenterTab] = useState<AutomationCenterTab>("overview");
   const [automationCenterTaskId, setAutomationCenterTaskId] = useState<string | undefined>(undefined);
+  const [automationCenterHighlight, setAutomationCenterHighlight] = useState<AutomationRunsHighlight>();
   const [memoryCenterOpen, setMemoryCenterOpen] = useState(false);
   const [contextCenterOpen, setContextCenterOpen] = useState(false);
   /** 打开设置（侧栏按钮 / 顶栏按钮 / Ctrl+, / 命令面板都由它落地）。 */
@@ -677,37 +786,30 @@ export function App(): ReactNode {
   // 事件回调里读最新面板开合状态（与 previewRef 同款模式）。
   const previewOpenedRef = useRef(previewOpened);
   previewOpenedRef.current = previewOpened;
-  function openAutomationPanel(tab: AutomationPanelTab = "tasks", highlight?: AutomationRunsHighlight): void {
-    setAutomationPanelTab(tab);
-    setAutomationPanelHighlight(highlight);
-    setAutomationPanelOpen(true);
-    setAutomationCenterOpen(false);
-    setMemoryCenterOpen(false);
-    setContextCenterOpen(false);
-    setSettingsOpen(false);
-    setPreviewOpened(false);
-    setPreviewAddMenuOpen(false);
-  }
-  function closeAutomationPanel(): void {
-    setAutomationPanelOpen(false);
-  }
-  function openAutomationCenter(taskId?: string): void {
-    setAutomationCenterTaskId(taskId);
+  const markAutomationAttentionSeen = useCallback((): void => {
+    const now = Date.now();
+    useDesktopStore.setState({ automationSeenAttentionAt: now });
+    try { window.localStorage.setItem("pidesktop.automation-seen-attention-at", String(now)); } catch { /* 忽略本地存储失败 */ }
+  }, []);
+  const openAutomationCenter = useCallback((options?: { tab?: AutomationCenterTab; taskId?: string; highlight?: AutomationRunsHighlight } | string): void => {
+    const normalized = typeof options === "string" ? { taskId: options, tab: "tasks" as AutomationCenterTab } : options;
+    setAutomationCenterTab(normalized?.tab ?? (normalized?.taskId ? "tasks" : normalized?.highlight ? "runs" : "overview"));
+    setAutomationCenterTaskId(normalized?.taskId);
+    setAutomationCenterHighlight(normalized?.highlight);
     setAutomationCenterOpen(true);
-    setAutomationPanelOpen(false);
     setMemoryCenterOpen(false);
     setContextCenterOpen(false);
     setSettingsOpen(false);
     setPreviewOpened(false);
     setPreviewAddMenuOpen(false);
-  }
+    markAutomationAttentionSeen();
+  }, [markAutomationAttentionSeen]);
   function closeAutomationCenter(): void {
     setAutomationCenterOpen(false);
   }
-  /** 记忆中心：全幅卡片墙，与自动化中心/上下文中心/预览/设置互斥。 */
+  /** 记忆中心：全幅卡片墙，与任务工作台/上下文中心/预览/设置互斥。 */
   function openMemoryCenter(): void {
     setMemoryCenterOpen(true);
-    setAutomationPanelOpen(false);
     setAutomationCenterOpen(false);
     setContextCenterOpen(false);
     setSettingsOpen(false);
@@ -717,11 +819,10 @@ export function App(): ReactNode {
   function closeMemoryCenter(): void {
     setMemoryCenterOpen(false);
   }
-  /** 上下文中心：只读的会话成分页，与记忆/自动化/预览互斥（都占 work-area 覆盖层）。 */
+  /** 上下文中心：只读的会话成分页，与记忆/工作台/预览互斥（都占 work-area 覆盖层）。 */
   function openContextCenter(): void {
     setContextCenterOpen(true);
     setMemoryCenterOpen(false);
-    setAutomationPanelOpen(false);
     setAutomationCenterOpen(false);
     setSettingsOpen(false);
     setPreviewOpened(false);
@@ -763,16 +864,16 @@ export function App(): ReactNode {
     if (!message) return;
     setAutomationToast({ message, runId: automationRun.runId });
   }, [automationRun]);
-  // 聊天里的 automation_create 卡片「打开」：打开右侧自动化面板（任务列表）。
+  // 聊天里的 automation_create 卡片「打开」：直达全页任务工作台（任务与排期）。
   useEffect(() => {
     if (!automationOpenSignal) return;
-    openAutomationPanel("tasks");
+    openAutomationCenter({ tab: "tasks" });
     useDesktopStore.setState({ automationOpenSignal: undefined });
-  }, [automationOpenSignal]);
-  // 「查看结果」直达：打开设置页自动化 tab，写入信号让 AutomationSettings 切「运行记录」子页并高亮该条。
+  }, [automationOpenSignal, openAutomationCenter]);
+  // 「查看结果」直达：打开任务工作台运行记录页并高亮该条。
   function viewAutomationRun(runId: string): void {
     setAutomationToast(undefined);
-    openAutomationPanel("runs", { runId, at: Date.now() });
+    openAutomationCenter({ tab: "runs", highlight: { runId, at: Date.now() } });
   }
   // —— 子代理完整记录（只读弹窗目标）；App 层开关，DelegationTranscript 挂在这里 ——
   const [transcriptTarget, setTranscriptTarget] = useState<DelegationProgress>();
@@ -787,7 +888,6 @@ export function App(): ReactNode {
   // —— 界面动效：模态/面板的退出动画窗口（useExitPresence 延迟卸载 + styles.css
   // 退场动画；时长与 styles.css「界面动效基建」注释的对照表一致）——
   const settingsPresence = useExitPresence(settingsOpen, 160);
-  const automationPanelPresence = useExitPresence(automationPanelOpen, 180);
   const automationCenterPresence = useExitPresence(automationCenterOpen, 180);
   const memoryCenterPresence = useExitPresence(memoryCenterOpen, 160);
   const contextCenterPresence = useExitPresence(contextCenterOpen, 160);
@@ -1367,11 +1467,21 @@ export function App(): ReactNode {
   }, [sessionSummaries]);
   const sessionViewOptions = useMemo(() => ({ showAutomation: showAutomationSessions }), [showAutomationSessions]);
   const visibleSessions = useMemo(() => sessionsForView(sessionSummaries, sessionView, sessionViewOptions), [sessionSummaries, sessionView, sessionViewOptions]);
-  // 「运行中」分区（跨工作区）：分组默认折叠时，别的工作区里正在跑的会话在列表里
-  // 根本看不见，切过去得先翻分组。这里摊平一份（rail 角标也用它），列表顶部那份
-  // 再按搜索词过滤——两处口径一致，不另算一遍筛选。
-  const runningSessions = useMemo(() => collectRunningSessions(sessionsForView(sessionSummaries, "active", sessionViewOptions)), [sessionSummaries, sessionViewOptions]);
+  // 「运行中」分区（跨工作区）：默认露出正在后台运行的自动化/派发任务（带 ⚡ 标），
+  // 让主页一眼看见谁在干活、点一下就能围观或接管；下方工作区话题列表与「已完成」仍默认隐藏历史流水。
+  const runningSessions = useMemo(() => collectRunningSessions(sessionsForView(sessionSummaries, "active", { showAutomation: true })), [sessionSummaries]);
   const listedRunningSessions = useMemo(() => collectRunningSessions(runningSessions, sidebarQuery, agentNames), [runningSessions, sidebarQuery, agentNames]);
+  const automationRunningCount = useMemo(() => {
+    if (automationQueue.active.length > 0) return automationQueue.active.length;
+    return automationRun?.status === "running" ? 1 : 0;
+  }, [automationQueue.active.length, automationRun?.status]);
+  const automationAttentionCount = useMemo(() => {
+    if (automationCenterOpen) return 0;
+    return automationRuns.filter((run) => {
+      if (run.reviewState === "pending") return true;
+      return !run.reviewState && (run.status === "error" || run.status === "aborted") && run.startedAt > automationSeenAttentionAt;
+    }).length;
+  }, [automationRuns, automationSeenAttentionAt, automationCenterOpen]);
   // 「已完成」分区（跨工作区，2026-11-13）：最近 5 个回合已结束的会话。与「运行中」
   // 同一套两段式计算（先摊平、列表那份再按搜索词过滤）。已在眼前的会话（激活会话 +
   // 分屏格子）不重复占位：分区只负责把「别处刚做完的」找回来，切走后它会自动回来。
@@ -2016,7 +2126,6 @@ export function App(): ReactNode {
   // 稳定身份——下游 openArtifactPreview/openFilePreview/openPlanPreview 等
   // memo 化回调全部依赖它，不稳定会级联击穿 ConversationPane 的 memo。
   const openPreviewTarget = useCallback((target: PreviewTarget, id: string = previewTargetKey(target)): void => {
-    setAutomationPanelOpen(false);
     setAutomationCenterOpen(false);
     setPreviewOpened(true);
     setPreview((current) => {
@@ -2078,7 +2187,6 @@ export function App(): ReactNode {
 
   /** 切到某个已有的预览标签（不新建、不重建 native 视图；面板收起时一并拉开）。 */
   function revealPreviewTab(id: string): void {
-    setAutomationPanelOpen(false);
     setAutomationCenterOpen(false);
     setPreviewOpened(true);
     setPreview((current) => (current ? { ...current, activeTabId: id } : current));
@@ -2227,6 +2335,7 @@ export function App(): ReactNode {
           onOpenDiff={openDiffPreview}
           onOpenPlanDetail={openPlanPreview}
           onOpenMemoryTopic={openMemoryTopic}
+          onOpenAutomationWorkbench={openAutomationCenter}
           onOpenMemoryCenter={openMemoryCenter}
           onOpenContextCenter={openContextCenter}
           onOpenTranscript={setTranscriptTarget}
@@ -2486,7 +2595,7 @@ export function App(): ReactNode {
                     >
                       {openingSession && sameSessionPath(openingSession.path, item.path) ? <LoaderCircle size={14} className="spinning" /> : <i className="session-status-dot running" aria-hidden />}
                       <span>
-                        <span className="session-item-heading"><strong>{item.title}</strong></span>
+                        <span className="session-item-heading">{isAutomationSessionSummary(item) && <span className="session-automation-origin" title="后台自动化/派发任务"><Zap size={11} /></span>}<strong>{item.title}</strong></span>
                         {/* 第二行只放**工作区**：这是用户要选的那一条信息（助手名在 title 里），
                             挤上「· 默认助手」会把工作区名截掉一半，那正是这个分区存在的意义。 */}
                         <small className="session-running-where" title={`${where} · ${agentName}`}>{where}</small>
@@ -2659,7 +2768,7 @@ export function App(): ReactNode {
         </button>
       )}
       <button className="new-session-button" data-control="new-session" type="button" title={`在当前工作区新建话题（${APP_SHORTCUT_LABELS["new-session"]}）`} disabled={!activeWorkspace} onClick={() => void createNewSession()}><MessageSquarePlus size={16} />新建话题</button>
-      <button className={`automation-nav-button${automationPanelOpen || automationCenterOpen ? " active" : ""}`} data-control="automation-open" type="button" title="自动化任务" aria-label="自动化任务" aria-pressed={automationPanelOpen || automationCenterOpen} onClick={() => automationPanelOpen ? closeAutomationPanel() : automationCenterOpen ? closeAutomationCenter() : openAutomationPanel()}><Zap size={15} /><span>自动化</span></button>
+      <button className={`automation-nav-button${automationCenterOpen ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={automationCenterOpen} onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}><Zap size={15} /><span>工作台</span>{automationRunningCount > 0 ? <em className="automation-nav-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="automation-nav-badge attention">{automationAttentionCount}</em> : null}</button>
       <button className={`automation-nav-button${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={15} /><span>记忆</span></button>
       <button className={`automation-nav-button${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={15} /><span>上下文</span></button>
       <button className="automation-nav-button" data-control="ssh-open" type="button" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={15} /><span>SSH</span></button>
@@ -2758,7 +2867,7 @@ export function App(): ReactNode {
     { id: "view.ssh", title: "打开 SSH 远程终端", group: "打开", keywords: "ssh remote terminal 远程 服务器", icon: Server, run: () => openSshPanel() },
     { id: "view.files", title: "浏览工作区文件", group: "视图", keywords: "files tree 文件树 侧边栏", hint: activeWorkspace ? compactPath(activeWorkspace) : undefined, icon: FolderTree, disabled: !activeWorkspace, run: () => { setSidebarCollapsed(false); setSidebarView("files"); setBrowsingWorkspace(activeWorkspace ?? ""); setTreeRefreshSignal(0); } },
     { id: "view.gallery", title: "打开作品墙", group: "视图", keywords: "gallery 作品 应用", hint: galleryApps.length > 0 ? `${String(galleryApps.length)} 个作品` : undefined, icon: LayoutGrid, run: () => setGalleryWallOpen(true) },
-    { id: "view.automation", title: "打开自动化任务", group: "视图", keywords: "automation schedule 定时 任务", hint: enabledAutomationCount > 0 ? `${String(enabledAutomationCount)} 个启用` : "定时任务", icon: Zap, run: () => openAutomationPanel() },
+    { id: "view.automation", title: "打开任务工作台（派发与定时）", group: "视图", keywords: "automation schedule workbench 定时 任务 工作台 派发", hint: automationRunningCount > 0 ? `${String(automationRunningCount)} 运行中` : enabledAutomationCount > 0 ? `${String(enabledAutomationCount)} 个启用` : "任务工作台", icon: Zap, run: () => openAutomationCenter() },
     { id: "view.memory", title: "打开记忆中心", group: "视图", keywords: "memory 记忆 卡片 索引 长期记忆", hint: "卡片墙 + 模型索引", icon: Brain, run: () => openMemoryCenter() },
     { id: "view.context", title: "查看会话上下文", group: "视图", keywords: "context 上下文 提示词 工具 schema token 成分 系统提示词", hint: "系统提示词与工具声明", searchOnly: true, icon: Layers, run: () => openContextCenter() },
     { id: "settings.open", title: "打开设置", group: "设置", keywords: "settings preference 偏好 配置", shortcut: APP_SHORTCUT_LABELS.settings, icon: Settings, run: () => openSettings() }
@@ -2854,6 +2963,7 @@ export function App(): ReactNode {
     { tab: "general", label: "通用" },
     { tab: "models", label: "模型服务" },
     { tab: "agents", label: "Agent 角色" },
+    { tab: "personal", label: "个人总控" },
     { tab: "subagents", label: "子智能体" },
     { tab: "appearance", label: "外观" },
     { tab: "mcp", label: "MCP Server" },
@@ -2879,16 +2989,79 @@ export function App(): ReactNode {
   if (!ready) return <div className="app-loading"><div className="brand-mark">CA</div><LoaderCircle className="spinning" size={22} /></div>;
 
   return (
-    <div className={`desktop-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+    <div className={`desktop-shell${sidebarCollapsed || personalModeActive ? " sidebar-collapsed" : ""}${personalModeActive ? " personal-mode-shell" : ""}`}>
       {themeLayers.map(({ kind, name }) => (
         <div key={`${kind}-${name}`} className="theme-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
       ))}
-      {sidebarCollapsed ? (
+      {personalModeActive ? (
+        <div className="sidebar-rail personal-rail" data-pane="sidebar" data-ui-sidebar-collapsed>
+          <button
+            type="button"
+            className="rail-brand personal-rail-brand"
+            title="切回工作台模式"
+            aria-label="切回工作台模式"
+            onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
+          >
+            <span className="rail-brand-mark"><Bot size={18} /></span>
+            <LayoutGrid className="rail-brand-expand" size={17} />
+          </button>
+          <div className="sidebar-rail-items">
+            <button
+              type="button"
+              className="rail-new-session"
+              title="开启新的个人总控主线"
+              aria-label="开启新的个人总控主线"
+              onClick={() => void window.piDesktop.send({ type: "personal.newSession" }).catch((cause: unknown) => setMessageActionError(cause instanceof Error ? cause.message : "新建个人主线失败"))}
+            >
+              <MessageSquarePlus size={18} />
+            </button>
+            <button
+              type="button"
+              className={`rail-icon${automationCenterOpen ? " active" : ""}`}
+              data-control="automation-open"
+              title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台"}
+              aria-label="任务工作台"
+              onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}
+            >
+              <Zap size={18} />
+              {automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="rail-icon"
+              title="个人总控配置（名称、人设、模型与单一 Bot）"
+              aria-label="个人总控配置"
+              onClick={() => openSettingsOn("personal")}
+            >
+              <SlidersHorizontal size={18} />
+            </button>
+            <button
+              type="button"
+              className="rail-icon"
+              title="消息通道（单一外部 Bot 配置）"
+              aria-label="消息通道"
+              onClick={() => openSettingsOn("im")}
+            >
+              <MessageCircle size={18} />
+            </button>
+            <button
+              type="button"
+              className="rail-icon"
+              data-control="settings"
+              title="设置"
+              aria-label="设置"
+              onClick={() => openSettings()}
+            >
+              <Settings size={18} />
+            </button>
+          </div>
+        </div>
+      ) : sidebarCollapsed ? (
         <div className="sidebar-rail" data-pane="sidebar" data-ui-sidebar-collapsed>
           <button type="button" className="rail-brand" data-control="sidebar-expand" title="展开侧边栏" aria-label="展开侧边栏" onClick={() => { if (sidebarFlyoutOpen) { setSidebarFlyoutOpen(false); } else { setSidebarCollapsed(false); } }}><span className="rail-brand-mark"><BrandMark size={20} /></span><PanelLeftOpen className="rail-brand-expand" size={18} /></button>
           <div className="sidebar-rail-items">
             <button type="button" className="rail-new-session" data-control="new-session" title={`在当前工作区新建话题（${APP_SHORTCUT_LABELS["new-session"]}）`} aria-label="在当前工作区新建话题" disabled={!activeWorkspace} onClick={() => void createNewSession()}><Plus size={18} /></button>
-            <button type="button" className={`rail-icon${automationPanelOpen || automationCenterOpen ? " active" : ""}`} data-control="automation-open" title="自动化任务" aria-label="自动化任务" onClick={() => automationPanelOpen ? closeAutomationPanel() : automationCenterOpen ? closeAutomationCenter() : openAutomationPanel()}><Zap size={18} /></button>
+            <button type="button" className={`rail-icon${automationCenterOpen ? " active" : ""}`} data-control="automation-open" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台"} aria-label="任务工作台" onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}><Zap size={18} />{automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : automationAttentionCount > 0 ? <span className="rail-running-badge attention">{automationAttentionCount}</span> : null}</button>
             <button type="button" className={`rail-icon${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" title="上下文中心" aria-label="上下文中心" onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={18} /></button>
             <button type="button" className="rail-icon" data-control="ssh-open" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={18} /></button>
             <button type="button" className="rail-icon" data-control="rail-topics" title={runningSessions.length > 0 ? `话题列表（${runningSessions.length} 个运行中）` : "话题列表"} aria-label={runningSessions.length > 0 ? `话题列表，${runningSessions.length} 个运行中` : "话题列表"} onClick={() => { setSidebarView("topics"); setSidebarTab("topics"); setSidebarFlyoutOpen(true); }}><MessageCircle size={18} />{runningSessions.length > 0 ? <span className="rail-running-badge">{runningSessions.length}</span> : null}</button>
@@ -2918,49 +3091,239 @@ export function App(): ReactNode {
 
       <main className="workspace-main" data-pane="workspace">
         <header className="topbar" data-pane="topbar">
-          <div className="project-title"><Folder size={17} /><span><strong>{activeWorkspace?.split(/[\\/]/u).at(-1) ?? "ChatAnyTime"}</strong><small>{activeAgentName} · {activeSessionId ? "当前话题" : "未开始话题"}</small></span>{gitBranch && <span className="git-branch-badge" title={`当前 Git 分支：${gitBranch}`}><GitBranch size={13} />{gitBranch}</span>}</div>
-          <div className="runtime-controls">
-            <WorkspaceMenu
-              activeWorkspace={activeWorkspace}
-              recentWorkspaces={recentWorkspaces}
-              sessions={sessionSummaries}
-              onOpen={(path) => void window.piDesktop.send({ type: "workspace.open", path }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "打开工作区失败"))}
-              onChoose={() => void openWorkspace()}
-              onMenuOpenChange={setWorkspaceMenuOpen}
-            />
-            <button className={`icon-button computer-toggle${computerMode ? " active" : ""}`} data-control="computer-toggle" type="button" disabled={!activeSessionId} aria-label={computerMode ? "关闭电脑控制" : "开启电脑控制"} aria-pressed={computerMode} title={!activeSessionId ? "请先创建或打开一个话题" : computerMode ? "关闭电脑控制（本会话将撤下 computer_* 工具）" : "电脑控制（AI 可枚举/截图/点击/输入本机窗口；本会话注入 computer_* 工具，约 580 tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.computerMode", enabled: !computerMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "电脑控制切换失败"))}><Computer size={18} /></button>
-            <button className={`icon-button team-toggle${teamMode ? " active" : ""}`} data-control="team-toggle" type="button" disabled={!activeSessionId} aria-label={teamMode ? "关闭团队模式" : "开启团队模式"} aria-pressed={teamMode} title={!activeSessionId ? "请先创建或打开一个话题" : teamMode ? "关闭团队模式（本会话将撤下 team_* 工具；已创建的成员继续在后台）" : "团队模式（AI 可创建常驻成员、互发消息与共享任务板；本会话注入 team_* 工具，schema 实测 ≈1.1K tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.teamMode", enabled: !teamMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "团队模式切换失败"))}><Users size={18} /></button>
-            <button className={`icon-button design-toggle${designMode ? " active" : ""}`} data-control="design-toggle" type="button" disabled={!activeSessionId} aria-label={designMode ? "退出设计模式" : "进入设计模式"} aria-pressed={designMode} title={!activeSessionId ? "请先创建或打开一个话题" : designMode ? "退出设计模式（本会话将不再注入设计工具）" : "设计模式（AI 设计工作台；本会话注入 design_* 工具）"} onClick={() => void window.piDesktop.send({ type: "session.designMode", enabled: !designMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "设计模式切换失败"))}><Palette size={18} /></button>
-            <GalleryMenu apps={galleryApps} runningServices={galleryServices.filter(galleryServiceLive).length} onRun={(app) => void runGalleryApp(app)} onDevelop={developGalleryApp} onOpenWall={() => setGalleryWallOpen(true)} onPublish={() => openGalleryDraft()} onMenuOpenChange={setGalleryMenuOpen} />
-            <button className="icon-button preview-panel-toggle" data-control="preview-toggle" type="button" aria-label={previewOpened ? "关闭预览" : "打开预览"} title={previewOpened ? "关闭预览" : "打开预览"} onClick={() => {              // 顶部按钮始终完全关闭/打开预览面板：即使已有标签页也不会
-              // 折叠成残留一列栏+展开按钮的中间态。
-              // 注意：这个按钮只负责面板开合，不要在这里直接开浏览器标签——
-              // 快捷打开浏览器的是 Ctrl+Shift+B 与命令面板的「打开浏览器」（2026-11-05 用户纠正）。
-              if (previewOpened) {
-                setPreviewOpened(false);
-              } else {
-                setAutomationPanelOpen(false);
-                setAutomationCenterOpen(false);
-                setPreviewOpened(true);
-              }
-            }}>{previewOpened ? <PanelRightClose size={18} /> : <Eye size={18} />}</button>
-          </div>
+          {personalModeActive ? (
+            <>
+              <div className="project-title personal-topbar-title">
+                <Bot size={18} />
+                <span>
+                  <strong>{personalDisplayName}</strong>
+                  <small>{personalTagline}</small>
+                </span>
+                <button
+                  type="button"
+                  className={`personal-bot-pill${settings.im?.enabled && personalPrimaryStatus?.state === "connected" ? " is-online" : ""}`}
+                  title="点击配置单一对外 IM Bot 通道"
+                  onClick={() => openSettingsOn("im")}
+                >
+                  <span className="personal-bot-pill-dot" />
+                  <span>
+                    {personalPrimaryChannel
+                      ? settings.im?.enabled
+                        ? (personalPrimaryStatus?.state === "connected"
+                            ? `对外单一 Bot：${personalPrimaryStatus.botName || personalPrimaryChannel.label || (personalPrimaryChannel.kind === "feishu" ? "飞书" : personalPrimaryChannel.id)}`
+                            : `${personalPrimaryChannel.label || (personalPrimaryChannel.kind === "feishu" ? "飞书" : personalPrimaryChannel.id)} · ${personalPrimaryStatus?.state === "connecting" ? "连接中" : "未连上"}`)
+                        : "外部 IM 总开关未开"
+                      : "配置外部单一 Bot"}
+                  </span>
+                </button>
+              </div>
+              <div className="runtime-controls">
+                <button
+                  type="button"
+                  className="personal-topbar-btn"
+                  title="配置个人总控名称、人设、默认模型与后台权限"
+                  onClick={() => openSettingsOn("personal")}
+                >
+                  <SlidersHorizontal size={14} />
+                  <span>总控配置</span>
+                </button>
+                <button
+                  type="button"
+                  className={`personal-topbar-btn${personalDrawerOpen ? " active" : ""}`}
+                  aria-pressed={personalDrawerOpen}
+                  title={personalDrawerOpen ? "收起后台任务流抽屉" : "展开后台任务流抽屉"}
+                  onClick={() => setPersonalDrawerOpen((open) => !open)}
+                >
+                  <ListChecks size={15} />
+                  <span>任务流</span>
+                  {(automationQueue.active.length + personalPendingApprovalCount) > 0 && (
+                    <span className={`personal-topbar-count${personalPendingApprovalCount > 0 ? " is-warning" : ""}`}>
+                      {automationQueue.active.length + personalPendingApprovalCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className="personal-topbar-btn"
+                  title="切回完整多工作区与多助手工作台（不丢失当前主线与后台任务）"
+                  onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
+                >
+                  <LayoutGrid size={15} />
+                  <span>切回工作台</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="project-title"><Folder size={17} /><span><strong>{activeWorkspace?.split(/[\\/]/u).at(-1) ?? "ChatAnyTime"}</strong><small>{activeAgentName} · {activeSessionId ? "当前话题" : "未开始话题"}</small></span>{gitBranch && <span className="git-branch-badge" title={`当前 Git 分支：${gitBranch}`}><GitBranch size={13} />{gitBranch}</span>}</div>
+              <div className="runtime-controls">
+                <button
+                  type="button"
+                  className="personal-mode-entry"
+                  aria-label="进入 Personal Agent 单入口模式"
+                  title="切换至 Personal Agent 模式：对外只提供一个 Bot，后台自动分发任务给各助手去工作区完成"
+                  onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: false }), enabled: true })}
+                >
+                  <Bot size={15} />
+                  <span>Personal</span>
+                </button>
+                <WorkspaceMenu
+                  activeWorkspace={activeWorkspace}
+                  recentWorkspaces={recentWorkspaces}
+                  sessions={sessionSummaries}
+                  onOpen={(path) => void window.piDesktop.send({ type: "workspace.open", path }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "打开工作区失败"))}
+                  onChoose={() => void openWorkspace()}
+                  onMenuOpenChange={setWorkspaceMenuOpen}
+                />
+                <button className={`icon-button computer-toggle${computerMode ? " active" : ""}`} data-control="computer-toggle" type="button" disabled={!activeSessionId} aria-label={computerMode ? "关闭电脑控制" : "开启电脑控制"} aria-pressed={computerMode} title={!activeSessionId ? "请先创建或打开一个话题" : computerMode ? "关闭电脑控制（本会话将撤下 computer_* 工具）" : "电脑控制（AI 可枚举/截图/点击/输入本机窗口；本会话注入 computer_* 工具，约 580 tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.computerMode", enabled: !computerMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "电脑控制切换失败"))}><Computer size={18} /></button>
+                <button className={`icon-button team-toggle${teamMode ? " active" : ""}`} data-control="team-toggle" type="button" disabled={!activeSessionId} aria-label={teamMode ? "关闭团队模式" : "开启团队模式"} aria-pressed={teamMode} title={!activeSessionId ? "请先创建或打开一个话题" : teamMode ? "关闭团队模式（本会话将撤下 team_* 工具；已创建的成员继续在后台）" : "团队模式（AI 可创建常驻成员、互发消息与共享任务板；本会话注入 team_* 工具，schema 实测 ≈1.1K tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.teamMode", enabled: !teamMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "团队模式切换失败"))}><Users size={18} /></button>
+                <button className={`icon-button design-toggle${designMode ? " active" : ""}`} data-control="design-toggle" type="button" disabled={!activeSessionId} aria-label={designMode ? "退出设计模式" : "进入设计模式"} aria-pressed={designMode} title={!activeSessionId ? "请先创建或打开一个话题" : designMode ? "退出设计模式（本会话将不再注入设计工具）" : "设计模式（AI 设计工作台；本会话注入 design_* 工具）"} onClick={() => void window.piDesktop.send({ type: "session.designMode", enabled: !designMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "设计模式切换失败"))}><Palette size={18} /></button>
+                <GalleryMenu apps={galleryApps} runningServices={galleryServices.filter(galleryServiceLive).length} onRun={(app) => void runGalleryApp(app)} onDevelop={developGalleryApp} onOpenWall={() => setGalleryWallOpen(true)} onPublish={() => openGalleryDraft()} onMenuOpenChange={setGalleryMenuOpen} />
+                <button className="icon-button preview-panel-toggle" data-control="preview-toggle" type="button" aria-label={previewOpened ? "关闭预览" : "打开预览"} title={previewOpened ? "关闭预览" : "打开预览"} onClick={() => {              // 顶部按钮始终完全关闭/打开预览面板：即使已有标签页也不会
+                  // 折叠成残留一列栏+展开按钮的中间态。
+                  // 注意：这个按钮只负责面板开合，不要在这里直接开浏览器标签——
+                  // 快捷打开浏览器的是 Ctrl+Shift+B 与命令面板的「打开浏览器」（2026-11-05 用户纠正）。
+                  if (previewOpened) {
+                    setPreviewOpened(false);
+                  } else {
+                    setAutomationCenterOpen(false);
+                    setPreviewOpened(true);
+                  }
+                }}>{previewOpened ? <PanelRightClose size={18} /> : <Eye size={18} />}</button>
+              </div>
+            </>
+          )}
         </header>
 
           <div
             ref={workAreaRef}
             data-pane="work-area"
-            className={`work-area${designMode ? " design-mode" : ` ${workAreaPreviewClasses({ open: previewOpened, tabs: Boolean(preview && preview.tabs.length > 0) })}`}${automationPanelPresence.rendered ? " automation-panel-open" : ""}${automationCenterPresence.rendered ? " automation-center-open" : ""}${memoryCenterPresence.rendered ? " memory-center-open" : ""}${contextCenterPresence.rendered ? " context-center-open" : ""}${designDragging ? " is-design-dragging" : !designMode && previewDragging ? " is-preview-dragging" : ""}`}
-            style={designMode
-              ? { "--design-split": `${designSplit}%` } as CSSProperties
-              : {
-                  ...(previewVisible ? { "--preview-split": `${previewSplit}%` } : {}),
-                  ...(automationPanelPresence.rendered ? { "--automation-panel-width": "386px" } : {})
-                } as CSSProperties}
+            className={`work-area${personalModeActive ? " personal-mode-work-area" : designMode ? " design-mode" : ` ${workAreaPreviewClasses({ open: previewOpened, tabs: Boolean(preview && preview.tabs.length > 0) })}`}${automationCenterPresence.rendered ? " automation-center-open" : ""}${memoryCenterPresence.rendered ? " memory-center-open" : ""}${contextCenterPresence.rendered ? " context-center-open" : ""}${!personalModeActive && designDragging ? " is-design-dragging" : !personalModeActive && !designMode && previewDragging ? " is-preview-dragging" : ""}`}
+            style={personalModeActive
+              ? undefined
+              : designMode
+                ? { "--design-split": `${designSplit}%` } as CSSProperties
+                : (previewVisible ? { "--preview-split": `${previewSplit}%` } as CSSProperties : undefined)}
           >
-          {/* 设计模式：画布工作台占主体 + AI 对话侧栏（ConversationPane 完整复用）；
-              分屏树保留但不渲染，退出设计模式即恢复；预览面板不挂载（互斥）。 */}
-          {designMode ? (
+          {personalModeActive ? (
+            <div className={`personal-mode-layout${personalDrawerOpen ? " drawer-open" : ""}`}>
+              <div className="personal-chat-stage">
+                {!isViewingPersonalMain && (() => {
+                  const isRunning = Boolean(viewingActiveQueueTask) || runtimeBusy;
+                  const runDurationSec = viewingRecentRun ? Math.max(0, Math.round(viewingRecentRun.durationMs / 1000)) : undefined;
+                  const runDurationText = runDurationSec !== undefined
+                    ? (runDurationSec < 60 ? `${runDurationSec}s` : `${Math.floor(runDurationSec / 60)}m${runDurationSec % 60 > 0 ? `${runDurationSec % 60}s` : ""}`)
+                    : undefined;
+                  const statusTone = isRunning ? "running" : (viewingRecentRun?.status ?? "muted");
+                  const statusText = isRunning
+                    ? "实时运行中"
+                    : viewingRecentRun
+                      ? `${viewingRecentRun.status === "ok" ? "成功" : viewingRecentRun.status === "aborted" ? "已中止" : "失败"}${runDurationText ? ` · ${runDurationText}` : ""}`
+                      : "后台任务";
+                  const stopTarget = viewingActiveQueueTask
+                    ? { id: viewingActiveQueueTask.taskId, agentId: viewingActiveQueueTask.agentId }
+                    : viewingWorkerRunNav.task
+                      ? { id: viewingWorkerRunNav.task.id, agentId: viewingWorkerRunNav.task.agentId }
+                      : undefined;
+                  return (
+                    <div className="personal-worker-banner" role="region" aria-label="后台任务对话栏">
+                      <div className="personal-worker-banner-info">
+                        <button type="button" className="personal-worker-back-btn" onClick={focusPersonalMain} title={`返回「${personalDisplayName}」主线对话`}>
+                          <ChevronLeft size={14} />
+                          <span>返回总控</span>
+                        </button>
+                        <span className="personal-worker-sep" aria-hidden="true" />
+                        <span className={`personal-worker-pill tone-${statusTone}`}>
+                          {statusText}
+                        </span>
+                        <strong title={viewingActiveQueueTask?.taskName ?? viewingRecentRun?.taskName ?? activeSessionSummary?.title ?? "后台助手对话"}>
+                          {viewingActiveQueueTask?.taskName ?? viewingRecentRun?.taskName ?? activeSessionSummary?.title ?? "后台助手对话"}
+                        </strong>
+                        <span className="personal-worker-meta">
+                          {activeAgentName}{activeWorkspace ? ` · ${activeWorkspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? activeWorkspace}` : ""}
+                        </span>
+                      </div>
+                      <div className="personal-worker-banner-actions">
+                        {(viewingWorkerRunNav.olderRun || viewingWorkerRunNav.newerRun) && (
+                          <span className="automation-origin-nav">
+                            <button
+                              type="button"
+                              disabled={!viewingWorkerRunNav.olderRun}
+                              title="查看上一次运行"
+                              aria-label="查看上一次运行"
+                              onClick={() => { if (viewingWorkerRunNav.olderRun) openPersonalRunInPlace(viewingWorkerRunNav.olderRun.id); }}
+                            ><ChevronLeft size={13} /></button>
+                            <button
+                              type="button"
+                              disabled={!viewingWorkerRunNav.newerRun}
+                              title="查看下一次运行"
+                              aria-label="查看下一次运行"
+                              onClick={() => { if (viewingWorkerRunNav.newerRun) openPersonalRunInPlace(viewingWorkerRunNav.newerRun.id); }}
+                            ><ChevronRight size={13} /></button>
+                          </span>
+                        )}
+                        {isRunning && stopTarget && (
+                          <button
+                            type="button"
+                            className="automation-origin-btn danger"
+                            title="停止该后台任务"
+                            onClick={() => void window.piDesktop.send({ type: "automation.stop", id: stopTarget.id, agentId: stopTarget.agentId })}
+                          >
+                            <Square size={11} />
+                            <span>停止</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          title="切回完整工作台并接管当前后台会话"
+                          onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
+                        >
+                          <LayoutGrid size={13} />
+                          <span>工作台接管</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+                <ConversationPane
+                  sessionId={activeSessionId}
+                  showDock
+                  hideAutomationOriginBanner={!isViewingPersonalMain}
+                  focused
+                  onNewSession={() => void window.piDesktop.send({ type: "personal.newSession" })}
+                  registerComposerApi={registerComposerApi}
+                  draftStore={draftStore}
+                  onOpenArtifact={openArtifactPreview}
+                  onOpenFile={openFilePreview}
+                  onOpenDiff={openDiffPreview}
+                  onOpenPlanDetail={openPlanPreview}
+                  onOpenMemoryTopic={openMemoryTopic}
+                  onOpenMemoryCenter={openMemoryCenter}
+                  onOpenContextCenter={openContextCenter}
+                  onOpenAutomationWorkbench={openAutomationCenter}
+                  onOpenTranscript={setTranscriptTarget}
+                  onActionError={setActionError}
+                  onRollback={mainPaneRollback}
+                />
+              </div>
+              {personalDrawerOpen && (
+                <PersonalModeDrawer
+                  activeSessionId={activeSessionId}
+                  queue={automationQueue}
+                  runs={automationRuns}
+                  permissions={permissions}
+                  onOpenPersonalSettings={() => openSettingsOn("personal")}
+                  onOpenImSettings={() => openSettingsOn("im")}
+                  onOpenActiveTask={openPersonalQueueTask}
+                  onOpenQueuedTask={openPersonalQueueTask}
+                  onOpenRun={openPersonalRunInPlace}
+                  onOpenRunInWorkbench={openRunInWorkbench}
+                  onClose={() => setPersonalDrawerOpen(false)}
+                />
+              )}
+            </div>
+          ) : designMode ? (
             <>
               <DesignStudio onSendToAi={sendDesignSelection} />
               <div
@@ -2990,6 +3353,7 @@ export function App(): ReactNode {
                   onOpenMemoryTopic={openMemoryTopic}
                   onOpenMemoryCenter={openMemoryCenter}
                   onOpenContextCenter={openContextCenter}
+                  onOpenAutomationWorkbench={openAutomationCenter}
                   onOpenTranscript={setTranscriptTarget}
                   onActionError={setActionError}
                   onRollback={mainPaneRollback}
@@ -3020,6 +3384,7 @@ export function App(): ReactNode {
               onOpenDiff={openDiffPreview}
               onOpenPlanDetail={openPlanPreview}
               onOpenMemoryTopic={openMemoryTopic}
+              onOpenAutomationWorkbench={openAutomationCenter}
               onOpenTranscript={setTranscriptTarget}
               onActionError={setActionError}
               onRollback={mainPaneRollback}
@@ -3035,23 +3400,6 @@ export function App(): ReactNode {
             <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
           )}</ExitWrap>}
           </>)}
-          {automationPanelPresence.rendered && (
-            <ExitWrap exiting={automationPanelPresence.exiting}>
-              <AutomationPanel
-                models={models}
-                providers={providers}
-                settings={settings}
-                workspacePath={activeWorkspace}
-                activeAgentId={activeAgentId}
-                tab={automationPanelTab}
-                onTabChange={setAutomationPanelTab}
-                highlight={automationPanelHighlight}
-                onClose={closeAutomationPanel}
-                onManageAll={() => openAutomationCenter()}
-                onOpenSession={closeAutomationPanel}
-              />
-            </ExitWrap>
-          )}
           {automationCenterPresence.rendered && (
             <ExitWrap exiting={automationCenterPresence.exiting}>
               <AutomationCenter
@@ -3060,9 +3408,12 @@ export function App(): ReactNode {
                 settings={settings}
                 workspacePath={activeWorkspace}
                 activeAgentId={activeAgentId}
+                initialTab={automationCenterTab}
                 initialTaskId={automationCenterTaskId}
+                highlight={automationCenterHighlight}
                 onClose={closeAutomationCenter}
                 onOpenSession={closeAutomationCenter}
+                onOpenArtifact={(artifact) => { closeAutomationCenter(); openArtifactPreview(artifact); }}
               />
             </ExitWrap>
           )}
@@ -3082,7 +3433,7 @@ export function App(): ReactNode {
         </div>
       </main>
 
-      {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} /></ExitWrap>}
+      {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
       {permissionPresence.rendered && (() => { const permission = permissionPresence.value; return permission ? <ExitWrap exiting={permissionPresence.exiting}><PermissionDialog request={permission} sessionTitle={sessionSummaries.find((item) => item.id === permission.principal.sessionId)?.title} /></ExitWrap> : null; })()}
       {transcriptPresence.rendered && (() => { const transcriptTarget = transcriptPresence.value; return transcriptTarget ? <ExitWrap exiting={transcriptPresence.exiting}><DelegationTranscript delegation={transcriptTarget} onClose={() => setTranscriptTarget(undefined)} onOpenArtifact={openArtifactPreview} /></ExitWrap> : null; })()}
       {galleryWallOpen && (

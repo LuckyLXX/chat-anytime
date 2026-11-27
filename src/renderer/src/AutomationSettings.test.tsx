@@ -4,24 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { AutomationTask, DesktopSettings, RecentWorkspace, SessionSummary } from "../../shared/protocol";
-import { AutomationSettings } from "./AutomationSettings";
+import { AutomationForm, AutomationSettings } from "./AutomationSettings";
 import { useDesktopStore } from "./store";
-
-/**
- * 结构钩子契约测试（2026-09-27）。
- *
- * 为什么需要：`docs/theme-guide.md` 一直把 `automation-run`（行内「运行一次」）
- * 与 `automation-toggle`（启停）写成公开主题控件，但源码里这两个按钮**从来
- * 没有** `data-control`（同批的 `ssh-host-delete` 也一样）——文档承诺了不存在
- * 的钩子，主题照文档写会静默失效。本轮把属性补齐，用这里钉住它们：
- * 五处镜像（AGENTS.md / docs/theme-guide.md / skill SKILL.md /
- * references/variables.md / check_theme.py）与源码必须一致。
- *
- * 为什么不能用 SSR（`renderToStaticMarkup`）：zustand v5 的 `useStore` 把
- * `getInitialState` 当 server snapshot，设置好 store 再 SSR 渲染仍会拿到**初始
- * 空状态**（实测：任务列表永远渲染成空态，钩子断言假红）。必须走客户端渲染。
- * 交互行为（automation.toggle / automation.run 命令）由各自的运行时单测覆盖。
- */
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,7 +21,13 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  useDesktopStore.setState({ automation: [], automationRunsSignal: undefined, snapshot: { ...useDesktopStore.getState().snapshot, sessions: [] } });
+  useDesktopStore.setState({
+    automation: [],
+    automationRuns: [],
+    automationConfig: { maxConcurrent: 2, defaultTimeoutMinutes: 30 },
+    automationQueue: { active: [], queued: [] },
+    snapshot: { ...useDesktopStore.getState().snapshot, sessions: [], recentWorkspaces: [] }
+  });
 });
 
 const settings: DesktopSettings = {
@@ -67,24 +57,6 @@ function task(overrides: Partial<AutomationTask> = {}): AutomationTask {
   };
 }
 
-function render(tasks: AutomationTask[], options: { workspacePath?: string; activeAgentId?: string; recentWorkspaces?: RecentWorkspace[] } = {}): void {
-  useDesktopStore.setState({ automation: tasks, automationRunsSignal: undefined, snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: options.recentWorkspaces ?? [] } });
-  act(() => {
-    root.render(
-      <AutomationSettings
-        models={[]}
-        providers={[]}
-        settings={settings}
-        workspaceConfigured
-        workspacePath={options.workspacePath}
-        activeAgentId={options.activeAgentId}
-        onCreateInSession={() => {}}
-        onOpenRunSession={() => {}}
-      />
-    );
-  });
-}
-
 function click(element: Element): void {
   act(() => {
     element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
@@ -97,19 +69,6 @@ function selectValue(select: HTMLSelectElement, value: string): void {
     setter.call(select, value);
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
-}
-
-function buttonByText(text: string): HTMLButtonElement {
-  const button = [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.includes(text));
-  if (!button) throw new Error(`button not found: ${text}`);
-  return button as HTMLButtonElement;
-}
-
-/** 空间下拉的稳定入口：结构钩子比「label 里找 select」耐改（label 已改用 htmlFor 关联）。 */
-function workspaceSelect(): HTMLSelectElement {
-  const select = container.querySelector<HTMLSelectElement>('[data-control="automation-workspace"]');
-  if (!select) throw new Error("workspace select not found");
-  return select;
 }
 
 function setInputValue(element: HTMLInputElement | HTMLTextAreaElement, value: string): void {
@@ -133,103 +92,95 @@ function session(id: string, agentId: string, title: string): SessionSummary {
   };
 }
 
-describe("AutomationSettings theme hooks", () => {
-  it("carries the public theme hooks of the automation tab", () => {
-    render([task()]);
-    expect(container.querySelector("[data-pane=\"automation-settings\"]")).not.toBeNull();
-    expect(container.querySelector("[data-control=\"automation-runs-tab\"]")).not.toBeNull();
-  });
+function workspaceSelect(): HTMLSelectElement {
+  const select = container.querySelector<HTMLSelectElement>('[data-control="automation-workspace"]');
+  if (!select) throw new Error("workspace select not found");
+  return select;
+}
 
-  it("marks the per-task run and enable controls as contract hooks", () => {
-    render([task()]);
-    const toggle = container.querySelector("[data-control=\"automation-toggle\"]");
-    expect(toggle).not.toBeNull();
-    expect(container.querySelector("[data-control=\"automation-run\"]")).not.toBeNull();
-    // 启停是开关语义：主题可据 role / aria-checked 区分两态，别只靠类名
-    expect(toggle?.getAttribute("role")).toBe("switch");
-    expect(toggle?.getAttribute("aria-checked")).toBe("true");
-  });
-
-  it("reflects the paused state on the same hook", () => {
-    render([task({ enabled: false })]);
-    expect(container.querySelector("[data-control=\"automation-toggle\"]")?.getAttribute("aria-checked")).toBe("false");
-  });
-
-  it("renders no row hooks for an empty list but keeps the tab hooks", () => {
-    render([]);
-    expect(container.querySelector("[data-control=\"automation-run\"]")).toBeNull();
-    expect(container.querySelector("[data-control=\"automation-toggle\"]")).toBeNull();
-    expect(container.querySelector("[data-pane=\"automation-settings\"]")).not.toBeNull();
-    expect(container.querySelector("[data-control=\"automation-runs-tab\"]")).not.toBeNull();
-  });
-});
-
-describe("AutomationSettings one-shot + session binding", () => {
-  it("renders a one-shot task with its session chip and completed badge", () => {
-    render([task({
-      schedule: { kind: "after", afterSeconds: 300, scheduledAt: Date.now() + 300_000 },
-      sessionId: "sess-1",
-      sessionTitle: "后台分析任务",
-      completedAt: Date.now(),
-      enabled: false
-    })]);
-    const text = container.textContent ?? "";
-    expect(text).toContain("仅一次");
-    expect(text).toContain("已完成");
-    expect(text).toContain("后台分析任务");
-    expect(container.querySelector(".automation-session-link")).not.toBeNull();
-  });
-
-  it("keeps the session chip absent for background tasks", () => {
-    render([task()]);
-    expect(container.querySelector(".automation-session-link")).toBeNull();
-  });
-});
-
-describe("AutomationSettings workspace-first", () => {
-  it("marks workspaceIssue tasks and blocks enabling/running them", () => {
-    render([task({ workspaceIssue: "工作区目录不存在", enabled: false })]);
-    expect(container.textContent).toContain("需重新选择工作区");
-    const toggle = container.querySelector<HTMLButtonElement>('[data-control="automation-toggle"]')!;
-    const run = container.querySelector<HTMLButtonElement>('[data-control="automation-run"]')!;
-    expect(toggle.disabled).toBe(true);
-    expect(run.disabled).toBe(true);
-    expect(toggle.title).toContain("需重新选择工作区");
-  });
-
-  it("stores the full workspace path and removes the metadata-only option", () => {
-    render([], { workspacePath: "D:\\projects\\A" });
-    click(buttonByText("创建定时任务"));
-    const select = workspaceSelect();
-    const values = [...select.options].map((option) => option.value);
-    expect(values).toContain("D:\\projects\\A");
-    expect(values).not.toContain("current");
-    expect(values).not.toContain("other");
-    expect(select.value).toBe("D:\\projects\\A");
-    expect(container.textContent).not.toContain("其它空间");
-  });
-
-  it("clears workspaceIssue after the user reselects a workspace and saves", () => {
-    const sent: Array<{ type: string; task?: AutomationTask }> = [];
+describe("AutomationSettings global policy tab", () => {
+  it("renders theme pane hook, workbench CTA, and saves concurrency/timeout config", () => {
+    const sent: unknown[] = [];
+    let openedWorkbench = 0;
     (window as unknown as { piDesktop: { send: (command: unknown) => Promise<void> } }).piDesktop = {
-      send: (command) => { sent.push(command as { type: string; task?: AutomationTask }); return Promise.resolve(); }
+      send: (command) => { sent.push(command); return Promise.resolve(); }
     };
-    render([task({ workspaceIssue: "工作区目录不存在", enabled: false })], { workspacePath: "D:\\projects\\A" });
-    click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑"]')!);
+    useDesktopStore.setState({
+      automation: [task()],
+      automationConfig: { maxConcurrent: 2, defaultTimeoutMinutes: 30 }
+    });
+    act(() => {
+      root.render(
+        <AutomationSettings
+          models={[]}
+          providers={[]}
+          settings={settings}
+          workspaceConfigured
+          onCreateInSession={() => {}}
+          onOpenWorkbench={() => { openedWorkbench += 1; }}
+        />
+      );
+    });
+
+    expect(container.querySelector('[data-pane="automation-settings"]')).not.toBeNull();
+    const openBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("打开任务工作台"))!;
+    click(openBtn);
+    expect(openedWorkbench).toBe(1);
+
+    const threeBtn = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.includes("3 路"))!;
+    click(threeBtn);
+    const timeoutSelect = container.querySelector<HTMLSelectElement>('select[aria-label="默认单次运行超时"]')!;
+    selectValue(timeoutSelect, "60");
+
+    expect(sent).toEqual([
+      { type: "automation.config.save", config: { maxConcurrent: 3 } },
+      { type: "automation.config.save", config: { defaultTimeoutMinutes: 60 } }
+    ]);
+  });
+});
+
+describe("AutomationForm workspace, session binding and workbench fields", () => {
+  function renderForm(
+    initial: AutomationTask | null,
+    options: { workspacePath?: string; activeAgentId?: string; recentWorkspaces?: RecentWorkspace[]; onSubmit?: (t: AutomationTask) => void } = {}
+  ): void {
+    useDesktopStore.setState({
+      snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: options.recentWorkspaces ?? [] }
+    });
+    act(() => {
+      root.render(
+        <AutomationForm
+          initial={initial}
+          models={[]}
+          providers={[]}
+          settings={settings}
+          workspacePath={options.workspacePath}
+          activeAgentId={options.activeAgentId ?? "default"}
+          onCancel={() => {}}
+          onSubmit={options.onSubmit ?? (() => {})}
+        />
+      );
+    });
+  }
+
+  it("clears workspaceIssue after the user reselects a workspace and submits", () => {
+    const submitted: AutomationTask[] = [];
+    renderForm(task({ workspaceIssue: "工作区目录不存在", enabled: false }), {
+      workspacePath: "D:\\projects\\A",
+      onSubmit: (t) => submitted.push(t)
+    });
     const select = workspaceSelect();
     expect(select.value).toBe("");
     selectValue(select, "D:\\projects\\A");
-    click(buttonByText("保存"));
-    expect(sent).toHaveLength(1);
-    expect(sent[0]!.type).toBe("automation.save");
-    expect(sent[0]!.task?.workspace).toBe("D:\\projects\\A");
-    expect(sent[0]!.task?.workspaceIssue).toBeUndefined();
+    click(container.querySelector<HTMLButtonElement>(".automation-dialog > footer .primary-button")!);
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]!.workspace).toBe("D:\\projects\\A");
+    expect(submitted[0]!.workspaceIssue).toBeUndefined();
   });
 
   it("filters session choices to the task owner so another agent's session is not bound silently", () => {
     useDesktopStore.setState({ snapshot: { ...useDesktopStore.getState().snapshot, sessions: [session("sess-a", "agent-a", "A 的会话"), session("sess-b", "agent-b", "B 的会话")] } });
-    render([], { workspacePath: "D:\\projects\\A", activeAgentId: "agent-a" });
-    click(buttonByText("创建定时任务"));
+    renderForm(task({ agentId: "agent-a" }), { workspacePath: "D:\\projects\\A", activeAgentId: "agent-a" });
     const targetLabel = [...container.querySelectorAll("label")].find((label) => label.textContent?.startsWith("执行位置"))!;
     selectValue(targetLabel.querySelector("select")!, "session");
     const sessionLabel = [...container.querySelectorAll("label")].find((label) => label.textContent?.startsWith("关联会话"))!;
@@ -237,50 +188,49 @@ describe("AutomationSettings workspace-first", () => {
     expect(titles).toContain("A 的会话");
     expect(titles).not.toContain("B 的会话");
   });
-});
 
-// 空间候选（2026-10-26）：用户反馈「只能选当前工作区」。下拉要列出所有已知工作区
-// （最近打开 + 有会话的），并且能用「浏览…」挑一个从未打开过的任意目录。
-describe("AutomationSettings workspace candidates", () => {
-  it("lists current, recent and session workspaces, tagging missing directories", () => {
+  it("lists current, recent and session workspaces, browses new folders, and submits teamMode/daily/timeout/retries", async () => {
+    const submitted: AutomationTask[] = [];
+    (window as unknown as { piDesktop: Record<string, unknown> }).piDesktop = {
+      chooseWorkspace: async () => "F:\\brand-new"
+    };
     useDesktopStore.setState({ snapshot: { ...useDesktopStore.getState().snapshot, sessions: [session("sess-a", "default", "A 的会话")] } });
-    render([], {
+    renderForm(null, {
       workspacePath: "D:\\projects\\A",
       recentWorkspaces: [
         { path: "D:\\projects\\B", openedAt: 2 },
         { path: "E:\\gone", openedAt: 1, missing: true }
-      ]
+      ],
+      onSubmit: (t) => submitted.push(t)
     });
-    click(buttonByText("创建定时任务"));
-    const select = workspaceSelect();
-    const options = [...select.options];
-    expect(options.map((option) => option.value)).toEqual(["D:\\projects\\A", "D:\\projects\\B", "E:\\gone"]);
-    expect(select.value).toBe("D:\\projects\\A");
-    expect(options[0]!.textContent).toContain("当前工作区");
-    expect(options.find((option) => option.value === "E:\\gone")!.textContent).toContain("目录不存在");
-  });
 
-  it("browses any folder through the native picker and submits that path", async () => {
-    const sent: Array<{ type: string; task?: AutomationTask }> = [];
-    (window as unknown as { piDesktop: Record<string, unknown> }).piDesktop = {
-      send: (command: unknown) => { sent.push(command as { type: string; task?: AutomationTask }); return Promise.resolve(); },
-      chooseWorkspace: async () => "F:\\brand-new"
-    };
-    render([], { workspacePath: "D:\\projects\\A" });
-    click(buttonByText("创建定时任务"));
+    const select = workspaceSelect();
+    expect([...select.options].map((option) => option.value)).toEqual(["D:\\projects\\A", "D:\\projects\\B", "E:\\gone"]);
+
     await act(async () => {
       click(container.querySelector('[data-control="automation-choose-workspace"]')!);
       await Promise.resolve();
     });
-    const select = workspaceSelect();
     expect(select.value).toBe("F:\\brand-new");
-    expect([...select.options].map((option) => option.value)).toContain("F:\\brand-new");
 
     setInputValue(container.querySelector<HTMLInputElement>('.automation-dialog input[placeholder^="例如"]')!, "每日巡检");
     setInputValue(container.querySelector<HTMLTextAreaElement>(".automation-dialog textarea")!, "检查项目状态");
+    // 高级执行选项默认折叠，展开后再设置会话策略、超时、重试、团队模式；且文案绝不出现「不绑定技能」。
+    click(container.querySelector<HTMLButtonElement>(".automation-advanced-toggle")!);
+    expect(container.textContent).toContain("自动（沿用助手已启用的技能）");
+    expect(container.textContent).not.toContain("不绑定技能");
+    const sessionPolicySelect = [...container.querySelectorAll("label")].find((label) => label.textContent?.startsWith("会话策略"))!.querySelector("select")!;
+    selectValue(sessionPolicySelect, "daily");
+    selectValue(container.querySelector<HTMLSelectElement>('select[aria-label="单次超时"]')!, "15");
+    selectValue(container.querySelector<HTMLSelectElement>('select[aria-label="失败重试次数"]')!, "2");
+    click(container.querySelector<HTMLInputElement>('.automation-checkbox-row input[type="checkbox"]')!);
     click(container.querySelector<HTMLButtonElement>(".automation-dialog > footer .primary-button")!);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]!.type).toBe("automation.save");
-    expect(sent[0]!.task?.workspace).toBe("F:\\brand-new");
+
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0]!.workspace).toBe("F:\\brand-new");
+    expect(submitted[0]!.teamMode).toBe(true);
+    expect(submitted[0]!.sessionPolicy).toBe("daily");
+    expect(submitted[0]!.timeoutMinutes).toBe(15);
+    expect(submitted[0]!.maxRetries).toBe(2);
   });
 });

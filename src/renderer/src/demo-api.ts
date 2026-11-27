@@ -1,3 +1,4 @@
+import { normalizePersonalSettings } from "../../shared/personal";
 import type {
   AgentProfile,
   BrowserElementPick,
@@ -220,24 +221,92 @@ const demoSettings: DesktopSettings = {
 
 /** 演示用定时任务（与运行记录 taskId 对齐，详情展开可现查 prompt）。 */
 const DEMO_AUTOMATION_TASKS: AutomationTask[] = [
-  { id: "demo-task-1", name: "每日新闻日报", schedule: { kind: "cron", cron: "0 9 * * *" }, prompt: "每天早上汇总 AI 行业新闻：产品发布、融资与开源动态，输出十条要点。", agentId: "heiyuhe", accessMode: "full", enabled: true, createdAt: Date.now() - 30 * 86_400_000 },
-  { id: "demo-task-2", name: "项目巡检", schedule: { kind: "cron", cron: "0 8 * * 1-5" }, prompt: "巡检当前工作区：检查未提交改动、构建状态与遗留 TODO，输出巡检报告。", agentId: "default", accessMode: "full", enabled: true, createdAt: Date.now() - 20 * 86_400_000, lastRun: { sessionId: "demo-automation-1", startedAt: Date.now() - 45 * 60_000, status: "ok", preview: "仓库状态正常：本地零未提交改动，构建通过。" } },
-  { id: "demo-task-3", name: "每小时温度记录", schedule: { kind: "cron", cron: "0 * * * *" }, prompt: "每小时记录主要城市温度写入 temperature.log。", agentId: "heiyuhe", accessMode: "full", enabled: false, createdAt: Date.now() - 10 * 86_400_000 },
+  { id: "demo-task-1", name: "每日新闻日报", schedule: { kind: "cron", cron: "0 9 * * *" }, prompt: "每天早上汇总 AI 行业新闻：产品发布、融资与开源动态，输出十条要点。", agentId: "heiyuhe", workspace: demoWorkspace, accessMode: "full", enabled: true, createdAt: Date.now() - 30 * 86_400_000 },
+  { id: "demo-task-2", name: "项目巡检", schedule: { kind: "cron", cron: "0 8 * * 1-5" }, prompt: "巡检当前工作区：检查未提交改动、构建状态与遗留 TODO，输出巡检报告。", agentId: "default", workspace: demoWorkspace, accessMode: "full", enabled: true, createdAt: Date.now() - 20 * 86_400_000, lastRun: { sessionId: "demo-automation-1", startedAt: Date.now() - 45 * 60_000, status: "ok", preview: "仓库状态正常：本地零未提交改动，构建通过。" } },
+  { id: "demo-task-3", name: "每小时温度记录", schedule: { kind: "cron", cron: "0 * * * *" }, prompt: "每小时记录主要城市温度写入 temperature.log。", agentId: "heiyuhe", workspace: demoWorkspace, accessMode: "full", enabled: false, createdAt: Date.now() - 10 * 86_400_000 },
   { id: "demo-task-4", name: "5 分钟后检查后台任务", schedule: { kind: "after", afterSeconds: 300, scheduledAt: Date.now() + 5 * 60_000 }, prompt: "检查刚才启动的后台分析任务是否完成：查看进程、日志和产物；完成就汇报结果，未完成说明进度与预计时间。", agentId: "default", sessionId: "demo-session-ghidra", sessionTitle: "Ghidra 分析任务", accessMode: "full", enabled: true, createdAt: Date.now() - 60_000 }
 ];
 
-/** 演示用运行历史（倒序：今天两条 + 昨天两条，覆盖成功/失败/跨角色）。 */
+/** 演示用运行历史（含待验收交付文件、已归档与异常记录，完整展示四列看板验收与打回闭环）。 */
 const DEMO_AUTOMATION_RUNS: AutomationRunRecord[] = (() => {
   const hour = 3_600_000;
   const now = Date.now();
   return [
-    { id: "demo-run-1", taskId: "demo-task-2", taskName: "项目巡检", agentId: "default", agentName: "默认助手", sessionId: "demo-automation-1", startedAt: now - 45 * 60_000, durationMs: 12_000, status: "ok", trigger: "manual", modelId: "claude-sonnet-4-6", preview: "仓库状态正常：本地零未提交改动，构建通过，无遗留 TODO。" },
-    { id: "demo-run-2", taskId: "demo-task-1", taskName: "每日新闻日报", agentId: "heiyuhe", agentName: "黑鱼河", sessionId: "demo-automation-2", startedAt: now - 2 * hour, durationMs: 92_000, status: "ok", trigger: "cron", modelId: "claude-sonnet-4-6", preview: "今日要点：① AI 编码赛道融资再创新高；② 前端工程化工具链持续整合；③ 开源社区周报发布。" },
-    { id: "demo-run-3", taskId: "demo-task-1", taskName: "每日新闻日报", agentId: "heiyuhe", agentName: "黑鱼河", sessionId: "demo-automation-3", startedAt: now - 27 * hour, durationMs: 28_000, status: "error", trigger: "cron", error: "API 超时：上游服务 504，请稍后重试。" },
-    { id: "demo-run-4", taskId: "demo-task-3", taskName: "每小时温度记录", agentId: "heiyuhe", agentName: "黑鱼河", sessionId: "demo-automation-4", startedAt: now - 29 * hour, durationMs: 115_000, status: "ok", trigger: "cron", modelId: "claude-sonnet-4-6", preview: "温度记录完成：上海 31°C、北京 26°C、东京 28°C，已写入 temperature.log。" },
-    { id: "demo-run-5", taskId: "demo-task-2", taskName: "项目巡检", agentId: "heiyuhe", agentName: "黑鱼河", sessionId: "demo-automation-5", startedAt: now - 3 * hour, durationMs: 41_000, status: "aborted", trigger: "manual", modelId: "claude-sonnet-4-6", error: "用户在任务面板手动终止了这条命令（会话未中止）" },
+    {
+      id: "demo-run-1",
+      taskId: "demo-task-2",
+      taskName: "项目巡检与构建校验",
+      agentId: "default",
+      agentName: "默认助手",
+      sessionId: "demo-automation-1",
+      startedAt: now - 45 * 60_000,
+      durationMs: 42_000,
+      status: "ok",
+      trigger: "dispatch",
+      workspace: demoWorkspace,
+      modelId: "claude-sonnet-4-6",
+      teamMode: true,
+      reviewState: "pending",
+      changedFiles: [
+        { path: "src/renderer/src/AutomationCenter.tsx", status: "modified", added: 164, removed: 92 },
+        { path: "src/main/automation-deliverables.ts", status: "added", added: 118, removed: 0 }
+      ],
+      preview: "仓库状态已巡检并修复 2 处构建告警：TypeScript 双项目检查零错误，196 项核心回归测试全部通过，可验收归档。"
+    },
+    {
+      id: "demo-run-2",
+      taskId: "demo-task-1",
+      taskName: "每日新闻日报",
+      agentId: "heiyuhe",
+      agentName: "黑鱼河",
+      sessionId: "demo-automation-2",
+      startedAt: now - 2 * hour,
+      durationMs: 92_000,
+      status: "ok",
+      trigger: "cron",
+      workspace: demoWorkspace,
+      modelId: "claude-sonnet-4-6",
+      reviewState: "pending",
+      changedFiles: [
+        { path: "reports/daily-ai-digest.md", status: "added", added: 86, removed: 0 }
+      ],
+      preview: "今日要点已落盘至 reports/daily-ai-digest.md：① AI 编码赛道融资再创新高；② 前端工程化工具链持续整合；③ 开源社区周报发布。"
+    },
+    {
+      id: "demo-run-3",
+      taskId: "demo-task-1",
+      taskName: "每日新闻日报",
+      agentId: "heiyuhe",
+      agentName: "黑鱼河",
+      sessionId: "demo-automation-3",
+      startedAt: now - 3 * hour,
+      durationMs: 28_000,
+      status: "error",
+      trigger: "cron",
+      workspace: demoWorkspace,
+      reviewState: "pending",
+      error: "API 超时：上游服务 504，请重跑或打回调整检索源。"
+    },
+    {
+      id: "demo-run-5",
+      taskId: "demo-task-2",
+      taskName: "项目巡检",
+      agentId: "heiyuhe",
+      agentName: "黑鱼河",
+      sessionId: "demo-automation-5",
+      startedAt: now - 4 * hour,
+      durationMs: 41_000,
+      status: "aborted",
+      trigger: "manual",
+      workspace: demoWorkspace,
+      modelId: "claude-sonnet-4-6",
+      reviewState: "approved",
+      reviewedAt: now - 3 * hour,
+      error: "用户在任务面板手动终止了这条命令（会话未中止）"
+    },
     // skipped：本轮本该运行但被跳过（应用未运行/被暂停/队列跳过）——没有会话，中性态。
-    { id: "demo-run-6", taskId: "demo-task-3", taskName: "每小时温度记录", agentId: "heiyuhe", agentName: "黑鱼河", startedAt: now - 4 * hour, durationMs: 0, status: "skipped", trigger: "cron", skipReason: "应用未在计划时间运行（今日已错过该时间点）" }
+    { id: "demo-run-6", taskId: "demo-task-3", taskName: "每小时温度记录", agentId: "heiyuhe", agentName: "黑鱼河", startedAt: now - 5 * hour, durationMs: 0, status: "skipped", trigger: "cron", workspace: demoWorkspace, reviewState: "approved", skipReason: "应用未在计划时间运行（今日已错过该时间点）" },
+    { id: "demo-run-4", taskId: "demo-task-3", taskName: "每小时温度记录", agentId: "heiyuhe", agentName: "黑鱼河", sessionId: "demo-automation-4", startedAt: now - 27 * hour, durationMs: 115_000, status: "ok", trigger: "cron", workspace: demoWorkspace, modelId: "claude-sonnet-4-6", reviewState: "approved", reviewedAt: now - 26 * hour, preview: "温度记录完成：上海 31°C、北京 26°C、东京 28°C，已写入 temperature.log。" }
   ];
 })();
 
@@ -1487,6 +1556,174 @@ export function createDemoApi(): DesktopApi {
           }, 1200);
           break;
         }
+        case "automation.dispatch":
+        case "automation.dispatch.batch": {
+          const inputs = command.type === "automation.dispatch.batch" ? command.inputs : [command.input];
+          const nowTs = Date.now();
+          const created = inputs.map((item, idx) => {
+            const id = `demo-dispatch-${nowTs}-${idx}`;
+            const agentId = item.agentId ?? demoSettings.currentAgentId;
+            const agentName = demoSettings.agents.find((agent) => agent.id === agentId)?.name ?? agentId;
+            const task: AutomationTask = {
+              id,
+              name: item.name,
+              kind: "dispatch",
+              schedule: { kind: "at", scheduledAt: nowTs },
+              prompt: item.prompt,
+              agentId,
+              workspace: item.workspace,
+              accessMode: item.accessMode ?? "full",
+              ...(item.model ? { model: item.model } : {}),
+              ...(item.skillName ? { skillName: item.skillName } : {}),
+              ...(item.teamMode ? { teamMode: true } : {}),
+              enabled: true,
+              createdAt: nowTs
+            };
+            return { task, agentName };
+          });
+          demoAutomation = [...created.map((c) => c.task), ...demoAutomation];
+          emit({ type: "automation", tasks: structuredClone(demoAutomation) });
+          emit({
+            type: "automation-queue",
+            queue: {
+              active: created.slice(0, 2).map(({ task, agentName }) => ({
+                taskId: task.id,
+                taskName: task.name,
+                agentId: task.agentId,
+                agentName,
+                workspace: task.workspace,
+                trigger: "dispatch" as const,
+                startedAt: Date.now(),
+                attempt: 1,
+                maxAttempts: 1,
+                ...(task.teamMode ? { teamMode: true } : {}),
+                ...(task.skillName ? { skillName: task.skillName } : {})
+              })),
+              queued: created.slice(2).map(({ task, agentName }) => ({
+                taskId: task.id,
+                taskName: task.name,
+                agentId: task.agentId,
+                agentName,
+                workspace: task.workspace,
+                trigger: "dispatch" as const,
+                enqueuedAt: Date.now(),
+                waitingFor: "等待并发槽位"
+              }))
+            }
+          });
+          setTimeout(() => {
+            const finished: AutomationRunRecord[] = created.map(({ task, agentName }, idx) => ({
+              id: `demo-run-${Date.now()}-${idx}`,
+              taskId: task.id,
+              taskName: task.name,
+              agentId: task.agentId,
+              agentName,
+              sessionId: `demo-session-${Date.now()}-${idx}`,
+              startedAt: Date.now() - 1200 + idx,
+              durationMs: 1200,
+              status: "ok",
+              trigger: "dispatch",
+              workspace: task.workspace,
+              modelId: task.model?.id ?? "claude-sonnet-4-6",
+              reviewState: "pending",
+              changedFiles: [{ path: "docs/check-report.md", status: "added", added: 32, removed: 0 }],
+              ...(task.teamMode ? { teamMode: true } : {}),
+              preview: `已完成派发任务「${task.name}」：检查通过并汇总交付结果，请验收。`
+            }));
+            const createdIds = new Set(created.map((c) => c.task.id));
+            demoAutomation = demoAutomation.map((item) => (createdIds.has(item.id) ? { ...item, enabled: false, completedAt: Date.now() } : item));
+            demoAutomationRuns = structuredClone([...finished, ...demoAutomationRuns]).slice(0, 200);
+            emit({ type: "automation", tasks: structuredClone(demoAutomation) });
+            emit({ type: "automation-runs", runs: structuredClone(demoAutomationRuns) });
+            emit({ type: "automation-queue", queue: { active: [], queued: [] } });
+          }, 1400);
+          break;
+        }
+        case "automation.run.review": {
+          demoAutomationRuns = demoAutomationRuns.map((run) =>
+            run.id === command.runId ? { ...run, reviewState: command.reviewState, reviewedAt: Date.now() } : run
+          );
+          emit({ type: "automation-runs", runs: structuredClone(demoAutomationRuns) });
+          break;
+        }
+        case "automation.run.reject": {
+          const source = demoAutomationRuns.find((run) => run.id === command.runId);
+          if (!source) break;
+          const nextRound = (source.round ?? 1) + 1;
+          const reworkTaskId = `rework:${source.id}:${nextRound}`;
+          demoAutomationRuns = demoAutomationRuns.map((run) =>
+            run.id === command.runId ? { ...run, reviewState: "reworked", reviewedAt: Date.now(), feedback: command.feedback } : run
+          );
+          emit({ type: "automation-runs", runs: structuredClone(demoAutomationRuns) });
+          emit({
+            type: "automation-queue",
+            queue: {
+              active: [{
+                taskId: reworkTaskId,
+                taskName: source.taskName,
+                agentId: source.agentId,
+                agentName: source.agentName,
+                sessionId: source.sessionId,
+                workspace: source.workspace,
+                trigger: "manual",
+                startedAt: Date.now(),
+                attempt: 1,
+                maxAttempts: 1,
+                round: nextRound,
+                feedback: command.feedback,
+                ...(source.teamMode ? { teamMode: true } : {})
+              }],
+              queued: []
+            }
+          });
+          setTimeout(() => {
+            const nextRun: AutomationRunRecord = {
+              ...source,
+              id: `demo-run-rework-${Date.now()}`,
+              startedAt: Date.now() - 1000,
+              durationMs: 1000,
+              status: "ok",
+              trigger: "manual",
+              reviewState: "pending",
+              reviewedAt: undefined,
+              round: nextRound,
+              feedback: command.feedback,
+              error: undefined,
+              preview: `已按第 ${nextRound} 轮修改意见「${command.feedback}」在原会话中完成更新并验证通过，请再次验收。`
+            };
+            demoAutomationRuns = structuredClone([nextRun, ...demoAutomationRuns]).slice(0, 200);
+            emit({ type: "automation-runs", runs: structuredClone(demoAutomationRuns) });
+            emit({ type: "automation-queue", queue: { active: [], queued: [] } });
+          }, 1600);
+          break;
+        }
+        case "automation.config.save": {
+          emit({ type: "automation-config", config: { maxConcurrent: command.config.maxConcurrent ?? 2, defaultTimeoutMinutes: command.config.defaultTimeoutMinutes ?? 30 } });
+          break;
+        }
+        case "automation.queue.cancel": {
+          emit({ type: "automation-queue", queue: { active: [], queued: [] } });
+          break;
+        }
+        case "automation.run.transcript": {
+          const key = command.runId ?? command.sessionId ?? "";
+          const run = command.runId ? demoAutomationRuns.find((item) => item.id === command.runId) : undefined;
+          if (run && run.status === "skipped") {
+            emit({ type: "automation.run.transcript-error", key, message: run.skipReason ?? "本轮未运行。" });
+            break;
+          }
+          const task = run ? demoAutomation.find((item) => item.id === run.taskId) : undefined;
+          emit({
+            type: "automation.run.transcript-result",
+            key,
+            live: false,
+            messages: [
+              { id: `${key}-u`, role: "user", timestamp: (run?.startedAt ?? Date.now()) - 1000, blocks: [{ type: "text", text: task?.prompt ?? "执行后台任务" }] },
+              { id: `${key}-a`, role: "assistant", timestamp: run?.startedAt ?? Date.now(), blocks: [{ type: "text", text: run?.error ? `执行失败：${run.error}` : (run?.preview ?? "任务已完成。") }] }
+            ]
+          });
+          break;
+        }
         case "automation.run.open": {
           // 演示「查看会话/切换角色查看」：跨角色先切角色再打开对应会话。
           const run = demoAutomationRuns.find((item) => item.id === command.runId);
@@ -1578,6 +1815,17 @@ export function createDemoApi(): DesktopApi {
         case "im.prompt":
         case "im.abort":
           // 内部协议（utility → main）：演示环境没有运行时，安静忽略。
+          break;
+        case "personal.save": {
+          demoSettings.personal = normalizePersonalSettings(command.settings);
+          emit({ type: "personal.settings", ...(demoSettings.personal ? { personal: demoSettings.personal } : {}) });
+          break;
+        }
+        case "personal.newSession":
+          emit({ type: "log", level: "info", message: "演示环境已重置 Personal Agent 主线会话。" });
+          break;
+        case "personal.focusMain":
+          emit({ type: "log", level: "info", message: "演示环境已切回 Personal Agent 主线会话。" });
           break;
         case "memory.overview": {
           // 演示环境没有真实的按助手记忆库：回空总览（记忆中心显示空态，而不是一直加载）。

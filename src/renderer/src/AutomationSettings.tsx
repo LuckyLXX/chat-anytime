@@ -1,21 +1,17 @@
-// 设置页「自动化任务」tab：定时任务列表（全部/进行中/已暂停/已完成过滤 + 搜索）+ 创建/编辑表单弹窗。
-// 数据源 store.automation（automation 推送维护）；增删改走 automation.* 命令。
-//
-// 2026-10-21：支持 cron 周期 + after/at 一次性；任务可绑定会话（到期投递回原对话）。
+// 设置页「自动化任务」tab（工作台收敛版）+ 共用任务表单弹窗 AutomationForm。
+// 2026-11-26：任务列表与运行回放全部统一到全页「任务工作台（AutomationCenter）」，
+// 设置页只保留全局运行策略（最大并发、默认超时）与直达工作台入口，不再维护重复列表。
 
-import { CalendarClock, Folder, ListChecks, MessageSquare, MessageSquarePlus, Pencil, Play, Plus, Search, Trash2, X, Zap } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowUpRight, ChevronDown, Clock, Cpu, Gauge, ListChecks, MessageSquarePlus, ShieldCheck, SlidersHorizontal, Users, X, Zap } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
 import type { AccessMode, AutomationSchedule, AutomationTask, DesktopSettings, ModelOption, ProviderOption } from "../../shared/protocol";
-import { formatAutomationDelay, formatAutomationSchedule } from "../../shared/automation";
+import { formatAutomationDelay } from "../../shared/automation";
 import { buildCron, describeCron, DEFAULT_SCHEDULE_PARTS, pad2, SCHEDULE_PRESETS, WEEKDAY_OPTIONS, type SchedulePreset } from "./lib/automation-schedule";
 import { selectableCatalogModels } from "./lib/model-list";
 import { workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
 import { ModelSelect } from "./components/ModelSelect";
 import { useDesktopStore } from "./store";
-import { ExitWrap, useExitPresenceValue } from "./components/Presence";
-import { AutomationRuns, type AutomationRunsHighlight } from "./AutomationRuns";
 
-type Filter = "all" | "enabled" | "paused" | "completed";
 type TimingKind = "cron" | "after" | "at";
 type DelayUnit = "minute" | "hour";
 
@@ -30,16 +26,16 @@ export interface AutomationSettingsProps {
   providers: ProviderOption[];
   settings: DesktopSettings;
   workspaceConfigured: boolean;
-  /** 当前工作区完整路径（新调用方传 snapshot.workspace；缺省由组件读快照兜底）。 */
   workspacePath?: string;
-  /** 激活会话的助手 id（快照 agentId）；缺省读 store 快照以兼容旧调用。 */
   activeAgentId?: string;
-  /** @deprecated 已不再使用（空间标签统一按完整路径推导），仅为旧调用方保留。 */
+  /** @deprecated 保留签名兼容旧调用方。 */
   workspaceName?: string;
-  /** 「去会话中创建」：由宿主先关设置页再新建会话（含分屏落位等完整逻辑）。 */
+  /** 「去会话中创建」：由宿主先关设置页再新建会话。 */
   onCreateInSession: () => void;
-  /** 运行记录「查看会话/切换角色查看」、任务行「打开关联会话」：由宿主先关设置页再跳转目标会话。 */
-  onOpenRunSession: () => void;
+  /** 关闭设置页并直达全页任务工作台。 */
+  onOpenWorkbench?: () => void;
+  /** @deprecated 保留签名兼容旧测试/调用方。 */
+  onOpenRunSession?: () => void;
 }
 
 export interface AutomationFormProps {
@@ -60,7 +56,24 @@ const ACCESS_MODES: { value: AccessMode; label: string }[] = [
   { value: "read-only", label: "只读" }
 ];
 
-const ACCESS_MODE_SHORT: Record<AccessMode, string> = { full: "完全访问", workspace: "工作区访问", ask: "每次询问", "read-only": "只读" };
+const TIMEOUT_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "继承全局默认" },
+  { value: "10", label: "10 分钟" },
+  { value: "15", label: "15 分钟" },
+  { value: "30", label: "30 分钟" },
+  { value: "60", label: "60 分钟" },
+  { value: "120", label: "120 分钟" },
+  { value: "0", label: "不限时" }
+];
+
+const GLOBAL_TIMEOUT_OPTIONS: { value: number; label: string }[] = [
+  { value: 10, label: "10 分钟" },
+  { value: 15, label: "15 分钟" },
+  { value: 30, label: "30 分钟（推荐）" },
+  { value: 60, label: "60 分钟" },
+  { value: 120, label: "120 分钟" },
+  { value: 0, label: "不限时" }
+];
 
 const CRON_HINT = "cron 为 5 字段（分 时 日 月 周）。例：0 9 * * 1-5 = 工作日每天 09:00；0 18 * * * = 每天 18:00；*/15 * * * * = 每 15 分钟。";
 
@@ -68,8 +81,8 @@ function numberOptions(from: number, to: number, suffix = ""): { value: number; 
   return Array.from({ length: to - from + 1 }, (_, index) => ({ value: from + index, label: `${pad2(from + index)}${suffix}` }));
 }
 
-function agentDefaultModel(settings: DesktopSettings, activeAgentId: string): { provider: string; id: string } | undefined {
-  const agent = settings.agents.find((item) => item.id === activeAgentId);
+function agentDefaultModel(settings: DesktopSettings, agentId: string): { provider: string; id: string } | undefined {
+  const agent = settings.agents.find((item) => item.id === agentId);
   return agent?.defaultModel ?? settings.model;
 }
 
@@ -77,46 +90,23 @@ function isCompleted(task: AutomationTask): boolean {
   return task.completedAt !== undefined;
 }
 
-/** 空间下拉候选：路径 + 来源（决定文案）+ 目录是否已失效。 */
 interface WorkspaceChoice {
   path: string;
   kind: "current" | "initial" | "recent" | "session" | "picked";
   missing: boolean;
 }
 
-/** 空间选项文案：只显示目录名（同名时逐级补上级），完整路径放在 title/hint 里。 */
 function workspaceOptionLabel(choice: WorkspaceChoice, allPaths: readonly string[]): string {
   const name = workspaceDisplayLabel(choice.path, allPaths);
-  const base = choice.kind === "current" ? `当前工作区（${name}）` : choice.kind === "initial" ? `任务原工作区（${name}）` : name;
-  return choice.missing ? `${base} · 目录不存在` : base;
+  const base = choice.kind === "current" ? `当前 · ${name}` : choice.kind === "initial" ? `原工作区 · ${name}` : name;
+  return choice.missing ? `${base}（不存在）` : base;
 }
 
-function lastRunTitle(task: AutomationTask): string | undefined {
-  const lastRun = task.lastRun;
-  if (!lastRun) return undefined;
-  const time = new Date(lastRun.startedAt).toLocaleString();
-  const detail = lastRun.status === "ok" || lastRun.status === "delivered" ? lastRun.preview : lastRun.error;
-  return detail ? `${time}\n${detail}` : time;
-}
-
-function lastRunLabel(task: AutomationTask): string | undefined {
-  if (!task.lastRun) return undefined;
-  return task.lastRun.status === "ok"
-    ? "已运行"
-    : task.lastRun.status === "delivered"
-      ? "已投递"
-      : task.lastRun.status === "aborted"
-        ? "已中止"
-        : "运行失败";
-}
-
-/** 把 epoch ms 转为 `<input type="datetime-local">` 需要的本地时间串。 */
 function toDatetimeLocal(timestamp: number): string {
   const date = new Date(timestamp);
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
 
-/** 从任务反推表单的延时数值与单位（优先整小时，其次整分钟）。 */
 function delayParts(seconds: number): { value: number; unit: DelayUnit } {
   if (seconds >= 3_600 && seconds % 3_600 === 0) return { value: seconds / 3_600, unit: "hour" };
   return { value: Math.max(1, Math.round(seconds / 60)), unit: "minute" };
@@ -125,6 +115,13 @@ function delayParts(seconds: number): { value: number; unit: DelayUnit } {
 export function AutomationForm({ initial, models, providers, settings, workspacePath, activeAgentId, onSubmit, onCancel }: AutomationFormProps): ReactNode {
   const sessions = useDesktopStore((state) => state.snapshot.sessions);
   const activeSessionId = useDesktopStore((state) => state.snapshot.sessionId);
+  const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
+  const resources = useDesktopStore((state) => state.resources);
+  const availableAgents = useMemo(() => settings.agents.filter((agent) => !agent.archived), [settings.agents]);
+  const defaultOwner = initial?.agentId
+    ?? (availableAgents.some((agent) => agent.id === activeAgentId) ? activeAgentId : availableAgents[0]?.id ?? activeAgentId);
+
+  const [ownerAgentId, setOwnerAgentId] = useState(defaultOwner);
   const [name, setName] = useState(initial?.name ?? "");
   const initialCron = initial?.schedule.kind === "cron" ? initial.schedule : undefined;
   const initialSchedule = useMemo(() => (initialCron ? describeCron(initialCron.cron) : DEFAULT_SCHEDULE_PARTS), [initialCron]);
@@ -142,26 +139,52 @@ export function AutomationForm({ initial, models, providers, settings, workspace
   const [atValue, setAtValue] = useState(initial?.schedule.kind === "at" ? toDatetimeLocal(initial.schedule.scheduledAt) : toDatetimeLocal(Date.now() + 3_600_000));
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
   const [modelValue, setModelValue] = useState(initial?.model ? `${initial.model.provider}/${initial.model.id}` : "");
-  // 「空间」存完整路径：新任务默认当前工作区；编辑保留 task.workspace；workspaceIssue
-  // 的任务强制从空值重新选择，避免把不可用的旧路径静默存回去。
   const [workspace, setWorkspace] = useState(initial?.workspaceIssue ? "" : initial?.workspace ?? workspacePath ?? "");
-  const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
   const [accessMode, setAccessMode] = useState<AccessMode>(initial?.accessMode ?? "full");
   const [target, setTarget] = useState<"background" | "session">(initial?.sessionId ? "session" : "background");
   const [sessionId, setSessionId] = useState(initial?.sessionId ?? "");
+  const [skillName, setSkillName] = useState(initial?.skillName ?? "");
+  const [subagentName, setSubagentName] = useState(initial?.subagentName ?? "");
+  const [teamMode, setTeamMode] = useState(initial?.teamMode === true);
+  const [sessionPolicy, setSessionPolicy] = useState<"new" | "daily">(initial?.sessionPolicy ?? "new");
+  const [timeoutValue, setTimeoutValue] = useState(initial?.timeoutMinutes !== undefined ? String(initial.timeoutMinutes) : "");
+  const [maxRetries, setMaxRetries] = useState(initial?.maxRetries ?? 0);
+  const [misfirePolicy, setMisfirePolicy] = useState<"skip" | "catchup">(initial?.misfirePolicy ?? "skip");
+  const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(
+    initial?.model
+    || initial?.teamMode
+    || initial?.sessionPolicy === "daily"
+    || initial?.timeoutMinutes !== undefined
+    || (initial?.maxRetries ?? 0) > 0
+    || initial?.misfirePolicy === "catchup"
+    || (initial?.schedule.kind === "cron" && initial.schedule.timezone)
+    || initial?.skillName
+    || initial?.subagentName
+  ));
   const [error, setError] = useState<string>();
 
-  const defaultModel = agentDefaultModel(settings, activeAgentId);
-  // 与全局模型选择器同口径：只保留已勾选（enabled !== false）且已配置的模型。
+  const defaultModel = agentDefaultModel(settings, ownerAgentId);
   const configuredModels = useMemo(() => selectableCatalogModels(models).filter((model) => model.configured), [models]);
   const resolvedCron = preset === "custom" ? customCron.trim() : buildCron({ preset, minute, hour, weekday, monthDay });
-  // 归属角色：编辑保留原归属，新建默认当前角色；创建后不迁移。
-  const ownerAgentId = initial?.agentId ?? activeAgentId;
   const ownerName = settings.agents.find((item) => item.id === ownerAgentId)?.name ?? ownerAgentId;
 
-  // 会话下拉：只列归属角色自己的会话（跨助手列表上线后不能把别人的会话
-  // 静默绑给当前任务）；当前激活会话排最前；编辑旧任务时保留已不在列表的
-  // 绑定会话，并在选项上标出它的真实归属助手。
+  const advancedSummary = useMemo(() => {
+    const tags: string[] = [];
+    if (modelValue) {
+      const slash = modelValue.indexOf("/");
+      tags.push(slash > 0 ? modelValue.slice(slash + 1) : modelValue);
+    }
+    if (target === "background" && teamMode) tags.push("团队模式");
+    if (target === "background" && sessionPolicy === "daily") tags.push("按日复用");
+    if (target === "background" && timeoutValue !== "") tags.push(timeoutValue === "0" ? "不限时" : `${timeoutValue}m 超时`);
+    if (target === "background" && maxRetries > 0) tags.push(`重试 ${maxRetries} 次`);
+    if (timing === "cron" && misfirePolicy === "catchup") tags.push("4h 补跑");
+    if (timing === "cron" && timezone.trim()) tags.push(timezone.trim());
+    if (target === "background" && skillName) tags.push(`/skill:${skillName}`);
+    if (target === "background" && subagentName) tags.push(`子代理:${subagentName}`);
+    return tags.length > 0 ? tags.join(" · ") : "默认模型 · 沿用助手技能 · 全局超时";
+  }, [modelValue, target, teamMode, sessionPolicy, timeoutValue, maxRetries, timing, misfirePolicy, timezone, skillName, subagentName]);
+
   const sessionChoices = useMemo(() => {
     const sorted = sessions
       .filter((session) => session.agentId === ownerAgentId)
@@ -183,8 +206,6 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     return choices;
   }, [sessions, activeSessionId, initial, ownerAgentId]);
 
-  // 空间候选（2026-10-26）：除当前/任务原工作区外，把最近工作区与有会话的工作区一并列出；
-  // 都不在清单里时用「浏览…」直接调系统目录选择器选任意目录（后台执行只要求目录存在）。
   const workspaceChoices = useMemo(() => {
     const byKey = new Map<string, WorkspaceChoice>();
     const add = (path: string | undefined, kind: WorkspaceChoice["kind"], missing = false): void => {
@@ -215,8 +236,8 @@ export function AutomationForm({ initial, models, providers, settings, workspace
         setWorkspace(path);
         setError(undefined);
       }
-    } catch (error) {
-      setError(error instanceof Error ? error.message : "选择工作区失败");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "选择工作区失败");
     }
   }
 
@@ -256,86 +277,110 @@ export function AutomationForm({ initial, models, providers, settings, workspace
           ...(selectedSession?.workspace || keepInitialSession ? { workspace: selectedSession?.workspace ?? initial?.workspace } : {})
         }
       : {};
-    // 已完成的一次性任务改期后重新启用；其他任务保留原启停状态。
     const enabled = initial && isCompleted(initial) ? true : (initial?.enabled ?? true);
+    const parsedTimeout = timeoutValue === "" ? undefined : Number(timeoutValue);
 
     onSubmit({
       id: initial?.id ?? "",
       name: name.trim(),
+      ...(initial?.kind ? { kind: initial.kind } : { kind: "schedule" }),
       schedule,
       prompt: prompt.trim(),
       agentId: ownerAgentId,
       ...sessionFields,
-      // 空间存完整路径；用户重选后不再带 workspaceIssue（保存即清除）。
       ...(target === "background" ? { workspace: workspace.trim() || undefined } : {}),
       model,
       accessMode,
+      ...(skillName.trim() ? { skillName: skillName.trim() } : {}),
+      ...(subagentName.trim() ? { subagentName: subagentName.trim() } : {}),
+      ...(target === "background" && teamMode ? { teamMode: true } : {}),
+      ...(target === "background" && sessionPolicy === "daily" ? { sessionPolicy: "daily" } : {}),
+      ...(target === "background" && parsedTimeout !== undefined && Number.isFinite(parsedTimeout) ? { timeoutMinutes: parsedTimeout } : {}),
+      ...(target === "background" && maxRetries > 0 ? { maxRetries } : {}),
+      ...(timing === "cron" && misfirePolicy === "catchup" ? { misfirePolicy: "catchup" } : {}),
       enabled,
       createdAt: initial?.createdAt ?? Date.now(),
-      // 编辑保留近一次运行摘要（否则 normalize 会因缺少该字段而抹掉）。
       ...(initial?.lastRun ? { lastRun: initial.lastRun } : {})
     });
   }
 
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-      <section className="automation-dialog" data-pane="automation-dialog" onMouseDown={(event) => event.stopPropagation()}>
+      <section className="automation-dialog" data-pane="automation-dialog" role="dialog" aria-modal="true" aria-labelledby="automation-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
         <header>
-          <div><ListChecks size={18} /><div><h2>{initial ? "编辑定时任务" : "创建定时任务"}</h2><p>到点后让 Agent 执行提示词；可绑定会话，把提醒作为消息投递回原对话。</p></div></div>
+          <div><ListChecks size={18} /><div><h2 id="automation-dialog-title">{initial ? "编辑定时规则" : "新建定时规则"}</h2><p>到点自动交由所选助手执行，默认沿用该助手已启用的全部技能与工具。</p></div></div>
           <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={onCancel}><X size={17} /></button>
         </header>
         <div className="automation-dialog-body">
-          <p className="automation-hint">归属角色：<strong className="automation-owner">{ownerName}</strong>{initial ? "（创建后不迁移）" : "——创建后不迁移，仅该角色激活时执行"}</p>
-          <div className="automation-field-grid">
-            <label>任务名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如: 每日项目巡检" /></label>
-            {timing === "cron" && <label>时区<input value={timezone} onChange={(event) => setTimezone(event.target.value)} placeholder="跟随系统（留空）" /></label>}
-          </div>
-          <label>触发方式<select value={timing} onChange={(event) => setTiming(event.target.value as TimingKind)}>{TIMING_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-
-          {timing === "cron" ? (
+          {initial ? (
             <>
-              <label>调度方式<select value={preset} onChange={(event) => setPreset(event.target.value as SchedulePreset)}>{SCHEDULE_PRESETS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-              {preset === "custom" ? (
-                <>
-                  <label>调度表达式（cron）<input value={customCron} onChange={(event) => setCustomCron(event.target.value)} placeholder="0 9 * * 1-5" /></label>
-                  <p className="automation-hint">{CRON_HINT}</p>
-                </>
-              ) : (
-                <>
-                  <div className="automation-field-grid">
-                    {preset === "hourly" && <label>第几分钟<select value={minute} onChange={(event) => setMinute(Number(event.target.value))}>{numberOptions(0, 59, " 分").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
-                    {preset === "weekly" && <label>周几<select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>{WEEKDAY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
-                    {preset === "monthly" && <label>每月几号<select value={monthDay} onChange={(event) => setMonthDay(Number(event.target.value))}>{numberOptions(1, 31, " 日").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
-                    {preset !== "hourly" && <label>执行时间<div className="automation-time-pair"><select value={hour} onChange={(event) => setHour(Number(event.target.value))} aria-label="小时">{numberOptions(0, 23, " 时").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select><select value={minute} onChange={(event) => setMinute(Number(event.target.value))} aria-label="分钟">{numberOptions(0, 59, " 分").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div></label>}
-                  </div>
-                  <p className="automation-hint">等价表达式：<code className="automation-cron-preview">{resolvedCron}</code>{preset === "monthly" && "（部分月份无该日期时当月不触发）"}</p>
-                </>
-              )}
-            </>
-          ) : timing === "after" ? (
-            <>
-              <div className="automation-field-grid">
-                <label>延时<input type="number" min={1} value={delayValue} onChange={(event) => setDelayValue(Number(event.target.value))} /></label>
-                <label>单位<select value={delayUnit} onChange={(event) => setDelayUnit(event.target.value as DelayUnit)}><option value="minute">分钟</option><option value="hour">小时</option></select></label>
-              </div>
-              <p className="automation-hint">从保存时刻起算，只触发一次；约 {formatAutomationDelay(Math.max(1, Math.round(delayValue * (delayUnit === "hour" ? 3_600 : 60))))}后。调度器每 60 秒检查一次，实际误差不超过约 1 分钟。</p>
+              <p className="automation-hint">归属助手：<strong className="automation-owner">{ownerName}</strong>（跨助手自动调度，不要求该助手当前处于激活状态）</p>
+              <label>任务名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如: 每日项目巡检" /></label>
             </>
           ) : (
-            <label>执行时间<input type="datetime-local" value={atValue} onChange={(event) => setAtValue(event.target.value)} /><span className="automation-hint">只触发一次；必须晚于当前时间。</span></label>
+            <div className="automation-field-grid">
+              <label>任务名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如: 每日项目巡检" /></label>
+              <label>执行助手
+                <select value={ownerAgentId} onChange={(event) => { setOwnerAgentId(event.target.value); setSessionId(""); }}>
+                  {availableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                </select>
+              </label>
+            </div>
           )}
 
-          <label>模型<ModelSelect models={configuredModels} providers={providers} value={modelValue} placeholder={defaultModel ? `继承默认（${defaultModel.id}）` : "请先配置并选择模型"} onChange={setModelValue} /></label>
-          <label>任务提示词<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={4} placeholder="描述定时任务执行时要让 Agent 做什么。绑定会话时可直接写「检查刚才的后台任务」这类依赖上文的指令。" /></label>
           <div className="automation-field-grid">
-            <label>执行位置<select value={target} onChange={(event) => setTarget(event.target.value as "background" | "session")}><option value="background">后台新会话（独立执行）</option><option value="session">关联会话（到期投递消息）</option></select></label>
+            <label>触发方式<select value={timing} onChange={(event) => setTiming(event.target.value as TimingKind)}>{TIMING_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+            {timing === "cron" ? (
+              <label>调度周期<select value={preset} onChange={(event) => setPreset(event.target.value as SchedulePreset)}>{SCHEDULE_PRESETS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+            ) : timing === "after" ? (
+              <label>延时时长
+                <div className="automation-time-pair">
+                  <input type="number" min={1} value={delayValue} aria-label="延时数值" onChange={(event) => setDelayValue(Number(event.target.value))} />
+                  <select value={delayUnit} aria-label="延时单位" onChange={(event) => setDelayUnit(event.target.value as DelayUnit)}><option value="minute">分钟</option><option value="hour">小时</option></select>
+                </div>
+              </label>
+            ) : (
+              <label>执行时间<input type="datetime-local" value={atValue} onChange={(event) => setAtValue(event.target.value)} /></label>
+            )}
+          </div>
+
+          {timing === "cron" ? (
+            preset === "custom" ? (
+              <>
+                <label>调度表达式（cron）<input value={customCron} onChange={(event) => setCustomCron(event.target.value)} placeholder="0 9 * * 1-5" /></label>
+                <p className="automation-hint">{CRON_HINT}</p>
+              </>
+            ) : (
+              <div className="automation-schedule-inline">
+                {preset === "hourly" && <label>第几分钟<select value={minute} onChange={(event) => setMinute(Number(event.target.value))}>{numberOptions(0, 59, " 分").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
+                {preset === "weekly" && <label>周几<select value={weekday} onChange={(event) => setWeekday(Number(event.target.value))}>{WEEKDAY_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
+                {preset === "monthly" && <label>每月几号<select value={monthDay} onChange={(event) => setMonthDay(Number(event.target.value))}>{numberOptions(1, 31, " 日").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>}
+                {preset !== "hourly" && (
+                  <label>执行时间
+                    <div className="automation-time-pair">
+                      <select value={hour} onChange={(event) => setHour(Number(event.target.value))} aria-label="小时">{numberOptions(0, 23, " 时").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
+                      <select value={minute} onChange={(event) => setMinute(Number(event.target.value))} aria-label="分钟">{numberOptions(0, 59, " 分").map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select>
+                    </div>
+                  </label>
+                )}
+                <p className="automation-hint">cron：<code className="automation-cron-preview">{resolvedCron}</code>{preset === "monthly" ? "（无该日期的月份跳过）" : ""}</p>
+              </div>
+            )
+          ) : timing === "after" ? (
+            <p className="automation-hint">从保存时刻起算，只触发一次；约 {formatAutomationDelay(Math.max(1, Math.round(delayValue * (delayUnit === "hour" ? 3_600 : 60))))}后。</p>
+          ) : (
+            <p className="automation-hint">只触发一次；必须晚于当前时间。</p>
+          )}
+
+          <label>任务提示词<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={3} placeholder="描述任务触发时要让助手做什么、期望产出什么结果。" /></label>
+
+          <div className="automation-field-grid">
+            <label>执行位置<select value={target} onChange={(event) => setTarget(event.target.value as "background" | "session")}><option value="background">后台会话（独立执行）</option><option value="session">关联会话（到期投递消息）</option></select></label>
             {target === "session" ? (
               <label>关联会话<select value={sessionId} onChange={(event) => setSessionId(event.target.value)}><option value="">请选择会话</option>{sessionChoices.map((choice) => { const owner = choice.agentId !== ownerAgentId ? settings.agents.find((agent) => agent.id === choice.agentId)?.name ?? choice.agentId : undefined; return <option key={choice.id} value={choice.id}>{choice.title}{choice.id === activeSessionId ? "（当前）" : ""}{owner ? ` · ${owner}` : ""}</option>; })}</select></label>
             ) : (
               <div className="automation-workspace-field">
-                {/* select 必须留在 label 里：label 的 11px 字号是下拉与选项的字号来源，
-                    移出 label 后会继承到根字号（16px）——原生下拉会变成刺眼的大字。
-                    「浏览…」放 label 外，避开 label 把点击转发给 select 的默认行为。 */}
-                <label>空间<select data-control="automation-workspace" value={workspace} title={workspace || undefined} onChange={(event) => setWorkspace(event.target.value)}>
+                <label>工作区<select data-control="automation-workspace" value={workspace} title={workspace || undefined} onChange={(event) => setWorkspace(event.target.value)}>
                   {workspace === "" ? <option value="">请选择工作区</option> : null}
                   {workspaceChoices.map((choice) => (
                     <option key={workspaceKey(choice.path)} value={choice.path} title={choice.path}>{workspaceOptionLabel(choice, workspaceChoicePaths)}</option>
@@ -345,13 +390,98 @@ export function AutomationForm({ initial, models, providers, settings, workspace
               </div>
             )}
           </div>
-          {target === "background" && <p className="automation-hint automation-workspace-path">{selectedWorkspace?.missing ? `目录不存在：${workspace}——任务到点会因工作区失效被暂停，请重新选择或浏览其他文件夹。` : workspace ? `完整路径：${workspace}` : "后台任务需要一个工作区目录；可从列表选，也可「浏览…」挑任意文件夹。"}</p>}
+          {target === "background" && <p className="automation-hint automation-workspace-path">{selectedWorkspace?.missing ? `目录不存在：${workspace}——任务到点会因工作区失效被暂停，请重新选择或浏览其他文件夹。` : workspace ? `路径：${workspace}` : "后台任务需要一个工作区目录；可从列表选，也可「浏览…」挑任意文件夹。"}</p>}
           {target === "background" && initial?.workspaceIssue && <p className="automation-form-error">需重新选择工作区：{initial.workspaceIssue}</p>}
-          <div className="automation-field-grid">
-            <label>权限<select value={accessMode} onChange={(event) => setAccessMode(event.target.value as AccessMode)}>{ACCESS_MODES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
-            <label>目标说明<span className="automation-hint">{target === "session" ? "到期把提醒作为普通用户消息投递进所选会话（沿用该会话上下文与权限）。" : "到期新建后台会话独立执行（旧行为，适合巡检/报告）。"}</span></label>
+
+          <div className="automation-permission-block">
+            <label>访问权限
+              <select value={accessMode} onChange={(event) => setAccessMode(event.target.value as AccessMode)}>
+                {ACCESS_MODES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+              </select>
+            </label>
+            <p className="automation-hint">{target === "session" ? "到期后作为普通消息投递进关联会话（沿用原上下文与权限）。" : "无人值守建议保持「完全访问」，受限权限遇工具确认时会等待审批。"}</p>
           </div>
-          <p className="automation-hint">无人值守下建议「完全访问」：受限权限遇到工具确认会挂起。关联会话任务沿用原会话的权限模式。</p>
+
+          <div className={`automation-advanced${advancedOpen ? " open" : ""}`}>
+            <button type="button" className="automation-advanced-toggle" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((value) => !value)}>
+              <SlidersHorizontal size={12} />
+              <strong>高级执行选项</strong>
+              <span className="automation-advanced-summary">{advancedSummary}</span>
+              <ChevronDown size={13} className={advancedOpen ? "open" : ""} />
+            </button>
+            {advancedOpen && (
+              <div className="automation-advanced-body">
+                <label>覆盖模型
+                  <ModelSelect models={configuredModels} providers={providers} value={modelValue} placeholder={defaultModel ? `沿用助手默认（${defaultModel.id}）` : "沿用默认模型"} onChange={setModelValue} />
+                </label>
+
+                {target === "background" && (
+                  <>
+                    <div className="automation-field-grid">
+                      <label>会话策略
+                        <select value={sessionPolicy} onChange={(event) => setSessionPolicy(event.target.value as "new" | "daily")}>
+                          <option value="new">每次新建会话（默认）</option>
+                          <option value="daily">按日复用专属会话（减少碎片）</option>
+                        </select>
+                      </label>
+                      <label>超时与重试
+                        <div className="automation-time-pair">
+                          <select value={timeoutValue} onChange={(event) => setTimeoutValue(event.target.value)} aria-label="单次超时">
+                            {TIMEOUT_OPTIONS.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                          </select>
+                          <select value={maxRetries} onChange={(event) => setMaxRetries(Number(event.target.value))} aria-label="失败重试次数">
+                            <option value={0}>不重试</option>
+                            <option value={1}>失败重试 1 次</option>
+                            <option value={2}>失败重试 2 次</option>
+                            <option value={3}>失败重试 3 次</option>
+                          </select>
+                        </div>
+                      </label>
+                    </div>
+                    <label className="automation-checkbox-row">
+                      <input type="checkbox" checked={teamMode} onChange={(event) => setTeamMode(event.target.checked)} />
+                      <span><Users size={13} />开启团队模式（后台 Lead 可拉起成员或外部 CLI 并行协作与审查）</span>
+                    </label>
+                  </>
+                )}
+
+                {timing === "cron" && (
+                  <div className="automation-field-grid">
+                    <label>时区<input value={timezone} onChange={(event) => setTimezone(event.target.value)} placeholder="跟随系统（留空）" /></label>
+                    <label>错过触发时
+                      <select value={misfirePolicy} onChange={(event) => setMisfirePolicy(event.target.value as "skip" | "catchup")}>
+                        <option value="skip">记录跳过（默认）</option>
+                        <option value="catchup">4 小时内开机自动补跑</option>
+                      </select>
+                    </label>
+                  </div>
+                )}
+
+                {target === "background" && (
+                  <div className="automation-advanced-sub">
+                    <p className="automation-hint">技能归属于助手：执行时默认自动使用「{ownerName}」已启用的全部技能。仅需每次固定强制触发特定 /skill 或转交子智能体时才需指定：</p>
+                    <div className="automation-field-grid">
+                      <label>开场触发技能（可选）
+                        <select value={skillName} onChange={(event) => setSkillName(event.target.value)}>
+                          <option value="">自动（沿用助手已启用的技能）</option>
+                          {skillName && !resources.skills.some((skill) => skill.name === skillName) && <option value={skillName}>{skillName}（已保存）</option>}
+                          {resources.skills.map((skill) => <option key={skill.id} value={skill.name}>{skill.name}</option>)}
+                        </select>
+                      </label>
+                      <label>委派子智能体（可选）
+                        <select value={subagentName} onChange={(event) => setSubagentName(event.target.value)}>
+                          <option value="">直接由执行助手处理</option>
+                          {subagentName && !resources.subagents.some((sub) => sub.name === subagentName || sub.id === subagentName) && <option value={subagentName}>{subagentName}（已保存）</option>}
+                          {resources.subagents.map((sub) => <option key={sub.id} value={sub.name}>{sub.name}</option>)}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {error && <p className="automation-form-error">{error}</p>}
         </div>
         <footer><button type="button" className="secondary-button" onClick={onCancel}>取消</button><button type="button" className="primary-button" onClick={submit}>{initial ? "保存" : "创建"}</button></footer>
@@ -360,184 +490,112 @@ export function AutomationForm({ initial, models, providers, settings, workspace
   );
 }
 
-export function AutomationSettings({ models, providers, settings, workspaceConfigured, workspacePath, activeAgentId, onCreateInSession, onOpenRunSession }: AutomationSettingsProps): ReactNode {
+/**
+ * 设置页「自动化任务」tab：只保留全局运行策略（并发上限、默认超时）与工作台直达入口。
+ * 任务管理、快速派发与运行转写预览已统一收拢到全页任务工作台（AutomationCenter）。
+ */
+export function AutomationSettings({ workspaceConfigured, onCreateInSession, onOpenWorkbench }: AutomationSettingsProps): ReactNode {
   const automation = useDesktopStore((state) => state.automation);
-  const sessions = useDesktopStore((state) => state.snapshot.sessions);
-  const snapshotAgentId = useDesktopStore((state) => state.snapshot.agentId);
-  const snapshotWorkspace = useDesktopStore((state) => state.snapshot.workspace);
-  // 当前助手/工作区都以激活会话快照为准；显式 props 优先（App 已传 snapshot 值）。
-  // 归档助手不能新建/接管自动化任务：当前激活会话属于归档助手时回落到未归档助手。
-  const requestedAgentId = activeAgentId ?? snapshotAgentId;
-  const requestedProfile = settings.agents.find((agent) => agent.id === requestedAgentId);
-  const effectiveActiveAgentId = requestedProfile?.archived
-    ? (settings.agents.find((agent) => !agent.archived)?.id ?? requestedAgentId)
-    : requestedAgentId;
-  // 新语义：不接受旧 settings.workspace（已废弃停写）；缺省用焦点会话工作区。
-  const resolvedWorkspacePath = workspacePath ?? snapshotWorkspace;
-  const runsSignal = useDesktopStore((state) => state.automationRunsSignal);
-  // 子页：任务列表（默认）/ 运行记录；toast「查看结果」信号切入运行记录子页并高亮该条。
-  const [runsTab, setRunsTab] = useState<"tasks" | "runs">("tasks");
-  const [pendingHighlight, setPendingHighlight] = useState<AutomationRunsHighlight | undefined>(undefined);
-  useEffect(() => {
-    if (!runsSignal) return;
-    setRunsTab("runs");
-    setPendingHighlight({ runId: runsSignal.runId, at: runsSignal.at });
-    // 一次性消费：清除信号，避免下次打开设置页仍停留在「运行记录」子页。
-    useDesktopStore.setState({ automationRunsSignal: undefined });
-  }, [runsSignal]);
-  const [filter, setFilter] = useState<Filter>("all");
-  const [query, setQuery] = useState("");
-  const [form, setForm] = useState<{ mode: "create" } | { mode: "edit"; task: AutomationTask } | null>(null);
-  // 创建/编辑弹窗的关闭退场（styles.css automation-dialog 退场 160ms）。
-  const formPresence = useExitPresenceValue(form, 160);
+  const automationRuns = useDesktopStore((state) => state.automationRuns);
+  const config = useDesktopStore((state) => state.automationConfig);
+  const queue = useDesktopStore((state) => state.automationQueue);
 
-  const counts = useMemo(() => ({
-    all: automation.length,
-    enabled: automation.filter((task) => task.enabled).length,
-    paused: automation.filter((task) => !task.enabled && !isCompleted(task)).length,
-    completed: automation.filter((task) => isCompleted(task)).length
-  }), [automation]);
+  const enabledCount = useMemo(() => automation.filter((task) => task.enabled && !task.completedAt).length, [automation]);
+  const todayRunCount = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return automationRuns.filter((run) => run.startedAt >= start.getTime() && run.status !== "skipped").length;
+  }, [automationRuns]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return automation.filter((task) => {
-      if (filter === "enabled" && !task.enabled) return false;
-      if (filter === "paused" && (task.enabled || isCompleted(task))) return false;
-      if (filter === "completed" && !isCompleted(task)) return false;
-      if (q && !task.name.toLowerCase().includes(q) && !formatAutomationSchedule(task.schedule).toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [automation, filter, query]);
-
-  // 按归属角色分组：组名取 Agent 显示名，找不到（归档/未知角色）回落 agentId。
-  const groups = useMemo(() => {
-    const names = new Map<string, string>();
-    for (const agent of settings.agents) names.set(agent.id, agent.name);
-    const byAgent = new Map<string, { name: string; tasks: AutomationTask[] }>();
-    for (const task of filtered) {
-      const entry = byAgent.get(task.agentId) ?? { name: names.get(task.agentId) ?? task.agentId, tasks: [] };
-      entry.tasks.push(task);
-      byAgent.set(task.agentId, entry);
-    }
-    return [...byAgent.values()];
-  }, [filtered, settings.agents]);
-
-  function send(command: Parameters<typeof window.piDesktop.send>[0]): void { void window.piDesktop.send(command); }
-
-  function sessionTitle(task: AutomationTask): string {
-    return sessions.find((session) => session.id === task.sessionId)?.title ?? task.sessionTitle ?? task.sessionId ?? "关联会话";
+  function saveConfig(patch: Partial<typeof config>): void {
+    const next = { ...config, ...patch };
+    useDesktopStore.setState({ automationConfig: next });
+    void window.piDesktop.send({ type: "automation.config.save", config: patch });
   }
 
   return (
     <div className="automation-settings" data-pane="automation-settings">
       <header className="automation-settings-head">
-        <div><h3><Zap size={15} className="automation-head-icon" />自动化任务</h3><p>按 cron 周期或一次性延时调度；可让提醒回到原会话继续处理。</p></div>
+        <div>
+          <h3><Zap size={15} className="automation-head-icon" />自动化与任务工作台</h3>
+          <p>任务派发、定时排期与运行回放已统一至全页「任务工作台」；这里配置后台调度器的全局策略。</p>
+        </div>
         <div className="automation-head-actions">
-          <button type="button" className="secondary-button" disabled={!workspaceConfigured} onClick={onCreateInSession}><MessageSquarePlus size={15} />去会话中创建</button>
-          <button type="button" className="primary-button" disabled={!workspaceConfigured} onClick={() => setForm({ mode: "create" })}><Plus size={15} />创建定时任务</button>
+          <button type="button" className="secondary-button" disabled={!workspaceConfigured} onClick={onCreateInSession}>
+            <MessageSquarePlus size={15} />去会话中创建
+          </button>
+          {onOpenWorkbench && (
+            <button type="button" className="primary-button" onClick={onOpenWorkbench}>
+              <Zap size={14} />打开任务工作台<ArrowUpRight size={14} />
+            </button>
+          )}
         </div>
       </header>
 
-      <div className="automation-sub-tabs" role="tablist" aria-label="自动化任务视图">
-        <button type="button" className={runsTab === "tasks" ? "active" : ""} role="tab" aria-selected={runsTab === "tasks"} onClick={() => setRunsTab("tasks")}>任务</button>
-        <button type="button" className={runsTab === "runs" ? "active" : ""} role="tab" aria-selected={runsTab === "runs"} data-control="automation-runs-tab" onClick={() => setRunsTab("runs")}>运行记录</button>
-      </div>
-
-      {runsTab === "runs" ? <AutomationRuns settings={settings} activeAgentId={effectiveActiveAgentId} highlight={pendingHighlight} onOpenSession={onOpenRunSession} /> : <>
-
       <div className="automation-settings-body">
-      <div className="automation-filter-bar">
-        <div className="automation-filter-tabs">
-          <button type="button" className={filter === "all" ? "active" : ""} onClick={() => setFilter("all")}>全部<span className="automation-filter-count">{counts.all}</span></button>
-          <button type="button" className={filter === "enabled" ? "active" : ""} onClick={() => setFilter("enabled")}>进行中<span className="automation-filter-count">{counts.enabled}</span></button>
-          <button type="button" className={filter === "paused" ? "active" : ""} onClick={() => setFilter("paused")}>已暂停<span className="automation-filter-count">{counts.paused}</span></button>
-          <button type="button" className={filter === "completed" ? "active" : ""} onClick={() => setFilter("completed")}>已完成<span className="automation-filter-count">{counts.completed}</span></button>
+        <div className="automation-policy-overview">
+          <div><span>任务规则 / 派发</span><strong>{automation.length}<em>条（{enabledCount} 启用）</em></strong></div>
+          <div><span>当前活跃 / 排队</span><strong>{queue.active.length}<em>运行</em> · {queue.queued.length}<em>排队</em></strong></div>
+          <div><span>今日已运行</span><strong>{todayRunCount}<em>次</em></strong></div>
         </div>
-        <label className="automation-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索任务" /></label>
-      </div>
 
-      {filtered.length === 0
-        ? <div className="automation-empty">
-            <ListChecks size={22} />
-            <strong>{automation.length === 0 ? "还没有定时任务" : "没有匹配的任务"}</strong>
-            <p>{automation.length === 0 ? "点击右上角「创建定时任务」手动配置，或「去会话中创建」让 AI 帮你设置。任务归属当前角色，其他角色的任务会按角色分组展示在这里。" : "换个关键词或切换过滤条件试试。"}</p>
-          </div>
-        : <div className="automation-groups">
-            {groups.map((group) => (
-              <section className="automation-group" key={group.name}>
-                <header className="automation-group-head">
-                  <strong>{group.name}</strong>
-                  <span>{group.tasks.length} 条</span>
-                </header>
-                <div className="automation-list">
-                  {group.tasks.map((task) => {
-                    const completed = isCompleted(task);
-                    return (
-                      <div className="automation-row" key={task.id} data-role="automation-task">
-                        <span className={`automation-row-dot ${task.enabled ? "on" : "off"}`} aria-hidden="true" />
-                        <div className="automation-row-main">
-                          <div className="automation-row-title">
-                            <strong>{task.name}</strong>
-                            {task.workspaceIssue && <span className="automation-row-lastrun error" title={task.workspaceIssue}>需重新选择工作区</span>}
-                            {task.lastRun && <span className={`automation-row-lastrun ${task.lastRun.status}`} title={lastRunTitle(task)}>{lastRunLabel(task)}</span>}
-                            <span className={`automation-row-state ${completed ? "done" : task.enabled ? "on" : "off"}`}>{completed ? "已完成" : task.enabled ? "进行中" : "已暂停"}</span>
-                          </div>
-                          <div className="automation-row-meta">
-                            <span><CalendarClock size={12} />{formatAutomationSchedule(task.schedule)}</span>
-                            <span>{ACCESS_MODE_SHORT[task.accessMode]}</span>
-                            {task.model && <span>{task.model.id}</span>}
-                            {task.sessionId && (
-                              <button
-                                type="button"
-                                className="automation-session-link"
-                                title={`打开关联会话：${sessionTitle(task)}`}
-                                onClick={() => { send({ type: "automation.session.open", taskId: task.id }); onOpenRunSession(); }}
-                              ><MessageSquare size={12} />{sessionTitle(task)}</button>
-                            )}
-                            {!task.sessionId && task.workspace && <span><Folder size={12} />{task.workspace}</span>}
-                          </div>
-                          <p className="automation-row-prompt">{task.prompt}</p>
-                        </div>
-                        <div className="automation-row-actions">
-                          <button
-                            type="button"
-                            className={`automation-row-toggle ${task.enabled ? "on" : ""}`}
-                            data-control="automation-toggle"
-                            role="switch"
-                            aria-checked={task.enabled}
-                            disabled={completed || Boolean(task.workspaceIssue)}
-                            title={task.workspaceIssue ? "需重新选择工作区后才能启用" : completed ? "一次性任务已完成；编辑改期可重新启用" : task.enabled ? "暂停任务" : "启用任务"}
-                            aria-label={task.workspaceIssue ? "需重新选择工作区" : completed ? "一次性任务已完成" : task.enabled ? "暂停任务" : "启用任务"}
-                            onClick={() => send({ type: "automation.toggle", id: task.id, enabled: !task.enabled, agentId: task.agentId })}
-                          />
-                          <button type="button" data-control="automation-run" title={task.workspaceIssue ? "需重新选择工作区" : "运行一次"} aria-label="运行一次" disabled={Boolean(task.workspaceIssue)} onClick={() => send({ type: "automation.run", id: task.id, agentId: task.agentId })}><Play size={15} /></button>
-                          <button type="button" title="编辑" aria-label="编辑" onClick={() => setForm({ mode: "edit", task })}><Pencil size={15} /></button>
-                          <button type="button" title="删除" aria-label="删除" className="danger" onClick={() => { if (window.confirm(`删除定时任务「${task.name}」？`)) send({ type: "automation.delete", id: task.id, agentId: task.agentId }); }}><Trash2 size={15} /></button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
+        <section className="automation-policy-card">
+          <header className="automation-policy-card-head">
+            <Gauge size={15} />
+            <div>
+              <h4>后台并发执行上限</h4>
+              <p>不同工作区的任务可同时运行；同一工作区与同一任务自动互斥排队，避免并行改文件冲突。</p>
+            </div>
+          </header>
+          <div className="automation-policy-segmented" role="radiogroup" aria-label="后台最大并发数">
+            {[1, 2, 3, 4, 5].map((value) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                aria-checked={config.maxConcurrent === value}
+                className={config.maxConcurrent === value ? "active" : ""}
+                onClick={() => saveConfig({ maxConcurrent: value })}
+              >{value} 路{value === 2 ? "（推荐）" : ""}</button>
             ))}
-          </div>}
-      </div>
+          </div>
+        </section>
 
-      {formPresence.rendered && (() => { const form = formPresence.value; if (!form) return null; return (
-        <ExitWrap exiting={formPresence.exiting}>
-        <AutomationForm
-          initial={form.mode === "edit" ? form.task : null}
-          models={models}
-          providers={providers}
-          settings={settings}
-          workspacePath={resolvedWorkspacePath}
-          activeAgentId={effectiveActiveAgentId}
-          onCancel={() => setForm(null)}
-          onSubmit={(task) => { send({ type: "automation.save", task }); setForm(null); }}
-        />
-        </ExitWrap>
-      ); })()}
-      </>}
+        <section className="automation-policy-card">
+          <header className="automation-policy-card-head">
+            <Clock size={15} />
+            <div>
+              <h4>默认单次运行超时</h4>
+              <p>无人值守任务超过上限将自动中止并释放并发槽位；可在单个任务内覆盖。</p>
+            </div>
+          </header>
+          <select
+            className="automation-policy-select"
+            aria-label="默认单次运行超时"
+            value={config.defaultTimeoutMinutes}
+            onChange={(event) => saveConfig({ defaultTimeoutMinutes: Number(event.target.value) })}
+          >
+            {GLOBAL_TIMEOUT_OPTIONS.map((item) => (
+              <option key={item.value} value={item.value}>{item.label}</option>
+            ))}
+          </select>
+        </section>
+
+        <section className="automation-policy-card muted">
+          <header className="automation-policy-card-head">
+            <ShieldCheck size={15} />
+            <div>
+              <h4>主页可见性与通知口径</h4>
+              <p>正在后台执行的任务会自动出现在侧栏顶部「运行中」（带 ⚡ 标），点击可随时围观或接管；历史流水统一收纳在工作台内就地回放，不占工作区话题列表。成功静默，仅失败或中止时提示。</p>
+            </div>
+          </header>
+          <div className="automation-policy-chips">
+            <span><Cpu size={12} />跨角色自动调度</span>
+            <span><Users size={12} />支持后台团队模式</span>
+            <span><Zap size={12} />按日复用专属会话</span>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

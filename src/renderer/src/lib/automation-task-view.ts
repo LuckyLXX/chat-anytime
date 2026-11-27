@@ -8,10 +8,11 @@ import type { AutomationTask } from "../../../shared/protocol.js";
  * 这里只放纯函数，方便单测。
  */
 
-export type AutomationTaskState = "running" | "scheduled" | "paused" | "completed" | "issue";
+export type AutomationTaskState = "running" | "queued" | "scheduled" | "paused" | "completed" | "issue";
 
 export const AUTOMATION_STATE_LABEL: Record<AutomationTaskState, string> = {
   running: "运行中",
+  queued: "排队中",
   scheduled: "已排定",
   paused: "已暂停",
   completed: "已完成",
@@ -25,17 +26,23 @@ export const AUTOMATION_LAST_RUN_LABEL: Record<NonNullable<AutomationTask["lastR
   delivered: "已投递"
 };
 
-/** 状态优先级：运行中 → 已排定 → 已暂停 → 已完成 → 需修复。 */
-export function automationTaskState(task: AutomationTask, runningTaskId: string | undefined): AutomationTaskState {
+/** 状态优先级：运行中 → 排队中 → 已排定 → 已暂停 → 已完成 → 需修复。 */
+export function automationTaskState(
+  task: AutomationTask,
+  runningTarget: string | ReadonlySet<string> | undefined,
+  queuedTaskIds?: ReadonlySet<string>
+): AutomationTaskState {
   if (task.workspaceIssue) return "issue";
-  if (runningTaskId === task.id) return "running";
+  const isRunning = typeof runningTarget === "string" ? runningTarget === task.id : Boolean(runningTarget?.has(task.id));
+  if (isRunning) return "running";
+  if (queuedTaskIds?.has(task.id)) return "queued";
   if (task.completedAt) return "completed";
   if (!task.enabled) return "paused";
   return "scheduled";
 }
 
 export function automationTaskStateRank(state: AutomationTaskState): number {
-  return state === "running" ? 0 : state === "scheduled" ? 1 : state === "paused" ? 2 : state === "completed" ? 3 : 4;
+  return state === "running" ? 0 : state === "queued" ? 1 : state === "scheduled" ? 2 : state === "paused" ? 3 : state === "completed" ? 4 : 5;
 }
 
 export function pad2(value: number): string {

@@ -24,5 +24,7 @@ export function settingsAfterDialogClose(baseline: DesktopSettings, live: Deskto
   else delete restored.codex;
   if (live.antigravity) restored.antigravity = structuredClone(live.antigravity);
   else delete restored.antigravity;
+  if (live.personal) restored.personal = structuredClone(live.personal);
+  else delete restored.personal;
   return restored;
 }

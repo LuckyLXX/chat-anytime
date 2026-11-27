@@ -28,8 +28,9 @@ describe("sidebar running sessions wiring contract", () => {
   it("数据来自 sessionsForView(active) + 搜索词过滤，归档视图不出现", () => {
     expect(app).toContain('import { collectRunningSessions, hasRunningSession } from "./lib/running-sessions"');
     // 归档会话即使带着 running 也不进这个分区（归档视图里不显示分区）；
-    // 自动化运行会话默认同样被 sessionViewOptions 过滤，不占「运行中」分区。
-    expect(app).toContain('collectRunningSessions(sessionsForView(sessionSummaries, "active", sessionViewOptions))');
+    // 2026-11-26：运行中分区默认露出正在执行的后台自动化会话（带 ⚡ 标），便于实时观察与点进查看；
+    // 历史自动化会话仍在工作区分组 / 「已完成」 / 搜索里继续默认隐藏（可在任务工作台内就地回放）。
+    expect(app).toContain('collectRunningSessions(sessionsForView(sessionSummaries, "active", { showAutomation: true }))');
     expect(app).toContain('collectRunningSessions(runningSessions, sidebarQuery, agentNames)');
     expect(app).toContain('sessionView === "active" && listedRunningSessions.length > 0');
   });

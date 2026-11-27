@@ -1,8 +1,11 @@
 import {
   AlertCircle,
+  ArrowLeft,
   Bot,
   Brain,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   ChevronDown,
@@ -26,6 +29,7 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  Square,
   Trash2,
   UserRound,
   Workflow,
@@ -78,7 +82,9 @@ import { DiffView } from "./components/DiffView";
 import { TurnMinimap } from "./components/TurnMinimap";
 import { shareElementAsImage } from "./lib/share-image";
 import { automationTaskIdFromOutput, parseAutomationCreateArgs } from "./lib/automation-call-preview";
+import { AUTOMATION_LAST_RUN_LABEL, formatElapsed, formatShortTime } from "./lib/automation-task-view";
 import { formatAutomationSchedule, parseScheduledReminderText } from "../../shared/automation";
+import { isAutomationSessionSummary } from "../../shared/session-origin";
 import { selectableCatalogModels } from "./lib/model-list";
 import { currentQuestionRequest, useDesktopStore } from "./store";
 import { PanelDock } from "./PanelDock";
@@ -821,6 +827,8 @@ export interface ConversationPaneProps {
   runStatus?: SessionRunStatus;
   /** 任务/记忆面板只在焦点格（单窗口）渲染。 */
   showDock?: boolean;
+  /** Personal 模式内联查看后台工作区会话时由上层统一渲染头部条，避免与自动化来源条双重堆叠。 */
+  hideAutomationOriginBanner?: boolean;
   onFocus?(): void;
   onClose?(): void;
   onToggleMaximize?(): void;
@@ -839,6 +847,8 @@ export interface ConversationPaneProps {
   onOpenMemoryCenter?(): void;
   /** 打开上下文中心（会话成分页）；缺省时上下文弹层不显示「查看全部成分」入口。 */
   onOpenContextCenter?(): void;
+  /** 打开任务工作台（自动化会话顶部来源条返回用）。 */
+  onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void;
   /** 查看委派子代理的完整记录（App 层弹只读弹窗）。 */
   onOpenTranscript?(delegation: DelegationProgress): void;
   /** 会话操作失败提示（App 层 toast）。传 undefined 清除。 */
@@ -871,6 +881,7 @@ export const ConversationPane = memo(function ConversationPane({
   title,
   runStatus,
   showDock = false,
+  hideAutomationOriginBanner = false,
   onFocus,
   onClose,
   onToggleMaximize,
@@ -884,6 +895,7 @@ export const ConversationPane = memo(function ConversationPane({
   onOpenMemoryTopic,
   onOpenMemoryCenter,
   onOpenContextCenter,
+  onOpenAutomationWorkbench,
   onOpenTranscript,
   onActionError,
   onRollback,
@@ -917,6 +929,41 @@ export const ConversationPane = memo(function ConversationPane({
   const models = useDesktopStore((state) => state.models);
   const providers = useDesktopStore((state) => state.providers);
   const resources = useDesktopStore((state) => state.resources);
+  const automationTasks = useDesktopStore((state) => state.automation);
+  const automationRuns = useDesktopStore((state) => state.automationRuns);
+  const automationQueue = useDesktopStore((state) => state.automationQueue);
+  const sessionSummary = useDesktopStore((state) => {
+    const id = sessionId ?? state.snapshot.sessionId;
+    return id ? state.snapshot.sessions.find((item) => item.id === id) : undefined;
+  });
+  const automationOrigin = useMemo(() => {
+    const currentId = data.sessionId ?? sessionId;
+    if (!currentId) return undefined;
+    const isAuto = sessionSummary ? isAutomationSessionSummary(sessionSummary) : false;
+    const origin = sessionSummary?.origin?.kind === "automation" ? sessionSummary.origin : undefined;
+    const matchedRun = automationRuns.find((run) => run.sessionId === currentId);
+    const activeEntry = automationQueue.active.find((entry) => entry.sessionId === currentId || (origin?.taskId && entry.taskId === origin.taskId));
+    if (!isAuto && !origin && !matchedRun && !activeEntry) return undefined;
+    const taskId = origin?.taskId ?? matchedRun?.taskId ?? activeEntry?.taskId;
+    const task = taskId ? automationTasks.find((item) => item.id === taskId) : undefined;
+    const taskRuns = taskId
+      ? automationRuns.filter((run) => run.taskId === taskId && run.status !== "skipped" && Boolean(run.sessionId))
+      : [];
+    const currentIndex = matchedRun ? taskRuns.findIndex((run) => run.id === matchedRun.id) : -1;
+    const newerRun = currentIndex > 0 ? taskRuns[currentIndex - 1] : undefined;
+    const olderRun = currentIndex >= 0 && currentIndex + 1 < taskRuns.length ? taskRuns[currentIndex + 1] : undefined;
+    const running = Boolean(activeEntry) || data.busy;
+    return {
+      taskId,
+      task,
+      taskName: task?.name ?? origin?.taskName ?? matchedRun?.taskName ?? activeEntry?.taskName ?? sessionSummary?.title.replace(/^自动化 · /u, "") ?? "自动化任务",
+      run: matchedRun,
+      activeEntry,
+      running,
+      newerRun,
+      olderRun
+    };
+  }, [data.sessionId, data.busy, sessionId, sessionSummary, automationTasks, automationRuns, automationQueue.active]);
   const ready = useDesktopStore((state) => state.ready);
   const questions = useDesktopStore((state) => state.questions);
   const question = currentQuestionRequest(questions, data.sessionId);
@@ -2249,6 +2296,75 @@ export const ConversationPane = memo(function ConversationPane({
             <button type="button" data-control="pane-close" title="关闭此分屏" aria-label="关闭此分屏" disabled={!onClose} onClick={onClose}><X size={13} /></button>
           </span>
         </header>
+      )}
+      {automationOrigin && !hideAutomationOriginBanner && (
+        <div className="automation-origin-banner" role="region" aria-label="自动化任务来源">
+          <span className="automation-origin-badge"><Zap size={13} /></span>
+          <div className="automation-origin-copy">
+            <strong title={automationOrigin.taskName}>{automationOrigin.taskName}</strong>
+            <span className={`automation-origin-status ${automationOrigin.running ? "running" : automationOrigin.run?.status ?? "ok"}`}>
+              {automationOrigin.running
+                ? "运行中"
+                : automationOrigin.run
+                  ? `${AUTOMATION_LAST_RUN_LABEL[automationOrigin.run.status as keyof typeof AUTOMATION_LAST_RUN_LABEL] ?? automationOrigin.run.status} · ${formatElapsed(automationOrigin.run.durationMs)}`
+                  : "后台任务会话"}
+            </span>
+            {automationOrigin.run && (
+              <small>{formatShortTime(automationOrigin.run.startedAt, Date.now())}</small>
+            )}
+            {automationOrigin.task?.teamMode && <span className="automation-origin-chip">团队</span>}
+            {automationOrigin.task?.skillName && <span className="automation-origin-chip">技能: {automationOrigin.task.skillName}</span>}
+          </div>
+          <div className="automation-origin-actions">
+            {(automationOrigin.olderRun || automationOrigin.newerRun) && (
+              <span className="automation-origin-nav">
+                <button
+                  type="button"
+                  disabled={!automationOrigin.olderRun}
+                  title="查看上一次运行"
+                  aria-label="查看上一次运行"
+                  onClick={() => { if (automationOrigin.olderRun) void window.piDesktop.send({ type: "automation.run.open", runId: automationOrigin.olderRun.id }); }}
+                ><ChevronLeft size={13} /></button>
+                <button
+                  type="button"
+                  disabled={!automationOrigin.newerRun}
+                  title="查看下一次运行"
+                  aria-label="查看下一次运行"
+                  onClick={() => { if (automationOrigin.newerRun) void window.piDesktop.send({ type: "automation.run.open", runId: automationOrigin.newerRun.id }); }}
+                ><ChevronRight size={13} /></button>
+              </span>
+            )}
+            {automationOrigin.task && (
+              automationOrigin.running ? (
+                <button
+                  type="button"
+                  className="automation-origin-btn danger"
+                  title="停止本次运行"
+                  onClick={() => void window.piDesktop.send({ type: "automation.stop", id: automationOrigin.task!.id, agentId: automationOrigin.task!.agentId })}
+                ><Square size={11} />停止</button>
+              ) : (
+                <button
+                  type="button"
+                  className="automation-origin-btn"
+                  title="重新运行一次该任务"
+                  onClick={() => void window.piDesktop.send({ type: "automation.run", id: automationOrigin.task!.id, agentId: automationOrigin.task!.agentId })}
+                ><Play size={11} />重跑</button>
+              )
+            )}
+            {onOpenAutomationWorkbench && (
+              <button
+                type="button"
+                className="automation-origin-btn primary"
+                title="返回任务工作台"
+                onClick={() => onOpenAutomationWorkbench({
+                  tab: automationOrigin.task ? "tasks" : "overview",
+                  ...(automationOrigin.task ? { taskId: automationOrigin.task.id } : {}),
+                  ...(automationOrigin.run ? { highlight: { runId: automationOrigin.run.id, at: Date.now() } } : {})
+                })}
+              ><ArrowLeft size={12} />工作台</button>
+            )}
+          </div>
+        </div>
       )}
       {showDock && <PanelDock onOpenMemoryTopic={onOpenMemoryTopic} onOpenMemoryCenter={onOpenMemoryCenter} />}
       <div className={`timeline${turns.length >= 2 ? " has-turn-minimap" : ""}`} data-pane="timeline" ref={timelineRef}>

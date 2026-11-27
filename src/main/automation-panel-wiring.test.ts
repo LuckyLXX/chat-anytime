@@ -3,67 +3,84 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 /**
- * 自动化面板 P0 的接线契约（2026-11-02）。
+ * 自动化与任务工作台的接线契约（2026-11-26 统一全页工作台升级）。
  *
- * 纯渲染测试只能证明面板自己发命令；这里钉住「入口真的打开面板而不是设置页」、
- * 「后台会话真的写入 origin」、「停止命令真的接到中止路径」以及主题五处镜像，
- * 防止后续重构把功能悄悄退回旧行为。
+ * 钉住：
+ * - 侧栏入口直达全页任务工作台（AutomationCenter），不再挂冗余的右侧小抽屉；
+ * - 侧栏顶部「运行中」默认露出正在执行的后台自动化任务，工作区话题列表与搜索仍默认隐藏历史流水；
+ * - 后台会话写入持久 origin，ConversationPane 顶部渲染任务来源条；
+ * - 快速派发（automation.dispatch）、并发队列（automation-queue）、策略保存（automation.config.save）
+ *   与就地转写预览（automation.run.transcript）全部接通；
+ * - 成功/投递保持静默（仅失败/中止弹 toast）与五处主题镜像同步。
  */
 const read = (relative: string): string => readFileSync(join(__dirname, relative), "utf8").replace(/\r\n/gu, "\n");
 
-describe("automation panel wiring contract", () => {
+describe("automation workbench wiring contract", () => {
   const app = read("../renderer/src/App.tsx");
-  const panel = read("../renderer/src/AutomationPanel.tsx");
   const center = read("../renderer/src/AutomationCenter.tsx");
+  const settings = read("../renderer/src/AutomationSettings.tsx");
+  const conversation = read("../renderer/src/ConversationPane.tsx");
   const runtime = read("pi-runtime.ts");
   const catalog = read("session-catalog.ts");
   const protocol = read("../shared/protocol.ts");
   const styles = read("../renderer/src/styles.css");
 
-  it("sidebar entry opens the right-side panel and keeps the session bucket toggle", () => {
-    expect(app).toContain("import { AutomationPanel");
-    expect(app).toContain("automation-panel-open");
+  it("sidebar entry opens the unified full-page workbench directly with no redundant side drawer", () => {
+    expect(app).not.toContain("AutomationPanel");
+    expect(app).not.toContain("automation-panel-open");
     expect(app).toContain('data-control="automation-open"');
-    expect(app).toContain("openAutomationPanel()");
-    expect(app).toContain("import { AutomationCenter }");
+    expect(app).toContain("import { AutomationCenter");
     expect(app).toContain("openAutomationCenter()");
     expect(app).toContain('data-control="automation-sessions-toggle"');
     expect(app).toContain("showAutomationSessions");
-    expect(styles).toContain(".automation-panel {");
-    expect(styles).toContain(".work-area.automation-panel-open");
+    expect(styles).toContain(".automation-center {");
+    expect(styles).not.toContain(".automation-panel {");
   });
 
-  it("panel exposes task/runs controls and the stop action", () => {
-    expect(panel).toContain('data-pane="automation-panel"');
-    expect(panel).toContain('data-control="automation-run"');
-    expect(panel).toContain('data-control="automation-toggle"');
-    expect(panel).toContain('data-control="automation-stop"');
-    expect(panel).toContain('data-control="automation-panel-close"');
-    expect(panel).toContain('data-control="automation-panel-manage"');
-    expect(panel).toContain("<AutomationRuns");
-    expect(panel).toContain("compact");
+  it("workbench exposes overview/tasks/runs tabs, quick dispatch, in-place transcript, and controls", () => {
     expect(center).toContain('data-pane="automation-center"');
     expect(center).toContain('data-control="automation-center-back"');
+    expect(center).toContain('data-control="automation-runs-tab"');
+    expect(center).toContain('data-control="automation-dispatch"');
+    expect(center).toContain('data-control="automation-run"');
+    expect(center).toContain('data-control="automation-toggle"');
+    expect(center).toContain('data-control="automation-stop"');
     expect(center).toContain("<AutomationRuns");
-    expect(center).toContain("initialTaskFilter={selectedTask.id}");
+    expect(center).toContain("automation.run.transcript");
+    expect(center).toContain("automation.dispatch");
+    expect(center).toContain("automation.dispatch.batch");
+    expect(center).toContain("automation.run.review");
+    expect(center).toContain("automation.run.reject");
+    expect(settings).toContain('data-pane="automation-settings"');
+    expect(settings).toContain("automation.config.save");
   });
 
-  it("background runs write the persistent origin marker into the Pi session", () => {
+  it("background runs write persistent origin and ConversationPane renders the origin banner", () => {
     expect(protocol).toContain("origin?: SessionOrigin");
     expect(runtime).toContain("appendCustomEntry(AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE");
     expect(runtime).toContain('sessionOrigin: { kind: "automation", taskId: task.id, taskName: task.name }');
     expect(runtime).toContain("origin: record.origin");
     expect(catalog).toContain("item.origin ? { origin: item.origin }");
+    expect(conversation).toContain("automation-origin-banner");
+    expect(conversation).toContain("onOpenAutomationWorkbench");
   });
 
-  it("stop command routes to the existing session.abort path", () => {
+  it("runtime wires stop, dispatch, queue cancel, config save, and transcript preview", () => {
     expect(protocol).toContain('type: "automation.stop"');
+    expect(protocol).toContain('type: "automation.dispatch"');
+    expect(protocol).toContain('type: "automation.queue.cancel"');
+    expect(protocol).toContain('type: "automation.config.save"');
+    expect(protocol).toContain('type: "automation.run.transcript"');
     expect(runtime).toContain("const automationRunSessions = new Map<string, string>();");
     expect(runtime).toContain('case "automation.stop":');
     expect(runtime).toContain('await handleCommand({ type: "session.abort", sessionId: runSessionId });');
+    expect(runtime).toContain('case "automation.dispatch":');
+    expect(runtime).toContain('case "automation.run.transcript":');
+    expect(runtime).toContain("inheritTeamMode: task.teamMode === true");
   });
 
-  it("topic list and search hide automation sessions by default", () => {
+  it("sidebar running section surfaces live automation runs while topic list and search hide history by default", () => {
+    expect(app).toContain('sessionsForView(sessionSummaries, "active", { showAutomation: true })');
     expect(app).toContain("sessionsForView(sessionSummaries, sessionView, sessionViewOptions)");
     expect(app).toContain("showAutomation: showAutomationSessions");
     expect(runtime).toContain("isAutomationSessionSummary(session)");
@@ -71,14 +88,12 @@ describe("automation panel wiring contract", () => {
   });
 
   it("keeps successful automation runs silent (only failures/aborts toast)", () => {
-    // 2026-11-03 用户要求「自动化结果不弹窗」：成功/投递不再弹「运行完成」，
-    // 判定口径抽到纯函数（lib/automation-task-view.ts）并单独单测。
     expect(app).toContain("automationRunToastMessage(automationRun)");
     expect(app).not.toContain("运行完成");
     expect(app).not.toContain("已投递到关联会话");
   });
 
-  it("keeps the five theme mirrors in sync", () => {
+  it("keeps the five theme mirrors in sync and retires automation-panel hooks cleanly", () => {
     const mirrors = [
       "../../AGENTS.md",
       "../../docs/theme-guide.md",
@@ -88,8 +103,12 @@ describe("automation panel wiring contract", () => {
     ];
     for (const mirror of mirrors) {
       const body = read(mirror);
-      expect(body).toContain("automation-panel");
       expect(body).toContain("automation-center");
+      expect(body).toContain("automation-dispatch");
     }
+    const checker = read("../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py");
+    expect(checker).toContain('"automation-panel"');
+    expect(checker).toContain('"automation-panel-close"');
+    expect(checker).toContain('"automation-panel-manage"');
   });
 });

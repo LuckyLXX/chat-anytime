@@ -1,0 +1,766 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Bot,
+  Check,
+  FolderOpen,
+  MessageSquarePlus,
+  Plus,
+  Radio,
+  Route,
+  Save,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Users
+} from "lucide-react";
+import type {
+  AccessMode,
+  DesktopSettings,
+  ImChannelConfig,
+  ModelOption,
+  PersonalDispatchRoute,
+  PersonalModeSettings,
+  ProviderOption,
+  ThinkingLevel
+} from "../../shared/protocol";
+import {
+  effectivePersonalWorkerAccessMode,
+  normalizePersonalWorkspaceKey,
+  PERSONAL_BUILTIN_AGENT_ID,
+  PERSONAL_DEFAULT_NAME,
+  PERSONAL_DEFAULT_TAGLINE,
+  resolvePersonalDisplayName,
+  resolvePersonalPrimaryChannel,
+  resolvePersonalTagline
+} from "../../shared/personal";
+import { thinkingLevelLabels } from "../../shared/locale";
+import { THINKING_LEVELS } from "../../shared/thinking-levels";
+import { ModelSelect } from "./components/ModelSelect";
+import { selectableCatalogModels } from "./lib/model-list";
+import { useDesktopStore } from "./store";
+
+interface PersonalSettingsProps {
+  settings: DesktopSettings;
+  models: ModelOption[];
+  providers: ProviderOption[];
+  onOpenImSettings(): void;
+}
+
+interface PersonalRouteDraft {
+  id: string;
+  name: string;
+  aliasesText: string;
+  workspace: string;
+  agentId: string;
+  note: string;
+  accessMode: string;
+}
+
+interface PersonalDraft {
+  name: string;
+  tagline: string;
+  agentId: string;
+  systemPrompt: string;
+  defaultModel: string;
+  defaultThinkingLevel: string;
+  primaryChannelId: string;
+  workerAccessMode: AccessMode;
+  routes: PersonalRouteDraft[];
+  allowedAgentIds: string[];
+}
+
+const WORKER_ACCESS_OPTIONS: Array<{ value: AccessMode; label: string; desc: string }> = [
+  { value: "workspace", label: "工作区访问 + 审批回传（推荐）", desc: "工作区内编辑文件自动放行；命令、越界路径与浏览器/SSH 回传总控单一 Bot 审批" },
+  { value: "ask", label: "每次询问", desc: "所有写操作与命令均挂起并回传至桌面端与外部单一 Bot 先到先得审批" },
+  { value: "full", label: "完全访问（无人值守）", desc: "后台助手在目标工作区全自动执行，适合高度信任的仓库与定时/夜间派单" },
+  { value: "read-only", label: "只读模式", desc: "仅允许调研、检索、分析与汇报，禁止改写工作区文件或执行副作用命令" }
+];
+
+function channelLabel(channel: ImChannelConfig): string {
+  if (channel.label?.trim()) return channel.label.trim();
+  return channel.kind === "feishu" ? "飞书" : channel.id;
+}
+
+function workspaceBasename(path: string): string {
+  const parts = path.trim().split(/[\\/]/u).filter(Boolean);
+  return parts.at(-1) ?? path;
+}
+
+function parseAliasesText(text: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const part of text.split(/[,，;；\n]+/u)) {
+    const clean = part.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(clean);
+  }
+  return result;
+}
+
+function routesToDraft(routes?: PersonalDispatchRoute[]): PersonalRouteDraft[] {
+  return (routes ?? []).map((route) => ({
+    id: route.id,
+    name: route.name,
+    aliasesText: route.aliases.join(", "),
+    workspace: route.workspace,
+    agentId: route.agentId ?? "",
+    note: route.note ?? "",
+    accessMode: route.accessMode ?? ""
+  }));
+}
+
+function draftToRoutes(routes: PersonalRouteDraft[]): PersonalDispatchRoute[] {
+  const list: PersonalDispatchRoute[] = [];
+  for (const item of routes) {
+    const name = item.name.trim();
+    const workspace = item.workspace.trim();
+    if (!name || !workspace) continue;
+    list.push({
+      id: item.id,
+      name,
+      aliases: parseAliasesText(item.aliasesText),
+      workspace,
+      ...(item.agentId.trim() ? { agentId: item.agentId.trim() } : {}),
+      ...(item.note.trim() ? { note: item.note.trim() } : {}),
+      ...(item.accessMode ? { accessMode: item.accessMode as AccessMode } : {})
+    });
+  }
+  return list;
+}
+
+function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
+  return {
+    name: personal?.name ?? "",
+    tagline: personal?.tagline ?? "",
+    agentId: personal?.agentId && personal.agentId !== PERSONAL_BUILTIN_AGENT_ID ? personal.agentId : "",
+    systemPrompt: personal?.systemPrompt ?? "",
+    defaultModel: personal?.defaultModel ? `${personal.defaultModel.provider}/${personal.defaultModel.id}` : "",
+    defaultThinkingLevel: personal?.defaultThinkingLevel ?? "",
+    primaryChannelId: personal?.primaryChannelId ?? "",
+    workerAccessMode: effectivePersonalWorkerAccessMode(personal),
+    routes: routesToDraft(personal?.routes),
+    allowedAgentIds: [...(personal?.allowedAgentIds ?? [])]
+  };
+}
+
+function parseModelValue(value: string): { provider: string; id: string } | undefined {
+  const trimmed = value.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash >= trimmed.length - 1) return undefined;
+  return { provider: trimmed.slice(0, slash), id: trimmed.slice(slash + 1) };
+}
+
+export function PersonalSettings({
+  settings,
+  models,
+  providers,
+  onOpenImSettings
+}: PersonalSettingsProps): ReactNode {
+  const imStatus = useDesktopStore((state) => state.imStatus);
+  const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
+  const personal = settings.personal;
+  const personalEnabled = personal?.enabled === true;
+
+  const [draft, setDraft] = useState<PersonalDraft>(() => draftFromSettings(personal));
+  const [saving, setSaving] = useState(false);
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [resettingThread, setResettingThread] = useState(false);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  // 当主进程回推最新的 settings.personal 时刷新表单（例如在顶栏切换模式后）。
+  const syncKey = JSON.stringify({
+    name: personal?.name ?? "",
+    tagline: personal?.tagline ?? "",
+    agentId: personal?.agentId ?? "",
+    systemPrompt: personal?.systemPrompt ?? "",
+    defaultModel: personal?.defaultModel ?? null,
+    defaultThinkingLevel: personal?.defaultThinkingLevel ?? "",
+    primaryChannelId: personal?.primaryChannelId ?? "",
+    workerAccessMode: personal?.workerAccessMode ?? "",
+    routes: personal?.routes ?? [],
+    allowedAgentIds: personal?.allowedAgentIds ?? []
+  });
+  useEffect(() => {
+    setDraft(draftFromSettings(personal));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [syncKey]);
+
+  const configuredModels = useMemo(
+    () => selectableCatalogModels(models).filter((model) => model.configured),
+    [models]
+  );
+  const selectableAgents = useMemo(
+    () => settings.agents.filter((agent) => !agent.archived && agent.id !== PERSONAL_BUILTIN_AGENT_ID),
+    [settings.agents]
+  );
+  const imChannels = settings.im?.channels ?? [];
+  const imMasterEnabled = settings.im?.enabled === true;
+
+  const routedWorkspaceKeys = useMemo(
+    () => new Set(draft.routes.filter((r) => r.workspace.trim()).map((r) => normalizePersonalWorkspaceKey(r.workspace))),
+    [draft.routes]
+  );
+  const unroutedRecentWorkspaces = useMemo(
+    () => recentWorkspaces.filter((item) => !item.missing && !routedWorkspaceKeys.has(normalizePersonalWorkspaceKey(item.path))).slice(0, 6),
+    [recentWorkspaces, routedWorkspaceKeys]
+  );
+
+  const previewSettings: PersonalModeSettings = useMemo(() => {
+    const parsedModel = parseModelValue(draft.defaultModel);
+    const normalizedRoutes = draftToRoutes(draft.routes);
+    return {
+      enabled: true,
+      ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
+      ...(draft.tagline.trim() ? { tagline: draft.tagline.trim() } : {}),
+      ...(draft.systemPrompt.trim() ? { systemPrompt: draft.systemPrompt.trim() } : {}),
+      ...(parsedModel ? { defaultModel: parsedModel } : {}),
+      ...(draft.defaultThinkingLevel ? { defaultThinkingLevel: draft.defaultThinkingLevel as ThinkingLevel } : {}),
+      ...(draft.agentId.trim() ? { agentId: draft.agentId.trim() } : {}),
+      ...(draft.primaryChannelId.trim() ? { primaryChannelId: draft.primaryChannelId.trim() } : {}),
+      workerAccessMode: draft.workerAccessMode,
+      ...(normalizedRoutes.length > 0 ? { routes: normalizedRoutes } : {}),
+      ...(draft.allowedAgentIds.length > 0 ? { allowedAgentIds: draft.allowedAgentIds } : {}),
+      ...(personal?.mainSessionPath ? { mainSessionPath: personal.mainSessionPath } : {})
+    };
+  }, [draft, personal?.mainSessionPath]);
+
+  const previewDisplayName = resolvePersonalDisplayName(settings.agents, previewSettings);
+  const previewTagline = resolvePersonalTagline(settings.agents, previewSettings);
+  const previewPrimaryChannel = resolvePersonalPrimaryChannel(settings.im, previewSettings);
+  const previewPrimaryStatus = previewPrimaryChannel
+    ? imStatus?.channels.find((item) => item.channelId === previewPrimaryChannel.id)
+    : undefined;
+  const suspendedChannels = previewPrimaryChannel
+    ? imChannels.filter((channel) => channel.id !== previewPrimaryChannel.id && channel.enabled)
+    : [];
+
+  function addRoute(preset?: { name: string; workspace: string }): void {
+    const id = `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setDraft((cur) => ({
+      ...cur,
+      routes: [
+        ...cur.routes,
+        {
+          id,
+          name: preset?.name ?? "",
+          aliasesText: "",
+          workspace: preset?.workspace ?? "",
+          agentId: "",
+          note: "",
+          accessMode: ""
+        }
+      ]
+    }));
+  }
+
+  function updateRoute(routeId: string, patch: Partial<PersonalRouteDraft>): void {
+    setDraft((cur) => ({
+      ...cur,
+      routes: cur.routes.map((route) => (route.id === routeId ? { ...route, ...patch } : route))
+    }));
+  }
+
+  function removeRoute(routeId: string): void {
+    setDraft((cur) => ({
+      ...cur,
+      routes: cur.routes.filter((route) => route.id !== routeId)
+    }));
+  }
+
+  async function pickRouteWorkspace(routeId: string): Promise<void> {
+    const picked = await window.piDesktop.chooseWorkspace();
+    if (!picked) return;
+    setDraft((cur) => ({
+      ...cur,
+      routes: cur.routes.map((route) => (route.id === routeId
+        ? { ...route, workspace: picked, name: route.name.trim() ? route.name : workspaceBasename(picked) }
+        : route))
+    }));
+  }
+
+  function toggleAllowedAgent(agentId: string): void {
+    setDraft((cur) => {
+      const exists = cur.allowedAgentIds.includes(agentId);
+      const next = exists
+        ? cur.allowedAgentIds.filter((id) => id !== agentId)
+        : [...cur.allowedAgentIds, agentId];
+      return { ...cur, allowedAgentIds: next };
+    });
+  }
+
+  async function persist(nextEnabled: boolean): Promise<void> {
+    setError(undefined);
+    const incompleteRoute = draft.routes.find((route) => {
+      const hasAny = Boolean(route.name.trim() || route.workspace.trim() || route.aliasesText.trim() || route.note.trim());
+      return hasAny && (!route.name.trim() || !route.workspace.trim());
+    });
+    if (incompleteRoute) {
+      setError("项目路由表的每一条都必须同时填写「项目名称」与「目标工作区路径」（或删除空行）。");
+      return;
+    }
+    setSaving(true);
+    try {
+      const next: PersonalModeSettings = {
+        ...previewSettings,
+        enabled: nextEnabled
+      };
+      await window.piDesktop.send({ type: "personal.save", settings: next });
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 2400);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "保存个人总控配置失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function startFreshMainSession(): Promise<void> {
+    setError(undefined);
+    setResettingThread(true);
+    try {
+      await window.piDesktop.send({ type: "personal.newSession" });
+      setSavedNotice(true);
+      window.setTimeout(() => setSavedNotice(false), 2400);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "开启新主线会话失败");
+    } finally {
+      setResettingThread(false);
+    }
+  }
+
+  return (
+    <div className="personal-settings">
+      <header className="personal-settings-bar">
+        <div className="personal-settings-hero">
+          <span className="personal-settings-avatar" aria-hidden="true">
+            <Bot size={18} />
+          </span>
+          <div className="personal-settings-hero-copy">
+            <strong>
+              <span>{previewDisplayName}</span>
+              <em className={`personal-settings-state${personalEnabled ? " is-on" : ""}`}>
+                {personalEnabled ? "总控模式运行中" : "工作台模式"}
+              </em>
+            </strong>
+            <small>{previewTagline}</small>
+          </div>
+        </div>
+        <div className="personal-settings-bar-actions">
+          <button
+            type="button"
+            className="secondary-button compact-button"
+            disabled={saving}
+            onClick={() => void persist(!personalEnabled)}
+          >
+            {personalEnabled ? "切回工作台" : "保存并启用总控"}
+          </button>
+          <button
+            type="button"
+            className="primary-button compact-button"
+            disabled={saving}
+            onClick={() => void persist(personalEnabled)}
+          >
+            {savedNotice ? <Check size={13} /> : <Save size={13} />}
+            <span>{saving ? "保存中…" : savedNotice ? "已保存" : "保存配置"}</span>
+          </button>
+        </div>
+      </header>
+
+      <div className="personal-settings-body">
+        {error && (
+          <div className="personal-settings-error" role="alert">
+            {error}
+          </div>
+        )}
+
+        <section className="agent-card" aria-label="身份与人设">
+          <div className="agent-card-head">
+            <strong>身份与人设</strong>
+            <small>定义个人总控的名称、定位与对话风格（独立于后台各专业助手）</small>
+            <em className="agent-card-count">{draft.systemPrompt.length} 字</em>
+          </div>
+          <div className="agent-card-body">
+            <div className="agent-field-row">
+              <label className="agent-field">
+                <span>总控名称</span>
+                <input
+                  value={draft.name}
+                  maxLength={40}
+                  placeholder={`例如：${PERSONAL_DEFAULT_NAME}、贾维斯、小助手`}
+                  onChange={(event) => setDraft((cur) => ({ ...cur, name: event.target.value }))}
+                />
+              </label>
+              <label className="agent-field">
+                <span>副标题 / 简介</span>
+                <input
+                  value={draft.tagline}
+                  maxLength={80}
+                  placeholder={PERSONAL_DEFAULT_TAGLINE}
+                  onChange={(event) => setDraft((cur) => ({ ...cur, tagline: event.target.value }))}
+                />
+              </label>
+            </div>
+
+            <label className="agent-field">
+              <span>总控角色底座</span>
+              <select
+                value={draft.agentId}
+                onChange={(event) => setDraft((cur) => ({ ...cur, agentId: event.target.value }))}
+              >
+                <option value="">内置「个人总控」（推荐 · 轻工具前缀、只做路由/派发/记忆）</option>
+                {selectableAgents.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    复用角色：{agent.name}{agent.description ? ` — ${agent.description}` : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="agent-field">
+              <span>补充人设与派单偏好（可选）</span>
+              <textarea
+                rows={4}
+                value={draft.systemPrompt}
+                placeholder="例如：称呼我为老板；日常汇报先给结论再列变更清单；代码改动必须附测试结果…"
+                onChange={(event) => setDraft((cur) => ({ ...cur, systemPrompt: event.target.value }))}
+              />
+            </label>
+            <p className="agent-hint">
+              补充指令会追加到总控系统提示词末尾，不影响内置三档派单协议；保存后若主线空闲将立即生效（对话历史完整保留）。
+            </p>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="项目路由与可调度助手">
+          <div className="agent-card-head">
+            <strong>项目路由表与可调度助手</strong>
+            <small>命中路由别名直接精准派单；路由表由 roster_list 按需读取，不占用常驻提示词缓存</small>
+            <span className="agent-card-actions">
+              <button type="button" className="secondary-button compact-button" onClick={() => addRoute()}>
+                <Plus size={12} />
+                <span>新增路由</span>
+              </button>
+            </span>
+          </div>
+          <div className="agent-card-body">
+            {/* 可调度助手范围 */}
+            <div className="personal-scope-block">
+              <div className="personal-scope-head">
+                <span className="personal-scope-title">
+                  <Users size={13} />
+                  <span>可调度专业助手范围</span>
+                  <em>
+                    {draft.allowedAgentIds.length === 0
+                      ? `不限（全部 ${selectableAgents.length} 个未归档助手）`
+                      : `已限定 ${draft.allowedAgentIds.length} / ${selectableAgents.length} 个助手`}
+                  </em>
+                </span>
+                {draft.allowedAgentIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="personal-scope-reset"
+                    onClick={() => setDraft((cur) => ({ ...cur, allowedAgentIds: [] }))}
+                  >
+                    恢复全部可调度
+                  </button>
+                )}
+              </div>
+              {selectableAgents.length === 0 ? (
+                <p className="agent-hint">暂无可用专业助手，请先在「Agent 角色」中创建或启用助手。</p>
+              ) : (
+                <div className="personal-scope-chips" role="group" aria-label="可调度助手白名单">
+                  {selectableAgents.map((agent) => {
+                    const selected = draft.allowedAgentIds.includes(agent.id);
+                    const unrestricted = draft.allowedAgentIds.length === 0;
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        aria-pressed={selected}
+                        title={agent.description || agent.id}
+                        className={`personal-scope-chip${selected ? " is-selected" : unrestricted ? " is-implicit" : ""}`}
+                        onClick={() => toggleAllowedAgent(agent.id)}
+                      >
+                        {selected && <Check size={11} />}
+                        <span>{agent.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="agent-hint">
+                未勾选任何助手时表示全部允许；勾选后，总控的 `roster_list` 与 `task_dispatch` 均只允许调度白名单内的助手。
+              </p>
+            </div>
+
+            {/* 显式项目路由表 */}
+            <div className="personal-routes-block">
+              <div className="personal-scope-head">
+                <span className="personal-scope-title">
+                  <Route size={13} />
+                  <span>项目路由表</span>
+                  <em>{draft.routes.length} 条</em>
+                </span>
+              </div>
+
+              {unroutedRecentWorkspaces.length > 0 && (
+                <div className="personal-route-quick">
+                  <span>从最近工作区快捷添加：</span>
+                  {unroutedRecentWorkspaces.map((ws) => (
+                    <button
+                      key={ws.path}
+                      type="button"
+                      className="personal-route-quick-chip"
+                      title={ws.path}
+                      onClick={() => addRoute({ name: workspaceBasename(ws.path), workspace: ws.path })}
+                    >
+                      <Plus size={11} />
+                      <span>{workspaceBasename(ws.path)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {draft.routes.length === 0 ? (
+                <div className="personal-route-empty">
+                  还没有配置项目路由。添加后，说出项目简称或别名（如「把插件的登录修一下」），总控就能直接路由到准确工作区与默认助手，减少反复追问。
+                </div>
+              ) : (
+                <div className="personal-route-list">
+                  {draft.routes.map((route) => (
+                    <div key={route.id} className="personal-route-card">
+                      <div className="personal-route-row-top">
+                        <label className="agent-field">
+                          <span>项目名称</span>
+                          <input
+                            value={route.name}
+                            placeholder="如 PiDesktop"
+                            onChange={(event) => updateRoute(route.id, { name: event.target.value })}
+                          />
+                        </label>
+                        <label className="agent-field">
+                          <span>别名 / 关键词（逗号分隔）</span>
+                          <input
+                            value={route.aliasesText}
+                            placeholder="如 桌面端, 插件, pi"
+                            onChange={(event) => updateRoute(route.id, { aliasesText: event.target.value })}
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          className="icon-button compact-icon personal-route-delete"
+                          title="删除此路由"
+                          aria-label={`删除路由 ${route.name || route.id}`}
+                          onClick={() => removeRoute(route.id)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+
+                      <div className="personal-route-row-mid">
+                        <label className="agent-field personal-route-ws-field">
+                          <span>目标工作区路径</span>
+                          <div className="personal-route-ws-input">
+                            <input
+                              value={route.workspace}
+                              placeholder="选择或输入工作区绝对路径"
+                              onChange={(event) => updateRoute(route.id, { workspace: event.target.value })}
+                            />
+                            <button
+                              type="button"
+                              className="secondary-button compact-button"
+                              title="浏览文件夹"
+                              onClick={() => void pickRouteWorkspace(route.id)}
+                            >
+                              <FolderOpen size={13} />
+                              <span>选择</span>
+                            </button>
+                          </div>
+                        </label>
+                        <label className="agent-field">
+                          <span>默认派发助手</span>
+                          <select
+                            value={route.agentId}
+                            onChange={(event) => updateRoute(route.id, { agentId: event.target.value })}
+                          >
+                            <option value="">由总控按能力自动匹配</option>
+                            {selectableAgents.map((agent) => (
+                              <option key={agent.id} value={agent.id}>{agent.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="personal-route-row-bot">
+                        <label className="agent-field">
+                          <span>项目简介 / 派单备注（可选）</span>
+                          <input
+                            value={route.note}
+                            placeholder="如 Electron 桌面客户端，改完需跑 npm run build"
+                            onChange={(event) => updateRoute(route.id, { note: event.target.value })}
+                          />
+                        </label>
+                        <label className="agent-field">
+                          <span>专属权限覆盖</span>
+                          <select
+                            value={route.accessMode}
+                            onChange={(event) => updateRoute(route.id, { accessMode: event.target.value })}
+                          >
+                            <option value="">继承总控默认权限</option>
+                            <option value="workspace">工作区访问 + 审批回传</option>
+                            <option value="ask">每次询问</option>
+                            <option value="full">完全访问</option>
+                            <option value="read-only">只读模式</option>
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="模型与思考">
+          <div className="agent-card-head">
+            <strong>模型与思考</strong>
+            <small>仅作用于个人总控主线；后台助手仍各自使用自身默认模型</small>
+          </div>
+          <div className="agent-card-body">
+            <div className="agent-field-row">
+              <label className="agent-field">
+                <span>总控默认模型</span>
+                <ModelSelect
+                  models={configuredModels}
+                  providers={providers}
+                  value={draft.defaultModel}
+                  placeholder="跟随全局默认模型"
+                  onChange={(value) => setDraft((cur) => ({ ...cur, defaultModel: value }))}
+                />
+              </label>
+              <label className="agent-field">
+                <span>默认思考等级</span>
+                <select
+                  value={draft.defaultThinkingLevel}
+                  onChange={(event) => setDraft((cur) => ({ ...cur, defaultThinkingLevel: event.target.value }))}
+                >
+                  <option value="">默认（中等 / 继承底座）</option>
+                  {THINKING_LEVELS.map((level) => (
+                    <option key={level} value={level}>{thinkingLevelLabels[level]}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="对外单一 Bot 入口">
+          <div className="agent-card-head">
+            <strong>对外单一 Bot 入口</strong>
+            <small>进入个人总控模式后，对外只保留这一个 IM Bot，其余通道自动挂起且不丢失配置</small>
+            <span className="agent-card-actions">
+              <button type="button" className="secondary-button compact-button" onClick={onOpenImSettings}>
+                <Radio size={13} />
+                <span>管理消息通道</span>
+              </button>
+            </span>
+          </div>
+          <div className="agent-card-body">
+            <label className="agent-field">
+              <span>主入口通道</span>
+              <select
+                value={draft.primaryChannelId}
+                onChange={(event) => setDraft((cur) => ({ ...cur, primaryChannelId: event.target.value }))}
+              >
+                <option value="">自动选取已启用的主通道（飞书优先）</option>
+                {imChannels.map((channel) => (
+                  <option key={channel.id} value={channel.id}>
+                    {channelLabel(channel)}（{channel.kind === "feishu" ? "飞书" : "自定义"}{channel.enabled ? "" : " · 未启用"}）
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className="personal-settings-im-preview">
+              <span className={`personal-bot-dot${imMasterEnabled && previewPrimaryStatus?.state === "connected" ? " online" : ""}`} />
+              <div className="personal-settings-im-copy">
+                <strong>
+                  {previewPrimaryChannel
+                    ? `${channelLabel(previewPrimaryChannel)}${previewPrimaryStatus?.botName ? ` · ${previewPrimaryStatus.botName}` : ""}`
+                    : "尚未配置外部 IM 通道"}
+                </strong>
+                <small>
+                  {previewPrimaryChannel
+                    ? !imMasterEnabled
+                      ? "IM 总开关当前关闭，个人总控仅在桌面端运行；如需手机/飞书对话请在「消息通道」打开总开关。"
+                      : suspendedChannels.length > 0
+                        ? `启用总控模式时，其余 ${suspendedChannels.length} 条已启用通道（${suspendedChannels.map(channelLabel).join("、")}）将自动挂起，切回工作台后原样恢复。`
+                        : "该通道已与桌面个人总控共享同一条主线会话。"
+                    : "当前仅桌面端运行。点击右上角「管理消息通道」即可接入飞书或自定义 Bot。"}
+                </small>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="后台派发与主线管理">
+          <div className="agent-card-head">
+            <strong>后台派发与主线管理</strong>
+            <small>控制后台工作区助手的默认权限以及个人主线会话</small>
+          </div>
+          <div className="agent-card-body">
+            <div className="personal-access-grid" role="radiogroup" aria-label="后台助手默认访问权限">
+              {WORKER_ACCESS_OPTIONS.map((option) => {
+                const selected = draft.workerAccessMode === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className={`personal-access-option${selected ? " is-selected" : ""}`}
+                    onClick={() => setDraft((cur) => ({ ...cur, workerAccessMode: option.value }))}
+                  >
+                    <span className="personal-access-option-head">
+                      <ShieldCheck size={14} />
+                      <strong>{option.label}</strong>
+                    </span>
+                    <small>{option.desc}</small>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="personal-settings-thread-row">
+              <div className="personal-settings-thread-info">
+                <Sparkles size={14} />
+                <div>
+                  <strong>个人主线会话</strong>
+                  <small>
+                    {personal?.mainSessionPath
+                      ? "已持久化主线：桌面端与外部单一 Bot 实时共享同一条对话。"
+                      : "进入个人总控模式后将自动创建并持久化主线对话。"}
+                  </small>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="secondary-button compact-button"
+                disabled={resettingThread || !personalEnabled}
+                title={personalEnabled ? "开启一条干净的个人总控主线（旧主线仍保存在历史文件中）" : "需先启用个人总控模式"}
+                onClick={() => void startFreshMainSession()}
+              >
+                <MessageSquarePlus size={13} />
+                <span>{resettingThread ? "新建中…" : "开启新主线"}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

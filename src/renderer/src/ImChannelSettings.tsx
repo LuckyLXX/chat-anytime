@@ -2,6 +2,7 @@ import { ChevronDown, MessageSquare, PlugZap, Save, ShieldCheck, Wifi, WifiOff }
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AccessMode, ImChannelConfig } from "../../shared/protocol";
 import { normalizeImAllowFrom } from "../../shared/im";
+import { resolvePersonalPrimaryChannel } from "../../shared/personal";
 import { ImCustomChannelSettings, customChannelStatus } from "./ImCustomChannelSettings";
 import { useDesktopStore } from "./store";
 
@@ -531,6 +532,8 @@ export function ImChannelSettings(): ReactNode {
   }
 
   const draftVisible = Boolean(newDraft && !customChannels.some((channel) => channel.id === newDraft.id));
+  const personalEnabled = settings.personal?.enabled === true;
+  const personalPrimary = personalEnabled ? resolvePersonalPrimaryChannel(settings.im, settings.personal) : undefined;
 
   return (
     <div className="resource-page im-channel-page" data-pane="im-channel-settings">
@@ -549,6 +552,16 @@ export function ImChannelSettings(): ReactNode {
           <span>启用 IM 通道</span>
         </label>
       </header>
+      {personalEnabled && (
+        <div className="im-personal-banner" role="status">
+          <strong>Personal Agent 单入口模式已开启：</strong>
+          <span>
+            {personalPrimary
+              ? `对外仅由「${personalPrimary.label?.trim() || (personalPrimary.kind === "feishu" ? "飞书" : personalPrimary.id)}」提供服务并路由至个人总控主线；其余通道已安全挂起，切回工作台后自动恢复。`
+              : "启用一条通道后将自动作为唯一对外 Bot 接入个人总控主线。"}
+          </span>
+        </div>
+      )}
 
       <div className="im-channel-layout">
         <aside className="im-channel-rail" aria-label="通道列表">

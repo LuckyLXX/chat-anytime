@@ -90,3 +90,20 @@ export function buildCron(parts: Pick<ScheduleParts, "preset" | "minute" | "hour
 export function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
+
+/** 把常见 cron 表达式转成人类可读的简短中文周期（如「每天 09:00」「工作日 08:00」）；复杂表达式保留原文。 */
+export function humanCronLabel(cron: string): string {
+  const parts = describeCron(cron);
+  const time = `${pad2(parts.hour)}:${pad2(parts.minute)}`;
+  switch (parts.preset) {
+    case "hourly": return `每小时 :${pad2(parts.minute)}`;
+    case "daily": return `每天 ${time}`;
+    case "weekdays": return `工作日 ${time}`;
+    case "weekly": {
+      const day = WEEKDAY_OPTIONS.find((item) => item.value === parts.weekday)?.label ?? "每周";
+      return `每${day} ${time}`;
+    }
+    case "monthly": return `每月 ${parts.monthDay} 日 ${time}`;
+    default: return cron;
+  }
+}
