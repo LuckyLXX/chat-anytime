@@ -710,6 +710,15 @@ export class ImGateway {
     }
     // 投递必须等 `im.session.ready`：先入待发队列，再确保会话存在（已在飞就复用
     // 那一次，ready 到了统一按顺序补发）。
+    // 待发队列也封顶：ensure 窗口（默认 120s）里 `busy` 还是 false，不封顶的话
+    // 上游重发能把几十条一起塞进来，ready 那一刻集中爆破成几十个回合。
+    if (conversation.pending.length >= IM_MAX_QUEUED_MESSAGES) {
+      await this.replyText(
+        conversation,
+        `还排着 ${conversation.pending.length} 条在等会话就绪，这一条未受理。请稍后重发，或发送 /stop 中止。`
+      );
+      return;
+    }
     conversation.pending.push(command.text);
     if (conversation.ensureRequestId) return;
     await this.ensureSession(conversation, channel.config);
@@ -727,6 +736,9 @@ export class ImGateway {
       pending.ensureTimer = undefined;
       this.ensureRequests.delete(requestId);
       pending.sessionId = undefined;
+      // 超时必须清待发队列：留着的话下一条消息 ready 时会把这条旧命令一起补发
+      // （用户看到的是「我没发过的命令又跑了一遍」）。ready 的错误分支同理。
+      pending.pending = [];
       void this.replyText(pending, "运行时没有响应（会话可能正在初始化），请稍后重发。");
     }, IM_ENSURE_TIMEOUT_MS);
     this.sendCommand({
@@ -1036,7 +1048,12 @@ export class ImGateway {
    */
   private deliverInbound(channelId: string, message: ImInboundMessage): void {
     this.noteEvent(channelId, `${message.chatType} · ${message.openId.slice(0, 24)} · ${message.text.slice(0, 40)}`);
-    void this.handleInbound(channelId, message);
+    // 必须自带 catch：dispatchEvent 的 try 只盖住同步段，异步拒绝会变成主进程的
+    // unhandledRejection（一条消息处理出错就把整个通道的诊断信息埋了）。
+    void this.handleInbound(channelId, message).catch((error) => {
+      this.noteError(channelId, `处理入站消息失败：${errorText(error)}`);
+      this.log("warn", `处理入站消息失败（channel=${channelId}, messageId=${message.messageId}）：${errorText(error)}`);
+    });
   }
 
   private applyWsStatus(channelId: string, state: ImWsState, detail?: ImWsStatusDetail): void {

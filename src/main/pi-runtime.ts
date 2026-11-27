@@ -29,6 +29,7 @@ import { alignQueueState, imageAttachmentsFrom, promoteQueueMessage, queuedMessa
 import { userMessageText } from "./message-normalize.js";
 import { createSessionDisplay } from "./session-display.js";
 import { runActive } from "./run-state.js";
+import { McpStatusRefreshThrottle, shouldInjectMcpStatusPrompt } from "./mcp-status-refresh.js";
 import { diffChatMessages, diffToolExecutions } from "../shared/snapshot-patch.js";
 import { createActiveEmitter, executionSnapshots, makeEmitted, paneFieldsPatch, type ActiveEmitter, type EmittedSnapshot } from "./snapshot-emit.js";
 import { applyModelOverrides as applyStoredModelOverrides, buildCatalogModels, imageInputOverride, isModelEnabled, pickFallbackModel, pickNewSessionModel, pruneDisabledModelRefs, resolveRestoredSessionModel } from "./model-catalog.js";
@@ -516,6 +517,8 @@ function sessionIdForOpenPath(pathKey: string): string | undefined {
  */
 let recentCompletions: RecentCompletion[] = [];
 let activeRuntime: SessionRuntimeRecord | undefined;
+/** `/mcp` 注入的每会话节流（7 处调用点会互相叠加，见 mcp-status-refresh.ts）。 */
+const mcpStatusRefreshThrottle = new McpStatusRefreshThrottle();
 // 分屏中正被渲染端展示的会话（session.watch 注册）：parked 也能收到
 // session.state 推送、豁免空闲驱逐、不设侧栏终端圆点。激活会话隐含在内
 //（它走 state 通道，schedulePaneEmit 对激活记录是 no-op）。
@@ -1314,13 +1317,27 @@ function watchMcpConfigFiles(record: SessionRuntimeRecord): void {
 }
 
 /**
- * 向活跃会话发一条 `/mcp`（零模型调用、不写会话 JSONL）。命令的状态板文本经
- * 会话绑定的 uiContext → handleMcpNotify 解析并重推目录（这里不自己捕获 notify
- * —— 调用处另造 ctx 收不到消息，2026-10-15 踩过）。
+ * 向活跃会话发一条 `/mcp`：命令的状态板文本经会话绑定的 uiContext →
+ * handleMcpNotify 解析并重推目录（这里不自己捕获 notify——调用处另造 ctx 收不到
+ * 消息，2026-10-15 踩过）。
+ *
+ * **只有装了 MCP 扩展（有 `/mcp` 命令）的会话才会被注入**：对没有该命令的会话，
+ * `prompt("/mcp")` 是一条普通用户消息（写 JSONL + 跑模型回合）。准入与节流见
+ * mcp-status-refresh.ts；不满足时退回「按配置重建摘要 + 重推目录」，面板语义一致。
  */
 async function refreshMcpCatalog(): Promise<void> {
   const record = activeRuntime;
-  if (!record) {
+  // 只有「会话真的把 /mcp 当扩展命令」时才注入：否则这是一条真实用户消息
+  // （写 JSONL + 跑模型回合），IM 绑定的会话还会把这一轮镜像到手机——现场表现
+  // 就是「一条命令不停从飞书重复进来」。准入与节流见 mcp-status-refresh.ts。
+  const allowed = record
+    ? shouldInjectMcpStatusPrompt({
+        commandsAvailable: Boolean(record.mcpBridgeControl),
+        imBound: Boolean(record.im),
+        busy: runActive(record)
+      }) && mcpStatusRefreshThrottle.take(record.session.sessionId)
+    : false;
+  if (!record || !allowed) {
     rebuildMcpSummariesFromConfig();
     emitResourceCatalog();
     return;

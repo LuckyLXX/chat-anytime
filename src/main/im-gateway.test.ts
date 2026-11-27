@@ -262,6 +262,24 @@ describe("inbound routing", () => {
     expect(harness.commands.filter((command) => command.type === "im.prompt")).toHaveLength(1);
   });
 
+  it("同一事件连投 3 次（平台重推 + 长连接重连重放）只执行一次", async () => {
+    // 现场依据（2026-11-27）：用户看到同一条旧命令在会话里反复出现，第一嫌疑永远是
+    // 「入站事件被重复消费」。飞书平台重推（15s/5min/1h/6h，最多 4 次）与本机重连重放
+    // 都会把同一个 message_id 再送一遍，网关必须只认第一次。
+    const harness = await createHarness();
+    harness.gateway.start();
+    for (let round = 0; round < 3; round += 1) {
+      harness.handlers().onEvent(feishuEvent({ messageId: "om_replay" }));
+      await flush();
+    }
+    ready(harness);
+    await flush();
+    expect(harness.commands.filter((command) => command.type === "im.session.ensure")).toHaveLength(1);
+    expect(harness.commands.filter((command) => command.type === "im.prompt")).toHaveLength(1);
+    // 去重命中不应该被当成「未授权」或「空消息」再回一条提示（那也会被用户看成重复）
+    expect(harness.texts).toHaveLength(0);
+  });
+
   it("ignores group chat and non-text events entirely", async () => {
     const harness = await createHarness();
     harness.gateway.start();
