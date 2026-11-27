@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,6 +89,27 @@ describe("runVerifyCommand", () => {
     expect(result.ok).toBe(true);
     expect(existsSync(join(cwd, "verify-cwd-probe.txt"))).toBe(true);
   });
+
+  it.runIf(process.platform === "win32")(
+    "does not leave a nul file behind for cmd-style stderr redirection",
+    { timeout: 30_000 },
+    async () => {
+      const cwd = await makeDirectory();
+      // 先钉住「这条通路真的跑在 Git Bash 上」：沿用系统 shell 时 `2>nul` 本来就
+      // 不会建文件，那样下面的断言会假绿。
+      const posixOnly = await runVerifyCommand("test -d . && echo posix-ok", { cwd });
+      expect(posixOnly.output).toContain("posix-ok");
+
+      // 模型写 verify 时常带 cmd 方言：Git Bash 下 `2>nul` 会在工作区根部建 nul。
+      // 验收命令与内建 bash 同源，必须同样归一化。
+      const result = await runVerifyCommand("node -e \"process.exit(0)\" 2>nul", { cwd });
+
+      expect(result.ok).toBe(true);
+      // 直接 stat 'nul' 在 Windows 上可能命中 NUL 设备，看目录项才准。
+      const entries = await readdir(cwd);
+      expect(entries.map((entry) => entry.toLowerCase())).not.toContain("nul");
+    }
+  );
 
   it("fails cleanly for a missing or empty workspace", async () => {
     const missing = await runVerifyCommand("echo hi", { cwd: join(tmpdir(), "pi-desktop-missing-workspace") });

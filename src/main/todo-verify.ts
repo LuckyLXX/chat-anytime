@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { normalizeShellCommand } from "./runtime-shell-normalize.js";
 
 /**
  * 执行 todo 条目的验收命令。
@@ -118,9 +119,14 @@ export function runVerifyCommand(command: string, options: VerifyRunOptions): Pr
 
   const timeoutMs = Math.max(100, options.timeoutMs ?? VERIFY_TIMEOUT_MS);
   const plan = resolveShellPlan(options.shellPath);
+  // 与内建 bash 同源：Windows 下走 Git Bash 时，模型写进 verify 的 cmd 方言
+  // `2>nul` 不是「丢弃 stderr」而是「写进当前目录的 nul 文件」（细节见
+  // runtime-shell-normalize.ts）。plan 解析失败时会退回系统 shell（Windows 上
+  // 是 cmd），那时 `2>nul` 本来就是对的，绝不能改写。
+  const verifyCommand = plan ? normalizeShellCommand("bash", command) : command;
   // 与 Pi 的 bash 工具一致：commandPrefix 是用户给每条命令铺的环境（激活 venv 等），
   // 换行拼接而不是 `;`，保持前缀本身的语句边界。
-  const effectiveCommand = options.commandPrefix ? `${options.commandPrefix}\n${command}` : command;
+  const effectiveCommand = options.commandPrefix ? `${options.commandPrefix}\n${verifyCommand}` : verifyCommand;
 
   return new Promise((resolve) => {
     const startedAt = Date.now();

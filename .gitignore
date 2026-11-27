@@ -29,6 +29,11 @@ build/icon-master.png
 # 应用运行产物（预览截图等）
 .pidesktop/
 
+# Windows 保留设备名：Git Bash 下 `2>nul` 的误重定向会在工作区根部留下这个文件
+# （已由 runtime-shell-normalize 在 tool_call 阶段改写为 /dev/null）。git 本来也索引
+# 不了保留名，留着只是显式声明，免得有人当成可疑产物。
+nul
+
 # 设计模式画布冒烟产物（设计稿与导出，本地保留不入库）
 designs/
 
@@ -37,5 +42,6 @@ designs/
 icon-sets/
 
 # 内部计划文档（本地保留，不入库）
+docs/pi-upstream-issue-nul-redirect.md
 docs/plans/2026-09-11-右侧-Markdown-预览性能与体验优化（借鉴-dock-markdown）.md
 __pycache__/

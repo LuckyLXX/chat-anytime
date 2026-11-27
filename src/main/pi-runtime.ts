@@ -179,6 +179,7 @@ import {
 } from "./session-history.js";
 import { changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, isArtifactProducingTool } from "./workspace-preview.js";
 import { createToolAudit } from "./tool-audit.js";
+import { createShellNormalizeExtension } from "./runtime-shell-normalize.js";
 import { collectUsageStats, createUsageStatsCache } from "./usage-stats.js";
 import * as runtimeTodoTools from "./runtime-todo-tools.js";
 import { runVerifyCommand } from "./todo-verify.js";
@@ -5108,6 +5109,11 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
         openExternal: (url) => post({ type: "open-external", url }),
         onToolSetChange: scheduleToolSetRefresh
       }),
+      // 子 shell 方言归一化：Windows 上 bash 工具走 Git Bash，模型写的 cmd 方言
+      // `2>nul` 不是「丢弃输出」而是「写进工作区根部的 nul 文件」（每次命令都
+      // 留一个）。这里在 tool_call 阶段把它换成 /dev/null / $null。排在权限门
+      // 之前，权限卡展示的才是真正要执行的命令。
+      createShellNormalizeExtension(),
       runtimePermissions.createPermissionExtension(permissionDeps, (api) => {
         // Rebound on every session creation; the captured API drives the MCP
         // (MCP hot reload moved to Pi registerMcpServer — see mcp-bridge.)
