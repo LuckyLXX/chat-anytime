@@ -52,6 +52,8 @@ export interface PermissionGateDeps {
    * 手机端没人及时点按钮时，工具不能永久挂住整个回合。普通前台会话不设超时。
    */
   permissionTimeoutMs?: () => number | undefined;
+  /** Personal Agent 后台派发任务的权限转发元信息（缺省 = 普通会话）。 */
+  dispatch?: () => ExecutionPrincipal["dispatch"];
 }
 
 /** 单次请求的附加身份与上限（团队成员用）：不进 deps，因为它们按成员而异。 */
@@ -73,6 +75,7 @@ export function requestPermission(deps: PermissionGateDeps, toolName: string, ar
   if (!risk) return Promise.resolve("allow-once");
   const sessionId = deps.session()?.sessionId ?? "session-pending";
   const timeoutMs = extra?.timeoutMs ?? (deps.permissionTimeoutMs ? deps.permissionTimeoutMs() : undefined);
+  const dispatch = deps.dispatch?.();
   return deps.broker.request({
     accessMode: deps.accessMode(),
     ...(extra?.accessModeCap ? { accessModeCap: extra.accessModeCap } : {}),
@@ -86,7 +89,8 @@ export function requestPermission(deps: PermissionGateDeps, toolName: string, ar
       ...(principalKind === "subagent" ? { parentSessionId: sessionId } : {}),
       agentId: deps.agent()?.id,
       toolCallId,
-      ...(extra?.team ? { team: extra.team } : {})
+      ...(extra?.team ? { team: extra.team } : {}),
+      ...(dispatch ? { dispatch } : {})
     },
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(extra?.onPending ? { onPending: extra.onPending } : {}),

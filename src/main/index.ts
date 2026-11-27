@@ -9,6 +9,7 @@ import { resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledTool
 import { migrateSettings, mergeBrowserSettings, normalizeIntranetStore, normalizeJev, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
+import { normalizePersonalSettings } from "../shared/personal.js";
 import { manualDownloadPrefs } from "./browser-manual-download.js";
 import { mergeSavedAppearance, settingsForRenderer } from "./appearance-assets.js";
 import { createSettingsPersistence, diffSettings, readSettingsFile, settingsPath as settingsFilePath, type SettingsPersistence } from "./settings-store.js";
@@ -574,6 +575,11 @@ function updateSettings(command: RuntimeCommand): void {
     case "antigravity.settings.save":
       settings.antigravity = normalizeAntigravityCliSettings(command.antigravity);
       break;
+    // Personal Agent 单入口总控模式：**独立写入口**（刻意不进 settings.save 的 Pick），
+    // 保存后主进程立即重建 IM 单一 Bot 路由并回推权威快照，随后原样转发 utility 切换主线会话。
+    case "personal.save":
+      settings.personal = normalizePersonalSettings(command.settings);
+      break;
     case "memory.save":
       settings.memory = command.memory;
       break;
@@ -598,6 +604,11 @@ function updateSettings(command: RuntimeCommand): void {
   // 只能保留自己提交的那份，关闭设置弹窗时回滚基线一覆盖就“保存成功、重进就没了”。
   if (command.type === "settings.save" || command.type === "codex.settings.save" || command.type === "antigravity.settings.save") {
     mainWindow?.webContents.send("runtime:message", { type: "settings", settings: rendererSettings() } satisfies RuntimeMessage);
+  }
+  if (command.type === "personal.save") {
+    startImGateway();
+    pushRuntimeMessage({ type: "personal.settings", ...(settings.personal ? { personal: settings.personal } : {}) });
+    pushRuntimeMessage({ type: "im.status", status: imGatewayStatus() });
   }
 }
 
@@ -880,6 +891,19 @@ function startRuntime(): void {
     // 渲染端；permission / permission.dismiss 仍继续走下面（桌面与手机双通道，
     // 先到先得，broker 幂等）。
     if (imGateway?.handleRuntimeMessage(message)) return;
+    // Personal 主线会话文件路径回报（内部协议，不转发渲染端）：持久化 mainSessionPath，
+    // 保证重启后桌面 Personal 模式与外部单一 Bot 自动命中同一条共享主线。
+    if (message.type === "personal.mainSession") {
+      const settings = loadSettings();
+      const previous = { ...settings };
+      const current = settings.personal;
+      if (current?.mainSessionPath !== message.sessionPath) {
+        settings.personal = { ...(current ?? { enabled: true }), mainSessionPath: message.sessionPath };
+        persistSettings().schedule(diffSettings(previous, settings));
+        pushRuntimeMessage({ type: "personal.settings", personal: settings.personal });
+      }
+      return;
+    }
     // Codex 受监管子进程（内部协议，不转发渲染端）：进程只在 main 拉起/回收，
     // utility 拿到的是受限的 stdio 事件流。
     if (message.type === "codex.process.start") {

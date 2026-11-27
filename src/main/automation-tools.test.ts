@@ -50,6 +50,36 @@ function makeCtx(overrides: Partial<AutomationToolContext> = {}): AutomationTool
       return tasks;
     },
     runTaskNow: async () => ({ ok: true, message: "已触发" }),
+    dispatchTask: (input) => {
+      const task: AutomationTask = {
+        id: `dispatch-${tasks.length + 1}`,
+        name: input.name,
+        kind: "dispatch",
+        schedule: input.delaySeconds
+          ? { kind: "after", afterSeconds: input.delaySeconds, scheduledAt: Date.now() + input.delaySeconds * 1_000 }
+          : { kind: "at", scheduledAt: Date.now() },
+        prompt: input.prompt,
+        agentId: input.agentId ?? "default",
+        workspace: input.workspace,
+        accessMode: input.accessMode ?? "full",
+        ...(input.model ? { model: input.model } : {}),
+        ...(input.skillName ? { skillName: input.skillName } : {}),
+        ...(input.subagentName ? { subagentName: input.subagentName } : {}),
+        ...(input.teamMode ? { teamMode: true } : {}),
+        enabled: true,
+        createdAt: Date.now()
+      };
+      tasks = [...tasks, task];
+      return {
+        task,
+        queue: {
+          active: input.delaySeconds ? [] : [{ taskId: task.id, taskName: task.name, agentId: task.agentId, agentName: "默认助手", workspace: task.workspace, trigger: "dispatch", startedAt: Date.now(), attempt: 1, maxAttempts: 1 }],
+          queued: []
+        }
+      };
+    },
+    getQueueState: () => ({ active: [], queued: [] }),
+    listRuns: () => [],
     ...overrides
   };
   return ctx;
@@ -148,5 +178,55 @@ describe("buildAutomationTools", () => {
     const runNow = await run("automation_run", { id: "new-1" });
     expect(runNow.details.id).toBe("new-1");
     expect((await run("automation_delete", { id: "new-1" })).details.count).toBe(0);
+  });
+
+  it("dispatches background tasks via task_dispatch and queries live status via task_status", async () => {
+    const ctx = makeCtx();
+    const tools = buildAutomationTools(ctx);
+    const call = async (toolName: string, params: unknown): Promise<{ content: Array<{ text: string }>; details: Record<string, unknown> }> =>
+      (tools.find((tool) => tool.name === toolName) as unknown as { execute: (id: string, params: unknown) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown> }> }).execute("call", params);
+
+    const dispatched = await call("task_dispatch", {
+      name: "夜间巡检",
+      prompt: "检查未提交改动并跑测试",
+      teamMode: true,
+      skillName: "issue-watch"
+    });
+    expect(dispatched.details.id).toBe("dispatch-1");
+    expect(dispatched.content[0]?.text).toContain("已开始在后台执行");
+    expect(ctx.listTasks()[0]?.teamMode).toBe(true);
+    expect(ctx.listTasks()[0]?.skillName).toBe("issue-watch");
+
+    const status = await call("task_status", { limit: 5 });
+    expect(status.content[0]?.text).toContain("运行中");
+    expect(status.content[0]?.text).toContain("排队中");
+  });
+
+  it("enforces Personal Mode hard guardrails on task_dispatch and applies route accessMode override", async () => {
+    const base = makeCtx();
+    const ctx = {
+      ...base,
+      getSession: () => ({ id: "sess-personal", workspace: "D:/agent/personal-home" }),
+      defaultDispatchAccessMode: () => "workspace" as const,
+      personalDispatchGuard: () => ({
+        homeDir: "D:/agent/personal-home",
+        personalAgentId: "personal-concierge",
+        allowedAgentIds: ["coder", "ops"],
+        routeAccessModeFor: (ws: string) => (ws.toLowerCase().includes("pay-svc") ? ("read-only" as const) : undefined)
+      })
+    };
+    const tools = buildAutomationTools(ctx);
+    const call = async (params: unknown): Promise<{ content: Array<{ text: string }>; details: Record<string, unknown> }> =>
+      (tools.find((tool) => tool.name === "task_dispatch") as unknown as { execute: (id: string, params: unknown) => Promise<{ content: Array<{ text: string }>; details: Record<string, unknown> }> }).execute("call", params);
+
+    await expect(call({ name: "缺工作区", prompt: "修 bug", agentId: "coder" })).rejects.toThrow("必须明确指定目标工作区");
+    await expect(call({ name: "落主目录", prompt: "修 bug", workspace: "D:\\agent\\personal-home", agentId: "coder" })).rejects.toThrow("personal-home");
+    await expect(call({ name: "缺助手", prompt: "修 bug", workspace: "D:/work/pay-svc" })).rejects.toThrow("必须明确指定执行助手");
+    await expect(call({ name: "派给自己", prompt: "修 bug", workspace: "D:/work/pay-svc", agentId: "personal-concierge" })).rejects.toThrow("personal-concierge");
+    await expect(call({ name: "越界助手", prompt: "修 bug", workspace: "D:/work/pay-svc", agentId: "writer" })).rejects.toThrow("不在当前个人总控允许调度");
+
+    const ok = await call({ name: "查支付报错", prompt: "只读排查", workspace: "D:/work/pay-svc", agentId: "coder" });
+    expect(ok.details.id).toBe("dispatch-1");
+    expect(ctx.listTasks()[0]?.accessMode).toBe("read-only");
   });
 });

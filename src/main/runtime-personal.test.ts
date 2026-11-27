@@ -1,0 +1,260 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import {
+  buildPersonalTools,
+  createPersonalConciergeAgent,
+  formatPersonalProactiveNotice,
+  formatPersonalTaskCallbackPrompt,
+  inspectWorkspaceSummary,
+  PERSONAL_CONCIERGE_SYSTEM_PROMPT,
+  personalSessionToolNames,
+  resolvePersonalAgent,
+  summarizeAgentCapabilities
+} from "./runtime-personal.js";
+import type { AgentProfile, AutomationRunRecord } from "../shared/protocol.js";
+import { PERSONAL_BUILTIN_AGENT_ID } from "../shared/personal.js";
+
+function estimateToolTokens(tool: { name: string; description?: string; parameters?: unknown }): number {
+  return Math.ceil(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length / 4) + 4;
+}
+
+const SAMPLE_RUN: AutomationRunRecord = {
+  id: "run-1",
+  taskId: "task-1",
+  taskName: "修复登录单测",
+  agentId: "coder",
+  agentName: "代码助手",
+  sessionId: "sess-worker-1",
+  startedAt: 1_700_000_000_000,
+  durationMs: 42_000,
+  status: "ok",
+  deliveryMode: "background",
+  trigger: "dispatch",
+  workspace: "D:/Projects/pay-svc",
+  changedFiles: [
+    { path: "src/auth.ts", status: "modified" },
+    { path: "src/auth.test.ts", status: "added" }
+  ],
+  preview: "18/18 单测全部通过"
+};
+
+describe("runtime-personal", () => {
+  it("built-in personal concierge disables all heavy execution tools and keeps divMode off", () => {
+    const concierge = createPersonalConciergeAgent();
+    expect(concierge.id).toBe(PERSONAL_BUILTIN_AGENT_ID);
+    expect(concierge.divMode).toBe("off");
+    expect(Object.values(concierge.tools).every((enabled) => enabled === false)).toBe(true);
+    expect(concierge.toolOverrides).toEqual({ browser: false, ssh: false });
+  });
+
+  it("resolvePersonalAgent uses configured active custom agent or falls back to built-in concierge", () => {
+    const custom: AgentProfile = {
+      ...createPersonalConciergeAgent(),
+      id: "jarvis",
+      name: "贾维斯"
+    };
+    const archived: AgentProfile = { ...custom, id: "old", archived: true };
+    expect(resolvePersonalAgent([custom, archived], { enabled: true }).id).toBe(PERSONAL_BUILTIN_AGENT_ID);
+    expect(resolvePersonalAgent([custom, archived], { enabled: true, agentId: "jarvis" }).id).toBe("jarvis");
+    expect(resolvePersonalAgent([custom, archived], { enabled: true, agentId: "old" }).id).toBe(PERSONAL_BUILTIN_AGENT_ID);
+    expect(resolvePersonalAgent([custom, archived], { enabled: true, agentId: "missing" }).id).toBe(PERSONAL_BUILTIN_AGENT_ID);
+
+    const customized = resolvePersonalAgent([custom], {
+      enabled: true,
+      name: "阿福",
+      tagline: "私人管家",
+      systemPrompt: "称呼我为老板",
+      defaultModel: { provider: "openai", id: "gpt-5" },
+      defaultThinkingLevel: "high"
+    });
+    expect(customized.id).toBe(PERSONAL_BUILTIN_AGENT_ID);
+    expect(customized.name).toBe("阿福");
+    expect(customized.description).toBe("私人管家");
+    expect(customized.systemPrompt).toContain("阿福");
+    expect(customized.systemPrompt).toContain("称呼我为老板");
+    expect(customized.defaultModel).toEqual({ provider: "openai", id: "gpt-5" });
+    expect(customized.defaultThinkingLevel).toBe("high");
+  });
+
+  it("builds lightweight personal dispatch tools within strict prefix budget", async () => {
+    const followupTask = vi.fn().mockImplementation(async (input: { taskId?: string; runId?: string; mode?: string }) => {
+      if (input.taskId === "task-live") {
+        return { delivery: input.mode === "steer" ? "steer" : "followUp", taskId: "task-live", taskName: "修复登录单测", sessionId: "sess-live-1" };
+      }
+      if (input.taskId === "task-queued") {
+        return { delivery: "queued", taskId: "task-queued", taskName: "补齐文档" };
+      }
+      return { delivery: "rework", runId: input.runId ?? "run-1", taskId: "task-1", taskName: "修复登录单测", round: 2 };
+    });
+    const cancelTask = vi.fn().mockReturnValue({ stopped: true, message: "已停止 #task-1" });
+    const tools = buildPersonalTools({
+      listRoutes: () => [
+        { id: "r-pay", name: "支付服务", aliases: ["pay", "收银台"], workspace: "D:/Projects/pay-svc", agentId: "coder", accessMode: "workspace", note: "核心交易库" }
+      ],
+      allowedAgentIds: () => ["coder", "researcher"],
+      listAgents: () => [
+        {
+          id: "coder",
+          name: "代码助手",
+          description: "负责后端代码",
+          defaultModel: "openai/gpt-5",
+          boundWorkspace: "D:/Projects/pay-svc",
+          capabilities: ["代码读写", "终端"],
+          skills: ["code-review", "git-workflow"],
+          recentTasks: ["修复登录单测"]
+        },
+        { id: "researcher", name: "研究助手", description: "负责调研与文档", capabilities: ["只读检索", "浏览器"] }
+      ],
+      listWorkspaces: () => [
+        { name: "pay-svc", path: "D:/Projects/pay-svc", exists: true, summary: "pay-svc — 支付微服务", recentAgentId: "coder", recentAgentName: "代码助手" },
+        { name: "docs", path: "D:/Projects/docs", exists: true }
+      ],
+      workerAccessMode: () => "workspace",
+      findRun: ({ runId, taskId }) => (runId === "run-1" || taskId === "task-1" || (!runId && !taskId)) ? SAMPLE_RUN : undefined,
+      readRunFullReport: () => "完整报告：修复了 token 过期边界并补齐 3 个单测。",
+      followupTask,
+      cancelTask
+    });
+
+    const totalTokens = tools.reduce((sum, tool) => sum + estimateToolTokens(tool), 0);
+    expect(totalTokens).toBeLessThan(950);
+
+    const byName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    const call = async (name: string, params: Record<string, unknown>) =>
+      (byName[name]!.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>)("c1", params);
+
+    const roster = await call("roster_list", { filter: "pay-svc" });
+    const rosterText = roster.content[0]!.text;
+    expect(rosterText).toContain("项目路由表");
+    expect(rosterText).toContain("支付服务 [别名:pay/收银台]");
+    expect(rosterText.indexOf("项目路由表")).toBeLessThan(rosterText.indexOf("可用专业助手"));
+    expect(rosterText).toContain("coder（代码助手）");
+    expect(rosterText).toContain("能力:代码读写/终端");
+    expect(rosterText).toContain("技能:code-review/git-workflow");
+    expect(rosterText).toContain("近期任务:修复登录单测");
+    expect(rosterText).toContain("D:/Projects/pay-svc");
+    expect(rosterText).toContain("简介:pay-svc — 支付微服务");
+    expect(rosterText).toContain("最近负责:代码助手 (coder)");
+    expect(rosterText).not.toContain("研究助手");
+    expect(rosterText).toContain("workspace");
+
+    const result = await call("task_result", { runId: "run-1" });
+    expect(result.content[0]!.text).toContain("修复登录单测");
+    expect(result.content[0]!.text).toContain("src/auth.ts");
+    expect(result.content[0]!.text).toContain("补齐 3 个单测");
+
+    const liveSteer = await call("task_followup", { taskId: "task-live", feedback: "改用方案 B", mode: "steer" });
+    expect(followupTask).toHaveBeenCalledWith({ taskId: "task-live", feedback: "改用方案 B", mode: "steer" });
+    expect(liveSteer.content[0]!.text).toContain("立即插话纠偏");
+
+    const liveFollow = await call("task_followup", { taskId: "task-live", feedback: "顺便更新 README" });
+    expect(followupTask).toHaveBeenCalledWith({ taskId: "task-live", feedback: "顺便更新 README", mode: "followUp" });
+    expect(liveFollow.content[0]!.text).toContain("追加消息");
+
+    const queuedFollow = await call("task_followup", { taskId: "task-queued", feedback: "加上示例命令" });
+    expect(queuedFollow.content[0]!.text).toContain("并入其执行指令");
+
+    const followup = await call("task_followup", { runId: "run-1", feedback: "再补一个空密码用例" });
+    expect(followupTask).toHaveBeenCalledWith({ runId: "run-1", feedback: "再补一个空密码用例", mode: "followUp" });
+    expect(followup.content[0]!.text).toContain("第 2 轮");
+
+    const cancel = await call("task_cancel", { taskId: "task-1" });
+    expect(cancelTask).toHaveBeenCalledWith("task-1");
+    expect(cancel.content[0]!.text).toContain("已停止");
+  });
+
+  it("personalSessionToolNames keeps only routing, automation, memory, and conditional vision tools", () => {
+    const stub = (name: string) => ({ name }) as never;
+    const withoutVision = personalSessionToolNames({
+      personalTools: [stub("roster_list"), stub("task_result")],
+      automationTools: [stub("task_dispatch"), stub("task_status")],
+      memoryTools: [stub("memory_read"), stub("memory_write")],
+      visionTools: [stub("recognize_images")],
+      includeVision: false
+    });
+    expect(withoutVision).toEqual(["roster_list", "task_result", "task_dispatch", "task_status", "memory_read", "memory_write"]);
+
+    const withVision = personalSessionToolNames({
+      personalTools: [stub("roster_list")],
+      automationTools: [stub("task_dispatch")],
+      memoryTools: [stub("memory_read")],
+      visionTools: [stub("recognize_images")],
+      includeVision: true
+    });
+    expect(withVision).toContain("recognize_images");
+  });
+
+  it("formats callback prompt and proactive IM notice cleanly", () => {
+    const prompt = formatPersonalTaskCallbackPrompt({
+      runId: "run-1",
+      taskId: "task-1",
+      taskName: "修复登录单测",
+      agentName: "代码助手",
+      workspace: "D:/Projects/pay-svc",
+      status: "ok",
+      durationMs: 42_000,
+      changedFiles: ["src/auth.ts"],
+      preview: "单测全绿"
+    });
+    expect(prompt).toContain("[后台任务回报] 修复登录单测（已完成）");
+    expect(prompt).toContain("runId: run-1");
+    expect(prompt).toContain("src/auth.ts");
+
+    const notice = formatPersonalProactiveNotice({
+      runId: "run-2",
+      taskId: "task-2",
+      taskName: "数据库迁移",
+      agentName: "运维助手",
+      workspace: "D:/Projects/ops",
+      status: "error",
+      durationMs: 9_000,
+      error: "连接超时"
+    });
+    expect(notice.tone).toBe("error");
+    expect(notice.text).toContain("连接超时");
+    expect(notice.title).toContain("数据库迁移");
+  });
+
+  it("extracts workspace summary from package.json, memory topics, and AGENTS.md fallback", () => {
+    const dir = mkdtempSync(join(tmpdir(), "pidesktop-ws-summary-"));
+    try {
+      const appDir = join(dir, "app");
+      mkdirSync(join(appDir, ".pidesktop", "memory", "topics"), { recursive: true });
+      writeFileSync(join(appDir, "package.json"), JSON.stringify({ name: "order-svc", description: "订单聚合服务" }), "utf8");
+      writeFileSync(join(appDir, ".pidesktop", "memory", "topics", "arch.md"), "---\ntitle: 订单状态机设计\n---\nbody\n", "utf8");
+
+      const summary = inspectWorkspaceSummary(appDir, { bypassCache: true });
+      expect(summary).toContain("order-svc — 订单聚合服务");
+      expect(summary).toContain("订单状态机设计");
+
+      const docDir = join(dir, "doc-only");
+      mkdirSync(docDir, { recursive: true });
+      writeFileSync(join(docDir, "AGENTS.md"), "# Guide\n\n> 本仓库负责多语言文档同步与校验。\n", "utf8");
+      const docSummary = inspectWorkspaceSummary(docDir, { bypassCache: true });
+      expect(docSummary).toContain("本仓库负责多语言文档同步与校验");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("summarizes agent capabilities and keeps 3-tier routing protocol in concierge prompt", () => {
+    const devCaps = summarizeAgentCapabilities({
+      tools: { read: true, bash: true, powershell: false, edit: true, write: true, grep: true, find: true, ls: true },
+      toolOverrides: { ssh: false }
+    });
+    expect(devCaps).toEqual(["代码读写", "终端", "浏览器"]);
+
+    const readerCaps = summarizeAgentCapabilities({
+      tools: { read: true, bash: false, powershell: false, edit: false, write: false, grep: true, find: false, ls: true },
+      toolOverrides: { browser: false, ssh: false }
+    });
+    expect(readerCaps).toEqual(["只读检索"]);
+
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("高置信度");
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("中置信度");
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("低置信度");
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain('accessMode="read-only"');
+  });
+});

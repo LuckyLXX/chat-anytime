@@ -1,20 +1,49 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import type { AccessMode, AgentProfile, AutomationSchedule, AutomationTask } from "../shared/protocol.js";
+import type { AccessMode, AgentProfile, AutomationConfig, AutomationReplyTarget, AutomationSchedule, AutomationTask } from "../shared/protocol.js";
+import { DEFAULT_AUTOMATION_CONFIG, normalizeAutomationConfig } from "../shared/automation.js";
 import { isValidCron } from "../shared/automation-cron.js";
 
 /**
  * 自动化定时任务持久化：按 Agent 划分，原子写（tmp+rename，同 todo/plan 风格）
- * 于 `<agentDir>/pidesktop-automation/<agentId>.json`。任务携带 agentId/workspace/
- * model/accessMode 作为执行参数（v1 模型已生效，工作区/跨 Agent 为元数据）。
+ * 于 `<agentDir>/pidesktop-automation/<agentId>.json`；工作台全局运行策略存于
+ * 同目录 `config.json`（`readAllAutomations` 显式跳过）。
  */
 
 const ACCESS_MODES: readonly AccessMode[] = ["read-only", "ask", "workspace", "full"];
+const CONFIG_FILE_NAME = "config.json";
 
 /** 任务文件路径（按 Agent 划分）。 */
 export function automationPathFor(agentDir: string, agentId: string): string {
   return join(agentDir, "pidesktop-automation", `${agentId}.json`);
+}
+
+/** 全局运行策略文件路径。 */
+export function automationConfigPath(agentDir: string): string {
+  return join(agentDir, "pidesktop-automation", CONFIG_FILE_NAME);
+}
+
+/** 读取全局运行策略；缺省或损坏回落默认值。 */
+export function readAutomationConfig(agentDir: string): AutomationConfig {
+  try {
+    const parsed = JSON.parse(readFileSync(automationConfigPath(agentDir), "utf8")) as unknown;
+    return normalizeAutomationConfig(parsed);
+  } catch {
+    return { ...DEFAULT_AUTOMATION_CONFIG };
+  }
+}
+
+/** 原子写入全局运行策略（tmp+rename），返回归一化后的结果。 */
+export function writeAutomationConfig(agentDir: string, patch: Partial<AutomationConfig>): AutomationConfig {
+  const current = readAutomationConfig(agentDir);
+  const next = normalizeAutomationConfig({ ...current, ...patch });
+  const filePath = automationConfigPath(agentDir);
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tempPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  renameSync(tempPath, filePath);
+  return next;
 }
 
 /**
@@ -85,10 +114,40 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
   const completedAt = typeof task.completedAt === "number" && Number.isFinite(task.completedAt) && task.completedAt > 0 ? task.completedAt : undefined;
   // 已完成的一次性任务强制停用：即使旧数据里 enabled 仍是 true，也不该重启后再触发一次。
   const enabled = normalizedSchedule.kind !== "cron" && completedAt ? false : task.enabled !== false;
+  const kind = task.kind === "dispatch" ? "dispatch" : task.kind === "schedule" ? "schedule" : undefined;
+  const teamMode = task.teamMode === true ? true : undefined;
+  const timeoutMinutes = typeof task.timeoutMinutes === "number" && Number.isFinite(task.timeoutMinutes) && task.timeoutMinutes >= 0
+    ? Math.min(1_440, Math.round(task.timeoutMinutes))
+    : undefined;
+  const maxRetries = typeof task.maxRetries === "number" && Number.isFinite(task.maxRetries) && task.maxRetries > 0
+    ? Math.min(3, Math.round(task.maxRetries))
+    : undefined;
+  const sessionPolicy = task.sessionPolicy === "daily" ? "daily" : task.sessionPolicy === "new" ? "new" : undefined;
+  const misfirePolicy = task.misfirePolicy === "catchup" ? "catchup" : task.misfirePolicy === "skip" ? "skip" : undefined;
+  let replyTo: AutomationReplyTarget | undefined;
+  if (task.replyTo && typeof task.replyTo === "object") {
+    const rawReply = task.replyTo as Record<string, unknown>;
+    const replySessionId = typeof rawReply.sessionId === "string" && rawReply.sessionId.trim() ? rawReply.sessionId.trim() : undefined;
+    if (replySessionId) {
+      const replySessionPath = typeof rawReply.sessionPath === "string" && rawReply.sessionPath.trim() && isAbsolute(rawReply.sessionPath.trim())
+        ? rawReply.sessionPath.trim()
+        : undefined;
+      const replyAgentId = typeof rawReply.agentId === "string" && rawReply.agentId.trim() ? rawReply.agentId.trim() : undefined;
+      const replyImSessionKey = typeof rawReply.imSessionKey === "string" && rawReply.imSessionKey.trim() ? rawReply.imSessionKey.trim() : undefined;
+      replyTo = {
+        sessionId: replySessionId,
+        ...(replySessionPath ? { sessionPath: replySessionPath } : {}),
+        ...(replyAgentId ? { agentId: replyAgentId } : {}),
+        ...(replyImSessionKey ? { imSessionKey: replyImSessionKey } : {}),
+        ...(rawReply.source === "personal" ? { source: "personal" as const } : {})
+      };
+    }
+  }
 
   return {
     id,
     name: task.name.trim(),
+    ...(kind ? { kind } : {}),
     schedule: normalizedSchedule,
     prompt: task.prompt.trim(),
     agentId,
@@ -102,6 +161,12 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
     accessMode,
     ...(typeof task.skillName === "string" && task.skillName.trim() ? { skillName: task.skillName.trim() } : {}),
     ...(typeof task.subagentName === "string" && task.subagentName.trim() ? { subagentName: task.subagentName.trim() } : {}),
+    ...(teamMode ? { teamMode } : {}),
+    ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
+    ...(sessionPolicy ? { sessionPolicy } : {}),
+    ...(misfirePolicy ? { misfirePolicy } : {}),
+    ...(replyTo ? { replyTo } : {}),
     enabled,
     createdAt,
     ...(task.lastRun && typeof task.lastRun === "object"
@@ -152,7 +217,7 @@ export function writeAutomation(filePath: string, tasks: readonly AutomationTask
 export function readAllAutomations(agentDir: string): AutomationTask[] {
   let files: string[];
   try {
-    files = readdirSync(join(agentDir, "pidesktop-automation")).filter((name) => name.endsWith(".json"));
+    files = readdirSync(join(agentDir, "pidesktop-automation")).filter((name) => name.endsWith(".json") && name !== CONFIG_FILE_NAME);
   } catch {
     return [];
   }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AutomationRunRecord } from "../shared/protocol.js";
-import { appendAutomationRun, automationRunsPath, MAX_RUNS, normalizeAutomationRun, readAutomationRuns } from "./automation-runs.js";
+import { appendAutomationRun, automationRunsPath, MAX_RUNS, normalizeAutomationRun, readAutomationRuns, updateAutomationRun } from "./automation-runs.js";
 
 let dir: string;
 
@@ -187,5 +187,40 @@ describe("skipped run records", () => {
     expect(runs).toHaveLength(MAX_RUNS);
     expect(runs.some((run) => run.status === "skipped")).toBe(true);
     expect(runs.some((run) => run.status === "ok")).toBe(true);
+  });
+});
+
+describe("review state, deliverables, and updateAutomationRun", () => {
+  it("preserves reviewState, reviewedAt, round, feedback, and changedFiles through round-trip", () => {
+    const record = makeRun({
+      id: "run-review",
+      reviewState: "pending",
+      round: 2,
+      feedback: "补上单测与对比表",
+      changedFiles: [
+        { path: "src/app.ts", status: "modified", added: 18, removed: 4 },
+        { path: "src/new.ts", status: "added", added: 42, removed: 0 }
+      ]
+    });
+    appendAutomationRun(dir, record);
+    const loaded = readAutomationRuns(dir)[0];
+    expect(loaded).toEqual(record);
+  });
+
+  it("updates reviewState atomically in-place without dropping other runs", () => {
+    appendAutomationRun(dir, makeRun({ id: "run-a", startedAt: 1000, reviewState: "pending" }));
+    appendAutomationRun(dir, makeRun({ id: "run-b", startedAt: 2000, reviewState: "pending" }));
+
+    const afterApprove = updateAutomationRun(dir, "run-b", { reviewState: "approved", reviewedAt: 5000 });
+    expect(afterApprove.find((r) => r.id === "run-b")).toMatchObject({ reviewState: "approved", reviewedAt: 5000 });
+    expect(afterApprove.find((r) => r.id === "run-a")?.reviewState).toBe("pending");
+
+    const afterReject = updateAutomationRun(dir, "run-a", { reviewState: "reworked", reviewedAt: 6000, feedback: "再改一下样式" });
+    expect(afterReject.find((r) => r.id === "run-a")).toMatchObject({ reviewState: "reworked", reviewedAt: 6000, feedback: "再改一下样式" });
+
+    // 磁盘持久化验证
+    const reread = readAutomationRuns(dir);
+    expect(reread.find((r) => r.id === "run-b")?.reviewState).toBe("approved");
+    expect(reread.find((r) => r.id === "run-a")?.reviewState).toBe("reworked");
   });
 });

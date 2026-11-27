@@ -484,12 +484,68 @@ export interface ImChannelStatus {
   lastEventSummary?: string;
   lastIgnored?: string;
   lastError?: string;
+  /** Personal 模式开启时的通道角色：primary=唯一对外 Bot，suspended=已安全挂起（切回工作台恢复）。 */
+  personalRole?: "primary" | "suspended";
 }
 
 /** 全部通道的当前状态（bootstrap 与 im.status 推送共用）。 */
 export interface ImStatus {
   enabled: boolean;
   channels: ImChannelStatus[];
+}
+
+/**
+ * Personal Agent 模式配置（`settings.personal`）：
+ * 切换到该模式后，桌面进入轻前台单总控视图，外部 IM 收敛为唯一入口 Bot，
+ * 由个人总控异步向各专业助手与工作区派发任务并回传结果与审批。
+ * 由独立命令 `personal.save` 维护（不进 `settings.save` 的 Pick）；
+ * `migrateSettings` 必须读回，否则下一次任意设置写入会将其抹掉。
+ */
+/**
+ * Personal Agent 显式项目路由条目（项目别名/关键词 → 工作区 + 默认助手 + 备注/可选权限）。
+ * 仅由 `roster_list` 置顶返回，不塞进常驻系统提示词，避免破坏前缀缓存。
+ */
+export interface PersonalDispatchRoute {
+  id: string;
+  /** 项目名称（如「PiDesktop」「支付服务」）。 */
+  name: string;
+  /** 触发别名与关键词（大小写不敏感匹配用户口语简称）。 */
+  aliases: string[];
+  /** 目标工作区绝对路径。 */
+  workspace: string;
+  /** 默认派发的专业助手 id（留空则由总控按能力自动匹配）。 */
+  agentId?: string;
+  /** 项目简介或派单注意事项（可选）。 */
+  note?: string;
+  /** 该项目可选的专属权限覆盖（缺省继承总控默认后台权限）。 */
+  accessMode?: AccessMode;
+}
+
+export interface PersonalModeSettings {
+  /** 是否开启 Personal Agent 模式。 */
+  enabled: boolean;
+  /** 总控自定义显示名（如「贾维斯」「个人总控」；缺省取对应角色名或内置「个人总控」）。 */
+  name?: string;
+  /** 总控副标题 / 身份简介（显示在 Personal 顶栏与配置页）。 */
+  tagline?: string;
+  /** 总控自定义人设与派单偏好（追加至总控系统提示词末尾，留空使用内置默认规范）。 */
+  systemPrompt?: string;
+  /** 总控默认模型（缺省跟随绑定角色默认模型或全局默认模型）。 */
+  defaultModel?: { provider: string; id: string };
+  /** 总控默认思考等级（缺省沿用内置 medium 或绑定角色默认值）。 */
+  defaultThinkingLevel?: ThinkingLevel;
+  /** 总控使用的助手角色 id；缺省 = 使用内置轻量「个人总控」（`personal-concierge`）。 */
+  agentId?: string;
+  /** Personal 模式下唯一对外提供服务的 IM 通道 id；缺省自动选取已启用的主通道（飞书优先）。 */
+  primaryChannelId?: string;
+  /** 后台派发任务的默认权限模式；缺省 `"workspace"`（工作区内写放行，高风险审批回传单 Bot）。 */
+  workerAccessMode?: AccessMode;
+  /** 显式项目路由表（由 roster_list 置顶返回）。 */
+  routes?: PersonalDispatchRoute[];
+  /** 可调度专业助手白名单（空/缺省 = 全部未归档专业助手）。 */
+  allowedAgentIds?: string[];
+  /** 个人总控主线会话文件路径（桌面 Personal 模式与外部单一 Bot 共用同一条主线）。 */
+  mainSessionPath?: string;
 }
 
 export interface DesktopSettings {
@@ -530,6 +586,11 @@ export interface DesktopSettings {
    * 是唯一读入口，`migrateSettings` 必须读回，否则下次任意设置写入会把它抹掉。
    */
   im?: ImSettings;
+  /**
+   * Personal Agent 单入口总控模式配置（独立写入口 `personal.save`，不进 settings.save 的 Pick）：
+   * `normalizePersonalSettings`（shared/personal.ts）是唯一读入口，`migrateSettings` 必须读回。
+   */
+  personal?: PersonalModeSettings;
   /**
    * 全局 Codex CLI 接入配置（首版单个）：开关 + 可执行文件路径 + 访问上限。
    * 由独立的 `codex.settings.save` 维护（刻意**不进** settings.save 的 Pick：日常保存
@@ -1917,6 +1978,9 @@ export type SessionOrigin =
     peerId: string;
     /** 展示名（平台没给显示名时缺省）。 */
     displayName?: string;
+  }
+  | {
+    kind: "personal";
   };
 
 export interface SessionSummary {
@@ -2244,6 +2308,93 @@ export interface HookSummary {
 }
 
 /**
+ * 自动化工作台全局运行策略（持久化于 `<agentDir>/pidesktop-automation/config.json`，不占 settings.json）。
+ */
+export interface AutomationConfig {
+  /** 全局最大并发后台运行数（1–5，默认 2）；同工作区与同任务仍自动互斥串行。 */
+  maxConcurrent: number;
+  /** 单次后台运行的默认超时分钟数（0 = 不限时；默认 30 分钟）。 */
+  defaultTimeoutMinutes: number;
+}
+
+/** 当前正在执行的后台自动化/派发任务快照（实时推送给工作台与侧栏）。 */
+export interface AutomationActiveRun {
+  taskId: string;
+  taskName: string;
+  agentId: string;
+  agentName: string;
+  sessionId?: string;
+  workspace?: string;
+  trigger: "cron" | "manual" | "dispatch";
+  startedAt: number;
+  attempt: number;
+  maxAttempts: number;
+  /** 打回续跑的轮次（>=2 时展示返工轮次徽标）。 */
+  round?: number;
+  /** 打回续跑时的修改意见摘要。 */
+  feedback?: string;
+  teamMode?: boolean;
+  skillName?: string;
+}
+
+/** 当前在队列中等待执行的任务快照。 */
+export interface AutomationQueuedRun {
+  taskId: string;
+  taskName: string;
+  agentId: string;
+  agentName: string;
+  /** 若为打回续跑或会话绑定任务，排队期即可定位原会话 id。 */
+  sessionId?: string;
+  workspace?: string;
+  trigger: "cron" | "manual" | "dispatch";
+  enqueuedAt: number;
+  waitingFor: string;
+  round?: number;
+  feedback?: string;
+}
+
+/** 调度器实时队列状态（活跃 + 排队）。 */
+export interface AutomationQueueState {
+  active: AutomationActiveRun[];
+  queued: AutomationQueuedRun[];
+}
+
+/** 后台派发任务完成/需要审批时的回传目标（Personal Agent 闭环）。 */
+export interface AutomationReplyTarget {
+  /** 发起派发的会话 id（Personal 主线会话 id）。 */
+  sessionId: string;
+  /** 发起派发的会话文件路径（冷恢复回流用）。 */
+  sessionPath?: string;
+  /** 发起派发会话归属角色 id（冷恢复用）。 */
+  agentId?: string;
+  /** 关联的外部 IM 会话键（如 `feishu:feishu-main:p2p:ou_xxx`），用于主动推送或审批路由。 */
+  imSessionKey?: string;
+  /** 派发来源标记：personal 表示由个人总控派发，启用回执回流与权限转发。 */
+  source?: "personal";
+}
+
+/** 立即或延时派发一条一次性后台任务的载荷（工作台快速派发栏 / AI 派发工具共用）。 */
+export interface AutomationDispatchInput {
+  name: string;
+  prompt: string;
+  /** 执行角色；缺省取当前助手。 */
+  agentId?: string;
+  /** 执行工作区（完整绝对路径）。 */
+  workspace: string;
+  model?: { provider: string; id: string };
+  accessMode?: AccessMode;
+  skillName?: string;
+  subagentName?: string;
+  teamMode?: boolean;
+  timeoutMinutes?: number;
+  maxRetries?: number;
+  /** 延时派发秒数；缺省或 <=0 表示立刻入队执行。 */
+  delaySeconds?: number;
+  /** 完成后回传与审批转发目标（Personal Agent 总控派发时自动绑定）。 */
+  replyTo?: AutomationReplyTarget;
+}
+
+/**
  * 自动化任务调度规则：cron 周期 / after 相对延时一次性 / at 绝对时间一次性。
  * 一次性规则保存规范化后的 `scheduledAt`（epoch ms），到期投递后任务转为已完成。
  */
@@ -2265,10 +2416,21 @@ export interface AutomationRunInfo {
    * （2026-09-10 会话复盘：ok/err 二态把一次「流被截断」的日报记成了成功）。
    */
   status: "ok" | "error" | "aborted" | "delivered";
-  /** 结果摘要（最后一段助手文本）。 */
+  /** 结果摘要（最后一段助手文本，已剥离 HTML 标签）。 */
   preview?: string;
   error?: string;
 }
+
+/** 工作区交付物文件变更摘要（任务结束时对比运行前后 git 状态自动采集）。 */
+export interface AutomationDeliverableFile {
+  path: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  added?: number;
+  removed?: number;
+}
+
+/** 任务单验收状态：pending=待验收；approved=已验收归档；reworked=已打回续跑（由新一轮替代）。 */
+export type AutomationReviewState = "pending" | "approved" | "reworked";
 
 /**
  * 一条持久化的运行历史记录（`pidesktop-automation/runs.jsonl` 事件流，全角色共用）。
@@ -2303,33 +2465,56 @@ export interface AutomationRunRecord {
   skipReason?: string;
   /** 运行方式：后台新会话执行 / 投递进原会话。缺省视为 background（旧记录）。 */
   deliveryMode?: "background" | "session";
-  trigger: "cron" | "manual";
-  /** 实际使用的模型 id（回退链解析后的结果）。 */
+  /** 触发来源：cron 定时 / manual 手动重跑 / dispatch 快速派发或 AI 派单。 */
+  trigger: "cron" | "manual" | "dispatch";
+  /** 实际执行工作区路径快照（便于在工作台识别运行来源）。 */
+  workspace?: string;
+  /** 本次运行使用的模型 id（回退链解析后的结果）。 */
   modelId?: string;
-  /** 最后一段助手文本截断 200 字。 */
+  /** 本次运行绑定的技能名快照。 */
+  skillName?: string;
+  /** 本次运行是否启用了团队模式。 */
+  teamMode?: boolean;
+  /** 重试时的实际尝试次数（>=2 才携带）。 */
+  attempt?: number;
+  /** 是否因达到超时上限而被中止。 */
+  timedOut?: boolean;
+  /** 看板验收状态：缺省由前端按 status 推导（skipped/delivered 默认已归档，其余默认待验收）。 */
+  reviewState?: AutomationReviewState;
+  /** 最近一次验收或打回的时间戳。 */
+  reviewedAt?: number;
+  /** 返工轮次（打回续跑时递增，>=2 才携带）。 */
+  round?: number;
+  /** 打回续跑时附带的修改意见摘要。 */
+  feedback?: string;
+  /** 本次运行改动的文件摘要（最多 20 条）。 */
+  changedFiles?: AutomationDeliverableFile[];
+  /** 最后一段助手文本截断 240 字（已清洗 HTML 标签）。 */
   preview?: string;
   error?: string;
 }
 
-/** 自动化任务（定时任务）。 */
+/** 自动化任务（定时规则或一次性派发任务）。 */
 export interface AutomationTask {
   id: string;
   name: string;
+  /** 任务类型：schedule=定时/提醒规则；dispatch=工作台快速派发或 AI 派单任务。缺省按 schedule 推断。 */
+  kind?: "schedule" | "dispatch";
   schedule: AutomationSchedule;
   /** 触发后让 Agent 做什么。 */
   prompt: string;
-  /** 归属 Agent（创建时取当前）。 */
+  /** 归属 Agent（创建时取当前或显式指定）。 */
   agentId: string;
   /**
    * 绑定的目标会话：到点把提示词作为普通用户消息投递进该会话（沿用上下文）。
-   * 缺省 = 后台新会话执行（旧行为）。
+   * 缺省 = 后台会话执行。
    */
   sessionId?: string;
   /** 创建时快照的会话文件路径；冷启动投递定位用，可能因会话删除/未落盘而失效。 */
   sessionPath?: string;
   /** 创建时快照的会话标题（列表展示；不随会话改名自动更新）。 */
   sessionTitle?: string;
-  /** 一次性任务投递成功的时间；存在即表示已完成（同时 enabled=false）。 */
+  /** 一次性任务完成的时间；存在即表示已完成（同时 enabled=false）。 */
   completedAt?: number;
   /** 任务执行使用的工作区（完整绝对路径；缺省/失效时见 workspaceIssue）。 */
   workspace?: string;
@@ -2339,10 +2524,22 @@ export interface AutomationTask {
   model?: { provider: string; id: string };
   /** 权限；无人值守下受限模式会触发权限确认而挂起。 */
   accessMode: AccessMode;
-  /** 可选绑定技能（v1 仅存，供展示）。 */
+  /** 可选绑定技能（触发时自动按 /skill 规范展开）。 */
   skillName?: string;
-  /** 可选绑定子智能体（v1 仅存，供展示）。 */
+  /** 可选绑定子智能体（触发时沿用其角色指令与默认模型）。 */
   subagentName?: string;
+  /** 后台执行时是否开启团队模式（激活 team_* 工具，让后台 Lead 可拉起成员协作）。 */
+  teamMode?: boolean;
+  /** 单次运行超时分钟数覆盖；缺省继承全局默认超时，0 表示不限时。 */
+  timeoutMinutes?: number;
+  /** 失败自动重试次数（0–3，默认 0）。 */
+  maxRetries?: number;
+  /** 后台会话策略：new=每次新建会话（默认）；daily=同任务当日复用同一条专属会话。 */
+  sessionPolicy?: "new" | "daily";
+  /** cron 错过触发点策略：skip=记录跳过（默认）；catchup=4 小时内开机自动补跑一次。 */
+  misfirePolicy?: "skip" | "catchup";
+  /** Personal Agent 派发时的回传目标：结算自动汇报主线/IM、权限审批透传单入口 Bot。 */
+  replyTo?: AutomationReplyTarget;
   enabled: boolean;
   createdAt: number;
   lastRun?: AutomationRunInfo;
@@ -2361,10 +2558,14 @@ export interface ResourceCatalog {
   hooks: HookSummary[];
   /** 钩子总开关（settings.hooks 的实时投影），面板头部的治理开关。 */
   hooksEnabled: boolean;
-  /** 全部角色的自动化定时任务（设置页「自动化任务」列表，按角色分组展示）。 */
+  /** 全部角色的自动化定时任务与派发任务（工作台按状态/类型分组展示）。 */
   automation: AutomationTask[];
   /** 全角色自动化运行历史（新增/裁剪后全量推送；bootstrap 初始注入）。 */
   automationRuns: AutomationRunRecord[];
+  /** 自动化工作台全局策略（并发数/默认超时；bootstrap 初始注入）。 */
+  automationConfig?: AutomationConfig;
+  /** 自动化调度器实时队列状态（活跃运行 + 排队；bootstrap 初始注入）。 */
+  automationQueue?: AutomationQueueState;
   /**
    * 作品清单（全局跨工作区）。**必须在 bootstrap 快照里带一份**：utility 的
    * 启动推送（`gallery.apps`）发得比渲染端订阅早（main 先 fork runtime 再建窗口），
@@ -2859,6 +3060,19 @@ export interface ExecutionPrincipal {
    * 「本次会话允许」的长期授权按成员隔离，取消也可按成员精确取消。
    */
   team?: { leadSessionId: string; memberId: string; memberName: string };
+  /**
+   * Personal Agent 后台派发任务的权限转发元信息：
+   * 后台工作区助手在 `workspace` 等受限模式下命中权限门时，携带来源任务/助手/工作区
+   * 与回传目标，供主进程 ImGateway 与桌面端共同弹出带来源标签的审批卡（先到先得）。
+   */
+  dispatch?: {
+    taskId: string;
+    taskName: string;
+    agentName: string;
+    workspace: string;
+    replySessionId: string;
+    imSessionKey?: string;
+  };
 }
 
 export interface PermissionRequest {
@@ -3144,17 +3358,31 @@ export type RuntimeCommand =
   | { type: "skill-store.source.test"; requestId: string; baseUrl?: string }
   | { type: "background.kill"; id: string }
   | { type: "resources.reload" }
-  /** 自动化定时任务：保存（创建/编辑整任务）、删除、开关、手动运行一次。 */
+  /** 自动化定时任务与工作台派发：保存、删除、开关、手动运行、派发、队列取消、策略保存、转写预览。 */
   | { type: "automation.save"; task: AutomationTask }
   | { type: "automation.delete"; id: string; agentId?: string }
   | { type: "automation.toggle"; id: string; enabled: boolean; agentId?: string }
   | { type: "automation.run"; id: string; agentId?: string }
+  /** 立即或延时派发一条一次性后台任务（工作台派发弹窗 / AI 派单入口）。 */
+  | { type: "automation.dispatch"; input: AutomationDispatchInput }
+  /** 批量派发多条后台任务（同一指令一键下发至多个工作区并发执行）。 */
+  | { type: "automation.dispatch.batch"; inputs: AutomationDispatchInput[] }
+  /** 取消队列中尚未开始执行的任务。 */
+  | { type: "automation.queue.cancel"; taskId: string }
+  /** 保存自动化工作台全局运行策略（并发上限、默认超时）。 */
+  | { type: "automation.config.save"; config: Partial<AutomationConfig> }
   /** 停止某任务当前正在运行的后台会话（只对后台新会话有效；会话绑定任务 delivered 后不可停止）。 */
   | { type: "automation.stop"; id: string; agentId?: string }
   /** 运行记录「查看会话」：渲染端只发 runId；主进程负责查记录、跨角色切换、定位会话、激活/恢复。 */
   | { type: "automation.run.open"; runId: string }
-  /** 打开某条任务关联的会话：主进程按 taskId 查任务、跨角色切换、定位会话、激活/恢复。 */
-  | { type: "automation.session.open"; taskId: string }
+  /** 工作台内就地预览某次运行（或活跃运行会话）的只读转写，无需离开工作台。 */
+  | { type: "automation.run.transcript"; runId?: string; sessionId?: string; agentId?: string }
+  /** 看板验收状态流转：通过归档（approved）或移回待验收（pending）。 */
+  | { type: "automation.run.review"; runId: string; reviewState: "approved" | "pending" }
+  /** 看板打回续跑：在原后台会话追加修改意见继续执行新一轮，原记录标为 reworked。 */
+  | { type: "automation.run.reject"; runId: string; feedback: string }
+  /** 打开某条任务（或活跃后台执行队列条目）关联的会话：优先直连 live 会话，未命中再按磁盘恢复。 */
+  | { type: "automation.session.open"; taskId: string; sessionId?: string; agentId?: string }
   | { type: "permission.resolve"; id: string; decision: PermissionDecision }
   /**
    * —— IM 通道（2026-11-12 飞书长连接 P1）——
@@ -3175,9 +3403,17 @@ export type RuntimeCommand =
     agentId?: string;
     accessMode: AccessMode;
     approvalTimeoutMs?: number;
+    /** Personal 模式下由唯一主通道发起的会话准备：直接复用/绑定个人总控共享主线。 */
+    personalPrimary?: boolean;
   }
   | { type: "im.prompt"; sessionId: string; text: string }
   | { type: "im.abort"; sessionId: string }
+  /** Personal Agent 模式配置（主进程落盘 + 重建 IM 单一入口，同时转发 utility 切换/恢复主线）。 */
+  | { type: "personal.save"; settings: PersonalModeSettings }
+  /** 开启一条全新的个人总控主线会话（清空旧主线绑定，不删除历史记录）。 */
+  | { type: "personal.newSession" }
+  /** 在 Personal 模式下从正在查看的后台任务会话切回个人总控主线（不动 IM 路由）。 */
+  | { type: "personal.focusMain" }
   /** IM 通道设置（主进程独占：密钥落 credentials.json、配置落 settings.im；不转发 utility）。 */
   /** enabled = 总开关（设置页一次保存同时提交总闸与通道卡）；缺省保持现值。 */
   | { type: "im.channel.save"; requestId: string; channel: ImChannelConfig; appSecret?: string; enabled?: boolean }
@@ -3318,6 +3554,10 @@ export type RuntimeMessage =
    * 缺省 `im` = 一条通道都不剩（总闸关闭时 settings.im 被删除）。
    */
   | { type: "im.settings"; im?: ImSettings }
+  /** Personal Agent 模式配置的权威快照（主进程落盘后推渲染端，设置弹窗关闭时不回滚）。 */
+  | { type: "personal.settings"; personal?: PersonalModeSettings }
+  /** Personal 主线会话创建/变更内部回报（utility → main 持久化 mainSessionPath，不转发渲染端）。 */
+  | { type: "personal.mainSession"; sessionPath: string; sessionId: string }
   /** IM 「测试连接」结果（响应 im.channel.test；requestId 原样带回）。 */
   | { type: "im.test-result"; requestId: string; ok: boolean; message: string; botName?: string; latencyMs?: number }
   /**
@@ -3333,6 +3573,8 @@ export type RuntimeMessage =
   | { type: "im.session.ready"; requestId: string; sessionKey: string; sessionId?: string; sessionPath?: string; created: boolean; error?: string; model?: string }
   | { type: "im.turn"; sessionId: string; phase: "start" | "queued" | "end"; status?: "ok" | "error" | "aborted"; text?: string; error?: string }
   | { type: "im.delta"; sessionId: string; text: string }
+  /** 后台任务完成后的主动推送事件（utility → main，由 im-gateway 消费，不转发渲染端）。 */
+  | { type: "im.proactive"; sessionKey?: string; sessionId?: string; title: string; text: string; tone?: "answer" | "error" | "neutral" }
   | { type: "permission"; request: PermissionRequest }
   | { type: "permission.dismiss"; id: string }
   | { type: "question"; request: QuestionRequest }
@@ -3347,12 +3589,19 @@ export type RuntimeMessage =
   | { type: "checkpoint-result"; sessionId: string; results: CheckpointRollbackResult[]; message?: string }
   /** 用量统计结果（响应 usage.stats.request；按需拉取，不进快照）。 */
   | { type: "usage-stats-result"; stats: UsageStats }
-  /** 自动化任务列表（store 变化时推送，当前 Agent）。 */
+  /** 自动化任务列表（store 变化时推送，全角色聚合）。 */
   | { type: "automation"; tasks: AutomationTask[] }
   /** 自动化任务运行状态（running=开始，ok/error/aborted/delivered=终态）；终态携带任务名（toast 文案）与运行记录 id（看结果直达）。 */
   | { type: "automation-run"; id: string; status: "ok" | "error" | "aborted" | "delivered" | "running"; taskName?: string; runId?: string; message?: string }
   /** 自动化运行历史全量推送（每次运行结束后随终态推送，渲染端全量替换）。 */
   | { type: "automation-runs"; runs: AutomationRunRecord[] }
+  /** 自动化工作台全局运行策略推送。 */
+  | { type: "automation-config"; config: AutomationConfig }
+  /** 自动化调度器实时队列状态（活跃运行列表 + 排队等待列表）。 */
+  | { type: "automation-queue"; queue: AutomationQueueState }
+  /** 工作台内运行记录只读转写回执（响应 automation.run.transcript）。 */
+  | { type: "automation.run.transcript-result"; key: string; messages: ChatMessage[]; live?: boolean }
+  | { type: "automation.run.transcript-error"; key: string; message: string }
   /** utility 进程请求用系统默认浏览器打开一个 URL（OAuth 授权页）；main 进程 shell.openExternal。 */  | { type: "open-external"; url: string }
   /** utility 进程发起的浏览器自动化操作；main 完成后以 browser-automation.result 命令回传。 */
   | { type: "browser-automation.request"; requestId: string; sessionKey: string; request: BrowserAutomationRequest }

@@ -136,7 +136,9 @@ describe("diffSettings", () => {
       // 脏判定漏了它就会出现「设置页显示已保存、重启后回到未启用」。
       codex: (settings) => ({ ...settings, codex: { enabled: true, access: "read-only" } }),
       // Antigravity CLI 接入：独立写入口（antigravity.settings.save），同样落盘为 settings.json 顶层键。
-      antigravity: (settings) => ({ ...settings, antigravity: { enabled: true, access: "read-only" } })
+      antigravity: (settings) => ({ ...settings, antigravity: { enabled: true, access: "read-only" } }),
+      // Personal Agent 单入口总控模式：独立写入口（personal.save），落盘为 settings.json 顶层键。
+      personal: (settings) => ({ ...settings, personal: { enabled: true } })
     };
     // 新增一个顶层设置字段时这里会红（要求同步补 mutation），而不是等用户发现它不落盘。
     expect(Object.keys(base).sort()).toEqual(Object.keys(mutations).sort());

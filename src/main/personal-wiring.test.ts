@@ -1,0 +1,247 @@
+import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ImGateway, type ImApiLike, type ImWsHandlers, type ImWsLike } from "./im-gateway.js";
+import type { DesktopSettings, ImChannelConfig, PermissionRequest, RuntimeCommand, RuntimeMessage } from "../shared/protocol.js";
+
+const read = (relative: string): string => readFileSync(join(__dirname, relative), "utf8").replace(/\r\n/gu, "\n");
+
+const tempDirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function makeTempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "pidesktop-personal-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+const FEISHU: ImChannelConfig = {
+  id: "feishu",
+  kind: "feishu",
+  enabled: true,
+  label: "主飞书",
+  appId: "cli_main",
+  allowFrom: ["ou_owner"],
+  accessMode: "workspace"
+};
+
+const CUSTOM: ImChannelConfig = {
+  id: "custom-bridge",
+  kind: "custom",
+  enabled: true,
+  label: "内网工单",
+  appId: "",
+  host: "127.0.0.1",
+  port: 8799,
+  allowFrom: ["alice"],
+  accessMode: "workspace"
+};
+
+function makeSettings(personalEnabled: boolean): DesktopSettings {
+  return {
+    version: 2,
+    thinkingLevel: "medium",
+    accessMode: "workspace",
+    providers: [],
+    agents: [],
+    currentAgentId: "default",
+    appearance: { theme: "system", themePreset: "default", customCss: "", customThemes: [], motion: true, showThinking: true, showGalleryWall: true },
+    im: { enabled: true, channels: [FEISHU, CUSTOM] },
+    ...(personalEnabled
+      ? { personal: { enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace", mainSessionPath: "D:/sessions/personal-main.jsonl" } }
+      : { personal: { enabled: false, primaryChannelId: "feishu", workerAccessMode: "workspace" } })
+  };
+}
+
+describe("Personal Agent IM single-bot takeover & closed-loop behavior", () => {
+  it("suspends secondary channels in Personal Mode and restores all channels when returning to Workbench", async () => {
+    const dir = await makeTempDir();
+    let currentSettings = makeSettings(true);
+    const startedIds: string[] = [];
+    const handlersByChannel = new Map<string, ImWsHandlers>();
+    const sentCommands: RuntimeCommand[] = [];
+    const sentCards: Array<{ chatId: string; card: unknown }> = [];
+
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      getSettings: () => currentSettings,
+      getSecret: () => "secret-token",
+      sendCommand: (cmd) => sentCommands.push(cmd),
+      push: () => undefined,
+      makeApprovalCode: () => "ABCD2345",
+      createApi: (): ImApiLike => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "个人管家 Bot" } }),
+        sendText: async () => ({ ok: true, data: { messageId: "m-text" } }),
+        sendCard: async (chatId, card) => {
+          sentCards.push({ chatId, card });
+          return { ok: true, data: { messageId: `m-card-${sentCards.length}` } };
+        },
+        patchCard: async (messageId) => ({ ok: true, data: { messageId } })
+      }),
+      createWs: (config, _secret, handlers): ImWsLike => {
+        handlersByChannel.set(config.id, handlers);
+        return {
+          start: async () => {
+            startedIds.push(config.id);
+            handlers.onStatus("connected");
+          },
+          dispose: () => undefined
+        };
+      }
+    });
+
+    gateway.start();
+    await Promise.resolve();
+    expect(startedIds).toEqual(["feishu"]);
+    const statusInPersonal = gateway.status();
+    expect(statusInPersonal.channels.find((c) => c.channelId === "feishu")?.personalRole).toBe("primary");
+    expect(statusInPersonal.channels.find((c) => c.channelId === "custom-bridge")?.personalRole).toBe("suspended");
+    expect(statusInPersonal.channels.find((c) => c.channelId === "custom-bridge")?.state).toBe("disabled");
+
+    // Inbound message on primary Feishu channel ensures shared Personal main session.
+    handlersByChannel.get("feishu")!.onEvent({
+      header: { event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user" },
+        message: { message_id: "msg-1", chat_id: "oc_chat1", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "帮我修一下后端测试" }) }
+      }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const ensureCmd = sentCommands.find((cmd) => cmd.type === "im.session.ensure") as Extract<RuntimeCommand, { type: "im.session.ensure" }> | undefined;
+    expect(ensureCmd).toBeDefined();
+    expect(ensureCmd!.personalPrimary).toBe(true);
+    expect(ensureCmd!.sessionPath).toBe("D:/sessions/personal-main.jsonl");
+
+    // Simulate runtime session ready so conversation binds to personal main session id.
+    gateway.handleRuntimeMessage({
+      type: "im.session.ready",
+      requestId: ensureCmd!.requestId,
+      sessionKey: ensureCmd!.sessionKey,
+      sessionId: "sess-personal-main",
+      sessionPath: "D:/sessions/personal-main.jsonl",
+      created: false
+    });
+
+    // Background worker permission request relays to single Personal Bot with worker source label.
+    const workerPerm: PermissionRequest = {
+      id: "perm-worker-1",
+      toolName: "bash",
+      summary: "npm test",
+      args: { command: "npm test" },
+      risk: "command",
+      principal: {
+        kind: "root-agent",
+        sessionId: "sess-bg-worker-99",
+        agentId: "coder",
+        dispatch: {
+          taskId: "task-1",
+          taskName: "修登录单测",
+          agentName: "代码助手",
+          workspace: "D:/Projects/pay-svc",
+          replySessionId: "sess-personal-main",
+          imSessionKey: ensureCmd!.sessionKey
+        }
+      }
+    };
+    const consumedPerm = gateway.handleRuntimeMessage({ type: "permission", request: workerPerm });
+    expect(consumedPerm).toBe(false); // Still forwards to renderer for desktop first-wins dialog.
+    await Promise.resolve();
+    const approvalCardJson = JSON.stringify(sentCards.at(-1)?.card ?? {});
+    expect(approvalCardJson).toContain("代码助手");
+    expect(approvalCardJson).toContain("pay-svc");
+    expect(approvalCardJson).toContain("修登录单测");
+    expect(approvalCardJson).toContain("ABCD2345");
+
+    // User approves via /allow on Feishu -> resolves the background worker's permission request!
+    handlersByChannel.get("feishu")!.onEvent({
+      header: { event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user" },
+        message: { message_id: "msg-2", chat_id: "oc_chat1", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "/allow ABCD2345" }) }
+      }
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(sentCommands).toContainEqual({ type: "permission.resolve", id: "perm-worker-1", decision: "allow-once" });
+
+    // Proactive completion push is consumed internally and sent to primary Bot.
+    const proactive: RuntimeMessage = {
+      type: "im.proactive",
+      sessionKey: ensureCmd!.sessionKey,
+      sessionId: "sess-personal-main",
+      title: "Personal Agent · 修登录单测",
+      text: "✅ 已完成，18/18 单测通过",
+      tone: "answer"
+    };
+    expect(gateway.handleRuntimeMessage(proactive)).toBe(true);
+    await Promise.resolve();
+    expect(JSON.stringify(sentCards.at(-1)?.card ?? {})).toContain("18/18 单测通过");
+
+    // Switch back to Workbench mode -> custom channel resumes cleanly (no config lost).
+    currentSettings = makeSettings(false);
+    const spyCreateWs = vi.fn();
+    gateway.restart();
+    await Promise.resolve();
+    void spyCreateWs;
+    const statusInWorkbench = gateway.status();
+    expect(statusInWorkbench.channels.find((c) => c.channelId === "feishu")?.personalRole).toBeUndefined();
+    expect(statusInWorkbench.channels.find((c) => c.channelId === "custom-bridge")?.personalRole).toBeUndefined();
+    gateway.dispose();
+  });
+});
+
+describe("Personal Agent 跨进程接线契约", () => {
+  const protocol = read("../shared/protocol.ts");
+  const settings = read("settings.ts");
+  const index = read("index.ts");
+  const runtime = read("pi-runtime.ts");
+  const store = read("../renderer/src/store.ts");
+  const app = read("../renderer/src/App.tsx");
+  const rollback = read("../renderer/src/lib/settings-rollback.ts");
+
+  it("协议、设置读回与弹窗回滚保持一致（防止下次写入静默抹掉 settings.personal）", () => {
+    expect(protocol).toContain("export interface PersonalModeSettings");
+    expect(protocol).toContain("personal?: PersonalModeSettings;");
+    expect(protocol).toContain('type: "personal.save"');
+    expect(protocol).toContain('type: "personal.settings"');
+    expect(protocol).toContain('type: "im.proactive"');
+    expect(settings).toContain("personal: normalizePersonalSettings(source.personal)");
+    expect(rollback).toContain("restored.personal = structuredClone(live.personal)");
+  });
+
+  it("主进程落盘、重建单 Bot 路由并回推权威快照，同时持久化 mainSessionPath", () => {
+    expect(index).toContain('case "personal.save":');
+    expect(index).toContain('if (command.type === "personal.save")');
+    expect(index).toContain('if (message.type === "personal.mainSession")');
+  });
+
+  it("utility 接入轻路由工具集、共享主线、回执回流、权限转发与智能派单护栏", () => {
+    expect(runtime).toContain("runtimePersonal.personalSessionToolNames");
+    expect(runtime).toContain("async function ensurePersonalMainSession(");
+    expect(runtime).toContain("async function deliverPersonalTaskCallback(");
+    expect(runtime).toContain('case "personal.save":');
+    expect(runtime).toContain('case "personal.newSession":');
+    expect(runtime).toContain('case "personal.focusMain":');
+    expect(runtime).toContain("automationRunSessions.get(command.taskId)");
+    expect(runtime).toContain("live.session.prompt(injectedText, { streamingBehavior: mode })");
+    expect(runtime).toContain("automationScheduler.appendQueuedPrompt(");
+    expect(runtime).toContain("personalDispatchGuard:");
+    expect(runtime).toContain("runtimePersonal.inspectWorkspaceSummary(");
+    expect(runtime).toContain("filterPersonalDispatchAgents(");
+  });
+
+  it("渲染端接入个人模式切换、权威快照消费、独立配置页与后台任务流抽屉", () => {
+    expect(store).toContain('case "personal.settings":');
+    expect(store).toContain("request.principal.dispatch?.replySessionId === sessionId");
+    expect(app).toContain("<PersonalModeDrawer");
+    expect(app).toContain("<PersonalSettings");
+    expect(app).toContain("hideAutomationOriginBanner={!isViewingPersonalMain}");
+    expect(app).toContain('type: "personal.save"');
+    expect(app).toContain('type: "personal.focusMain"');
+    expect(app).toContain('type: "automation.session.open"');
+  });
+});

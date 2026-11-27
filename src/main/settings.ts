@@ -10,6 +10,7 @@ import {
 import { normalizeThinkingLevelMap } from "../shared/thinking-levels.js";
 import { normalizeShortcuts } from "../shared/shortcuts.js";
 import { parseImSettings } from "../shared/im.js";
+import { normalizePersonalSettings } from "../shared/personal.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
 import { normalizeArchivedSessionPaths, normalizePinnedSessionPaths } from "./session-scope.js";
@@ -583,6 +584,8 @@ export function defaultSettings(): DesktopSettings {
     codex: undefined,
     // Antigravity CLI 接入缺省未配置（`undefined` = 不落键）；显式列出键以接入脏字段契约测试。
     antigravity: undefined,
+    // Personal Agent 模式缺省未配置（`undefined` = 不落键）；显式列出键以接入脏字段契约测试。
+    personal: undefined,
     thinkingLevel: "medium",
     accessMode: "ask",
     providers: [],
@@ -681,6 +684,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     antigravity: normalizeAntigravityCliSettings(source.antigravity),
     intranetStore: normalizeIntranetStore(source.intranetStore),
     im: normalizeIm(source.im),
+    personal: normalizePersonalSettings(source.personal),
     ...(pinnedSessionPaths ? { pinnedSessionPaths } : {}),
     ...(archivedSessionPaths ? { archivedSessionPaths } : {})
   };

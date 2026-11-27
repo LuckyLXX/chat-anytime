@@ -3,16 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  automationConfigPath,
   automationPathFor,
   deleteAutomation,
   normalizeAutomation,
   readAllAutomations,
   readAutomation,
+  readAutomationConfig,
   recordAutomationRun,
   resolveAutomationAgent,
   toggleAutomation,
   upsertAutomation,
-  writeAutomation
+  writeAutomation,
+  writeAutomationConfig
 } from "./automation-store.js";
 import type { AgentProfile, AutomationTask } from "../shared/protocol.js";
 import { defaultTools } from "./settings.js";
@@ -289,5 +292,59 @@ describe("recordAutomationRun completeOneShot", () => {
     const updated = recordAutomationRun(file, "task-1", run, { completeOneShot: true });
     expect(updated[0]!.enabled).toBe(true);
     expect(updated[0]!.completedAt).toBeUndefined();
+  });
+});
+
+describe("automation config & workbench fields", () => {
+  it("round-trips global config in pidesktop-automation/config.json and excludes it from readAllAutomations", () => {
+    expect(automationConfigPath(agentDir)).toBe(join(agentDir, "pidesktop-automation", "config.json"));
+    expect(readAutomationConfig(agentDir)).toEqual({ maxConcurrent: 2, defaultTimeoutMinutes: 30 });
+
+    const saved = writeAutomationConfig(agentDir, { maxConcurrent: 4, defaultTimeoutMinutes: 60 });
+    expect(saved).toEqual({ maxConcurrent: 4, defaultTimeoutMinutes: 60 });
+    expect(readAutomationConfig(agentDir)).toEqual({ maxConcurrent: 4, defaultTimeoutMinutes: 60 });
+
+    upsertAutomation(automationPathFor(agentDir, "default"), makeTask({ id: "t-1" }));
+    expect(readAllAutomations(agentDir).map((t) => t.id)).toEqual(["t-1"]);
+  });
+
+  it("preserves and clamps workbench execution fields in normalizeAutomation", () => {
+    const task = normalizeAutomation({
+      name: "巡检",
+      prompt: "检查仓库",
+      schedule: { kind: "cron", cron: "0 9 * * *" },
+      kind: "dispatch",
+      teamMode: true,
+      timeoutMinutes: 45,
+      maxRetries: 2,
+      sessionPolicy: "daily",
+      misfirePolicy: "catchup"
+    });
+    expect(task).toMatchObject({
+      kind: "dispatch",
+      teamMode: true,
+      timeoutMinutes: 45,
+      maxRetries: 2,
+      sessionPolicy: "daily",
+      misfirePolicy: "catchup"
+    });
+
+    const clamped = normalizeAutomation({
+      name: "边界",
+      prompt: "测试",
+      schedule: { kind: "cron", cron: "0 9 * * *" },
+      kind: "invalid",
+      teamMode: false,
+      timeoutMinutes: 9999,
+      maxRetries: 10,
+      sessionPolicy: "new",
+      misfirePolicy: "skip"
+    });
+    expect(clamped?.kind).toBeUndefined();
+    expect(clamped?.teamMode).toBeUndefined();
+    expect(clamped?.timeoutMinutes).toBe(1440);
+    expect(clamped?.maxRetries).toBe(3);
+    expect(clamped?.sessionPolicy).toBe("new");
+    expect(clamped?.misfirePolicy).toBe("skip");
   });
 });

@@ -36,6 +36,7 @@ function nonEmptyString(value: unknown): string | undefined {
 export function normalizeSessionOrigin(value: unknown): SessionOrigin | undefined {
   if (!value || typeof value !== "object") return undefined;
   const record = value as Record<string, unknown>;
+  if (record.kind === "personal") return { kind: "personal" };
   if (record.kind === "im") {
     const channelId = nonEmptyString(record.channelId);
     const sessionKey = nonEmptyString(record.sessionKey);
@@ -75,4 +76,9 @@ export function isAutomationSessionSummary(session: Pick<SessionSummary, "origin
 /** 是否为 IM 通道会话（标题可辨认、绑定表可回查；不参与任何隐藏口径）。 */
 export function isImSessionSummary(session: Pick<SessionSummary, "origin">): boolean {
   return session.origin?.kind === "im";
+}
+
+/** 是否为 Personal Agent 单入口总控主线会话。 */
+export function isPersonalSessionSummary(session: Pick<SessionSummary, "origin">): boolean {
+  return session.origin?.kind === "personal";
 }

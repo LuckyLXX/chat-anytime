@@ -1,4 +1,4 @@
-import type { AutomationRunRecord, AutomationTask, CommandSummary, GalleryApp, HookSummary, McpServerSummary, MemoryTopicSummary, ResourceCatalog, SkillSummary, SubagentDefinition, Todo } from "../shared/protocol.js";
+import type { AutomationConfig, AutomationQueueState, AutomationRunRecord, AutomationTask, CommandSummary, GalleryApp, HookSummary, McpServerSummary, MemoryTopicSummary, ResourceCatalog, SkillSummary, SubagentDefinition, Todo } from "../shared/protocol.js";
 
 /**
  * The resource catalog is now a thin aggregate over the self-built capability
@@ -24,6 +24,10 @@ export interface ResourceCatalogInput {
   automation?: AutomationTask[];
   /** 全角色自动化运行历史。 */
   automationRuns?: AutomationRunRecord[];
+  /** 自动化工作台全局策略。 */
+  automationConfig?: AutomationConfig;
+  /** 自动化调度器实时队列状态。 */
+  automationQueue?: AutomationQueueState;
   /** 作品清单（全局跨工作区；bootstrap 初始注入，见 ResourceCatalog.gallery 注释）。 */
   gallery?: GalleryApp[];
   diagnostics?: string[];
@@ -56,6 +60,8 @@ export function buildResourceCatalog(input: ResourceCatalogInput): ResourceCatal
     hooksEnabled: input.hooksEnabled !== false,
     automation: input.automation ? structuredClone(input.automation) : [],
     automationRuns: input.automationRuns ? structuredClone(input.automationRuns) : [],
+    ...(input.automationConfig ? { automationConfig: structuredClone(input.automationConfig) } : {}),
+    ...(input.automationQueue ? { automationQueue: structuredClone(input.automationQueue) } : {}),
     gallery: input.gallery ? structuredClone(input.gallery) : [],
     diagnostics: input.diagnostics ? [...input.diagnostics] : []
   };

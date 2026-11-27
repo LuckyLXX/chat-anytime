@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { formatAutomationDelay, formatAutomationNextRun, formatAutomationSchedule, isOneShotSchedule, nextAutomationRun, parseScheduledReminderText } from "./automation.js";
+import {
+  DEFAULT_AUTOMATION_CONFIG,
+  formatAutomationDelay,
+  formatAutomationNextRun,
+  formatAutomationSchedule,
+  isDispatchTask,
+  isOneShotSchedule,
+  nextAutomationRun,
+  normalizeAutomationConfig,
+  parseScheduledReminderText,
+  plainTextAutomationPreview
+} from "./automation.js";
 import type { AutomationSchedule } from "./protocol.js";
 
 const CRON: AutomationSchedule = { kind: "cron", cron: "0 9 * * 1-5" };
@@ -112,5 +123,59 @@ describe("formatAutomationNextRun", () => {
     expect(formatAutomationNextRun(new Date(2026, 10, 3, 9, 0).getTime(), now)).toBe("明天 09:00 · 1 天后");
     expect(formatAutomationNextRun(new Date(2026, 10, 5, 9, 0).getTime(), now)).toBe("周四 09:00 · 3 天后");
     expect(formatAutomationNextRun(undefined, now)).toBeUndefined();
+  });
+});
+
+describe("normalizeAutomationConfig", () => {
+  it("returns defaults when missing or invalid", () => {
+    expect(normalizeAutomationConfig(undefined)).toEqual(DEFAULT_AUTOMATION_CONFIG);
+    expect(normalizeAutomationConfig("bad")).toEqual(DEFAULT_AUTOMATION_CONFIG);
+  });
+
+  it("clamps maxConcurrent to 1..5 and defaultTimeoutMinutes to 0..1440", () => {
+    expect(normalizeAutomationConfig({ maxConcurrent: 0, defaultTimeoutMinutes: -5 })).toEqual({
+      maxConcurrent: 1,
+      defaultTimeoutMinutes: 0
+    });
+    expect(normalizeAutomationConfig({ maxConcurrent: 99, defaultTimeoutMinutes: 9999 })).toEqual({
+      maxConcurrent: 5,
+      defaultTimeoutMinutes: 1440
+    });
+    expect(normalizeAutomationConfig({ maxConcurrent: 3, defaultTimeoutMinutes: 45 })).toEqual({
+      maxConcurrent: 3,
+      defaultTimeoutMinutes: 45
+    });
+  });
+});
+
+describe("plainTextAutomationPreview", () => {
+  it("strips assistant_html wrappers, style/script blocks, HTML tags, entities, and fences", () => {
+    const html = [
+      "<assistant_html>",
+      "<style>.card { color: red; }</style>",
+      "<script>alert(1)</script>",
+      "<div class=\"card\"><h3>今日巡检</h3><p>全部通过 &amp; 无告警</p></div>",
+      "</assistant_html>"
+    ].join("\n");
+    expect(plainTextAutomationPreview(html)).toBe("今日巡检 全部通过 & 无告警");
+  });
+
+  it("strips markdown fences and collapses whitespace with ellipsis truncation", () => {
+    const md = "```ts\nconst a = 1;\n```\n\n第二行   内容";
+    expect(plainTextAutomationPreview(md)).toBe("const a = 1; 第二行 内容");
+    expect(plainTextAutomationPreview("一二三四五六七八九十", 5)).toBe("一二三四五…");
+  });
+
+  it("returns empty string for empty or markup-only content", () => {
+    expect(plainTextAutomationPreview("")).toBe("");
+    expect(plainTextAutomationPreview("<style>.a{}</style><div>   </div>")).toBe("");
+  });
+});
+
+describe("isDispatchTask", () => {
+  it("identifies dispatch tasks only when kind === 'dispatch'", () => {
+    expect(isDispatchTask({ kind: "dispatch", schedule: AT })).toBe(true);
+    expect(isDispatchTask({ kind: "schedule", schedule: CRON })).toBe(false);
+    expect(isDispatchTask({ schedule: CRON })).toBe(false);
   });
 });

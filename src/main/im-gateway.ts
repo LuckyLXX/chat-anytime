@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { basename } from "node:path";
 import {
   createImApprovalCode,
   IM_DEFAULT_APPROVAL_TIMEOUT_MS,
@@ -8,6 +9,7 @@ import {
   splitByBytes,
   splitMarkdown
 } from "../shared/im.js";
+import { resolvePersonalPrimaryChannel } from "../shared/personal.js";
 import type {
   AccessMode,
   DesktopSettings,
@@ -253,19 +255,33 @@ export class ImGateway {
       this.emitStatus();
       return;
     }
+    const personalActive = settings?.personal?.enabled === true;
+    const personalPrimary = resolvePersonalPrimaryChannel(im, settings?.personal);
     for (const channel of im.channels) {
       const secret = this.deps.getSecret({ id: channel.id, kind: channel.kind })?.trim() ?? "";
       const base = { channelId: channel.id, updatedAt: this.now() } as const;
+      if (personalActive && personalPrimary && channel.id !== personalPrimary.id) {
+        // Personal 模式单一 Bot 收敛：非主通道安全挂起（不建连接、不删配置），切回工作台即恢复。
+        this.channels.set(channel.id, {
+          config: channel,
+          secret,
+          api: this.apiFor(channel, secret),
+          ws: this.noopWs(),
+          status: { ...base, state: "disabled", personalRole: "suspended", message: "Personal 模式已收敛为单一对外 Bot（切回工作台自动恢复）" }
+        });
+        continue;
+      }
+      const primaryRole = personalActive && personalPrimary?.id === channel.id ? { personalRole: "primary" as const } : {};
       if (!channel.enabled) {
-        this.channels.set(channel.id, { config: channel, secret, api: this.apiFor(channel, secret), ws: this.noopWs(), status: { ...base, state: "disabled", message: "该通道未启用" } });
+        this.channels.set(channel.id, { config: channel, secret, api: this.apiFor(channel, secret), ws: this.noopWs(), status: { ...base, ...primaryRole, state: "disabled", message: "该通道未启用" } });
         continue;
       }
       if (channel.kind === "feishu" && !channel.appId.trim()) {
-        this.channels.set(channel.id, { config: channel, secret, api: this.apiFor(channel, secret), ws: this.noopWs(), status: { ...base, state: "disabled", message: "未填写 App ID" } });
+        this.channels.set(channel.id, { config: channel, secret, api: this.apiFor(channel, secret), ws: this.noopWs(), status: { ...base, ...primaryRole, state: "disabled", message: "未填写 App ID" } });
         continue;
       }
       if (!secret) {
-        this.channels.set(channel.id, { config: channel, secret: "", api: this.apiFor(channel, ""), ws: this.noopWs(), status: { ...base, state: "disabled", message: channel.kind === "feishu" ? "未保存 App Secret" : "未设置接入 Token" } });
+        this.channels.set(channel.id, { config: channel, secret: "", api: this.apiFor(channel, ""), ws: this.noopWs(), status: { ...base, ...primaryRole, state: "disabled", message: channel.kind === "feishu" ? "未保存 App Secret" : "未设置接入 Token" } });
         continue;
       }
       if (channel.allowFrom.length === 0 && channel.kind === "custom" && channel.allowAny === true) {
@@ -277,7 +293,7 @@ export class ImGateway {
         this.log("warn", `通道「${channel.id}」白名单为空：任何消息都不会被服务（请在设置页填写白名单，或对自定义通道勾选「放行所有 peerId」）`);
       }
       const transport = this.createTransport(channel, secret);
-      this.channels.set(channel.id, { config: channel, secret, api: transport.api, ws: transport.ws, status: { ...base, state: "connecting" } });
+      this.channels.set(channel.id, { config: channel, secret, api: transport.api, ws: transport.ws, status: { ...base, ...primaryRole, state: "connecting" } });
       void transport.ws.start().catch((error) => {
         this.setChannelStatus(channel.id, "error", `连接失败：${errorText(error)}`);
       });
@@ -429,6 +445,9 @@ export class ImGateway {
       case "im.delta":
         this.handleDelta(message);
         return true;
+      case "im.proactive":
+        void this.handleProactive(message);
+        return true;
       case "permission":
         this.handlePermission(message.request);
         return false;
@@ -531,12 +550,16 @@ export class ImGateway {
 
   // —— 权限审批 ——
 
-  /** 权限请求 → 飞书审批卡。只处理属于 IM 会话的请求（其他会话不打扰手机）。 */
+  /** 权限请求 → 飞书审批卡。处理 IM 会话自身及 Personal 后台派发任务的权限转发。 */
   private handlePermission(request: PermissionRequest): void {
     const sessionId = request.principal.kind === "subagent"
       ? (request.principal.parentSessionId ?? request.principal.sessionId)
       : request.principal.sessionId;
-    const conversation = this.conversationBySessionId(sessionId);
+    const dispatch = request.principal.dispatch;
+    const conversation = this.conversationBySessionId(sessionId)
+      ?? (dispatch?.imSessionKey ? this.conversations.get(dispatch.imSessionKey) : undefined)
+      ?? (dispatch?.replySessionId ? this.conversationBySessionId(dispatch.replySessionId) : undefined)
+      ?? (dispatch ? this.findPersonalPrimaryConversation() : undefined);
     if (!conversation) return;
     const channel = this.channels.get(conversation.channelId);
     if (!channel) return;
@@ -554,10 +577,13 @@ export class ImGateway {
       void this.replyText(conversation, `审批超时，已自动拒绝（${code}）。下次请及时处理，或在桌面端操作。`);
       if (current.messageId) void this.patchApprovalCard(channel, current, "⌛ 审批超时，已自动拒绝");
     }, timeoutMs);
+    const summaryWithSource = dispatch
+      ? `[${dispatch.agentName} @ ${basename(dispatch.workspace) || dispatch.workspace} · ${dispatch.taskName}] ${request.summary}`
+      : request.summary;
     const card = buildImApprovalCard({
       code,
       toolName: request.toolName,
-      summary: request.summary,
+      summary: summaryWithSource,
       risk: request.risk,
       timeoutMs
     });
@@ -569,11 +595,57 @@ export class ImGateway {
           return;
         }
         this.log("warn", `审批卡片发送失败（${result.message}），改发文本审批`);
-        return channel.api.sendText(conversation.chatId, `需要确认：${request.toolName} — ${request.summary}\n发送 ${`/allow ${code}`} 允许一次，或 /deny ${code} 拒绝。`);
+        return channel.api.sendText(conversation.chatId, `需要确认：${request.toolName} — ${summaryWithSource}\n发送 ${`/allow ${code}`} 允许一次，或 /deny ${code} 拒绝。`);
       })
       .catch((error) => {
         this.log("warn", `审批卡片发送异常：${errorText(error)}`);
       });
+  }
+
+  /** Personal 后台任务结算后的主动推送（不依赖当前是否正在等待回复）。 */
+  private async handleProactive(message: Extract<RuntimeMessage, { type: "im.proactive" }>): Promise<void> {
+    const conversation = (message.sessionKey ? this.conversations.get(message.sessionKey) : undefined)
+      ?? (message.sessionId ? this.conversationBySessionId(message.sessionId) : undefined)
+      ?? this.findPersonalPrimaryConversation();
+    if (!conversation) return;
+    const channel = this.channels.get(conversation.channelId);
+    if (!channel || !channel.config.enabled) return;
+    const text = toImMarkdown(message.text.trim());
+    if (!text) return;
+    const template = message.tone === "error" ? "red" : message.tone === "neutral" ? "grey" : "green";
+    const card = buildImAnswerCard(answerChunks(text)[0] ?? text, { title: message.title || "Personal Agent · 任务回报", template });
+    const sent = await this.sendCardSafe(channel, conversation, card);
+    if (!sent) {
+      await this.replyText(conversation, `${message.title ? `【${message.title}】\n` : ""}${text}`);
+    }
+  }
+
+  /** 解析 Personal 模式唯一主通道上最近活跃的对话（内存优先，冷启回退持久化绑定表）。 */
+  private findPersonalPrimaryConversation(): ImConversation | undefined {
+    const settings = this.deps.getSettings();
+    const primary = resolvePersonalPrimaryChannel(settings?.im, settings?.personal);
+    if (!primary) return undefined;
+    for (const candidate of this.conversations.values()) {
+      if (candidate.channelId === primary.id) return candidate;
+    }
+    const prefix = `${primary.kind}:${primary.id}:p2p:`;
+    const persisted = Object.entries(this.store.snapshot().bindings)
+      .filter(([key]) => key.startsWith(prefix))
+      .sort((a, b) => b[1].lastSeenAt - a[1].lastSeenAt)[0];
+    if (!persisted) return undefined;
+    const [key, binding] = persisted;
+    const hydrated: ImConversation = {
+      key,
+      channelId: primary.id,
+      openId: binding.openId,
+      chatId: binding.chatId,
+      sessionPath: binding.sessionPath,
+      busy: false,
+      queued: 0,
+      pending: []
+    };
+    this.conversations.set(key, hydrated);
+    return hydrated;
   }
 
   /** 桌面端先处理了：清掉飞书侧的待审（卡片保留原文，不再响应点击）。 */
@@ -741,16 +813,23 @@ export class ImGateway {
       pending.pending = [];
       void this.replyText(pending, "运行时没有响应（会话可能正在初始化），请稍后重发。");
     }, IM_ENSURE_TIMEOUT_MS);
+    const settings = this.deps.getSettings();
+    const isPersonalPrimary = settings?.personal?.enabled === true
+      && resolvePersonalPrimaryChannel(settings.im, settings.personal)?.id === config.id;
+    const sessionPath = isPersonalPrimary && settings?.personal?.mainSessionPath
+      ? settings.personal.mainSessionPath
+      : conversation.sessionPath;
     this.sendCommand({
       type: "im.session.ensure",
       requestId,
       sessionKey: conversation.key,
       title: imSessionTitle(config, conversation.openId),
-      ...(conversation.sessionPath ? { sessionPath: conversation.sessionPath } : {}),
+      ...(sessionPath ? { sessionPath } : {}),
       ...(config.workspace ? { workspace: config.workspace } : {}),
       ...(config.agentId ? { agentId: config.agentId } : {}),
       accessMode: config.accessMode,
-      ...(config.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: config.approvalTimeoutMs } : {})
+      ...(config.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: config.approvalTimeoutMs } : {}),
+      ...(isPersonalPrimary ? { personalPrimary: true } : {})
     }, conversation);
     // 真正投递在 im.session.ready 里做（确保 sessionId 新鲜）。
   }
@@ -970,6 +1049,7 @@ export class ImGateway {
       channelId,
       state,
       updatedAt: this.now(),
+      ...(channel.status.personalRole ? { personalRole: channel.status.personalRole } : {}),
       ...(message ? { message } : {}),
       ...(botName ? { botName } : {})
     };

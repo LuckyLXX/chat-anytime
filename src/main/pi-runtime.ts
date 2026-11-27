@@ -36,6 +36,7 @@ import { applyModelOverrides as applyStoredModelOverrides, buildCatalogModels, i
 import type {
   AccessMode,
   AgentProfile,
+  AutomationReplyTarget,
   BrowserAutomationRequest,
   BrowserAutomationResult,
   SshAutomationRequest,
@@ -44,6 +45,7 @@ import type {
   ContextUsageBreakdown,
   DesktopSettings,
   DesignSnapshotRequest,
+  ExecutionPrincipal,
   DesignSnapshotResult,
   DivBubbleMode,
   HookRule,
@@ -77,10 +79,14 @@ import type {
   Todo,
   ToolExecution,
   TurnTiming,
+  AutomationConfig,
+  AutomationDispatchInput,
+  AutomationQueueState,
   AutomationTask,
   AutomationRunRecord,
   UiThemeContext
 } from "../shared/protocol.js";
+import { DEFAULT_AUTOMATION_CONFIG, plainTextAutomationPreview } from "../shared/automation.js";
 import { isDelegationProgress } from "../shared/protocol.js";
 import { parseImSessionKey } from "../shared/im.js";
 import { THINKING_LEVELS, clampThinkingLevel, supportedThinkingLevels } from "../shared/thinking-levels.js";
@@ -153,9 +159,10 @@ import { installSkillFromStore, listInstallRecords, storeScopeRoot, uninstall as
 import * as commandCatalog from "./command-catalog.js";
 import { COMMAND_NAME_PATTERN, type DiscoveredCommand } from "./command-catalog.js";
 import { createTodoStore, migrateLegacyTodoFile, type TodoStore } from "./todo-store.js";
-import { automationPathFor, deleteAutomation, normalizeAutomation, readAllAutomations, recordAutomationRun, resolveAutomationAgent, toggleAutomation, upsertAutomation } from "./automation-store.js";
-import { appendAutomationRun, readAutomationRuns } from "./automation-runs.js";
-import { createAutomationScheduler, type AutomationScheduler } from "./automation-scheduler.js";
+import { automationPathFor, deleteAutomation, normalizeAutomation, readAllAutomations, readAutomationConfig, recordAutomationRun, resolveAutomationAgent, toggleAutomation, upsertAutomation, writeAutomationConfig } from "./automation-store.js";
+import { appendAutomationRun, readAutomationRuns, updateAutomationRun } from "./automation-runs.js";
+import { diffWorkspaceDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
+import { createAutomationScheduler, type AutomationScheduler, type AutomationTrigger } from "./automation-scheduler.js";
 import { buildAutomationTools, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
 import { buildAutomationReminderText } from "./automation-delivery.js";
 import { resolveVisionModel } from "./vision.js";
@@ -165,6 +172,18 @@ import { listSessionScopes, pickRecentSession, resolveSessionOwner, summarizeAll
 import { createWorkspaceResources } from "./workspace-resources.js";
 import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionSummary, summarizeLiveSession, type CachedSessionSummary, type SessionEntrySource, type SessionHeaderLine } from "./session-summary-cache.js";
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary } from "../shared/session-origin.js";
+import { IM_DEFAULT_APPROVAL_TIMEOUT_MS } from "../shared/im.js";
+import {
+  effectivePersonalWorkerAccessMode,
+  filterPersonalDispatchAgents,
+  findPersonalRouteByWorkspace,
+  normalizePersonalSettings,
+  normalizePersonalWorkspaceKey,
+  PERSONAL_BUILTIN_AGENT_ID,
+  PERSONAL_HOME_DIR_NAME,
+  PERSONAL_MAIN_SESSION_TITLE
+} from "../shared/personal.js";
+import * as runtimePersonal from "./runtime-personal.js";
 import { planSessionOpen } from "./session-open-plan.js";
 import { SessionManagerCache } from "./session-manager-cache.js";
 import { SessionOpenCoordinator, sessionOpenPathKey, type SessionOpenIntentTicket } from "./session-open-coordinator.js";
@@ -277,13 +296,26 @@ let bundledSubagentsDir: string | undefined;
 /** 随安装包分发的内置查找工具目录（安装目录 tools，内含 fd / rg 二进制）：Pi 的 find / grep
  * 只认 `<agentDir>/bin` 与系统 PATH，所以启动时同步过去；内网机器下载不到这两个工具。 */
 let bundledToolsDir: string | undefined;
-/** 当前 Agent 的自动化定时任务（设置页列表 + 目录下发）；随 Agent 切换重读。 */
+/** 全角色自动化定时任务与派发任务；随变更重读。 */
 let automationTasks: AutomationTask[] = [];
-/** 全角色自动化运行历史（设置页「运行记录」子页 + 目录下发）；runs.jsonl 事件流。 */
+/** 全角色自动化运行历史；runs.jsonl 事件流。 */
 let automationRuns: AutomationRunRecord[] = [];
+/** 自动化工作台全局运行策略（并发上限、默认超时）。 */
+let automationConfig: AutomationConfig = { ...DEFAULT_AUTOMATION_CONFIG };
 /** 当前正在执行的后台自动化任务 → 会话 id（停止按钮按 taskId 定位本次运行）。 */
 const automationRunSessions = new Map<string, string>();
-/** 自动化调度器（每分 tick，串行执行）；initialize 创建、utility 进程结束随进程清理。 */
+/** 当前活跃运行的尝试次数元信息（供工作台展示重试状态）。 */
+const automationRunAttempts = new Map<string, { attempt: number; maxAttempts: number }>();
+/** 看板「打回续跑」的上下文（键为临时 reworkTaskId；执行完毕或取消排队后清理）。 */
+interface AutomationReworkContext {
+  sourceRunId: string;
+  originalTaskId: string;
+  sessionId?: string;
+  feedback: string;
+  round: number;
+}
+const automationReworkContexts = new Map<string, AutomationReworkContext>();
+/** 自动化调度器（支持有限并发 + 工作区互斥 + 显式派发）。 */
 let automationScheduler: AutomationScheduler | undefined;
 let apiKeys: Record<string, string> = {};
 /** TypeSafe（Jev）密钥在 apiKeys 里的条目名（与 main 侧 credentials.json 的键一致）。 */
@@ -329,11 +361,16 @@ interface SessionRuntimeRecord {
    */
   im?: {
     approvalTimeoutMs?: number;
+    sessionKey?: string;
     turnOpen?: boolean;
     ended?: boolean;
     deltaText?: string;
     deltaTimer?: ReturnType<typeof setTimeout>;
   };
+  /** Personal Agent 单入口总控主线会话标记：仅激活轻路由/派发/记忆工具集。 */
+  personalMode?: boolean;
+  /** Personal 后台派发任务的权限转发元信息（带 replyTo 的后台工作区会话持有）。 */
+  dispatchPermission?: ExecutionPrincipal["dispatch"];
   /** 工作区目录缺失时的只读原因（activate 与写入入口每 10s 重查）。 */
   readOnlyReason?: string;
   /** Agent profile captured at creation — background sessions never re-read globals. */
@@ -389,6 +426,7 @@ interface SessionRuntimeRecord {
   sshTools: ToolDefinition[];
   computerTools: ToolDefinition[];
   automationTools: ToolDefinition[];
+  personalTools: ToolDefinition[];
   designTools: ToolDefinition[];
   /** 作品发布工具（gallery_publish）；单个轻量定义，无条件激活。 */
   galleryTools: ToolDefinition[];
@@ -1355,7 +1393,7 @@ async function refreshMcpCatalog(): Promise<void> {
 function emitResourceCatalog(): void {
   post({
     type: "resources",
-    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, gallery: galleryApps })
+    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), gallery: galleryApps })
   });
 }
 
@@ -1603,6 +1641,61 @@ function emitAutomationRuns(): void {
   post({ type: "automation-runs", runs: automationRuns });
 }
 
+/** 广播自动化全局运行策略。 */
+function emitAutomationConfig(): void {
+  post({ type: "automation-config", config: automationConfig });
+}
+
+/** 构建调度器实时队列快照（补充角色显示名、当前会话 id、尝试次数）。 */
+function buildAutomationQueueState(): AutomationQueueState {
+  const snap = automationScheduler?.snapshot();
+  if (!snap) return { active: [], queued: [] };
+  const agentName = (agentId: string): string => settings?.agents.find((item) => item.id === agentId)?.name ?? agentId;
+  return {
+    active: snap.active.map((entry) => {
+      const attemptInfo = automationRunAttempts.get(entry.task.id);
+      const rework = automationReworkContexts.get(entry.task.id);
+      const sessionId = automationRunSessions.get(entry.task.id) ?? rework?.sessionId ?? entry.task.sessionId;
+      return {
+        taskId: entry.task.id,
+        taskName: entry.task.name,
+        agentId: entry.task.agentId,
+        agentName: agentName(entry.task.agentId),
+        ...(sessionId ? { sessionId } : {}),
+        ...(entry.task.workspace ? { workspace: entry.task.workspace } : {}),
+        trigger: entry.trigger,
+        startedAt: entry.startedAt,
+        attempt: attemptInfo?.attempt ?? 1,
+        maxAttempts: attemptInfo?.maxAttempts ?? 1,
+        ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
+        ...(entry.task.teamMode ? { teamMode: true } : {}),
+        ...(entry.task.skillName ? { skillName: entry.task.skillName } : {})
+      };
+    }),
+    queued: snap.queued.map((entry) => {
+      const rework = automationReworkContexts.get(entry.task.id);
+      const sessionId = rework?.sessionId ?? entry.task.sessionId;
+      return {
+        taskId: entry.task.id,
+        taskName: entry.task.name,
+        agentId: entry.task.agentId,
+        agentName: agentName(entry.task.agentId),
+        ...(sessionId ? { sessionId } : {}),
+        ...(entry.task.workspace ? { workspace: entry.task.workspace } : {}),
+        trigger: entry.trigger,
+        enqueuedAt: entry.enqueuedAt,
+        waitingFor: entry.waitingFor,
+        ...(rework ? { round: rework.round, feedback: rework.feedback } : {})
+      };
+    })
+  };
+}
+
+/** 广播调度器实时队列状态。 */
+function emitAutomationQueue(): void {
+  post({ type: "automation-queue", queue: buildAutomationQueueState() });
+}
+
 /**
  * 旧定时任务的工作区迁移（启动/每次刷新做一次，幂等）：
  * 绝对路径且目录存在 → 保留；basename 在最近工作区里唯一匹配 → 补全；
@@ -1654,13 +1747,16 @@ function migrateAutomationWorkspaces(): void {
   }
 }
 
-/** 重读全部角色的自动化任务与运行历史并广播（列表/运行记录 + 目录）；任何角色变化都影响聚合列表。 */
+/** 重读全部角色的自动化任务、策略与运行历史并广播；任何角色变化都影响聚合列表。 */
 function refreshAutomation(): void {
+  automationConfig = readAutomationConfig(getAgentDir());
   automationTasks = readAllAutomations(getAgentDir());
   migrateAutomationWorkspaces();
   automationRuns = readAutomationRuns(getAgentDir());
+  emitAutomationConfig();
   emitAutomation();
   emitAutomationRuns();
+  emitAutomationQueue();
   emitResourceCatalog();
 }
 
@@ -1680,9 +1776,8 @@ function lastAssistantText(record: SessionRuntimeRecord): string {
   return "";
 }
 
-function truncatePreview(text: string, max = 200): string {
-  const collapsed = text.replace(/\s+/gu, " ").trim();
-  return collapsed.length > max ? `${collapsed.slice(0, max)}…` : collapsed;
+function truncatePreview(text: string, max = 240): string {
+  return plainTextAutomationPreview(text, max);
 }
 
 /**
@@ -1736,46 +1831,71 @@ function recordSkippedRun(task: AutomationTask, reason: string, at: number): voi
   emitAutomationRuns();
 }
 
-/** 调度/手动运行入口：有 sessionId 走会话投递，否则维持后台新会话执行。 */
-async function runAutomationTask(task: AutomationTask, trigger: "cron" | "manual"): Promise<void> {
-  if (task.sessionId) {
-    await runSessionBoundAutomationTask(task, trigger);
-    return;
-  }
-  await runBackgroundAutomationTask(task, trigger);
+/** 本地自然日键（YYYY-MM-DD），供 sessionPolicy="daily" 按日复用会话。 */
+function localDateStamp(timestamp: number): string {
+  const date = new Date(timestamp);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** 后台新建专用会话跑任务提示词（跨角色：按任务自身 agentId 解析角色档案，skipActivate 不抢焦点）。 */
-async function runBackgroundAutomationTask(task: AutomationTask, trigger: "cron" | "manual"): Promise<void> {
-  if (!modelRuntime) throw new Error("模型运行时不可用，无法运行定时任务");
-  if (task.workspaceIssue) throw new Error(`定时任务「${task.name}」${task.workspaceIssue}`);
-  // 任务自己的 workspace 是执行事实：绝不能用触发时的全局工作区（跨助手任务
-  // 会跑进当前激活助手的项目）。旧任务无 workspace 时在迁移阶段已禁用重选。
-  const runWorkspace = task.workspace && isAbsolute(task.workspace) ? resolve(task.workspace) : undefined;
-  if (!runWorkspace) throw new Error(`定时任务「${task.name}」未绑定有效工作区，请重新选择工作区`);
-  try {
-    if (!statSync(runWorkspace).isDirectory()) throw new Error("不是目录");
-  } catch {
-    throw new Error(`定时任务「${task.name}」的工作区不存在：${runWorkspace}`);
+/** 解析任务绑定的自定义子智能体定义（工作区优先，其次全局）。 */
+function resolveTaskSubagent(task: AutomationTask, runWorkspace: string): SubagentDefinition | undefined {
+  const target = task.subagentName?.trim();
+  if (!target) return undefined;
+  const workspaceSubs = workspaceResources.load(runWorkspace).subagents;
+  const pool = workspaceSubs.length > 0 ? workspaceSubs : subagentCatalog;
+  return pool.find((item) => item.name === target || item.id === target);
+}
+
+/** 构造本次自动化运行的最终提示词：先套用子智能体规范，再按绑定技能展开。 */
+function buildAutomationEffectivePrompt(task: AutomationTask, record: SessionRuntimeRecord, subagent?: SubagentDefinition): string {
+  let prompt = task.prompt;
+  if (subagent?.systemPrompt?.trim()) {
+    prompt = `[绑定子智能体规范：${subagent.name}]\n${subagent.systemPrompt.trim()}\n\n---\n${prompt}`;
   }
-  // 跨角色调度（2026-09-02）：按任务自身 agentId 解析角色档案，不再要求「归属角色
-  // 恰好处于激活状态」；归档/未知角色解析失败即跳过（归档=停用其全部任务）。
-  let runAgent: AgentProfile;
-  if (task.agentId) {
-    const resolved = resolveAutomationAgent(settings?.agents ?? [], task.agentId);
-    if (!resolved) throw new Error(`定时任务「${task.name}」归属的角色不存在或已归档（${task.agentId}），已跳过`);
-    runAgent = resolved;
-  } else {
-    runAgent = currentAgent ?? activeAgent();
+  if (task.skillName?.trim()) {
+    try {
+      return runtimeSkillPrompt(task.skillName.trim(), prompt, record);
+    } catch (error) {
+      void post({ type: "log", level: "warn", message: `自动化任务「${task.name}」绑定的技能「${task.skillName}」展开失败，已按原提示词执行：${errorText(error)}` });
+    }
   }
-  const modelRef = task.model && modelRuntime.getModel(task.model.provider, task.model.id) && isModelEnabled(task.model.provider, task.model.id, settings?.providers) ? task.model : (runAgent.defaultModel ?? settings?.model);
-  // 会话目录按任务归属角色落位（与手动运行同路径）：chatanytime-sessions/<agentId>/<workspaceHash>/
-  const sessionDir = agentWorkspaceSessionDir(getAgentDir(), runAgent.id, runWorkspace);
-  const manager = SessionManager.create(runWorkspace, sessionDir);
-  const sessionId = manager.getSessionId();
-  // 无人值守会话：注入任务级权限（默认 full 自动放行）、不暴露提问工具、不参与全局代际竞争；
-  // agentOverride 让系统提示/记忆库/审计目录全部按任务归属角色构建，与当前激活角色无关。
-  await createSession(manager, {
+  return prompt;
+}
+
+/**
+ * 查找或恢复「按日复用（sessionPolicy="daily"）」的当日任务专属会话。
+ * 只复用同一 taskId、同一角色、同一工作区、同一本地自然日且当前空闲的后台会话。
+ */
+async function reuseDailyAutomationSession(
+  task: AutomationTask,
+  runAgent: AgentProfile,
+  runWorkspace: string,
+  sessionDir: string,
+  modelRef: { provider: string; id: string } | undefined
+): Promise<SessionRuntimeRecord | undefined> {
+  const today = localDateStamp(Date.now());
+  const candidate = automationRuns.find((run) =>
+    run.taskId === task.id
+    && run.agentId === runAgent.id
+    && run.deliveryMode !== "session"
+    && run.status !== "skipped"
+    && Boolean(run.sessionId)
+    && localDateStamp(run.startedAt) === today
+  );
+  if (!candidate?.sessionId) return undefined;
+  const live = liveSessions.get(candidate.sessionId);
+  if (live) {
+    if (resolve(live.workspace).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
+    if (runActive(live)) return undefined;
+    return live;
+  }
+  const file = await findSessionFileById([sessionDir], candidate.sessionId);
+  if (!file) return undefined;
+  const header = readSessionHeaderLine(file);
+  if (!header?.cwd || resolve(header.cwd).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
+  const acquisition = acquireSessionManagerForReopen(file, sessionDir, runWorkspace, runAgent.id, header);
+  await createSession(acquisition.manager, {
     skipActivate: true,
     agentOverride: runAgent,
     workspaceOverride: runWorkspace,
@@ -1784,105 +1904,307 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: "cron"
     unattended: true,
     noGenerationGuard: true,
     sessionOrigin: { kind: "automation", taskId: task.id, taskName: task.name },
-    // 无人值守后台会话不继承设计模式：每次触发都是全新会话，没有界面能开关，
-    // 默认不给 design_*（省下约 1.5K tokens/次的前缀成本，已与用户对齐）。
-    inheritDesignMode: false
+    inheritDesignMode: false,
+    inheritTeamMode: task.teamMode === true
   });
-  const record = liveSessions.get(sessionId);
-  if (!record) throw new Error("自动化会话创建失败");
-  if (!record.session.model) throw new Error("无法为任务解析模型，请检查该任务的模型配置");
-  automationRunSessions.set(task.id, sessionId);
-  // 运行会话在话题列表中可辨认（查看会话后的体验闭环）：为会话命名；对未持久化
-  // 会话（首条助手消息前 JSONL 未落盘）的 appendSessionInfo 行为可能受限，失败只记日志不阻塞。
-  try {
-    manager.appendSessionInfo(`自动化 · ${task.name}`);
-  } catch (error) {
-    void post({ type: "log", level: "warn", message: `为自动化会话命名「${task.name}」失败：${errorText(error)}` });
+  return liveSessions.get(candidate.sessionId);
+}
+
+/** 按指定 sessionId 恢复原后台会话（供看板「打回续跑」在同一上下文中继续修改）。 */
+async function reopenAutomationSessionById(
+  targetSessionId: string,
+  task: AutomationTask,
+  runAgent: AgentProfile,
+  runWorkspace: string,
+  sessionDir: string,
+  modelRef: { provider: string; id: string } | undefined,
+  dispatchPermission?: ExecutionPrincipal["dispatch"],
+  permissionTimeoutMs?: number
+): Promise<SessionRuntimeRecord | undefined> {
+  const live = liveSessions.get(targetSessionId);
+  if (live) {
+    if (resolve(live.workspace).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
+    if (runActive(live)) return undefined;
+    live.dispatchPermission = dispatchPermission;
+    return live;
   }
-  if (task.accessMode !== "full") {
+  const file = await findSessionFileById([sessionDir], targetSessionId);
+  if (!file) return undefined;
+  const header = readSessionHeaderLine(file);
+  if (!header?.cwd || resolve(header.cwd).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
+  const acquisition = acquireSessionManagerForReopen(file, sessionDir, runWorkspace, runAgent.id, header);
+  await createSession(acquisition.manager, {
+    skipActivate: true,
+    agentOverride: runAgent,
+    workspaceOverride: runWorkspace,
+    modelOverride: modelRef,
+    accessModeOverride: task.accessMode,
+    unattended: true,
+    noGenerationGuard: true,
+    sessionOrigin: { kind: "automation", taskId: task.id, taskName: task.name },
+    inheritDesignMode: false,
+    inheritTeamMode: task.teamMode === true,
+    ...(dispatchPermission ? { dispatchPermission } : {}),
+    ...(permissionTimeoutMs !== undefined ? { permissionTimeoutMs } : {})
+  });
+  return liveSessions.get(targetSessionId);
+}
+
+/** 调度/手动/派发运行入口：有 sessionId 走会话投递，否则走后台会话执行。 */
+async function runAutomationTask(task: AutomationTask, trigger: AutomationTrigger): Promise<void> {
+  if (task.sessionId) {
+    await runSessionBoundAutomationTask(task, trigger);
+    return;
+  }
+  await runBackgroundAutomationTask(task, trigger);
+}
+
+/** 后台会话执行任务提示词（支持 Skill/Subagent/Team、超时、重试与按日滚动会话）。 */
+async function runBackgroundAutomationTask(task: AutomationTask, trigger: AutomationTrigger): Promise<void> {
+  if (!modelRuntime) throw new Error("模型运行时不可用，无法运行定时任务");
+  if (task.workspaceIssue) throw new Error(`定时任务「${task.name}」${task.workspaceIssue}`);
+  const runWorkspace = task.workspace && isAbsolute(task.workspace) ? resolve(task.workspace) : undefined;
+  if (!runWorkspace) throw new Error(`定时任务「${task.name}」未绑定有效工作区，请重新选择工作区`);
+  try {
+    if (!statSync(runWorkspace).isDirectory()) throw new Error("不是目录");
+  } catch {
+    throw new Error(`定时任务「${task.name}」的工作区不存在：${runWorkspace}`);
+  }
+  let runAgent: AgentProfile;
+  if (task.agentId) {
+    const resolved = resolveAutomationAgent(settings?.agents ?? [], task.agentId);
+    if (!resolved) throw new Error(`定时任务「${task.name}」归属的角色不存在或已归档（${task.agentId}），已跳过`);
+    runAgent = resolved;
+  } else {
+    runAgent = currentAgent ?? activeAgent();
+  }
+  const boundSubagent = resolveTaskSubagent(task, runWorkspace);
+  const subagentModel = boundSubagent?.model
+    && modelRuntime.getModel(boundSubagent.model.provider, boundSubagent.model.id)
+    && isModelEnabled(boundSubagent.model.provider, boundSubagent.model.id, settings?.providers)
+    ? boundSubagent.model
+    : undefined;
+  const modelRef = task.model && modelRuntime.getModel(task.model.provider, task.model.id) && isModelEnabled(task.model.provider, task.model.id, settings?.providers)
+    ? task.model
+    : (subagentModel ?? runAgent.defaultModel ?? settings?.model);
+  const rework = automationReworkContexts.get(task.id);
+  const recordTaskId = rework?.originalTaskId ?? task.id;
+  const sessionDir = agentWorkspaceSessionDir(getAgentDir(), runAgent.id, runWorkspace);
+  const maxAttempts = 1 + Math.min(3, Math.max(0, task.maxRetries ?? 0));
+  const timeoutMinutes = task.timeoutMinutes !== undefined ? task.timeoutMinutes : automationConfig.defaultTimeoutMinutes;
+  const timeoutMs = timeoutMinutes > 0 ? timeoutMinutes * 60_000 : 0;
+  const startedAt = Date.now();
+  const shouldCompleteOneShot = !rework && task.schedule.kind !== "cron" && (task.kind === "dispatch" || trigger === "cron");
+  const beforeGit = await snapshotWorkspaceGitState(runWorkspace);
+
+  const dispatchPermission: ExecutionPrincipal["dispatch"] | undefined = task.replyTo
+    ? {
+        taskId: recordTaskId,
+        taskName: task.name,
+        agentName: runAgent.name,
+        workspace: runWorkspace,
+        replySessionId: task.replyTo.sessionId,
+        ...(task.replyTo.imSessionKey ? { imSessionKey: task.replyTo.imSessionKey } : {})
+      }
+    : undefined;
+  const dispatchPermissionTimeoutMs = dispatchPermission ? IM_DEFAULT_APPROVAL_TIMEOUT_MS : undefined;
+
+  if (task.accessMode !== "full" && !dispatchPermission) {
     post({ type: "log", level: "warn", message: `自动化任务「${task.name}」使用受限权限 ${task.accessMode}，无人值守下遇权限确认会挂起，建议改为完全访问。` });
   }
-  record.busy = true;
-  record.status = `自动化任务：${task.name}`;
-  record.runStatus = "running";
-  record.abortRequested = false;
-  patchSessionRunStatus(record);
-  beginTurn(record);
-  emitPaneStateFor(record);
-  const startedAt = Date.now();
-  // 开始执行即推 running：渲染端据此在运行记录列表顶部显示运行中条目（不带 runId——记录在结束时才落盘）。
-  post({ type: "automation-run", id: task.id, status: "running", taskName: task.name });
-  // 结算状态：ok / error / aborted。不能用「prompt 是否抛异常」判定——Pi 把
-  // provider 的流式错误写进消息列表而非抛出（2026-09-08 那次日报文被截断却
-  // 记为 ok），结算一律以末条 assistant 消息为准（run-outcome 同口径）。
-  let outcome: "ok" | "error" | "aborted" = "ok";
-  try {
-    await record.session.prompt(task.prompt);
-    const messages = record.session.state.messages;
-    const runOutcome = resolveRunOutcomeStatus(false, messages);
-    const preview = truncatePreview(lastAssistantText(record));
-    // 失败/中止时把末条 assistant 的 errorMessage 落进记录，让失败可诊断。
-    const runError = runOutcome === "completed"
-      ? undefined
-      : [...messages].reverse().find((message) => message.role === "assistant")?.errorMessage;
-    outcome = runOutcome === "completed" ? "ok" : runOutcome === "aborted" ? "aborted" : "error";
-    const runId = randomUUID();
-    automationRuns = appendAutomationRun(getAgentDir(), {
-      id: runId,
-      taskId: task.id,
-      taskName: task.name,
-      agentId: runAgent.id,
-      agentName: runAgent.name,
-      sessionId,
-      startedAt,
-      durationMs: Date.now() - startedAt,
-      status: outcome,
-      deliveryMode: "background",
-      trigger,
-      ...(modelRef ? { modelId: modelRef.id } : {}),
-      ...(preview ? { preview } : {}),
-      ...(runError ? { error: runError } : {})
-    });
-    emitAutomationRuns();
-    // lastRun 回写（覆盖式，保留不动）与运行历史流并存：afterAutomationRun 内 refreshAutomation 会重读 runs。
+  post({ type: "automation-run", id: recordTaskId, status: "running", taskName: task.name });
+
+  let finalOutcome: "ok" | "error" | "aborted" = "error";
+  let finalSessionId = "";
+  let finalPreview: string | undefined;
+  let finalError: string | undefined;
+  let finalAttempt = 1;
+  let finalTimedOut = false;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    finalAttempt = attempt;
+    automationRunAttempts.set(task.id, { attempt, maxAttempts });
+    let record: SessionRuntimeRecord | undefined;
+    let sessionId = "";
+    let timedOut = false;
+    let outcome: "ok" | "error" | "aborted" = "ok";
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+
+    try {
+      if (rework?.sessionId && attempt === 1) {
+        try {
+          record = await reopenAutomationSessionById(rework.sessionId, { ...task, id: recordTaskId }, runAgent, runWorkspace, sessionDir, modelRef, dispatchPermission, dispatchPermissionTimeoutMs);
+        } catch (error) {
+          void post({ type: "log", level: "warn", message: `打回续跑恢复原会话失败，将新建会话继续执行：${errorText(error)}` });
+        }
+      } else if (task.sessionPolicy === "daily" && attempt === 1) {
+        try {
+          record = await reuseDailyAutomationSession(task, runAgent, runWorkspace, sessionDir, modelRef);
+          if (record) record.dispatchPermission = dispatchPermission;
+        } catch (error) {
+          void post({ type: "log", level: "warn", message: `复用当日自动化会话失败，将新建会话：${errorText(error)}` });
+        }
+      }
+      if (!record) {
+        const manager = SessionManager.create(runWorkspace, sessionDir);
+        sessionId = manager.getSessionId();
+        await createSession(manager, {
+          skipActivate: true,
+          agentOverride: runAgent,
+          workspaceOverride: runWorkspace,
+          modelOverride: modelRef,
+          accessModeOverride: task.accessMode,
+          unattended: true,
+          noGenerationGuard: true,
+          sessionOrigin: { kind: "automation", taskId: recordTaskId, taskName: task.name },
+          inheritDesignMode: false,
+          inheritTeamMode: task.teamMode === true,
+          ...(dispatchPermission ? { dispatchPermission } : {}),
+          ...(dispatchPermissionTimeoutMs !== undefined ? { permissionTimeoutMs: dispatchPermissionTimeoutMs } : {})
+        });
+        record = liveSessions.get(sessionId);
+        if (!record) throw new Error("自动化会话创建失败");
+        const title = task.sessionPolicy === "daily"
+          ? `自动化 · ${task.name} · ${localDateStamp(startedAt)}`
+          : `自动化 · ${task.name}`;
+        try {
+          manager.appendSessionInfo(title);
+        } catch (error) {
+          void post({ type: "log", level: "warn", message: `为自动化会话命名「${task.name}」失败：${errorText(error)}` });
+        }
+      } else {
+        sessionId = record.session.sessionId;
+        if (task.teamMode === true && !record.teamMode.enabled) setTeamMode(record, true);
+      }
+
+      finalSessionId = sessionId;
+      if (!record.session.model) throw new Error("无法为任务解析模型，请检查该任务的模型配置");
+      automationRunSessions.set(task.id, sessionId);
+      ensureSessionInList(record);
+      record.busy = true;
+      record.status = rework
+        ? `打回修改第 ${rework.round} 轮：${task.name}`
+        : attempt > 1 ? `自动化任务：${task.name}（重试 ${attempt}/${maxAttempts}）` : `自动化任务：${task.name}`;
+      record.runStatus = "running";
+      record.abortRequested = false;
+      patchSessionRunStatus(record);
+      beginTurn(record);
+      emitState();
+      emitPaneStateFor(record);
+      emitAutomationQueue();
+
+      if (timeoutMs > 0) {
+        timeoutHandle = setTimeout(() => {
+          timedOut = true;
+          void post({ type: "log", level: "warn", message: `自动化任务「${task.name}」已超过 ${timeoutMinutes} 分钟超时上限，正在自动中止。` });
+          record?.teamRuntime?.stopAll();
+          void handleCommand({ type: "session.abort", sessionId }).catch(() => {});
+        }, timeoutMs);
+        timeoutHandle.unref?.();
+      }
+
+      const effectivePrompt = rework
+        ? `[工作台验收打回 · 第 ${rework.round} 轮修改意见]\n${rework.feedback}\n\n请基于当前会话已完成的上下文直接落实修改并验证，最后用简短要点总结本次改动。`
+        : buildAutomationEffectivePrompt(task, record, boundSubagent);
+      await record.session.prompt(effectivePrompt);
+
+      const messages = record.session.state.messages;
+      const runOutcome = resolveRunOutcomeStatus(false, messages);
+      const preview = truncatePreview(lastAssistantText(record));
+      const runError = timedOut
+        ? `执行超时（超过 ${timeoutMinutes} 分钟已自动中止）`
+        : runOutcome === "completed"
+          ? undefined
+          : [...messages].reverse().find((message) => message.role === "assistant")?.errorMessage;
+      outcome = timedOut ? "error" : runOutcome === "completed" ? "ok" : runOutcome === "aborted" ? "aborted" : "error";
+      finalOutcome = outcome;
+      finalPreview = preview || undefined;
+      finalError = runError;
+      finalTimedOut = timedOut;
+    } catch (error) {
+      const message = timedOut
+        ? `执行超时（超过 ${timeoutMinutes} 分钟已自动中止）`
+        : (error instanceof Error ? error.message : String(error));
+      outcome = timedOut ? "error" : isAbortErrorMessage(message) ? "aborted" : "error";
+      finalOutcome = outcome;
+      finalPreview = undefined;
+      finalError = message;
+      finalTimedOut = timedOut;
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+      if (automationRunSessions.get(task.id) === sessionId) automationRunSessions.delete(task.id);
+      if (record) {
+        if (outcome !== "ok") record.teamRuntime?.stopAll();
+        record.busy = false;
+        setTerminalRunStatus(record, outcome === "ok" ? "completed" : outcome === "aborted" ? "aborted" : "failed");
+        emitState();
+        emitPaneStateFor(record);
+      }
+      scheduleSessionsRefresh();
+    }
+
+    const canRetry = outcome === "error" && !timedOut && !record?.abortRequested && attempt < maxAttempts;
+    if (!canRetry) break;
+    void post({ type: "log", level: "info", message: `自动化任务「${task.name}」第 ${attempt} 次运行失败，5 秒后自动重试（${attempt + 1}/${maxAttempts}）：${finalError ?? "未知错误"}` });
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+  }
+
+  automationRunAttempts.delete(task.id);
+  automationReworkContexts.delete(task.id);
+  const changedFiles = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
+  const runId = randomUUID();
+  const recordedSessionId = finalSessionId || randomUUID();
+  automationRuns = appendAutomationRun(getAgentDir(), {
+    id: runId,
+    taskId: recordTaskId,
+    taskName: task.name,
+    agentId: runAgent.id,
+    agentName: runAgent.name,
+    sessionId: recordedSessionId,
+    startedAt,
+    durationMs: Date.now() - startedAt,
+    status: finalOutcome,
+    deliveryMode: "background",
+    trigger,
+    workspace: runWorkspace,
+    reviewState: "pending",
+    ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
+    ...(changedFiles.length > 0 ? { changedFiles } : {}),
+    ...(modelRef ? { modelId: modelRef.id } : {}),
+    ...(task.skillName ? { skillName: task.skillName } : {}),
+    ...(task.teamMode ? { teamMode: true } : {}),
+    ...(finalAttempt > 1 ? { attempt: finalAttempt } : {}),
+    ...(finalTimedOut ? { timedOut: true } : {}),
+    ...(finalPreview ? { preview: finalPreview } : {}),
+    ...(finalError ? { error: finalError } : {})
+  });
+  emitAutomationRuns();
+  if (automationTasks.some((candidate) => candidate.id === recordTaskId)) {
     afterAutomationRun(
-      task.id,
+      recordTaskId,
       runAgent.id,
-      { sessionId, startedAt, status: outcome, ...(preview ? { preview } : {}), ...(runError ? { error: runError } : {}) },
-      { completeOneShot: trigger === "cron", completedAt: Date.now() }
+      { sessionId: recordedSessionId, startedAt, status: finalOutcome, ...(finalPreview ? { preview: finalPreview } : {}), ...(finalError ? { error: finalError } : {}) },
+      { completeOneShot: shouldCompleteOneShot, completedAt: Date.now() }
     );
-    post({ type: "automation-run", id: task.id, status: outcome, taskName: task.name, runId, ...(runError ? { message: runError } : {}) });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    // 抛出的是执行层异常（会话创建失败、模型解析失败…）；中止原文也走这里时
-    // 仍按中止记，避免把用户停止显示成红色失败。
-    outcome = isAbortErrorMessage(message) ? "aborted" : "error";
-    const runId = randomUUID();
-    automationRuns = appendAutomationRun(getAgentDir(), {
-      id: runId,
-      taskId: task.id,
+  }
+  post({ type: "automation-run", id: recordTaskId, status: finalOutcome, taskName: task.name, runId, ...(finalError ? { message: finalError } : {}) });
+  emitAutomationQueue();
+  if (task.replyTo) {
+    void deliverPersonalTaskCallback(task.replyTo, {
+      runId,
+      taskId: recordTaskId,
       taskName: task.name,
-      agentId: runAgent.id,
       agentName: runAgent.name,
-      sessionId,
-      startedAt,
+      workspace: runWorkspace,
+      status: finalOutcome,
       durationMs: Date.now() - startedAt,
-      status: outcome,
-      deliveryMode: "background",
-      trigger,
-      ...(modelRef ? { modelId: modelRef.id } : {}),
-      error: message
+      ...(rework ? { round: rework.round } : {}),
+      ...(changedFiles.length > 0 ? { changedFiles: changedFiles.map((file) => file.path) } : {}),
+      ...(finalPreview ? { preview: finalPreview } : {}),
+      ...(finalError ? { error: finalError } : {})
+    }).catch((error) => {
+      void post({ type: "log", level: "warn", message: `Personal 后台任务回执投递失败：${errorText(error)}` });
     });
-    emitAutomationRuns();
-    afterAutomationRun(task.id, runAgent.id, { sessionId, startedAt, status: outcome, error: message });
-    post({ type: "automation-run", id: task.id, status: outcome, taskName: task.name, runId, message });
-  } finally {
-    if (automationRunSessions.get(task.id) === sessionId) automationRunSessions.delete(task.id);
-    record.busy = false;
-    record.runStatus = outcome === "ok" ? "completed" : outcome === "aborted" ? "aborted" : "failed";
-    patchSessionRunStatus(record);
-    emitState();
-    emitPaneStateFor(record);
   }
 }
 
@@ -1951,7 +2273,7 @@ async function openAutomationSessionRecord(task: AutomationTask, runAgent: Agent
  * 命令同款纪律启动回合。投递成功即记 delivered——它只代表消息进入会话/队列，
  * 不代表模型执行完成（参考项目 Schedule 的 delivery receipt 口径）。
  */
-async function runSessionBoundAutomationTask(task: AutomationTask, trigger: "cron" | "manual"): Promise<void> {
+async function runSessionBoundAutomationTask(task: AutomationTask, trigger: AutomationTrigger): Promise<void> {
   const sessionId = task.sessionId!;
   const startedAt = Date.now();
   post({ type: "automation-run", id: task.id, status: "running", taskName: task.name });
@@ -2089,9 +2411,143 @@ async function handoffPlanToNewSession(input: {
   return { sessionId };
 }
 
-/** 绑定到某 Agent 的自动化工具上下文（会话内 automation.* 工具用）。 */
-function automationToolContextFor(agentId: string, session: AutomationSessionInfo): AutomationToolContext {
-  const storePath = () => automationStorePath(agentId);
+/** 创建并立即或延时派发一条工作台一次性后台任务（工作台快速派发与 AI `task_dispatch` 共用）。 */
+function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?: string): { task: AutomationTask; queue: AutomationQueueState } {
+  const name = input.name.trim();
+  const prompt = input.prompt.trim();
+  const targetWorkspace = input.workspace?.trim() ? resolve(input.workspace.trim()) : "";
+  if (!name) throw new Error("任务名称不能为空");
+  if (!prompt) throw new Error("任务提示词不能为空");
+  if (!targetWorkspace) throw new Error("派发后台任务需要有效的工作区路径");
+  try {
+    if (!statSync(targetWorkspace).isDirectory()) throw new Error("不是目录");
+  } catch {
+    throw new Error(`目标工作区不存在：${targetWorkspace}`);
+  }
+  const requestedAgentId = input.agentId?.trim() || fallbackAgentId || currentAgent?.id || "default";
+  const resolvedAgent = resolveAutomationAgent(settings?.agents ?? [], requestedAgentId);
+  if (!resolvedAgent) throw new Error(`目标角色不存在或已归档：${requestedAgentId}`);
+  const now = Date.now();
+  const delaySeconds = typeof input.delaySeconds === "number" && Number.isFinite(input.delaySeconds) && input.delaySeconds > 0
+    ? Math.round(input.delaySeconds)
+    : 0;
+  const schedule = delaySeconds > 0
+    ? { kind: "after" as const, afterSeconds: delaySeconds, scheduledAt: now + delaySeconds * 1_000 }
+    : { kind: "at" as const, scheduledAt: now };
+  const raw = {
+    name,
+    kind: "dispatch" as const,
+    schedule,
+    prompt,
+    agentId: resolvedAgent.id,
+    workspace: targetWorkspace,
+    ...(input.model ? { model: input.model } : {}),
+    accessMode: input.accessMode ?? "full",
+    ...(input.skillName ? { skillName: input.skillName } : {}),
+    ...(input.subagentName ? { subagentName: input.subagentName } : {}),
+    ...(input.teamMode === true ? { teamMode: true } : {}),
+    ...(input.timeoutMinutes !== undefined ? { timeoutMinutes: input.timeoutMinutes } : {}),
+    ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+    ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+    enabled: true,
+    createdAt: now
+  };
+  const task = normalizeAutomation(raw);
+  if (!task) throw new Error("派发任务字段校验失败");
+  upsertAutomation(automationStorePath(resolvedAgent.id), task);
+  afterAutomationChange(resolvedAgent.id);
+  if (delaySeconds === 0) {
+    if (automationScheduler) {
+      automationScheduler.enqueue(task, "dispatch");
+    } else {
+      void runAutomationTask(task, "dispatch").catch((error: unknown) => {
+        post({ type: "automation-run", id: task.id, status: "error", taskName: task.name, message: errorText(error) });
+      });
+    }
+  }
+  return { task, queue: buildAutomationQueueState() };
+}
+
+/** 看板验收打回续跑：把原记录标为 reworked，并在原后台会话中携带修改意见重新入队执行新一轮。 */
+function rejectAndReworkAutomationRun(
+  runId: string,
+  feedback: string,
+  replyToOverride?: AutomationReplyTarget
+): { runId: string; taskId: string; taskName: string; round: number } {
+  const trimmed = feedback.trim();
+  if (!trimmed) throw new Error("请填写打回修改意见");
+  const run = automationRuns.find((candidate) => candidate.id === runId);
+  if (!run) throw new Error("运行记录不存在（可能已被裁剪）");
+  if (run.status === "skipped") throw new Error("已跳过的记录无法打回续跑");
+  const linkedTask = automationTasks.find((candidate) => candidate.id === run.taskId);
+  const targetWorkspace = run.workspace || linkedTask?.workspace;
+  if (!targetWorkspace || !isAbsolute(targetWorkspace)) throw new Error("该运行缺少有效工作区，无法打回续跑");
+  try {
+    if (!statSync(targetWorkspace).isDirectory()) throw new Error("不是目录");
+  } catch {
+    throw new Error(`工作区目录不存在：${targetWorkspace}`);
+  }
+  const resolvedAgent = resolveAutomationAgent(settings?.agents ?? [], run.agentId);
+  if (!resolvedAgent) throw new Error(`执行助手不存在或已归档：${run.agentId}`);
+
+  const nextRound = (run.round ?? 1) + 1;
+  const reworkTaskId = `rework:${run.id}:${nextRound}`;
+  const now = Date.now();
+  const effectiveReplyTo = replyToOverride ?? linkedTask?.replyTo;
+  const reworkTask: AutomationTask = {
+    id: reworkTaskId,
+    name: run.taskName,
+    kind: "dispatch",
+    schedule: { kind: "at", scheduledAt: now },
+    prompt: trimmed,
+    agentId: resolvedAgent.id,
+    workspace: resolve(targetWorkspace),
+    ...(linkedTask?.model ? { model: linkedTask.model } : {}),
+    accessMode: linkedTask?.accessMode ?? (effectiveReplyTo ? effectivePersonalWorkerAccessMode(settings?.personal) : "full"),
+    ...(run.teamMode || linkedTask?.teamMode ? { teamMode: true } : {}),
+    ...(linkedTask?.timeoutMinutes !== undefined ? { timeoutMinutes: linkedTask.timeoutMinutes } : {}),
+    ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+    enabled: true,
+    createdAt: now
+  };
+
+  automationRuns = updateAutomationRun(getAgentDir(), run.id, {
+    reviewState: "reworked",
+    reviewedAt: now,
+    feedback: trimmed
+  });
+  emitAutomationRuns();
+
+  automationReworkContexts.set(reworkTaskId, {
+    sourceRunId: run.id,
+    originalTaskId: run.taskId,
+    sessionId: run.sessionId,
+    feedback: trimmed,
+    round: nextRound
+  });
+
+  if (automationScheduler) {
+    const queued = automationScheduler.enqueue(reworkTask, "manual");
+    if (!queued.accepted) {
+      automationReworkContexts.delete(reworkTaskId);
+      automationRuns = updateAutomationRun(getAgentDir(), run.id, { reviewState: "pending" });
+      emitAutomationRuns();
+      throw new Error(queued.reason ?? "任务已在排队中");
+    }
+  } else {
+    void runAutomationTask(reworkTask, "manual").catch((error: unknown) => {
+      post({ type: "automation-run", id: run.taskId, status: "error", taskName: run.taskName, message: errorText(error) });
+    });
+  }
+  return { runId: run.id, taskId: run.taskId, taskName: run.taskName, round: nextRound };
+}
+
+/** 绑定到某 Agent 的自动化工具上下文（会话内 automation_* / task_* 工具用）。 */
+function automationToolContextFor(
+  agentId: string,
+  session: AutomationSessionInfo,
+  personalOptions?: { personalMode?: boolean; imSessionKey?: () => string | undefined }
+): AutomationToolContext {
   const sessionBinding = (): Partial<AutomationTask> => ({
     ...(session.id ? { sessionId: session.id } : {}),
     ...(session.path ? { sessionPath: session.path } : {}),
@@ -2101,24 +2557,33 @@ function automationToolContextFor(agentId: string, session: AutomationSessionInf
   return {
     getSession: () => ({ id: session.id, path: session.path, title: session.title, workspace: session.workspace }),
     addTask: (input: AutomationCreateInput) => {
+      const targetAgentId = input.agentId?.trim() || agentId;
+      const targetAgent = resolveAutomationAgent(settings?.agents ?? [], targetAgentId);
+      if (!targetAgent) throw new Error(`目标角色不存在或已归档：${targetAgentId}`);
       const raw = {
         name: input.name,
+        kind: "schedule" as const,
         schedule: input.schedule,
         prompt: input.prompt,
-        agentId,
+        agentId: targetAgent.id,
         ...(input.target === "session" ? sessionBinding() : {}),
         ...(input.target !== "session" ? { workspace: input.workspace ?? session.workspace } : {}),
         ...(input.model ? { model: input.model } : {}),
         accessMode: input.accessMode ?? "full",
         ...(input.skillName ? { skillName: input.skillName } : {}),
         ...(input.subagentName ? { subagentName: input.subagentName } : {}),
+        ...(input.teamMode === true ? { teamMode: true } : {}),
+        ...(input.timeoutMinutes !== undefined ? { timeoutMinutes: input.timeoutMinutes } : {}),
+        ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
+        ...(input.sessionPolicy ? { sessionPolicy: input.sessionPolicy } : {}),
+        ...(input.misfirePolicy ? { misfirePolicy: input.misfirePolicy } : {}),
         enabled: true,
         createdAt: Date.now()
       };
       const task = normalizeAutomation(raw);
       if (!task) throw new Error("任务字段校验失败");
-      const tasks = upsertAutomation(storePath(), task);
-      afterAutomationChange(agentId);
+      const tasks = upsertAutomation(automationStorePath(targetAgent.id), task);
+      afterAutomationChange(targetAgent.id);
       return { task, tasks };
     },
     updateTask: (id: string, patch: AutomationUpdateInput) => {
@@ -2132,6 +2597,13 @@ function automationToolContextFor(agentId: string, session: AutomationSessionInf
         ...(patch.schedule !== undefined ? { schedule: patch.schedule, completedAt: undefined, enabled: true } : {}),
         ...(patch.model !== undefined ? { model: patch.model } : {}),
         ...(patch.accessMode !== undefined ? { accessMode: patch.accessMode } : {}),
+        ...(patch.skillName !== undefined ? { skillName: patch.skillName || undefined } : {}),
+        ...(patch.subagentName !== undefined ? { subagentName: patch.subagentName || undefined } : {}),
+        ...(patch.teamMode !== undefined ? { teamMode: patch.teamMode || undefined } : {}),
+        ...(patch.timeoutMinutes !== undefined ? { timeoutMinutes: patch.timeoutMinutes } : {}),
+        ...(patch.maxRetries !== undefined ? { maxRetries: patch.maxRetries || undefined } : {}),
+        ...(patch.sessionPolicy !== undefined ? { sessionPolicy: patch.sessionPolicy } : {}),
+        ...(patch.misfirePolicy !== undefined ? { misfirePolicy: patch.misfirePolicy } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
         ...(patch.enabled === true ? { completedAt: undefined } : {}),
         ...(patch.target === "session" ? sessionBinding() : patch.target === "background" ? { sessionId: undefined, sessionPath: undefined, sessionTitle: undefined } : {})
@@ -2147,6 +2619,7 @@ function automationToolContextFor(agentId: string, session: AutomationSessionInf
       const all = readAllAutomations(getAgentDir());
       const task = all.find((candidate) => candidate.id === id);
       if (!task) return all;
+      automationScheduler?.cancelQueued(id);
       deleteAutomation(automationStorePath(task.agentId), id);
       afterAutomationChange(task.agentId);
       return readAllAutomations(getAgentDir());
@@ -2155,6 +2628,7 @@ function automationToolContextFor(agentId: string, session: AutomationSessionInf
       const all = readAllAutomations(getAgentDir());
       const task = all.find((candidate) => candidate.id === id);
       if (!task) return all;
+      if (!enabled) automationScheduler?.cancelQueued(id);
       toggleAutomation(automationStorePath(task.agentId), id, enabled);
       afterAutomationChange(task.agentId);
       return readAllAutomations(getAgentDir());
@@ -2163,19 +2637,419 @@ function automationToolContextFor(agentId: string, session: AutomationSessionInf
       const task = readAllAutomations(getAgentDir()).find((candidate) => candidate.id === id);
       if (!task) return { ok: false, message: `未找到任务 ${id}` };
       try {
+        if (automationScheduler) {
+          const res = automationScheduler.enqueue(task, "manual");
+          if (!res.accepted) return { ok: false, message: res.reason ?? "任务已在队列中" };
+          return {
+            ok: true,
+            message: task.sessionId
+              ? `已将任务 ${id} 加入执行队列，即将投递到关联会话。`
+              : `已将任务 ${id} 加入工作台执行队列（可用 task_status 查看进展）。`
+          };
+        }
         await runAutomationTask(task, "manual");
         return {
           ok: true,
           message: task.sessionId
             ? `已把任务 ${id} 的提醒投递到关联会话（结果见该会话）。`
-            : `已触发任务 ${id} 运行（结果见侧边栏对应会话）。`
+            : `已触发任务 ${id} 运行（结果见工作台运行记录）。`
         };
       } catch (error) {
         return { ok: false, message: error instanceof Error ? error.message : String(error) };
       }
     },
-    modelAvailable: (provider, id) => Boolean(modelRuntime && modelRuntime.getModel(provider, id) && isModelEnabled(provider, id, settings?.providers))
+    dispatchTask: (input) => dispatchAutomationTask(input, agentId),
+    getQueueState: () => buildAutomationQueueState(),
+    listRuns: (taskId, limit = 10) => (taskId ? automationRuns.filter((run) => run.taskId === taskId) : automationRuns).slice(0, limit),
+    modelAvailable: (provider, id) => Boolean(modelRuntime && modelRuntime.getModel(provider, id) && isModelEnabled(provider, id, settings?.providers)),
+    ...(personalOptions?.personalMode
+      ? {
+          defaultDispatchAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
+          dispatchReplyTo: () => ({
+            sessionId: session.id,
+            ...(session.path ? { sessionPath: session.path } : {}),
+            agentId,
+            ...(personalOptions.imSessionKey?.() ? { imSessionKey: personalOptions.imSessionKey() } : {}),
+            source: "personal" as const
+          }),
+          personalDispatchGuard: () => ({
+            homeDir: personalHomeDir(),
+            personalAgentId: agentId,
+            ...(settings?.personal?.allowedAgentIds?.length ? { allowedAgentIds: settings.personal.allowedAgentIds } : {}),
+            routeAccessModeFor: (targetWorkspace) => findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.accessMode
+          })
+        }
+      : {})
   };
+}
+
+// —— Personal Agent 模式（单入口个人总控 + 后台工作区任务闭环）——
+
+/** 切入 Personal 模式前的工作台上下文快照：切回工作台时无缝恢复原会话与工作区。 */
+let lastWorkbenchContext: { workspace?: string; sessionId?: string; agentId?: string } | undefined;
+
+/** 个人总控中性主目录（`<agentDir>/personal-home`，避免污染业务代码仓库）。 */
+function personalHomeDir(): string {
+  const dir = join(getAgentDir(), PERSONAL_HOME_DIR_NAME);
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+/** Personal Agent 专属编排工具上下文（实时读名录、读报告、原会话续跑、取消任务）。 */
+function personalToolContextFor(
+  agentId: string,
+  session: AutomationSessionInfo,
+  imSessionKey: () => string | undefined
+): runtimePersonal.PersonalToolContext {
+  const homeDir = personalHomeDir();
+  const homeKey = normalizePersonalWorkspaceKey(homeDir);
+  const buildReplyTo = (): AutomationReplyTarget => ({
+    sessionId: session.id,
+    ...(session.path ? { sessionPath: session.path } : {}),
+    agentId,
+    ...(imSessionKey() ? { imSessionKey: imSessionKey() } : {}),
+    source: "personal"
+  });
+  return {
+    listRoutes: () => settings?.personal?.routes ?? [],
+    allowedAgentIds: () => settings?.personal?.allowedAgentIds,
+    listAgents: () => {
+      const agents = filterPersonalDispatchAgents(settings?.agents ?? [], settings?.personal);
+      let skillSummaries: ReturnType<typeof workspaceResources.load>["skillSummaries"] = [];
+      try {
+        skillSummaries = workspaceResources.load(homeDir).skillSummaries;
+      } catch {
+        skillSummaries = [];
+      }
+      return agents.map((candidate) => {
+        const recentRunForAgent = automationRuns.find(
+          (run) => run.agentId === candidate.id && run.status !== "skipped" && run.workspace && normalizePersonalWorkspaceKey(run.workspace) !== homeKey
+        );
+        const recentSessionForAgent = currentSessions.find(
+          (item) => item.agentId === candidate.id && normalizePersonalWorkspaceKey(item.workspace) !== homeKey
+        );
+        const boundWorkspace = settings?.agentWorkspaces?.[candidate.id]
+          ?? recentRunForAgent?.workspace
+          ?? recentSessionForAgent?.workspace;
+        const capabilities = runtimePersonal.summarizeAgentCapabilities(candidate);
+        const skills = skillSummaries.length > 0
+          ? runtimeSkills.activeSkillsFor(skillSummaries, candidate).map((skill) => skill.name)
+          : [];
+        const recentTasks: string[] = [];
+        for (const run of automationRuns) {
+          if (run.agentId !== candidate.id || run.status === "skipped") continue;
+          const label = run.taskName.trim();
+          if (label && !recentTasks.includes(label)) {
+            recentTasks.push(label);
+            if (recentTasks.length >= 3) break;
+          }
+        }
+        return {
+          id: candidate.id,
+          name: candidate.name,
+          description: candidate.description,
+          ...(candidate.defaultModel ? { defaultModel: `${candidate.defaultModel.provider}/${candidate.defaultModel.id}` } : {}),
+          ...(boundWorkspace ? { boundWorkspace } : {}),
+          ...(capabilities.length > 0 ? { capabilities } : {}),
+          ...(skills.length > 0 ? { skills } : {}),
+          ...(recentTasks.length > 0 ? { recentTasks } : {})
+        };
+      });
+    },
+    listWorkspaces: () => {
+      const seen = new Set<string>();
+      const results: runtimePersonal.PersonalRosterWorkspace[] = [];
+      const agentNameById = new Map((settings?.agents ?? []).map((item) => [item.id, item.name]));
+      const recentAgentForWorkspace = (wsKey: string): { id: string; name: string } | undefined => {
+        const fromRun = automationRuns.find(
+          (run) => run.status !== "skipped"
+            && run.workspace
+            && run.agentId !== PERSONAL_BUILTIN_AGENT_ID
+            && normalizePersonalWorkspaceKey(run.workspace) === wsKey
+        );
+        if (fromRun) {
+          return { id: fromRun.agentId, name: agentNameById.get(fromRun.agentId) ?? fromRun.agentName };
+        }
+        const fromSession = currentSessions.find(
+          (item) => item.agentId
+            && item.agentId !== PERSONAL_BUILTIN_AGENT_ID
+            && normalizePersonalWorkspaceKey(item.workspace) === wsKey
+        );
+        if (fromSession?.agentId) {
+          return { id: fromSession.agentId, name: agentNameById.get(fromSession.agentId) ?? fromSession.agentId };
+        }
+        return undefined;
+      };
+      const addCandidate = (rawPath?: string): void => {
+        if (!rawPath?.trim()) return;
+        const resolved = resolve(rawPath.trim());
+        const key = normalizePersonalWorkspaceKey(resolved);
+        if (key === homeKey || seen.has(key)) return;
+        seen.add(key);
+        let exists = false;
+        try { exists = statSync(resolved).isDirectory(); } catch { exists = false; }
+        const summary = exists ? runtimePersonal.inspectWorkspaceSummary(resolved) : undefined;
+        const recentAgent = recentAgentForWorkspace(key);
+        results.push({
+          name: basename(resolved) || resolved,
+          path: resolved,
+          exists,
+          ...(summary ? { summary } : {}),
+          ...(recentAgent ? { recentAgentId: recentAgent.id, recentAgentName: recentAgent.name } : {})
+        });
+      };
+      for (const route of settings?.personal?.routes ?? []) addCandidate(route.workspace);
+      for (const item of recentWorkspaces) addCandidate(item.path);
+      addCandidate(resolveDefaultWorkspace(getAgentDir(), settings?.defaultWorkspace));
+      if (lastWorkbenchContext?.workspace) addCandidate(lastWorkbenchContext.workspace);
+      return results;
+    },
+    workerAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
+    findRun: ({ runId, taskId }) => {
+      if (runId) return automationRuns.find((run) => run.id === runId);
+      if (taskId) return automationRuns.find((run) => run.taskId === taskId);
+      return automationRuns[0];
+    },
+    readRunFullReport: (run) => {
+      const live = run.sessionId ? liveSessions.get(run.sessionId) : undefined;
+      if (live) {
+        const text = lastAssistantText(live);
+        if (text) return text;
+      }
+      return run.preview;
+    },
+    followupTask: async (input) => {
+      const mode: runtimePersonal.PersonalFollowupMode = input.mode === "steer" ? "steer" : "followUp";
+      const snap = automationScheduler?.snapshot();
+
+      // 1) 运行中：直接向活跃后台会话注入 steer / followUp（同一回合内无缝生效并统一回报）。
+      const matchActive = snap?.active.find((entry) => {
+        if (input.taskId && entry.task.id === input.taskId) return true;
+        const rw = automationReworkContexts.get(entry.task.id);
+        if (rw && input.taskId && rw.originalTaskId === input.taskId) return true;
+        if (rw && input.runId && rw.sourceRunId === input.runId) return true;
+        return false;
+      });
+      const activeTaskId = matchActive?.task.id ?? (input.taskId && automationRunSessions.has(input.taskId) ? input.taskId : undefined);
+      if (activeTaskId) {
+        const runningSessionId = automationRunSessions.get(activeTaskId);
+        const live = runningSessionId ? liveSessions.get(runningSessionId) : undefined;
+        if (live && runActive(live)) {
+          const injectedText = `[个人总控${mode === "steer" ? "实时纠偏" : "追加指令"}]\n${input.feedback}`;
+          await live.session.prompt(injectedText, { streamingBehavior: mode });
+          emitState();
+          emitPaneStateFor(live);
+          const taskName = matchActive?.task.name
+            ?? automationTasks.find((candidate) => candidate.id === activeTaskId)?.name
+            ?? activeTaskId;
+          return { delivery: mode, taskId: activeTaskId, taskName, sessionId: live.session.sessionId };
+        }
+      }
+
+      // 2) 排队中（尚未启动）：把追加说明并入待执行任务 prompt，启动后一次性落实。
+      const matchQueued = snap?.queued.find((entry) => {
+        if (input.taskId && entry.task.id === input.taskId) return true;
+        const rw = automationReworkContexts.get(entry.task.id);
+        if (rw && input.taskId && rw.originalTaskId === input.taskId) return true;
+        if (rw && input.runId && rw.sourceRunId === input.runId) return true;
+        return false;
+      });
+      if (matchQueued && automationScheduler) {
+        const updated = automationScheduler.appendQueuedPrompt(matchQueued.task.id, input.feedback);
+        const rw = automationReworkContexts.get(matchQueued.task.id);
+        if (rw) rw.feedback = `${rw.feedback}\n\n[总控补充要求]\n${input.feedback}`;
+        if (updated) {
+          return { delivery: "queued", taskId: updated.id, taskName: updated.name };
+        }
+      }
+
+      // 3) 已结束（或刚结束的竞态兜底）：走原会话打回续跑并保留 replyTo 闭环。
+      const targetRun = input.runId
+        ? automationRuns.find((run) => run.id === input.runId)
+        : input.taskId
+          ? automationRuns.find((run) => run.taskId === input.taskId && run.status !== "skipped")
+          : undefined;
+      if (!targetRun) {
+        throw new Error(`未找到可追加或续跑的后台任务（${input.taskId ?? input.runId ?? ""}）`);
+      }
+      const started = rejectAndReworkAutomationRun(targetRun.id, input.feedback, buildReplyTo());
+      return { delivery: "rework", ...started };
+    },
+    cancelTask: (taskId) => {
+      const cancelledQueued = automationScheduler?.cancelQueued(taskId) ?? false;
+      const runningSessionId = automationRunSessions.get(taskId);
+      if (runningSessionId) {
+        void handleCommand({ type: "session.abort", sessionId: runningSessionId }).catch(() => {});
+        return { stopped: true, message: `已请求停止后台任务 #${taskId}。` };
+      }
+      if (cancelledQueued) {
+        return { stopped: true, message: `已将排队中的后台任务 #${taskId} 移出队列。` };
+      }
+      return { stopped: false, message: `后台任务 #${taskId} 当前未在运行或排队中。` };
+    }
+  };
+}
+
+/**
+ * 获取或创建 Personal Agent 唯一共享主线会话：
+ * 桌面 Personal 模式与外部单一 IM Bot 共用此记录（手机发消息、桌面无缝续聊）。
+ */
+async function ensurePersonalMainSession(options: {
+  activate: boolean;
+  fresh?: boolean;
+  attachIm?: { approvalTimeoutMs?: number; sessionKey?: string };
+  accessMode?: AccessMode;
+}): Promise<SessionRuntimeRecord> {
+  if (!modelRuntime) throw new Error("模型运行时尚未初始化");
+  const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
+  const home = personalHomeDir();
+  const sessionDir = agentWorkspaceSessionDir(getAgentDir(), personalAgent.id, home);
+  const savedPath = !options.fresh && settings?.personal?.mainSessionPath ? resolve(settings.personal.mainSessionPath) : undefined;
+
+  if (!options.fresh) {
+    // 1) 命中 live 主线会话：直接复用并叠加 IM 标记（桌面与外部 Bot 真共享同一实例）。
+    const live = [...liveSessions.values()].find((candidate) => {
+      if (!candidate.personalMode || candidate.agent.id !== personalAgent.id) return false;
+      if (!savedPath) return true;
+      const file = candidate.session.sessionManager.getSessionFile();
+      return !file || resolve(file).toLowerCase() === savedPath.toLowerCase();
+    });
+    if (live) {
+      if (options.attachIm) live.im = { ...live.im, ...options.attachIm };
+      if (options.activate && activeRuntime !== live) {
+        activate(live);
+        emitState();
+      }
+      const livePath = live.session.sessionManager.getSessionFile();
+      if (livePath) post({ type: "personal.mainSession", sessionPath: livePath, sessionId: live.session.sessionId });
+      return live;
+    }
+    // 2) 磁盘存在历史主线：按角色与目录归属冷恢复。
+    if (savedPath && await pathExists(savedPath)) {
+      const header = readSessionHeaderLine(savedPath);
+      const agentRoot = join(getAgentDir(), "chatanytime-sessions", personalAgent.id);
+      if (header?.id && (sameSessionDir(sessionDir, dirname(savedPath)) || pathIsWithin(agentRoot, savedPath))) {
+        const manager = acquireSessionManagerForReopen(savedPath, sessionDir, home, personalAgent.id, header).manager;
+        await createSession(manager, {
+          skipActivate: !options.activate,
+          agentOverride: personalAgent,
+          workspaceOverride: home,
+          personalMode: true,
+          unattended: false,
+          noGenerationGuard: !options.activate,
+          sessionOrigin: { kind: "personal" },
+          ...(options.accessMode ? { accessModeOverride: options.accessMode } : {}),
+          ...(options.attachIm ? { im: options.attachIm } : {})
+        });
+        const reopened = liveSessions.get(manager.getSessionId());
+        if (reopened) {
+          post({ type: "personal.mainSession", sessionPath: savedPath, sessionId: reopened.session.sessionId });
+          return reopened;
+        }
+      }
+    }
+  }
+
+  // 3) 创建全新 Personal 主线会话。
+  const manager = SessionManager.create(home, sessionDir);
+  const newSessionId = manager.getSessionId();
+  await createSession(manager, {
+    skipActivate: !options.activate,
+    agentOverride: personalAgent,
+    workspaceOverride: home,
+    personalMode: true,
+    unattended: false,
+    noGenerationGuard: !options.activate,
+    sessionOrigin: { kind: "personal" },
+    ...(options.accessMode ? { accessModeOverride: options.accessMode } : {}),
+    ...(options.attachIm ? { im: options.attachIm } : {})
+  });
+  const created = liveSessions.get(newSessionId);
+  if (!created) throw new Error("Personal Agent 主线会话创建失败");
+  try {
+    const title = personalAgent.name.trim() && personalAgent.name.trim() !== "个人总控"
+      ? `${personalAgent.name.trim()} · 主线`
+      : PERSONAL_MAIN_SESSION_TITLE;
+    manager.appendSessionInfo(title);
+  } catch (error) {
+    void post({ type: "log", level: "warn", message: `为 Personal 主线命名失败：${errorText(error)}` });
+  }
+  const sessionPath = manager.getSessionFile();
+  if (sessionPath) {
+    if (settings?.personal) settings.personal = { ...settings.personal, mainSessionPath: sessionPath };
+    post({ type: "personal.mainSession", sessionPath, sessionId: newSessionId });
+  }
+  return created;
+}
+
+/**
+ * 后台派发任务结算后的闭环回流：
+ * - 优先把结构化 `[后台任务回报]` 注入 Personal 主线会话，由总控综合后汇报（若主线已绑定 IM，
+ *   `imTurnEnd` 自动同步到唯一对外 Bot，避免重复刷屏）；
+ * - 若主线尚未绑定 IM（桌面端发起但开启了单一 Bot）或主线无可用模型，兜底发一条 `im.proactive` 推送。
+ */
+async function deliverPersonalTaskCallback(
+  replyTo: AutomationReplyTarget,
+  payload: runtimePersonal.PersonalTaskCallbackInput
+): Promise<void> {
+  const notice = runtimePersonal.formatPersonalProactiveNotice(payload);
+  let target = liveSessions.get(replyTo.sessionId);
+  if (!target && settings?.personal?.enabled) {
+    try {
+      target = await ensurePersonalMainSession({ activate: false });
+    } catch {
+      target = undefined;
+    }
+  }
+  if (!target || !target.session.model) {
+    post({
+      type: "im.proactive",
+      ...(replyTo.imSessionKey ? { sessionKey: replyTo.imSessionKey } : {}),
+      sessionId: replyTo.sessionId,
+      ...notice
+    });
+    return;
+  }
+
+  const callbackPrompt = runtimePersonal.formatPersonalTaskCallbackPrompt(payload);
+  // 桌面发起但尚未经过 IM 绑定时，额外推一条轻卡片到已配置的外部主 Bot（主线已绑 IM 时由 imTurnEnd 单次送达）。
+  if (!target.im && settings?.personal?.enabled) {
+    post({
+      type: "im.proactive",
+      ...(replyTo.imSessionKey ? { sessionKey: replyTo.imSessionKey } : {}),
+      sessionId: target.session.sessionId,
+      ...notice
+    });
+  }
+
+  if (runActive(target)) {
+    await target.session.prompt(callbackPrompt, { streamingBehavior: "followUp" });
+    return;
+  }
+
+  if (target.im) {
+    startImTurn(target, callbackPrompt);
+    return;
+  }
+
+  target.busy = true;
+  target.status = `汇总后台任务：${payload.taskName}`;
+  target.abortRequested = false;
+  target.runStatus = "running";
+  patchSessionRunStatus(target);
+  beginTurn(target);
+  if (target === activeRuntime) emitState();
+  emitPaneStateFor(target);
+  void target.session.prompt(callbackPrompt).catch((error) => {
+    if (!liveSessions.has(target!.session.sessionId)) return;
+    completeTurn(target!);
+    target!.busy = false;
+    target!.status = "汇总失败";
+    setTerminalRunStatus(target!, "failed");
+    post({ type: "log", level: "warn", message: `Personal 主线汇总任务失败：${errorText(error)}` });
+    emitState();
+    emitPaneStateFor(target!);
+  });
 }
 
 /**
@@ -3027,9 +3901,11 @@ function activate(record: SessionRuntimeRecord): void {
   activeRuntime = record;
   // 激活 record 是“当前助手”的唯一权威：跨助手打开会话后顶栏/面板必须立刻跟随。
   currentAgent = record.agent;
-  // 归档助手不能成为默认助手：打开其历史会话只切换运行中的 currentAgent，
-  // 不写 settings.currentAgentId（新建话题/自动化仍落到未归档助手）。
-  if (settings && !record.agent.archived) settings.currentAgentId = record.agent.id;
+  const personalSessionView = Boolean(record.personalMode || settings?.personal?.enabled);
+  // 归档助手、内置 Personal 总控及 Personal 模式下查看后台会话时，不覆盖工作台的默认助手与工作区记忆。
+  if (settings && !record.agent.archived && record.agent.id !== PERSONAL_BUILTIN_AGENT_ID && !personalSessionView) {
+    settings.currentAgentId = record.agent.id;
+  }
   record.activatedAt = Date.now();
   // Entering the session marks its terminal outcome as seen — drop the
   // green/red dot. A running session keeps its yellow dot (live state).
@@ -3040,7 +3916,7 @@ function activate(record: SessionRuntimeRecord): void {
   const workspaceChanged = workspace !== record.workspace;
   workspace = record.workspace;
   if (workspaceChanged) {
-    touchRecentWorkspace(record.workspace);
+    if (!personalSessionView) touchRecentWorkspace(record.workspace);
     // 工作区切换：当前 UI 目录/项目资源按新工作区重读（已有会话的系统提示各自冻结）。
     workspaceResources.invalidate(record.workspace);
     refreshHooksConfig();
@@ -3068,7 +3944,7 @@ function activate(record: SessionRuntimeRecord): void {
   if (previous && previous !== record && renderedSessions.has(previous.session.sessionId)) {
     emitPaneSnapshot(previous, true);
   }
-  postRuntimeContext();
+  if (!personalSessionView) postRuntimeContext();
 }
 
 function recentWorkspacesPath(): string {
@@ -3674,7 +4550,16 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "designTools" | "galleryTools" | "jevTools" | "designMode" | "computerMode" | "teamMode" | "teamTools" | "designGlobalEnabled" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "personalMode" | "designTools" | "galleryTools" | "jevTools" | "designMode" | "computerMode" | "teamMode" | "teamTools" | "designGlobalEnabled" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+  if (record.personalMode) {
+    return runtimePersonal.personalSessionToolNames({
+      personalTools: record.personalTools,
+      automationTools: record.automationTools,
+      memoryTools: record.memoryTools,
+      visionTools: record.visionTools,
+      includeVision
+    });
+  }
   const builtin = Object.entries(record.agent.tools ?? {}).filter(([, enabled]) => enabled).map(([name]) => name);
   // 浏览器/SSH 整族开关：全局总闸 AND 角色级 overlay（agent.toolOverrides），任一关闭
   // 即整族从活动集摘除（schema 不进请求前缀）；execute 内的 enabled 闭包仅作在途回合
@@ -3940,7 +4825,7 @@ function completeTurn(record: SessionRuntimeRecord): void {
 // Permission gate wiring: one deps object per session record so background
 // sessions gate tool calls against their own workspace/agent/session, never
 // against whatever is currently active.
-function permissionDepsFor(holder: { session: AgentSession | undefined }, recordWorkspace: string, recordAgent: AgentProfile, accessModeOverride?: () => AccessMode, permissionTimeoutMs?: () => number | undefined): runtimePermissions.PermissionGateDeps {
+function permissionDepsFor(holder: { session: AgentSession | undefined }, recordWorkspace: string, recordAgent: AgentProfile, accessModeOverride?: () => AccessMode, permissionTimeoutMs?: () => number | undefined, dispatch?: () => ExecutionPrincipal["dispatch"]): runtimePermissions.PermissionGateDeps {
   return {
     broker: permissionBroker,
     workspace: () => recordWorkspace,
@@ -3949,7 +4834,8 @@ function permissionDepsFor(holder: { session: AgentSession | undefined }, record
     accessMode: () => accessModeOverride?.() ?? accessMode,
     session: () => holder.session,
     agent: () => recordAgent,
-    ...(permissionTimeoutMs ? { permissionTimeoutMs } : {})
+    ...(permissionTimeoutMs ? { permissionTimeoutMs } : {}),
+    ...(dispatch ? { dispatch } : {})
   };
 }
 
@@ -4910,7 +5796,7 @@ function isUnstartedRecord(record: SessionRuntimeRecord): boolean {
  * - otherwise (explicit sessionManager, or agent.save's config-apply rebuild)
  *   the record is rebuilt over the same history.
  */
-async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritDesignMode?: boolean; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number }; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
+async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritDesignMode?: boolean; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
   if (!modelRuntime || options.isCancelled?.()) return;
   // noGenerationGuard（后台自动化会话）：不参与全局代际竞争，避免与用户
   // 的新建/切会话管线互相作废（reviewer P1-2）；它捕获自己的 record 上下文。
@@ -5040,7 +5926,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     recordWorkspace,
     recordAgent,
     options.accessModeOverride ? () => options.accessModeOverride! : undefined,
-    () => recordBox?.im?.approvalTimeoutMs
+    () => recordBox?.im?.approvalTimeoutMs ?? options.permissionTimeoutMs,
+    () => recordBox?.dispatchPermission ?? options.dispatchPermission
   );
   // 长期记忆（双库，2026-11-09 GitHub issue #2 配套）：助手库（用户偏好/协作纪律，跟人走）
   // + 工作区项目库（<workspace>/.pidesktop/memory/，跟项目走——任意被派到该工作区
@@ -5084,6 +5971,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     noThemes: true,
     noContextFiles: true,
     extensionFactories: [
+      ...(options.personalMode ? [] : [
       // MCP 桥接扩展（app 自有）：工厂期把双作用域配置逐台 registerMcpServer 注册
       // （方言翻译在 mcp-bridge/runtime-mcp）；必须排在 builtin-mcp 之前——它的
       // session_start 要读到这里的注册。控制柄经 onApi 回灌给命令层。
@@ -5125,7 +6013,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       createPiMcpExtensionLayer({
         openExternal: (url) => post({ type: "open-external", url }),
         onToolSetChange: scheduleToolSetRefresh
-      }),
+      })
+      ]),
       // 子 shell 方言归一化：Windows 上 bash 工具走 Git Bash，模型写的 cmd 方言
       // `2>nul` 不是「丢弃输出」而是「写进工作区根部的 nul 文件」（每次命令都
       // 留一个）。这里在 tool_call 阶段把它换成 /dev/null / $null。排在权限门
@@ -5191,7 +6080,16 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     ],
     // 拼接次序有意义：Div 气泡规范排在最后（离生成点最近、零额外 token 的位置修正，
     // 配合 createDivModeExtension 的每回合尾部重申），其余块沿用原次序。
-    systemPromptOverride: (base) => [base, recordAgent.systemPrompt, buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(resources.skillSummaries, recordAgent)), TOOL_ORCHESTRATION_PROMPT_BLOCK, OUTPUT_FORMAT_PROMPT_BLOCK, buildSubagentPromptBlock(resources.subagents), memoryPromptBlock, buildDivModePrompt(divModeForSession())].filter(Boolean).join("\n\n")
+    // Personal 主线省略技能/codemode/子代理块，确保轻前缀与清晰派单边界。
+    systemPromptOverride: (base) => [
+      base,
+      recordAgent.systemPrompt,
+      ...(options.personalMode ? [] : [buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(resources.skillSummaries, recordAgent)), TOOL_ORCHESTRATION_PROMPT_BLOCK]),
+      OUTPUT_FORMAT_PROMPT_BLOCK,
+      ...(options.personalMode ? [] : [buildSubagentPromptBlock(resources.subagents)]),
+      memoryPromptBlock,
+      buildDivModePrompt(divModeForSession())
+    ].filter(Boolean).join("\n\n")
   });
   // 资源装配前的让出点（仅可取消路径）：新意图能在进入后续昂贵段之前被看见。
   if (await abandonCheckpoint()) {
@@ -5405,12 +6303,19 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 自动化定时任务工具（每会话注册，绑定本记录所属 Agent 的 store）。
   // 会话信息用 getter 延迟读取：创建工具时会话可能尚未落盘（getSessionFile 为空），
   // 真正调用 automation_create 时再取当前路径/标题即可。
-  const automationTools = buildAutomationTools(automationToolContextFor(recordAgent.id, {
+  const automationSessionInfo: AutomationSessionInfo = {
     id: activeSessionManager.getSessionId(),
     get path() { return activeSessionManager.getSessionFile(); },
     get title() { return currentSessions.find((item) => item.id === activeSessionManager.getSessionId())?.title; },
     workspace: recordWorkspace
+  };
+  const automationTools = buildAutomationTools(automationToolContextFor(recordAgent.id, automationSessionInfo, {
+    personalMode: options.personalMode === true,
+    imSessionKey: () => recordBox?.im?.sessionKey
   }));
+  const personalTools = runtimePersonal.buildPersonalTools(
+    personalToolContextFor(recordAgent.id, automationSessionInfo, () => recordBox?.im?.sessionKey)
+  );
   // 电脑控制工具：高频「感知→行动」循环结构化（computer_windows/screenshot/
   // click/type/press），执行层 spawn Python 复用 computer-use skill 的
   // ljqCtrl.py（工具与 skill 共享同一份实现；skill 保留长尾操作如 UIA/找图）。
@@ -5514,7 +6419,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 需要 Lead 的 AgentSession 才能构造（记录装配后回填）。
   const teamRef: { runtime?: TeamRuntime } = {};
   const teamTools = buildTeamTools(teamRef);
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...designTools, ...galleryTools, ...jevTools, ...teamTools];
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...personalTools, ...designTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -5582,6 +6487,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     workspace: recordWorkspace,
     ...(options.sessionOrigin ? { origin: options.sessionOrigin } : {}),
     ...(options.im ? { im: { ...options.im } } : {}),
+    ...(options.personalMode ? { personalMode: true } : {}),
+    ...(options.dispatchPermission ? { dispatchPermission: options.dispatchPermission } : {}),
     readOnlyReason: readOnlyReasonFor(recordWorkspace),
     agent: recordAgent,
     busy: false,
@@ -5611,6 +6518,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     sshTools,
     computerTools,
     automationTools,
+    personalTools,
     designTools,
     galleryTools,
     jevTools,
@@ -6004,15 +6912,16 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   }
   visionModel = resolveVisionModel(settings.vision, modelRuntime, (model) => hasImageInput(model));
   await refreshCatalog();
-  // 自动化定时任务调度器：每分 tick，跨角色扫描全部任务（2026-09-02 起不再
-  // 限定当前激活角色）；执行侧按任务自身 agentId 解析角色（runAutomationTask）。
+  automationConfig = readAutomationConfig(getAgentDir());
+  // 自动化定时任务调度器：支持有限并发 + 工作区互斥 + 显式派发 + 错过补跑。
   automationScheduler = createAutomationScheduler({
     getTasks: () => readAllAutomations(getAgentDir()),
-    runTask: (task) => runAutomationTask(task, "cron"),
+    getMaxConcurrent: () => automationConfig.maxConcurrent,
+    runTask: (task, trigger) => runAutomationTask(task, trigger),
     onError: (message) => void post({ type: "log", level: "warn", message: `自动化任务错误：${message}` }),
-    // 跳过只写运行记录（不写 lastRun、不弹 toast）：调度器保持零存储依赖，
-    // 「是否已跑过 / 要不要落盘」的判据都在这一侧。
     onSkip: (task, reason, at) => recordSkippedRun(task, reason, at),
+    onCatchup: (task, missedAt) => void post({ type: "log", level: "info", message: `自动化任务「${task.name}」在今日 ${new Date(missedAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })} 错过触发，已按补跑策略自动入队。` }),
+    onQueueChange: () => emitAutomationQueue(),
     hasRunSince: (taskId, since) => automationRuns.some((run) => run.taskId === taskId && run.status !== "skipped" && run.startedAt >= since)
   });
   automationScheduler.start();
@@ -6030,8 +6939,11 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   void sweepCheckpoints(getAgentDir(), Date.now(), (message) => void post({ type: "log", level: "warn", message }));
   // 分支徽章准实时：HEAD 监听 + 低频兜底轮询，随工作区切换重挂。
   startGitBranchPolling();
-  if (workspace) await createSession();
-  else {
+  if (settings.personal?.enabled) {
+    await ensurePersonalMainSession({ activate: true });
+  } else if (workspace) {
+    await createSession();
+  } else {
     refreshTodos();
     emitResourceCatalog();
     emitState();
@@ -6535,6 +7447,21 @@ async function ensureImSession(command: Extract<RuntimeCommand, { type: "im.sess
     ? { model: `${record.session.model.provider}/${record.session.model.id}` }
     : {};
   try {
+    // Personal 模式唯一主通道：直接复用/绑定个人总控共享主线（桌面与外部 Bot 共用一条会话）。
+    if (command.personalPrimary === true && settings?.personal?.enabled === true) {
+      const record = await ensurePersonalMainSession({
+        activate: false,
+        attachIm: { ...imState, sessionKey },
+        accessMode: command.accessMode
+      });
+      ready({
+        sessionId: record.session.sessionId,
+        sessionPath: record.session.sessionManager.getSessionFile(),
+        created: false,
+        ...modelOf(record)
+      });
+      return;
+    }
     const target = command.sessionPath ? resolve(command.sessionPath) : undefined;
     if (target) {
       // 1) 已是 live：直接把 im 标记挂上（会话可能在桌面端被打开过）。
@@ -7504,6 +8431,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "automation.delete": {
       if (!currentAgent) throw new Error("当前没有可用 Agent");
       const deleteAgentId = command.agentId || currentAgent.id;
+      automationScheduler?.cancelQueued(command.id);
       deleteAutomation(automationStorePath(deleteAgentId), command.id);
       afterAutomationChange(deleteAgentId);
       break;
@@ -7511,6 +8439,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "automation.toggle": {
       if (!currentAgent) throw new Error("当前没有可用 Agent");
       const toggleAgentId = command.agentId || currentAgent.id;
+      if (!command.enabled) automationScheduler?.cancelQueued(command.id);
       toggleAutomation(automationStorePath(toggleAgentId), command.id, command.enabled);
       afterAutomationChange(toggleAgentId);
       break;
@@ -7518,14 +8447,71 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "automation.run": {
       const runTask = readAllAutomations(getAgentDir()).find((candidate) => candidate.id === command.id);
       if (!runTask) throw new Error(`未找到任务 ${command.id}`);
-      void runAutomationTask(runTask, "manual").catch((error: unknown) => {
-        post({ type: "automation-run", id: command.id, status: "error", taskName: runTask.name, message: error instanceof Error ? error.message : String(error) });
+      if (automationScheduler) {
+        const queued = automationScheduler.enqueue(runTask, "manual");
+        if (!queued.accepted) post({ type: "log", level: "info", message: queued.reason ?? `任务「${runTask.name}」已在排队中。` });
+      } else {
+        void runAutomationTask(runTask, "manual").catch((error: unknown) => {
+          post({ type: "automation-run", id: command.id, status: "error", taskName: runTask.name, message: error instanceof Error ? error.message : String(error) });
+        });
+      }
+      break;
+    }
+    case "automation.dispatch": {
+      dispatchAutomationTask(command.input, currentAgent?.id);
+      break;
+    }
+    case "automation.dispatch.batch": {
+      if (!Array.isArray(command.inputs) || command.inputs.length === 0) break;
+      const errors: string[] = [];
+      for (const item of command.inputs) {
+        try {
+          dispatchAutomationTask(item, currentAgent?.id);
+        } catch (error) {
+          errors.push(`${item.workspace || item.name}：${errorText(error)}`);
+        }
+      }
+      if (errors.length > 0) {
+        post({ type: "error", message: `部分批量派发未入队：${errors.join("；")}` });
+      }
+      break;
+    }
+    case "automation.queue.cancel": {
+      const cancelled = automationScheduler?.cancelQueued(command.taskId);
+      const rework = automationReworkContexts.get(command.taskId);
+      if (cancelled && rework) {
+        automationReworkContexts.delete(command.taskId);
+        automationRuns = updateAutomationRun(getAgentDir(), rework.sourceRunId, { reviewState: "pending" });
+        emitAutomationRuns();
+      }
+      break;
+    }
+    case "automation.run.review": {
+      automationRuns = updateAutomationRun(getAgentDir(), command.runId, {
+        reviewState: command.reviewState,
+        reviewedAt: Date.now()
       });
+      emitAutomationRuns();
+      break;
+    }
+    case "automation.run.reject": {
+      rejectAndReworkAutomationRun(command.runId, command.feedback);
+      break;
+    }
+    case "automation.config.save": {
+      automationConfig = writeAutomationConfig(getAgentDir(), command.config);
+      emitAutomationConfig();
+      emitResourceCatalog();
+      automationScheduler?.refresh();
       break;
     }
     case "automation.stop": {
       const runSessionId = automationRunSessions.get(command.id);
       if (!runSessionId) {
+        if (automationScheduler?.cancelQueued(command.id)) {
+          post({ type: "log", level: "info", message: "已从排队队列取消该任务。" });
+          break;
+        }
         post({ type: "log", level: "info", message: "该任务当前没有运行中的后台会话（可能已结束、仍在队列中，或是会话投递任务）。" });
         break;
       }
@@ -7536,6 +8522,46 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       }
       // 复用 session.abort 的完整中止语义（队列清空、挂起交互取消、工具执行封口）。
       await handleCommand({ type: "session.abort", sessionId: runSessionId });
+      break;
+    }
+    case "automation.run.transcript": {
+      const key = command.runId?.trim() || command.sessionId?.trim() || "";
+      if (!key) break;
+      const run = command.runId ? automationRuns.find((candidate) => candidate.id === command.runId) : undefined;
+      if (command.runId && !run) {
+        post({ type: "automation.run.transcript-error", key, message: "运行记录不存在（可能已被裁剪或尚未落盘）。" });
+        break;
+      }
+      if (run && (run.status === "skipped" || !run.sessionId)) {
+        post({ type: "automation.run.transcript-error", key, message: `本轮未运行（${run.skipReason ?? "已跳过"}），没有会话记录。` });
+        break;
+      }
+      const targetSessionId = run?.sessionId ?? command.sessionId?.trim();
+      const targetAgentId = run?.agentId ?? command.agentId?.trim() ?? currentAgent?.id ?? "default";
+      if (!targetSessionId) {
+        post({ type: "automation.run.transcript-error", key, message: "该运行没有关联会话。" });
+        break;
+      }
+      const live = liveSessions.get(targetSessionId);
+      if (live) {
+        const messages = live.displayHistory.timeline(live.session.state.streamingMessage);
+        post({ type: "automation.run.transcript-result", key, messages, live: runActive(live) });
+        break;
+      }
+      const target = await findSessionFileById(await agentSessionDirectories(targetAgentId), targetSessionId);
+      if (!target) {
+        post({ type: "automation.run.transcript-error", key, message: "该运行的会话文件不存在（可能尚未产生输出或已被删除）。" });
+        break;
+      }
+      try {
+        const content = await readFile(target, "utf8");
+        const rows = content.split(/\r?\n/u).filter(Boolean).map((line) => {
+          try { return JSON.parse(line) as PersistedSessionEntry; } catch { return undefined; }
+        }).filter((entry): entry is PersistedSessionEntry => Boolean(entry));
+        post({ type: "automation.run.transcript-result", key, messages: transcriptMessagesFromEntries(rows), live: false });
+      } catch (error) {
+        post({ type: "automation.run.transcript-error", key, message: `读取运行记录失败：${errorText(error)}` });
+      }
       break;
     }
     case "automation.run.open": {
@@ -7570,30 +8596,50 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "automation.session.open": {
+      const rework = automationReworkContexts.get(command.taskId);
       const task = readAllAutomations(getAgentDir()).find((candidate) => candidate.id === command.taskId);
-      if (!task) {
-        post({ type: "error", message: "定时任务不存在（可能已被删除）" });
-        break;
-      }
-      if (!task.sessionId) {
-        post({ type: "log", level: "info", message: "该任务没有关联会话（后台任务），运行结果见运行记录中的对应会话。" });
+      const latestRun = automationRuns.find((run) =>
+        run.status !== "skipped"
+        && Boolean(run.sessionId)
+        && (run.taskId === command.taskId || (rework && run.taskId === rework.originalTaskId))
+      );
+      const targetSessionId = command.sessionId?.trim()
+        || automationRunSessions.get(command.taskId)
+        || rework?.sessionId
+        || task?.sessionId
+        || latestRun?.sessionId;
+      const targetAgentId = command.agentId?.trim() || task?.agentId || latestRun?.agentId;
+
+      if (!targetSessionId) {
+        const queued = automationScheduler?.snapshot().queued.some((entry) => entry.task.id === command.taskId);
+        post({
+          type: "log",
+          level: "info",
+          message: queued
+            ? "该任务仍在排队等待启动，尚未创建执行会话，开始运行后点击即可直接切入对话。"
+            : task
+              ? "该任务尚未关联运行中的会话，可在近期交付记录中查看历史对话。"
+              : "未找到该任务对应的运行会话。"
+        });
         break;
       }
       try {
-        const live = liveSessions.get(task.sessionId);
+        const live = liveSessions.get(targetSessionId);
         if (live) {
           activate(live);
           emitState();
           break;
         }
-        const target = await findAutomationSessionFile(task);
+        const target = (task?.sessionId === targetSessionId ? await findAutomationSessionFile(task) : undefined)
+          ?? (targetAgentId ? await findSessionFileById(await agentSessionDirectories(targetAgentId), targetSessionId) : undefined);
         if (!target) {
-          post({ type: "error", message: "关联会话不存在或尚未落盘（可能已删除）；任务仍保留，可在设置中改绑或删除。" });
+          post({ type: "error", message: "对应会话尚未落盘或已被删除，请稍后重试。" });
           break;
         }
-        await handleCommand({ type: "session.open", path: target, agentId: task.agentId });
+        await handleCommand({ type: "session.open", path: target, ...(targetAgentId ? { agentId: targetAgentId } : {}) });
+        emitState();
       } catch (error) {
-        post({ type: "error", message: `打开关联会话失败：${errorText(error)}` });
+        post({ type: "error", message: `切换至任务会话失败：${errorText(error)}` });
       }
       break;
     }
@@ -8630,6 +9676,94 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "im.session.ensure":
       await ensureImSession(command);
       break;
+    case "personal.save": {
+      const prev = settings?.personal;
+      const wasEnabled = prev?.enabled === true;
+      const next = normalizePersonalSettings(command.settings);
+      const modelKey = (m?: { provider: string; id: string }): string => (m ? `${m.provider}/${m.id}` : "");
+      const profileChanged =
+        (prev?.agentId ?? "") !== (next?.agentId ?? "")
+        || (prev?.name ?? "") !== (next?.name ?? "")
+        || (prev?.tagline ?? "") !== (next?.tagline ?? "")
+        || (prev?.systemPrompt ?? "") !== (next?.systemPrompt ?? "")
+        || modelKey(prev?.defaultModel) !== modelKey(next?.defaultModel)
+        || (prev?.defaultThinkingLevel ?? "") !== (next?.defaultThinkingLevel ?? "");
+      if (settings) settings.personal = next;
+      const livePersonal = [...liveSessions.values()].find((candidate) => candidate.personalMode);
+      const resolvedPersonal = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], next);
+      if (next?.enabled) {
+        if (!wasEnabled && activeRuntime && !activeRuntime.personalMode) {
+          lastWorkbenchContext = {
+            workspace: activeRuntime.workspace,
+            sessionId: activeRuntime.session.sessionId,
+            agentId: activeRuntime.agent.id
+          };
+        }
+        if (profileChanged && livePersonal) {
+          if (!runActive(livePersonal)) {
+            const wasActivePersonal = activeRuntime === livePersonal;
+            const prevIm = livePersonal.im;
+            disposeRecord(livePersonal, { cacheForReopen: false });
+            await ensurePersonalMainSession({
+              activate: wasActivePersonal || !activeRuntime,
+              ...(prevIm ? { attachIm: prevIm } : {})
+            });
+          } else {
+            livePersonal.agent = resolvedPersonal;
+            emitState();
+          }
+        } else if (!wasEnabled || !livePersonal) {
+          await ensurePersonalMainSession({ activate: true });
+        } else {
+          livePersonal.agent = resolvedPersonal;
+          emitState();
+        }
+      } else {
+        if (profileChanged && livePersonal) {
+          if (!runActive(livePersonal)) {
+            disposeRecord(livePersonal, { cacheForReopen: false });
+          } else {
+            livePersonal.agent = resolvedPersonal;
+          }
+        }
+        if (wasEnabled) {
+          // 若用户当前正在查看某个后台工作区会话，切回工作台直接留在该会话无缝接管；
+          // 只有当前还停留在个人总控主线时，才恢复切入前的工作台会话。
+          if (activeRuntime && !activeRuntime.personalMode) {
+            if (settings && !activeRuntime.agent.archived && activeRuntime.agent.id !== PERSONAL_BUILTIN_AGENT_ID) {
+              settings.currentAgentId = activeRuntime.agent.id;
+            }
+            touchRecentWorkspace(activeRuntime.workspace);
+            postRuntimeContext();
+            emitState();
+          } else {
+            const previousLive = lastWorkbenchContext?.sessionId ? liveSessions.get(lastWorkbenchContext.sessionId) : undefined;
+            if (previousLive) {
+              activate(previousLive);
+              emitState();
+            } else if (lastWorkbenchContext?.workspace && existsSync(lastWorkbenchContext.workspace)) {
+              workspace = lastWorkbenchContext.workspace;
+              await createSession(undefined, { reactivate: true, workspaceOverride: lastWorkbenchContext.workspace });
+            } else if (workspace) {
+              await createSession(undefined, { reactivate: true });
+            } else {
+              emitState();
+            }
+          }
+        } else {
+          emitState();
+        }
+      }
+      break;
+    }
+    case "personal.newSession": {
+      await ensurePersonalMainSession({ activate: true, fresh: true });
+      break;
+    }
+    case "personal.focusMain": {
+      await ensurePersonalMainSession({ activate: true });
+      break;
+    }
     case "im.prompt": {
       const record = liveSessions.get(command.sessionId);
       if (!record) {

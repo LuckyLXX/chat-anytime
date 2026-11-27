@@ -1,5 +1,61 @@
-import type { AutomationSchedule } from "./protocol.js";
+import type { AutomationConfig, AutomationSchedule, AutomationTask } from "./protocol.js";
 import { parseCron, zonedDateTimeParts } from "./automation-cron.js";
+
+/** 工作台全局运行策略缺省值：最多 2 路并发（同工作区/同任务自动互斥），默认单次 30 分钟超时。 */
+export const DEFAULT_AUTOMATION_CONFIG: AutomationConfig = {
+  maxConcurrent: 2,
+  defaultTimeoutMinutes: 30
+};
+
+/** 归一化自动化全局策略：钳制范围防脏数据导致 0 并发或负超时。 */
+export function normalizeAutomationConfig(raw: unknown): AutomationConfig {
+  const input = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const rawMax = typeof input.maxConcurrent === "number" && Number.isFinite(input.maxConcurrent)
+    ? Math.round(input.maxConcurrent)
+    : DEFAULT_AUTOMATION_CONFIG.maxConcurrent;
+  const maxConcurrent = Math.min(5, Math.max(1, rawMax));
+  const rawTimeout = typeof input.defaultTimeoutMinutes === "number" && Number.isFinite(input.defaultTimeoutMinutes)
+    ? Math.round(input.defaultTimeoutMinutes)
+    : DEFAULT_AUTOMATION_CONFIG.defaultTimeoutMinutes;
+  const defaultTimeoutMinutes = Math.min(1_440, Math.max(0, rawTimeout));
+  return { maxConcurrent, defaultTimeoutMinutes };
+}
+
+/** 是否为工作台派发任务（一次性派单，区别于周期定时规则）。 */
+export function isDispatchTask(task: Pick<AutomationTask, "kind" | "schedule">): boolean {
+  if (task.kind === "dispatch") return true;
+  if (task.kind === "schedule") return false;
+  return false;
+}
+
+/**
+ * 把助手最后一段输出清洗为可读纯文本摘要：
+ * - 剥掉 `<assistant_html>` 气泡包装与 `<style>`/`<script>` 块及 HTML 标签，
+ *   防止原始 div/style 源码泄进工作台摘要行；
+ * - 还原常见 HTML 实体、剥掉 Markdown 标题/代码围栏噪声，折叠空白后截断。
+ */
+export function plainTextAutomationPreview(text: string, max = 240): string {
+  if (!text) return "";
+  const cleaned = text
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ")
+    .replace(/<\/?assistant_html>/giu, " ")
+    .replace(/<br\s*\/?>/giu, " ")
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer)>/giu, " ")
+    .replace(/<[^>]+>/gu, " ")
+    .replace(/&nbsp;/giu, " ")
+    .replace(/&lt;/giu, "<")
+    .replace(/&gt;/giu, ">")
+    .replace(/&amp;/giu, "&")
+    .replace(/&quot;/giu, "\"")
+    .replace(/&#39;/giu, "'")
+    .replace(/```[a-zA-Z0-9_-]*\s*/gu, " ")
+    .replace(/[#*_`~>|]+/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
+  if (!cleaned) return "";
+  return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+}
 
 /**
  * 自动化任务调度/提醒的纯展示与解析工具。

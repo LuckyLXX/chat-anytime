@@ -1,17 +1,21 @@
-// 自动化定时任务自定义工具（自建能力，utility 进程内，暴露给 Pi 会话）。
-// 工具是「怎么落库」的载体，系统的 DSL 与参数在此统一；skill 是「怎么建」的指引。
-// 工具执行直接读写当前 Agent 的 store（经回调），不重建会话、不依赖全局状态。
-//
-// 2026-10-21 对齐 deepseek-harness 的 schedule：
-// - 支持 cron 周期 + after_seconds/at 一次性；
-// - 默认 target:"session"：任务绑定当前会话，到期把提醒作为普通消息投递回原对话；
-// - target:"background" 保留旧的「新建后台会话执行」形态。
+// 自动化定时任务与工作台派发自定义工具（自建能力，utility 进程内，暴露给 Pi 会话）。
+// 工具是「怎么落库/派单/查态」的载体，系统的 DSL 与参数在此统一；skill 是「怎么建」的指引。
+// 工具执行直接读写存储与调度器（经回调），不重建会话、不依赖全局状态。
 
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AccessMode, AutomationSchedule, AutomationTask } from "../shared/protocol.js";
+import type {
+  AccessMode,
+  AutomationDispatchInput,
+  AutomationQueueState,
+  AutomationReplyTarget,
+  AutomationRunRecord,
+  AutomationSchedule,
+  AutomationTask
+} from "../shared/protocol.js";
 import { formatAutomationSchedule } from "../shared/automation.js";
 import { isValidCron } from "../shared/automation-cron.js";
+import { normalizePersonalWorkspaceKey, PERSONAL_BUILTIN_AGENT_ID } from "../shared/personal.js";
 
 const ACCESS_MODES: readonly AccessMode[] = ["read-only", "ask", "workspace", "full"];
 
@@ -30,11 +34,17 @@ export interface AutomationCreateInput {
   schedule: AutomationSchedule;
   prompt: string;
   target: AutomationTarget;
+  agentId?: string;
   model?: { provider: string; id: string };
   workspace?: string;
   accessMode: AccessMode;
   skillName?: string;
   subagentName?: string;
+  teamMode?: boolean;
+  timeoutMinutes?: number;
+  maxRetries?: number;
+  sessionPolicy?: "new" | "daily";
+  misfirePolicy?: "skip" | "catchup";
 }
 
 export interface AutomationUpdateInput {
@@ -44,6 +54,13 @@ export interface AutomationUpdateInput {
   target?: AutomationTarget;
   model?: { provider: string; id: string };
   accessMode?: AccessMode;
+  skillName?: string;
+  subagentName?: string;
+  teamMode?: boolean;
+  timeoutMinutes?: number;
+  maxRetries?: number;
+  sessionPolicy?: "new" | "daily";
+  misfirePolicy?: "skip" | "catchup";
   enabled?: boolean;
 }
 
@@ -54,18 +71,41 @@ export interface AutomationToolContext {
   addTask: (input: AutomationCreateInput) => { task: AutomationTask; tasks: AutomationTask[] };
   /** 按 id 更新任务；返回 undefined 表示任务不存在。 */
   updateTask?: (id: string, patch: AutomationUpdateInput) => { task: AutomationTask; tasks: AutomationTask[] } | undefined;
-  /** 当前 Agent 的任务列表。 */
+  /** 全角色任务列表。 */
   listTasks: () => AutomationTask[];
   removeTask: (id: string) => AutomationTask[];
   setTaskEnabled: (id: string, enabled: boolean) => AutomationTask[];
-  /** 手动运行一次（pi-runtime 的 runAutomationTask 回调）。 */
+  /** 手动运行一次（经调度器入队或直接执行）。 */
   runTaskNow: (id: string) => Promise<{ ok: boolean; message?: string }>;
+  /** 立即或延时派发一条一次性后台工作台任务（跨角色/跨工作区）。 */
+  dispatchTask?: (input: AutomationDispatchInput) => { task: AutomationTask; queue: AutomationQueueState };
+  /** 查询当前调度器活跃与排队状态。 */
+  getQueueState?: () => AutomationQueueState;
+  /** 查询近期运行记录（可按 taskId 筛选）。 */
+  listRuns?: (taskId?: string, limit?: number) => AutomationRunRecord[];
   /** 校验模型是否已配置可用（命中返回 true）；缺省恒 true（不校验）。 */
   modelAvailable?: (provider: string, id: string) => boolean;
+  /** 派发后台任务缺省访问权限（普通工作台默认 full；Personal 模式默认 workspace + 审批回传）。 */
+  defaultDispatchAccessMode?: () => AccessMode;
+  /** 派发后台任务自动附带的回传目标（Personal 主线会话绑定）。 */
+  dispatchReplyTo?: () => AutomationReplyTarget | undefined;
+  /**
+   * Personal 总控模式派单硬护栏：
+   * - 禁止缺省 workspace 或落到 personal-home；
+   * - 禁止省略 agentId 或派给内置总控自己；
+   * - 若配置了 allowedAgentIds 白名单，拒绝白名单外的助手；
+   * - 未显式传 accessMode 时可按命中路由继承项目专属权限。
+   */
+  personalDispatchGuard?: () => {
+    homeDir: string;
+    personalAgentId: string;
+    allowedAgentIds?: string[];
+    routeAccessModeFor?: (workspace: string) => AccessMode | undefined;
+  };
 }
 
-function normalizeAccessMode(raw: unknown): AccessMode {
-  return ACCESS_MODES.includes(raw as AccessMode) ? (raw as AccessMode) : "full";
+function normalizeAccessMode(raw: unknown, fallback: AccessMode = "full"): AccessMode {
+  return ACCESS_MODES.includes(raw as AccessMode) ? (raw as AccessMode) : fallback;
 }
 
 function trimmedString(raw: unknown): string {
@@ -78,6 +118,34 @@ function parseModel(raw: unknown): { provider: string; id: string } | undefined 
   const provider = value.provider.trim();
   const id = value.id.trim();
   return provider && id ? { provider, id } : undefined;
+}
+
+function parseOptionalTimeout(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > 1_440) {
+    throw new Error("timeoutMinutes 必须在 0 到 1440 分钟之间（0 表示不限时）");
+  }
+  return Math.round(raw);
+}
+
+function parseOptionalRetries(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || raw > 3) {
+    throw new Error("maxRetries 必须在 0 到 3 之间");
+  }
+  return Math.round(raw);
+}
+
+function parseSessionPolicy(raw: unknown): "new" | "daily" | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== "new" && raw !== "daily") throw new Error("sessionPolicy 只能是 new 或 daily");
+  return raw;
+}
+
+function parseMisfirePolicy(raw: unknown): "skip" | "catchup" | undefined {
+  if (raw === undefined) return undefined;
+  if (raw !== "skip" && raw !== "catchup") throw new Error("misfirePolicy 只能是 skip 或 catchup");
+  return raw;
 }
 
 /** 校验 IANA 时区；非法直接拒绝，避免任务静默永不触发。 */
@@ -94,10 +162,6 @@ function validateTimezone(raw: unknown): string | undefined {
 
 /**
  * 从工具参数里解析「恰好一个」调度选择器。
- *
- * - cron：5 字段表达式；
- * - after_seconds：正安全整数，scheduledAt 从调用时刻起算；
- * - at：Date.parse 可解析的字符串（推荐带时区偏移的 ISO 8601），必须晚于当前时间。
  */
 export function validateScheduleInput(raw: unknown): AutomationSchedule {
   const input = (raw ?? {}) as Record<string, unknown>;
@@ -141,16 +205,26 @@ export function validateCreateInput(raw: unknown): AutomationCreateInput {
     throw new Error("target 只能是 session 或 background");
   }
   const target: AutomationTarget = input.target === "background" ? "background" : "session";
+  const timeoutMinutes = parseOptionalTimeout(input.timeoutMinutes);
+  const maxRetries = parseOptionalRetries(input.maxRetries);
+  const sessionPolicy = parseSessionPolicy(input.sessionPolicy);
+  const misfirePolicy = parseMisfirePolicy(input.misfirePolicy);
   return {
     name,
     schedule: validateScheduleInput(input),
     prompt,
     target,
+    ...(trimmedString(input.agentId) ? { agentId: trimmedString(input.agentId) } : {}),
     ...(parseModel(input.model) ? { model: parseModel(input.model) } : {}),
     ...(trimmedString(input.workspace) ? { workspace: trimmedString(input.workspace) } : {}),
     accessMode: normalizeAccessMode(input.accessMode),
     ...(trimmedString(input.skillName) ? { skillName: trimmedString(input.skillName) } : {}),
-    ...(trimmedString(input.subagentName) ? { subagentName: trimmedString(input.subagentName) } : {})
+    ...(trimmedString(input.subagentName) ? { subagentName: trimmedString(input.subagentName) } : {}),
+    ...(input.teamMode === true ? { teamMode: true } : {}),
+    ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
+    ...(sessionPolicy ? { sessionPolicy } : {}),
+    ...(misfirePolicy ? { misfirePolicy } : {})
   };
 }
 
@@ -184,7 +258,45 @@ export function validateUpdateInput(raw: unknown): AutomationUpdateInput {
     patch.model = model;
   }
   if (input.accessMode !== undefined) patch.accessMode = normalizeAccessMode(input.accessMode);
+  if (input.skillName !== undefined) patch.skillName = trimmedString(input.skillName);
+  if (input.subagentName !== undefined) patch.subagentName = trimmedString(input.subagentName);
+  if (input.teamMode !== undefined) patch.teamMode = Boolean(input.teamMode);
+  if (input.timeoutMinutes !== undefined) patch.timeoutMinutes = parseOptionalTimeout(input.timeoutMinutes);
+  if (input.maxRetries !== undefined) patch.maxRetries = parseOptionalRetries(input.maxRetries);
+  if (input.sessionPolicy !== undefined) patch.sessionPolicy = parseSessionPolicy(input.sessionPolicy);
+  if (input.misfirePolicy !== undefined) patch.misfirePolicy = parseMisfirePolicy(input.misfirePolicy);
   return patch;
+}
+
+export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, defaultAccessMode: AccessMode = "full"): AutomationDispatchInput {
+  const input = (raw ?? {}) as Record<string, unknown>;
+  const name = trimmedString(input.name);
+  const prompt = trimmedString(input.prompt);
+  if (!name) throw new Error("任务名称不能为空");
+  if (!prompt) throw new Error("任务提示词不能为空");
+  const workspace = trimmedString(input.workspace) || fallbackWorkspace?.trim() || "";
+  if (!workspace) throw new Error("派发后台任务需要有效的工作区路径");
+  const delaySeconds = input.delay_seconds === undefined
+    ? undefined
+    : typeof input.delay_seconds === "number" && Number.isSafeInteger(input.delay_seconds) && input.delay_seconds >= 0
+      ? input.delay_seconds
+      : (() => { throw new Error("delay_seconds 必须是非负整数（秒）"); })();
+  const timeoutMinutes = parseOptionalTimeout(input.timeoutMinutes);
+  const maxRetries = parseOptionalRetries(input.maxRetries);
+  return {
+    name,
+    prompt,
+    workspace,
+    ...(trimmedString(input.agentId) ? { agentId: trimmedString(input.agentId) } : {}),
+    ...(parseModel(input.model) ? { model: parseModel(input.model) } : {}),
+    accessMode: normalizeAccessMode(input.accessMode, defaultAccessMode),
+    ...(trimmedString(input.skillName) ? { skillName: trimmedString(input.skillName) } : {}),
+    ...(trimmedString(input.subagentName) ? { subagentName: trimmedString(input.subagentName) } : {}),
+    ...(input.teamMode === true ? { teamMode: true } : {}),
+    ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
+    ...(maxRetries !== undefined ? { maxRetries } : {}),
+    ...(delaySeconds && delaySeconds > 0 ? { delaySeconds } : {})
+  };
 }
 
 /** 建一条任务摘要（供模型回显，简短）。 */
@@ -192,15 +304,20 @@ function taskSummary(task: AutomationTask): string {
   const schedule = formatAutomationSchedule(task.schedule);
   const target = task.sessionId ? ` · 会话 ${task.sessionTitle ?? task.sessionId}` : " · 后台会话";
   const state = task.completedAt ? " · 已完成" : task.enabled ? "" : " · 已暂停";
-  return `#${task.id} ${task.name}（${schedule}${state}${target}${task.model ? ` · ${task.model.id}` : ""}）`;
+  const extras = [
+    task.skillName ? `技能:${task.skillName}` : "",
+    task.teamMode ? "团队" : "",
+    task.sessionPolicy === "daily" ? "按日复用" : ""
+  ].filter(Boolean);
+  return `#${task.id} ${task.name}（${schedule}${state}${target}${task.model ? ` · ${task.model.id}` : ""}${extras.length ? ` · ${extras.join("/")}` : ""}）`;
 }
 
 function createResultText(task: AutomationTask, tasks: readonly AutomationTask[]): string {
-  const delivery = task.sessionId ? "到期会作为提醒消息投递回当前会话。" : "到期会在后台新会话执行。";
+  const delivery = task.sessionId ? "到期会作为提醒消息投递回当前会话。" : "到期会在后台会话执行。";
   return `已创建定时任务：${taskSummary(task)}。${delivery}当前共有 ${tasks.length} 条。`;
 }
 
-/** Build the automation customTools（automation_create/list/update/delete/toggle/run）. */
+/** Build the automation & dispatch customTools. */
 export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition[] {
   return [
     defineTool({
@@ -208,27 +325,32 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
       label: "创建定时任务",
       description: [
         "创建定时任务。提供且只提供一种调度：cron（5 字段：分 时 日 月 周，如 \"0 9 * * 1-5\"）、after_seconds（相对延时一次性，5 分钟 = 300）、at（绝对时间，ISO 8601）。",
-        "target 缺省 session：任务绑定当前会话，到期把提醒作为普通用户消息投递回本对话，可直接引用上文（适合「5 分钟后检查刚才的后台任务」）。target=background 才新建后台会话执行。",
-        "accessMode 建议 full，无人值守时权限确认会挂起；model 缺省用该 Agent 默认模型。创建后即自动调度，需要立即验证用 automation_run。"
+        "target 缺省 session：绑定当前会话，到期投递回原对话；target=background 在后台会话执行。",
+        "可选绑定 skillName（自动按技能规范执行）、subagentName、teamMode（后台开启团队协作）、sessionPolicy（new/daily 按日复用）、timeoutMinutes、maxRetries、misfirePolicy（skip/catchup）。"
       ].join(""),
-      promptSnippet: "automation_create: 创建定时任务（支持 cron / 延时一次性 / 会话绑定）",
+      promptSnippet: "automation_create: 创建定时任务（支持 cron / 一次性 / 技能与团队模式）",
       parameters: Type.Object({
         name: Type.String({ description: "任务名称" }),
         prompt: Type.String({ description: "触发后让 Agent 做什么" }),
         cron: Type.Optional(Type.String({ description: "cron 5 字段：分 时 日 月 周（周期任务）" })),
         after_seconds: Type.Optional(Type.Number({ description: "相对延时秒数（一次性任务；5 分钟 = 300）。与 cron/at 三选一" })),
-        at: Type.Optional(Type.String({ description: "绝对时间（一次性任务；ISO 8601，如 2026-10-21T15:30:00+08:00）。与 cron/after_seconds 三选一" })),
-        target: Type.Optional(Type.String({ description: "session（默认，投递回当前会话）| background（后台新会话）" })),
+        at: Type.Optional(Type.String({ description: "绝对时间（一次性任务；ISO 8601）。与 cron/after_seconds 三选一" })),
+        target: Type.Optional(Type.String({ description: "session（默认，投递回当前会话）| background（后台会话）" })),
+        agentId: Type.Optional(Type.String({ description: "可选执行角色 id；缺省归属当前角色" })),
         timezone: Type.Optional(Type.String({ description: "cron 的 IANA 时区名；缺省跟随系统" })),
         model: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() }, { description: "执行所用模型；缺省用该 Agent 默认模型" })),
         workspace: Type.Optional(Type.String({ description: "后台任务执行使用的工作区（完整绝对路径）；缺省用当前会话工作区" })),
         accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full（无人值守建议 full）" })),
-        skillName: Type.Optional(Type.String({ description: "可选绑定技能名（v1 仅存，供展示）" })),
-        subagentName: Type.Optional(Type.String({ description: "可选绑定子智能体名（v1 仅存，供展示）" }))
+        skillName: Type.Optional(Type.String({ description: "可选绑定技能名（触发时按技能规范展开）" })),
+        subagentName: Type.Optional(Type.String({ description: "可选绑定子智能体名（沿用其角色指令与默认模型）" })),
+        teamMode: Type.Optional(Type.Boolean({ description: "后台执行时是否启用团队模式（默认 false）" })),
+        timeoutMinutes: Type.Optional(Type.Number({ description: "单次超时分钟数（0=不限时；缺省继承全局默认）" })),
+        maxRetries: Type.Optional(Type.Number({ description: "失败自动重试次数（0–3，默认 0）" })),
+        sessionPolicy: Type.Optional(Type.String({ description: "new（每次新建，默认）| daily（同任务当日复用会话）" })),
+        misfirePolicy: Type.Optional(Type.String({ description: "skip（错过跳过，默认）| catchup（4 小时内开机补跑）" }))
       }),
       execute: async (_id, params) => {
         const input = validateCreateInput(params);
-        // 模型若指定但不可用，回退为不指定（沿用该 Agent 默认），并在结果中说明。
         const { model: requestedModel, ...rest } = input;
         const model = requestedModel && ctx.modelAvailable && !ctx.modelAvailable(requestedModel.provider, requestedModel.id) ? undefined : requestedModel;
         const { task, tasks } = ctx.addTask({ ...rest, ...(model ? { model } : {}) });
@@ -240,23 +362,23 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
     }),
     defineTool({
       name: "automation_list",
-      label: "列出自定义定时任务",
-      description: "列出当前 Agent 的全部定时任务（名称/调度/一次性或周期/绑定会话/启用状态/近一次运行）。想查具体任务的运行结果，打开对应会话即可。",
-      promptSnippet: "automation_list: 列出定时任务",
+      label: "列出定时与派发任务",
+      description: "列出全角色的全部定时任务与派发任务（名称/调度/状态/绑定技能与团队模式）。",
+      promptSnippet: "automation_list: 列出定时与派发任务",
       parameters: Type.Object({}),
       execute: async () => {
         const tasks = ctx.listTasks();
         if (tasks.length === 0) {
-          return { content: [{ type: "text" as const, text: "当前没有定时任务。" }], details: { count: 0 } };
+          return { content: [{ type: "text" as const, text: "当前没有定时或派发任务。" }], details: { count: 0 } };
         }
         const lines = tasks.map(taskSummary);
-        return { content: [{ type: "text" as const, text: `当前 ${tasks.length} 条定时任务：\n${lines.join("\n")}` }], details: { count: tasks.length } };
+        return { content: [{ type: "text" as const, text: `当前 ${tasks.length} 条任务：\n${lines.join("\n")}` }], details: { count: tasks.length } };
       }
     }),
     defineTool({
       name: "automation_update",
       label: "修改定时任务",
-      description: "按 id 修改定时任务：名称、提示词、调度（cron/after_seconds/at 最多一个）、target（session/background）或启用状态。不传的字段保持原值。",
+      description: "按 id 修改任务：名称、提示词、调度、target、技能、团队模式、超时/重试、会话策略或启停状态。不传的字段保持原值。",
       promptSnippet: "automation_update: 修改定时任务",
       parameters: Type.Object({
         id: Type.String({ description: "任务 id" }),
@@ -268,7 +390,14 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         target: Type.Optional(Type.String({ description: "session | background" })),
         enabled: Type.Optional(Type.Boolean()),
         model: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() })),
-        accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full" }))
+        accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full" })),
+        skillName: Type.Optional(Type.String()),
+        subagentName: Type.Optional(Type.String()),
+        teamMode: Type.Optional(Type.Boolean()),
+        timeoutMinutes: Type.Optional(Type.Number()),
+        maxRetries: Type.Optional(Type.Number()),
+        sessionPolicy: Type.Optional(Type.String({ description: "new | daily" })),
+        misfirePolicy: Type.Optional(Type.String({ description: "skip | catchup" }))
       }),
       execute: async (_id, params) => {
         const id = trimmedString((params as { id?: unknown })?.id);
@@ -286,14 +415,14 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
     defineTool({
       name: "automation_delete",
       label: "删除定时任务",
-      description: "按 id 删除一条定时任务。",
+      description: "按 id 删除一条定时或派发任务。",
       promptSnippet: "automation_delete: 删除定时任务",
       parameters: Type.Object({ id: Type.String({ description: "任务 id" }) }),
       execute: async (_id, params) => {
         const id = String((params as { id?: unknown })?.id ?? "").trim();
         if (!id) throw new Error("任务 id 不能为空");
         const tasks = ctx.removeTask(id);
-        return { content: [{ type: "text" as const, text: `已删除定时任务 ${id}。剩余 ${tasks.length} 条。` }], details: { count: tasks.length } };
+        return { content: [{ type: "text" as const, text: `已删除任务 ${id}。剩余 ${tasks.length} 条。` }], details: { count: tasks.length } };
       }
     }),
     defineTool({
@@ -308,21 +437,125 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         if (!id) throw new Error("任务 id 不能为空");
         const tasks = ctx.setTaskEnabled(id, enabled);
         const found = tasks.some((task) => task.id === id);
-        return { content: [{ type: "text" as const, text: found ? `已${enabled ? "启用" : "暂停"}定时任务 ${id}。` : `未找到任务 ${id}。` }], details: { found, count: tasks.length } };
+        return { content: [{ type: "text" as const, text: found ? `已${enabled ? "启用" : "暂停"}任务 ${id}。` : `未找到任务 ${id}。` }], details: { found, count: tasks.length } };
       }
     }),
     defineTool({
       name: "automation_run",
       label: "运行定时任务",
-      description: "立即手动运行一条定时任务（不等待 cron），用于验证任务提示词与模型。会话绑定任务会直接投递到原会话。",
-      promptSnippet: "automation_run: 立即运行定时任务",
+      description: "立即入队运行一条已有任务（受并发上限与工作区互斥锁保护），用于验证或手动触发。",
+      promptSnippet: "automation_run: 立即入队运行已有任务",
       parameters: Type.Object({ id: Type.String() }),
       execute: async (_id, params) => {
         const id = String((params as { id?: unknown })?.id ?? "").trim();
         if (!id) throw new Error("任务 id 不能为空");
         const result = await ctx.runTaskNow(id);
         if (!result.ok) throw new Error(result.message || `任务 ${id} 运行失败`);
-        return { content: [{ type: "text" as const, text: result.message || `已触发任务 ${id} 运行。` }], details: { id } };
+        return { content: [{ type: "text" as const, text: result.message || `已将任务 ${id} 加入执行队列。` }], details: { id } };
+      }
+    }),
+    defineTool({
+      name: "task_dispatch",
+      label: "派发后台任务",
+      description: "向智能体工作台派发一条独立的一次性后台任务（立即或延时执行，不阻塞当前对话）。可指定工作区、执行角色、模型、技能、子智能体与团队模式；可用 task_status 跟踪进度与结果。",
+      promptSnippet: "task_dispatch: 向工作台派发独立后台任务（支持跨角色/工作区/团队模式）",
+      parameters: Type.Object({
+        name: Type.String({ description: "任务名称（简短清晰）" }),
+        prompt: Type.String({ description: "完整自洽的任务说明与期望产出" }),
+        workspace: Type.Optional(Type.String({ description: "目标工作区绝对路径；缺省使用当前会话工作区" })),
+        agentId: Type.Optional(Type.String({ description: "目标执行角色 id；缺省使用当前角色" })),
+        model: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() }, { description: "可选模型覆盖" })),
+        accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full（后台默认 full）" })),
+        skillName: Type.Optional(Type.String({ description: "可选绑定技能名" })),
+        subagentName: Type.Optional(Type.String({ description: "可选绑定子智能体名" })),
+        teamMode: Type.Optional(Type.Boolean({ description: "是否启用团队模式（默认 false）" })),
+        timeoutMinutes: Type.Optional(Type.Number({ description: "超时分钟数（0=不限时）" })),
+        maxRetries: Type.Optional(Type.Number({ description: "失败自动重试次数（0–3）" })),
+        delay_seconds: Type.Optional(Type.Number({ description: "延时派发秒数；缺省或 0 表示立刻入队执行" }))
+      }),
+      execute: async (_id, params) => {
+        if (!ctx.dispatchTask) throw new Error("当前会话不支持派发后台任务");
+        const raw = (params ?? {}) as Record<string, unknown>;
+        const guard = ctx.personalDispatchGuard?.();
+        let defaultMode = ctx.defaultDispatchAccessMode ? ctx.defaultDispatchAccessMode() : "full";
+        let fallbackWorkspace = ctx.getSession().workspace;
+        if (guard) {
+          const explicitWorkspace = trimmedString(raw.workspace);
+          if (!explicitWorkspace) {
+            throw new Error("个人总控派单必须明确指定目标工作区 workspace（不能留空或落到 personal-home）。请先调用 roster_list 查看项目路由表与已知工作区，或向用户确认目标项目路径。");
+          }
+          const homeKey = normalizePersonalWorkspaceKey(guard.homeDir);
+          const wsKey = normalizePersonalWorkspaceKey(explicitWorkspace);
+          if (wsKey === homeKey || wsKey.startsWith(`${homeKey}/`)) {
+            throw new Error("禁止把后台任务派发到 personal-home 目录。请先调用 roster_list 选择真实的业务工作区路径，或向用户确认目标项目目录。");
+          }
+          const explicitAgentId = trimmedString(raw.agentId);
+          if (!explicitAgentId) {
+            throw new Error("个人总控派单必须明确指定执行助手 agentId（不能省略或回落到总控自身）。请先调用 roster_list 选择合适的专业助手。");
+          }
+          if (explicitAgentId === PERSONAL_BUILTIN_AGENT_ID) {
+            throw new Error(`不能将后台任务派给个人总控自身（${PERSONAL_BUILTIN_AGENT_ID} 无本地执行工具）。请先调用 roster_list 选择专业助手。`);
+          }
+          if (guard.allowedAgentIds && guard.allowedAgentIds.length > 0 && !guard.allowedAgentIds.includes(explicitAgentId)) {
+            throw new Error(`助手「${explicitAgentId}」不在当前个人总控允许调度的助手范围内（允许：${guard.allowedAgentIds.join(", ")}）。请先调用 roster_list 选择范围内助手或在「设置 → 个人总控」调整白名单。`);
+          }
+          fallbackWorkspace = undefined;
+          const routeMode = guard.routeAccessModeFor?.(explicitWorkspace);
+          if (routeMode) defaultMode = routeMode;
+        }
+        const input = validateDispatchInput(params, fallbackWorkspace, defaultMode);
+        const { model: requestedModel, ...rest } = input;
+        const model = requestedModel && ctx.modelAvailable && !ctx.modelAvailable(requestedModel.provider, requestedModel.id) ? undefined : requestedModel;
+        const replyTo = ctx.dispatchReplyTo?.();
+        const { task, queue } = ctx.dispatchTask({ ...rest, ...(model ? { model } : {}), ...(replyTo ? { replyTo } : {}) });
+        const inActive = queue.active.some((item) => item.taskId === task.id);
+        const queuedEntry = queue.queued.find((item) => item.taskId === task.id);
+        const stateText = input.delaySeconds
+          ? `将在 ${input.delaySeconds} 秒后自动触发`
+          : inActive
+            ? "已开始在后台执行"
+            : queuedEntry
+              ? `已入队等待（${queuedEntry.waitingFor}）`
+              : "已提交到工作台";
+        return {
+          content: [{ type: "text" as const, text: `已派发后台任务 #${task.id}「${task.name}」：${stateText}（当前活跃 ${queue.active.length}，排队 ${queue.queued.length}）。` }],
+          details: { id: task.id, name: task.name, active: queue.active.length, queued: queue.queued.length }
+        };
+      }
+    }),
+    defineTool({
+      name: "task_status",
+      label: "查看工作台任务状态",
+      description: "查看工作台当前正在运行的任务、排队队列与最近运行结果摘要（可按 taskId 过滤）。",
+      promptSnippet: "task_status: 查询工作台活跃队列与任务运行结果",
+      parameters: Type.Object({
+        taskId: Type.Optional(Type.String({ description: "可选：只查看指定任务 id 的状态与近期运行" })),
+        limit: Type.Optional(Type.Number({ description: "返回最近运行条数（默认 5，最多 20）" }))
+      }),
+      execute: async (_id, params) => {
+        const input = (params ?? {}) as { taskId?: unknown; limit?: unknown };
+        const taskId = trimmedString(input.taskId) || undefined;
+        const limit = typeof input.limit === "number" && Number.isFinite(input.limit) ? Math.min(20, Math.max(1, Math.round(input.limit))) : 5;
+        const queue = ctx.getQueueState?.() ?? { active: [], queued: [] };
+        const active = taskId ? queue.active.filter((item) => item.taskId === taskId) : queue.active;
+        const queued = taskId ? queue.queued.filter((item) => item.taskId === taskId) : queue.queued;
+        const runs = (ctx.listRuns?.(taskId, limit) ?? []).slice(0, limit);
+        const lines: string[] = [];
+        lines.push(`运行中（${active.length}）：${active.length === 0 ? "无" : active.map((item) => `#${item.taskId} ${item.taskName}（${item.agentName}，已运行 ${Math.max(0, Math.round((Date.now() - item.startedAt) / 1000))}s）`).join("；")}`);
+        lines.push(`排队中（${queued.length}）：${queued.length === 0 ? "无" : queued.map((item) => `#${item.taskId} ${item.taskName}（${item.waitingFor}）`).join("；")}`);
+        if (runs.length > 0) {
+          lines.push("近期运行：");
+          for (const run of runs) {
+            const detail = run.status === "error" ? (run.error ?? "失败") : run.status === "skipped" ? (run.skipReason ?? "跳过") : (run.preview ?? "完成");
+            lines.push(`- #${run.taskId} ${run.taskName} [${run.status}] ${Math.round(run.durationMs / 1000)}s：${detail}`);
+          }
+        } else {
+          lines.push("近期运行：无");
+        }
+        return {
+          content: [{ type: "text" as const, text: lines.join("\n") }],
+          details: { activeCount: active.length, queuedCount: queued.length, runCount: runs.length }
+        };
       }
     })
   ];

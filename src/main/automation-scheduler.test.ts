@@ -325,3 +325,133 @@ describe("automation scheduler one-shot", () => {
     expect(skips).toEqual([]);
   });
 });
+
+describe("automation scheduler concurrency, workspace lock, dispatch and catchup", () => {
+  function wsTask(id: string, workspace: string, overrides: Partial<AutomationTask> = {}): AutomationTask {
+    return {
+      ...makeTask(id, "30 9 * * *"),
+      workspace,
+      ...overrides
+    };
+  }
+
+  it("runs tasks across different workspaces concurrently up to maxConcurrent while serializing the same workspace", async () => {
+    const started: string[] = [];
+    const gates = new Map<string, () => void>();
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [
+        wsTask("a1", "D:\\repo-a"),
+        wsTask("a2", "D:\\repo-a"),
+        wsTask("b1", "D:\\repo-b"),
+        wsTask("c1", "D:\\repo-c")
+      ],
+      getMaxConcurrent: () => 2,
+      runTask: (task) => new Promise<void>((resolve) => {
+        started.push(task.id);
+        gates.set(task.id, resolve);
+      })
+    });
+
+    scheduler.tick(MATCH_DATE);
+    // a2 shares repo-a with a1 so scheduler skips over a2 and runs b1 concurrently!
+    expect(started).toEqual(["a1", "b1"]);
+    const snap1 = scheduler.snapshot();
+    expect(snap1.active.map((item) => item.task.id)).toEqual(["a1", "b1"]);
+    expect(snap1.queued.map((item) => ({ id: item.task.id, reason: item.waitingFor }))).toEqual([
+      { id: "a2", reason: "同工作区执行中" },
+      { id: "c1", reason: "等待并发槽位" }
+    ]);
+
+    // Finish a1 → both a2 (same workspace now free) and c1 eligible; FIFO picks a2 next.
+    gates.get("a1")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["a1", "b1", "a2"]);
+
+    // Finish b1 → c1 starts.
+    gates.get("b1")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["a1", "b1", "a2", "c1"]);
+
+    gates.get("a2")!();
+    gates.get("c1")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scheduler.draining()).toBe(false);
+  });
+
+  it("supports explicit enqueue for dispatch and cancelQueued before execution starts", async () => {
+    const started: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [],
+      getMaxConcurrent: () => 1,
+      runTask: (task) => new Promise<void>((resolve) => {
+        started.push(task.id);
+        if (task.id === "d1") releaseFirst = resolve;
+        else resolve();
+      })
+    });
+
+    expect(scheduler.enqueue(wsTask("d1", "D:\\repo-a"), "dispatch")).toEqual({ accepted: true });
+    expect(scheduler.enqueue(wsTask("d2", "D:\\repo-b"), "dispatch")).toEqual({ accepted: true });
+    expect(scheduler.enqueue(wsTask("d2", "D:\\repo-b"), "dispatch").accepted).toBe(false);
+    expect(started).toEqual(["d1"]);
+    expect(scheduler.cancelQueued("d2")).toBe(true);
+    expect(scheduler.cancelQueued("d2")).toBe(false);
+
+    releaseFirst!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["d1"]);
+    expect(scheduler.draining()).toBe(false);
+  });
+
+  it("catches up a missed cron task within 4h when misfirePolicy is catchup, otherwise skips", async () => {
+    const caughtUp: string[] = [];
+    const skipped: string[] = [];
+    const started: string[] = [];
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [
+        wsTask("recent-catchup", "D:\\repo-a", { schedule: { kind: "cron", cron: "0 9 * * *" }, misfirePolicy: "catchup" }),
+        wsTask("stale-catchup", "D:\\repo-b", { schedule: { kind: "cron", cron: "0 3 * * *" }, misfirePolicy: "catchup" }),
+        wsTask("default-skip", "D:\\repo-c", { schedule: { kind: "cron", cron: "0 9 * * *" } })
+      ],
+      getMaxConcurrent: () => 2,
+      runTask: async (task) => { started.push(task.id); },
+      onCatchup: (task) => caughtUp.push(task.id),
+      onSkip: (task) => skipped.push(task.id),
+      hasRunSince: () => false
+    });
+
+    // At 10:30, 09:00 is 1.5h ago (within 4h catchup), 03:00 is 7.5h ago (too old -> skip).
+    scheduler.reportMissed(new Date(2026, 8, 15, 10, 30));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(caughtUp).toEqual(["recent-catchup"]);
+    expect(started).toEqual(["recent-catchup"]);
+    expect(skipped).toEqual(["stale-catchup", "default-skip"]);
+  });
+
+  it("appends extra instructions to a queued task prompt before it starts running", async () => {
+    let releaseFirst: (() => void) | undefined;
+    const prompts: Record<string, string> = {};
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [],
+      getMaxConcurrent: () => 2,
+      runTask: async (task) => {
+        prompts[task.id] = task.prompt;
+        if (task.id === "d1") {
+          await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        }
+      }
+    });
+
+    scheduler.enqueue(wsTask("d1", "D:\\repo-a", { prompt: "任务一" }), "dispatch");
+    scheduler.enqueue(wsTask("d2", "D:\\repo-a", { prompt: "任务二" }), "dispatch");
+    const updated = scheduler.appendQueuedPrompt("d2", "顺便补一份单测");
+    expect(updated?.prompt).toContain("任务二");
+    expect(updated?.prompt).toContain("顺便补一份单测");
+    expect(scheduler.appendQueuedPrompt("d1", "已在运行不应命中队列")).toBeUndefined();
+
+    releaseFirst!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(prompts.d2).toContain("顺便补一份单测");
+  });
+});
