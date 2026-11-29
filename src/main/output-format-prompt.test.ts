@@ -28,14 +28,17 @@ describe("输出格式提示块（源码回归网）", () => {
     expect(block).toContain("text");
     // 气泡内的代码写法（与 div-prompt 的类名契约一致）
     expect(block).toContain("language-语言");
+    // 内联微件路由：让无 read 权限或无 Skill 块的助手（如个人总控）也能直接输出自动展开微件
+    expect(block).toContain("```widget");
+    expect(block).toContain("themechange");
   });
 
   it("是静态常量（不含插值），系统提示词前缀缓存因此逐字节稳定", () => {
     const start = source.indexOf("const OUTPUT_FORMAT_PROMPT_BLOCK");
     const block = source.slice(start, source.indexOf('].join("")', start));
     expect(block).not.toContain("${");
-    // 每一句都要付费：块体积钉住，后续改动不会静默膨胀
-    expect(block.length).toBeLessThanOrEqual(400);
+    // 每一句都要付费：块体积钉住，后续改动不会静默膨胀（增补 widget 围栏路由 400→460）
+    expect(block.length).toBeLessThanOrEqual(460);
   });
 
   it("接入了 systemPromptOverride", () => {

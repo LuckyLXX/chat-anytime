@@ -147,6 +147,23 @@ describe("assistant HTML sanitizer", () => {
     expect(tree.children).toEqual([]);
   });
 
+  it("allows benign local identifiers like top, parent, self and process inside bubble scripts", () => {
+    // 这些词在旧正则里整段误杀气泡脚本；现由 DynamicHtmlBubble 的块作用域形参遮蔽宿主全局对象，
+    // 正常业务变量与函数名必须放行。
+    const source = "const top = 12; const parent = container.querySelector('.box'); const self = true; function process(v) { return v + top; } process(1);";
+    const tree = {
+      type: "root",
+      children: [{ type: "element", tagName: "script", properties: {}, children: [{ type: "text", value: source }] }]
+    };
+
+    sanitizeRichHtmlTree({ allowBubbleScripts: true })(tree);
+    expect(tree.children).toHaveLength(1);
+    expect(tree.children[0]).toMatchObject({
+      tagName: "script",
+      properties: { type: "application/x-pidesktop-bubble-script", dataScriptSource: source }
+    });
+  });
+
   it("keeps safe @keyframes rules with sanitized declarations", () => {
     const scoped = sanitizeStyleTagCss(
       "@keyframes heartbeat { 0%,100% { transform: scale(1); } 12% { transform: scale(1.16); } }",

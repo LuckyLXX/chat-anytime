@@ -1,6 +1,10 @@
 const blockedTags = new Set(["base", "embed", "iframe", "link", "meta", "object", "script"]);
 const urlProperties = new Set(["action", "formAction", "href", "poster", "src", "xLinkHref"]);
-const blockedBubbleScriptPattern = /(?:\beval\s*\(|\bnew\s+function\b|\bfetch\s*\(|\bxmlhttprequest\b|\bwebsocket\b|\beventsource\b|\bnavigator\b|\blocation\b|\bhistory\b|\blocalstorage\b|\bsessionstorage\b|\bindexeddb\b|\bcaches\b|document\s*\.\s*write|window\s*\.\s*open|\bglobalthis\b|\bself\b|\btop\b|\bparent\b|\bownerDocument\b|\bdefaultView\b|\bconstructor\b|\bprototype\b|__proto__|\bimport\s*\(|\brequire\s*\(|\bprocess\b)/iu;
+// 仅拦截无法通过作用域形参遮蔽的逃逸/网络向量；top/parent/self/process/location/
+// history/navigator/localStorage 等常见标识符改为在 DynamicHtmlBubble 的 new Function
+// 形参层显式遮蔽为 undefined（内层块作用域），既防止触达宿主全局对象，又避免误杀气泡
+// 脚本里的 `const top = 10` / `function process(data)` 等正常局部变量。
+const blockedBubbleScriptPattern = /(?:\beval\s*\(|\bnew\s+function\b|\bfetch\s*\(|\bxmlhttprequest\b|\bwebsocket\b|\beventsource\b|document\s*\.\s*write|window\s*\.\s*open|\bownerDocument\b|\bdefaultView\b|\bconstructor\b|\bprototype\b|__proto__|\bimport\s*\(|\brequire\s*\()/iu;
 
 // dsh-raw-html 教训：复杂卡片（渐变文字、滤镜、图表）依赖厂商前缀属性与
 // url(#id) SVG 引用，声明级白名单一刀切会把它们静默丢掉导致"样式坏了"。

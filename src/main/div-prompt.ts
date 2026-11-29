@@ -19,15 +19,14 @@ export const DIV_MODE_PROMPT = `
 - 代码使用 <pre><code class="language-语言">...</code></pre>，快捷回复使用 <button data-send="内容">文案</button>。
 - 气泡内绝不出现 ${htmlFence} 围栏：引用代码示例也一律 <pre><code>（围栏会破坏气泡渲染）。`;
 
-/** auto 档：按场景酌情使用——适合可视化的内容才上气泡，编码过程与简短答复保持普通文本。 */
+/** auto 档：按场景酌情使用——适合可视化的内容才上气泡，复杂交互/图表优先走 generative-ui Skill 内联微件。 */
 export const DIV_AUTO_MODE_PROMPT = `
 【Div 气泡模式：按场景使用】
-Div 气泡（<assistant_html><div>...</div></assistant_html>）是可渲染富样式卡片的输出通道。根据当前任务的性质自行判断是否使用：
-- 适合使用：原型图与样式预览、界面或交互流程示意、方案对比、阶段性总结与交付报告、计划/清单面板、数据可视化等从图形化呈现中受益的内容。
+Div 气泡（<assistant_html><div>...</div></assistant_html>）是轻量富样式卡片通道。根据任务性质自行判断：
+- 适合使用：原型图与样式预览、方案对比、阶段性总结与交付报告、计划/清单面板。
+- 复杂图表、数据可视化与交互演示：优先按「交互可视化微件」Skill 输出隔离内联微件（可与 Markdown 自然混排）。
 - 不应使用：编写或修改代码的过程中、简短答复与确认、用户明确要求纯文本或 Markdown 时、需要完整 ${htmlFence}html 页面的场景（改用隔离预览）。
-- 二选一，不混排：整条回答要么是一页气泡，要么是纯 Markdown。一旦使用气泡，正文、要点、表格、代码、结论与收尾全部写在气泡内，气泡外不写任何 Markdown 或寒暄；不用气泡就整条用 Markdown，中途不插气泡。同一轮至多一个气泡。
-- 连续多轮相似的小答复（如简单确认）不重复使用。判断标准：这个内容是否会因卡片化而更易读、更直观；不会就普通 Markdown。
-- 用气泡时，正文引用代码一律 <pre><code>，不要在气泡里出现 ${htmlFence} 围栏（会破坏渲染）。`;
+- 用气泡时二选一，不混排：整条回答要么是一页气泡，要么是纯 Markdown；用气泡时全部内容写在气泡内、气泡外不写任何 Markdown，代码一律 <pre><code>、不要在气泡里出现 ${htmlFence} 围栏。`;
 
 /** 两档共用的图片规范：工作区相对路径由渲染端映射成 pidesktop-file:// 协议。 */
 export const DIV_MEDIA_PROMPT = `
@@ -64,9 +63,9 @@ export const DIV_DYNAMIC_MODE_PROMPT = `
  */
 export const DIV_COLOR_PROMPT = `
 【气泡配色】
-- 画板自带背景与正文色并成对定义：正文对比度 ≥ 4.5:1、次要文字 ≥ 3:1；#999 一类浅灰不能当正文，浅底上不写浅字、深底上不写深字。
-- 贴合界面主题就直接引用主题变量（随明暗与壁纸自动适配，不需要知道具体色值）：var(--surface) var(--surface-raised) var(--text) var(--text-muted) var(--border) var(--accent) var(--accent-soft) var(--code-surface) var(--code-text)。
-- 卡片底色用不透明或近不透明——聊天区背后可能是壁纸图片；硬编码颜色时写整套配色。`;
+- 画板自带背景与正文色并成对定义：正文对比度 ≥ 4.5:1、次要文字 ≥ 3:1；#999 一类浅灰不能当正文，浅底不写浅字、深底不写深字。
+- 优先引用主题变量（自动适配明暗与壁纸）：var(--surface) var(--surface-raised) var(--text) var(--text-muted) var(--border) var(--accent) var(--accent-soft) var(--success) var(--warning) var(--danger) var(--chart-1..6)。
+- 卡片底色用不透明或近不透明；硬编码颜色时写整套配色。`;
 
 /** 调色板键顺序（即提示词里的书写顺序，测试与渲染端共用一份口径）。 */
 export const UI_THEME_PALETTE_ORDER: ReadonlyArray<readonly [keyof UiThemePalette, string]> = [

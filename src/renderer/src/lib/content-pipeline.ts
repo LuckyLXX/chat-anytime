@@ -20,7 +20,9 @@ export type RichContentSegment =
   | ({ type: "markdown"; content: string } & SegmentSourceRange)
   | ({ type: "html"; content: string; source: "assistant-html" | "fragment"; closed?: boolean } & SegmentSourceRange)
   | ({ type: "mermaid"; content: string; language: string } & SegmentSourceRange)
-  | ({ type: "artifact"; artifact: Omit<Artifact, "id"> } & SegmentSourceRange);
+  | ({ type: "artifact"; artifact: Omit<Artifact, "id"> } & SegmentSourceRange)
+  | ({ type: "widget"; content: string; title?: string; closed?: boolean } & SegmentSourceRange)
+  | ({ type: "embed"; src: string; title?: string } & SegmentSourceRange);
 
 export interface RichContentParseOptions {
   isStreaming?: boolean;
@@ -324,7 +326,11 @@ export function stampSegmentOffsets(segments: RichContentSegment[]): RichContent
   let offset = 0;
   let line = 1;
   return segments.map((segment) => {
-    const content = segment.type === "artifact" ? segment.artifact.content : segment.content;
+    const content = segment.type === "artifact"
+      ? segment.artifact.content
+      : segment.type === "embed"
+        ? segment.src
+        : segment.content;
     const stamped = { ...segment, start: offset, end: offset + content.length, startLine: line };
     offset += content.length;
     line += lineCount(content) - 1;
@@ -371,6 +377,10 @@ function findMatchingFenceEnd(raw: string, startIndex: number, marker: string): 
 
 function findInlineBlockEnd(raw: string, startIndex: number): number {
   const head = raw.slice(startIndex, startIndex + 32);
+  if (/^<pidesktop-embed\b/iu.test(head)) {
+    const closeTag = /^<pidesktop-embed\b[^>]*?(?:\/>|>[\s\S]*?<\/pidesktop-embed>)/iu.exec(raw.slice(startIndex));
+    return closeTag ? startIndex + closeTag[0].length : -1;
+  }
   if (!/^<assistant_html>/iu.test(head)) return -2;
   const closingTag = /<\/assistant_html>/giu;
   closingTag.lastIndex = startIndex + "<assistant_html>".length;
@@ -434,7 +444,8 @@ function computeAssistantHtmlSpans(raw: string): Array<readonly [number, number]
   for (;;) {
     const start = lower.indexOf(openTag, cursor);
     if (start < 0) break;
-    const atLineStart = start === 0 || raw[start - 1] === "\n";
+    const lineStart = start === 0 ? 0 : raw.lastIndexOf("\n", start - 1) + 1;
+    const atLineStart = /^[ \t]*$/u.test(raw.slice(lineStart, start));
     if (!atLineStart || offsetInsideSpans(fenceSpans, start)) {
       cursor = start + openTag.length;
       continue;
@@ -640,13 +651,19 @@ function parseTextPart(text: string, options: RichContentParseOptions = {}): Ric
   if (embeddedHtml && embeddedHtml.index !== undefined) {
     const before = normalized.slice(0, embeddedHtml.index);
     const after = normalized.slice(embeddedHtml.index).trim();
-    const artifact = createHtmlArtifact(after);
-    return [
-      ...(before.trim() ? [{ type: "markdown", content: before } satisfies RichContentSegment] : []),
-      artifact.dynamic
-        ? { type: "artifact", artifact }
-        : { type: "html", content: after, source: "fragment" }
-    ];
+    // Markdown 正文混写单个 <details>/<table> 等原生 HTML 块后若紧跟常规 Markdown
+    // 标题/列表/引用，不应把剩余整段文本全部吞进 html 片段——留在 Markdown 管线由
+    // rehypeRaw 原地渲染即可（否则后续 Markdown 语法会失真）。
+    const hasTrailingMarkdown = /\n[ \t]*\n[ \t]*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s)/u.test(after);
+    if (!hasTrailingMarkdown) {
+      const artifact = createHtmlArtifact(after);
+      return [
+        ...(before.trim() ? [{ type: "markdown", content: before } satisfies RichContentSegment] : []),
+        artifact.dynamic
+          ? { type: "artifact", artifact }
+          : { type: "html", content: after, source: "fragment" }
+      ];
+    }
   }
 
   return [{ type: "markdown", content: normalized }];
@@ -661,13 +678,46 @@ function parseAssistantHtmlPart(content: string, closed: boolean): RichContentSe
   return [{ type: "html", content: normalized, source: "assistant-html", ...(closed ? {} : { closed: false }) }];
 }
 
+function parseHtmlAttribute(rawAttrs: string, name: string): string | undefined {
+  const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "iu").exec(rawAttrs);
+  const value = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+  return value || undefined;
+}
+
+function parseWidgetFenceTitle(info: string): string | undefined {
+  const rest = info.replace(/^widget\b/iu, "").trim();
+  if (!rest) return undefined;
+  return parseHtmlAttribute(rest, "title") ?? (rest.replace(/^["']|["']$/gu, "").trim() || undefined);
+}
+
+/** 拆出 <pidesktop-embed src="..." title="..." /> 内嵌微件标签（仅聊天模式）。 */
+function splitEmbedTags(text: string, options: RichContentParseOptions): RichContentSegment[] {
+  const segments: RichContentSegment[] = [];
+  const pattern = /<pidesktop-embed\b([^>]*?)(?:\/>|>([\s\S]*?)<\/pidesktop-embed>)/giu;
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0;
+    if (start > cursor) segments.push(...parseTextPart(text.slice(cursor, start), options));
+    const attrs = match[1] ?? "";
+    const src = parseHtmlAttribute(attrs, "src");
+    const title = parseHtmlAttribute(attrs, "title");
+    if (src) {
+      segments.push({ type: "embed", src, ...(title ? { title } : {}) });
+    }
+    cursor = start + match[0].length;
+  }
+  if (cursor === 0) return parseTextPart(text, options);
+  if (cursor < text.length) segments.push(...parseTextPart(text.slice(cursor), options));
+  return segments;
+}
+
 function splitAssistantHtml(text: string, options: RichContentParseOptions): RichContentSegment[] {
   const segments: RichContentSegment[] = [];
   const pattern = /<assistant_html>([\s\S]*?)(<\/assistant_html>|$)/giu;
   let cursor = 0;
   for (const match of text.matchAll(pattern)) {
     const start = match.index ?? 0;
-    if (start > cursor) segments.push(...parseTextPart(text.slice(cursor, start), options));
+    if (start > cursor) segments.push(...splitEmbedTags(text.slice(cursor, start), options));
     const content = match[1]?.trim();
     const isClosed = Boolean(match[2]);
     if (content) {
@@ -677,8 +727,8 @@ function splitAssistantHtml(text: string, options: RichContentParseOptions): Ric
     }
     cursor = start + match[0].length;
   }
-  if (cursor < text.length) segments.push(...parseTextPart(text.slice(cursor), options));
-  return segments.length ? mergeTrailingEpilogue(segments, options.isStreaming) : parseTextPart(text, options);
+  if (cursor < text.length) segments.push(...splitEmbedTags(text.slice(cursor), options));
+  return segments.length ? mergeTrailingEpilogue(segments, options.isStreaming) : splitEmbedTags(text, options);
 }
 
 function splitFencedContent(text: string, options: RichContentParseOptions = {}): RichContentSegment[] {
@@ -705,7 +755,10 @@ function splitFencedContent(text: string, options: RichContentParseOptions = {})
     if (!fence) return;
     const language = fence.info.split(/\s+/u)[0]?.toLowerCase() ?? "";
     const code = fence.lines.join("\n");
-    if (closed && mermaidLanguages.has(language)) {
+    if (!options.document && language === "widget") {
+      const title = parseWidgetFenceTitle(fence.info);
+      segments.push({ type: "widget", content: code, ...(title ? { title } : {}), ...(closed ? {} : { closed: false }) });
+    } else if (closed && mermaidLanguages.has(language)) {
       segments.push({ type: "mermaid", content: normalizeMermaidSource(code, language), language });
     } else if (closed && (language === "html" || language === "svg") && !options.isStreaming) {
       segments.push({
@@ -755,10 +808,19 @@ export function normalizeRichContent(text: string): string {
   const normalized = text.replace(/\r\n?/gu, "\n");
   const lines = normalized.split("\n");
   let activeFence: { marker: string } | undefined;
+  let insideAssistantHtml = false;
   return lines.map((line) => {
+    if (insideAssistantHtml) {
+      if (/<\/assistant_html>/iu.test(line)) insideAssistantHtml = false;
+      return line;
+    }
     const fence = isFenceLine(line);
     if (!activeFence) {
       if (!fence) {
+        if (/^[ \t]*<assistant_html>/iu.test(line)) {
+          if (!/<\/assistant_html>/iu.test(line)) insideAssistantHtml = true;
+          return line;
+        }
         const normalizedLine = line.replace(/^(\s*)(<\/?(?:div|section|article|table|ul|ol|blockquote|details|img)\b)/iu, "$2");
         return normalizeTildeSpacing(normalizedLine);
       }

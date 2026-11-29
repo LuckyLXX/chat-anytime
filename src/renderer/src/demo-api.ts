@@ -868,6 +868,9 @@ export function createDemoApi(): DesktopApi {
       // 演示环境没有本地静态服务：给一个不可达的 loopback 地址，让浏览器 tab 的地址栏可读。
       return `http://127.0.0.1:0/w/demo/1/${encodeURIComponent(filePath)}`;
     },
+    async widgetRuntimeUrl(): Promise<string | undefined> {
+      return undefined;
+    },
     async galleryThumb(fileName: string): Promise<string | undefined> {
       // 演示环境没有缩略图落盘：给一个内置 SVG 封面（真实路径是截取/生成的 PNG）。
       return fileName === DEMO_GALLERY_COVER ? demoGalleryCoverDataUrl : undefined;
@@ -1107,7 +1110,6 @@ export function createDemoApi(): DesktopApi {
           demoSettings.appearance = structuredClone(command.settings.appearance);
           demoSettings.browser = command.settings.browser;
           demoSettings.computer = command.settings.computer;
-          demoSettings.design = command.settings.design;
           // 改 defaultWorkspace 只更新兜底值，不切换当前工作区。
           demoSettings.defaultWorkspace = command.settings.defaultWorkspace;
           updateSnapshot({ model: command.settings.model, thinkingLevel: command.settings.thinkingLevel });
@@ -1194,11 +1196,6 @@ export function createDemoApi(): DesktopApi {
           // 电脑控制模式会话级开关：真实运行时还会重算活动工具集（computer_* 注入/
           // 移除），演示端只须同步快照让顶栏按钮跟随。
           updateSnapshot({ computerMode: command.enabled });
-          break;
-        case "session.designMode":
-          // 设计模式会话级开关：真实运行时还会重算活动工具集（design_* 注入/移除），
-          // 演示端只须同步快照让画布与顶栏按钮跟随。
-          updateSnapshot({ designMode: command.enabled });
           break;
         // —— 作品（Gallery）：演示端在内存里模拟清单与推送（不落盘）。——
         case "gallery.publish": {
@@ -1831,13 +1828,11 @@ export function createDemoApi(): DesktopApi {
           emit({ type: "log", level: "info", message: "演示环境已切回 Personal Agent 主线会话。" });
           break;
         case "memory.overview": {
-          // 演示环境没有真实的按助手记忆库：回空总览（记忆中心显示空态，而不是一直加载）。
-          emit({ type: "memory.overview", overview: { agents: [], at: Date.now() } });
+          emit({ type: "memory.overview", overview: { libraries: [], at: Date.now() } });
           break;
         }
-        case "memory.read": {
-          // 演示环境没有记忆正文：明确回错误，避免预览窗口一直停在加载态。
-          emit({ type: "memory.topic-error", ...(command.topicId ? { topicId: command.topicId } : {}), message: "演示环境没有可读取的记忆正文。" });
+        case "memory.export": {
+          emit({ type: "memory.export-result", markdown: "# 演示记忆库\n\n（暂无条目）\n", libraryName: "演示库" });
           break;
         }
         case "mcp.server.save": {

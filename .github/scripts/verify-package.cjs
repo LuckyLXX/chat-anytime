@@ -299,6 +299,8 @@ const REQUIRED_SKILLS = [
   'computer-use/uia.py',
   'computer-use/ui_detect.py',
   'computer-use/test/selfcheck.py',
+  'generative-ui/SKILL.md',
+  'generative-ui/assets/tailwindcss-browser.js',
   'memory-organize/SKILL.md',
   'web-tasks/SKILL.md'
 ]

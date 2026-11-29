@@ -39,7 +39,7 @@ describe("skillPathsFor", () => {
 describe("bundled skill assets (repo contract)", () => {
   const repoRoot = resolve(__dirname, "../..");
   const skillsRoot = join(repoRoot, "resources", "skills");
-  const bundledSlugs = ["automation", "chatanytime-config", "computer-use", "gallery-publish", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
+  const bundledSlugs = ["automation", "chatanytime-config", "computer-use", "gallery-publish", "generative-ui", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
 
   it("ships the bundled skill dirs with their runtime assets", () => {
     // 这些路径是发行契约：electron-builder 的 extraResources 把 resources/skills
@@ -53,9 +53,17 @@ describe("bundled skill assets (repo contract)", () => {
     }
     // 主题创建 skill 的校验器是它的可用性前提（SKILL.md 工作流第 4 步），
     // 跟 ljqCtrl.py 同理：skill 与它依赖的脚本必须同源同包。
-    for (const asset of ["scripts/check_theme.py", "references/variables.md", "references/recipes.md", "assets/theme-template.css"]) {
+    for (const asset of [
+      "scripts/check_theme.py",
+      "scripts/preview_theme.py",
+      "references/variables.md",
+      "references/recipes.md",
+      "references/style-archetypes.md",
+      "assets/theme-template.css"
+    ]) {
       expect(existsSync(join(skillsRoot, "pidesktop-theme-creator", asset)), `pidesktop-theme-creator/${asset} 缺失`).toBe(true);
     }
+    expect(existsSync(join(skillsRoot, "generative-ui", "assets", "tailwindcss-browser.js")), "generative-ui/assets/tailwindcss-browser.js 缺失").toBe(true);
     // `test/` 下不是 Skill 资产而是自检脚本，不能带第二个 SKILL.md（否则 skill 扫描会多发现一个）
     expect(existsSync(join(skillsRoot, "computer-use", "test", "SKILL.md"))).toBe(false);
   });

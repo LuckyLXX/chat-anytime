@@ -1,4 +1,4 @@
-import { Check, Code2, Copy, Expand, Eye, EyeOff, FileCode2, ExternalLink, Pause, Play, X } from "lucide-react";
+import { Check, Code2, Copy, Expand, Eye, EyeOff, FileCode2, ExternalLink, LoaderCircle, Pause, Play, Sparkles, X } from "lucide-react";
 import { isValidElement, memo, useEffect, useId, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -19,7 +19,8 @@ import remarkMath from "remark-math";
 // `<pre class="language-x">` 变体与无标注时的高置信度识别）。
 import hljs from "highlight.js/lib/common";
 import { guessCodeLanguage, isPlainTextLabel, languageFromClassName, resolveCodeLanguage } from "../lib/code-language";
-import { artifactSandbox, buildArtifactPreviewSource, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, isFullArtifactDocument, type Artifact, type DynamicPreviewAction } from "../lib/content";
+import { artifactSandbox, buildArtifactPreviewSource, buildWidgetPreviewSource, buildWidgetThemeCss, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, isFullArtifactDocument, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, WIDGET_ACTION_MESSAGE, WIDGET_THEME_MESSAGE, type Artifact, type DynamicPreviewAction, type WidgetThemeTokens } from "../lib/content";
+import { galleryAbsolutePath } from "../../../shared/gallery";
 import { alignSegmentHeadings, distributeHeadings, extractMarkdownHeadings, hasMathSyntax, matchHeadings, normalizeMermaidSource, parseRichContent, parseRichContentLocated, type MarkdownHeading, type RichContentSegment } from "../lib/content-pipeline";
 import { PREVIEW_WINDOW_MIN_CHARS, planMarkdownBlocks } from "../lib/markdown-blocks";
 import { MarkdownBlocks } from "./MarkdownBlocks";
@@ -41,16 +42,28 @@ interface RichContentProps {
   markdownPath?: string;
 }
 
-interface ThemeTokens {
-  dark: boolean;
+interface ThemeTokens extends WidgetThemeTokens {
   key: string;
-  surface: string;
-  surfaceRaised: string;
-  accent: string;
-  accentSoft: string;
-  text: string;
-  muted: string;
-  border: string;
+}
+
+let cachedWidgetRuntimeUrl: Promise<string | undefined> | undefined;
+function getWidgetRuntimeUrl(): Promise<string | undefined> {
+  if (cachedWidgetRuntimeUrl) return cachedWidgetRuntimeUrl;
+  const loader = typeof window !== "undefined" ? window.piDesktop?.widgetRuntimeUrl : undefined;
+  if (typeof loader !== "function") return Promise.resolve(undefined);
+  cachedWidgetRuntimeUrl = loader().catch(() => undefined);
+  return cachedWidgetRuntimeUrl;
+}
+
+/** 校验 <pidesktop-embed src="..."> 只允许工作区相对路径的 html/htm/svg 文件。 */
+function sanitizeEmbedRelativePath(src: string): string | undefined {
+  const trimmed = src.trim();
+  if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || /^[a-z][a-z0-9+.-]*:/iu.test(trimmed)) return undefined;
+  const pathOnly = trimmed.split(/[?#]/u)[0] ?? "";
+  const normalized = pathOnly.replaceAll("\\", "/").replace(/^\.\//u, "");
+  if (!normalized || normalized.startsWith("/") || normalized.split("/").includes("..")) return undefined;
+  if (!/\.(?:html?|svg)$/iu.test(normalized)) return undefined;
+  return normalized;
 }
 
 type ThemeAnchorRef = { current: HTMLElement | null };
@@ -73,7 +86,40 @@ function readThemeTokens(anchor?: HTMLElement | null): ThemeTokens {
   // so getComputedStyle/matchMedia are unavailable. Return neutral defaults;
   // the client re-reads real tokens once it mounts.
   if (typeof window === "undefined" || typeof document === "undefined") {
-    const fallback = { dark: false, surface: "#ffffff", surfaceRaised: "#f1f5f9", accent: "#4f46e5", accentSoft: "#eef2ff", text: "#1e293b", muted: "#64748b", border: "#e2e8f0" };
+    const fallback: WidgetThemeTokens = {
+      dark: false,
+      surface: "#ffffff",
+      surfaceRaised: "#f7f7f8",
+      surfaceMuted: "#f4f4f5",
+      border: "#e4e4e7",
+      borderStrong: "#d1d1d6",
+      text: "#18181b",
+      muted: "#63636e",
+      accent: "#2563eb",
+      accentSoft: "#eff6ff",
+      accentText: "#1d4ed8",
+      accentBorder: "#bfdbfe",
+      codeSurface: "#16181d",
+      codeText: "#e6e8ee",
+      success: "#059669",
+      successSoft: "#ecfdf5",
+      successBorder: "#6ee7b7",
+      successText: "#047857",
+      warning: "#d97706",
+      warningSoft: "#fffbeb",
+      warningBorder: "#fcd34d",
+      warningText: "#b45309",
+      danger: "#dc2626",
+      dangerSoft: "#fef2f2",
+      dangerBorder: "#fca5a5",
+      dangerText: "#b91c1c",
+      chart1: "#2563eb",
+      chart2: "#059669",
+      chart3: "#d97706",
+      chart4: "#e11d48",
+      chart5: "#0891b2",
+      chart6: "#7c3aed"
+    };
     return { ...fallback, key: JSON.stringify(fallback) };
   }
   const source = resolveThemeSource(anchor ?? null);
@@ -82,15 +128,39 @@ function readThemeTokens(anchor?: HTMLElement | null): ThemeTokens {
   const selected = source.dataset.theme;
   const effective = source.dataset.themeEffective;
   const dark = effective ? effective === "dark" : selected === "dark" || (selected !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const tokens = {
+  const tokens: WidgetThemeTokens = {
     dark,
-    surface: value("--surface", dark ? "#172033" : "#ffffff"),
-    surfaceRaised: value("--surface-raised", dark ? "#1e293b" : "#f1f5f9"),
-    accent: value("--accent", "#4f46e5"),
-    accentSoft: value("--accent-soft", dark ? "#25254b" : "#eef2ff"),
-    text: value("--text", dark ? "#eef2ff" : "#1e293b"),
-    muted: value("--text-muted", dark ? "#a6b1c5" : "#64748b"),
-    border: value("--border", dark ? "#334155" : "#e2e8f0")
+    surface: value("--surface", dark ? "#141418" : "#ffffff"),
+    surfaceRaised: value("--surface-raised", dark ? "#1b1c22" : "#f7f7f8"),
+    surfaceMuted: value("--surface-muted", dark ? "#101114" : "#f4f4f5"),
+    border: value("--border", dark ? "#2c2e38" : "#e4e4e7"),
+    borderStrong: value("--border-strong", dark ? "#3a3d4a" : "#d1d1d6"),
+    text: value("--text", dark ? "#f4f4f6" : "#18181b"),
+    muted: value("--text-muted", dark ? "#a1a1aa" : "#63636e"),
+    accent: value("--accent", dark ? "#60a5fa" : "#2563eb"),
+    accentSoft: value("--accent-soft", dark ? "#172554" : "#eff6ff"),
+    accentText: value("--accent-text", dark ? "#93c5fd" : "#1d4ed8"),
+    accentBorder: value("--accent-border", dark ? "#284577" : "#bfdbfe"),
+    codeSurface: value("--code-surface", "#16181d"),
+    codeText: value("--code-text", "#e6e8ee"),
+    success: value("--success", dark ? "#34d399" : "#059669"),
+    successSoft: value("--success-soft", dark ? "#0f2e24" : "#ecfdf5"),
+    successBorder: value("--success-border", dark ? "#10b981" : "#6ee7b7"),
+    successText: value("--success-text", dark ? "#6ee7b7" : "#047857"),
+    warning: value("--warning", dark ? "#fbbf24" : "#d97706"),
+    warningSoft: value("--warning-soft", dark ? "#36260b" : "#fffbeb"),
+    warningBorder: value("--warning-border", dark ? "#d97706" : "#fcd34d"),
+    warningText: value("--warning-text", dark ? "#fde68a" : "#b45309"),
+    danger: value("--danger", dark ? "#fb7185" : "#dc2626"),
+    dangerSoft: value("--danger-soft", dark ? "#3b1522" : "#fef2f2"),
+    dangerBorder: value("--danger-border", dark ? "#e11d48" : "#fca5a5"),
+    dangerText: value("--danger-text", dark ? "#fda4af" : "#b91c1c"),
+    chart1: value("--chart-1", dark ? "#60a5fa" : "#2563eb"),
+    chart2: value("--chart-2", dark ? "#34d399" : "#059669"),
+    chart3: value("--chart-3", dark ? "#fbbf24" : "#d97706"),
+    chart4: value("--chart-4", dark ? "#fb7185" : "#e11d48"),
+    chart5: value("--chart-5", dark ? "#22d3ee" : "#0891b2"),
+    chart6: value("--chart-6", dark ? "#a78bfa" : "#7c3aed")
   };
   return { ...tokens, key: JSON.stringify(tokens) };
 }
@@ -387,7 +457,7 @@ export const CodeBlock = memo(function CodeBlock({ language, code, streaming = f
   // label 与 language 分开：围栏写的是 ```html，高亮走 hljs 的 xml 语法，但工具条
   // 该显示作者写的 html；而 ```env 同理（高亮用 properties）。二者都缺时才是 text。
   return (
-    <div className="code-block">
+    <div className="code-block" data-part="code-block">
       <div className="code-toolbar"><span>{label || language || "text"}</span><div className="code-actions"><CopyButton text={code} /></div></div>
       <pre><code dangerouslySetInnerHTML={{ __html: highlighted }} /></pre>
     </div>
@@ -431,6 +501,24 @@ function ArtifactCard({ artifact, onOpenArtifact }: { artifact: Artifact; onOpen
     observer.observe(cardRef.current);
     return () => observer.disconnect();
   }, [dynamic, previewOpen]);
+
+  useEffect(() => {
+    if (!previewOpen || typeof window === "undefined") return;
+    // 动态/完整页面是 sandbox="allow-scripts"（无 allow-same-origin），宿主读不到
+    // contentDocument；监听注入的 previewSizeRuntime 上报的真实内容高度，消除 520px 截断。
+    function onSizeMessage(event: MessageEvent): void {
+      const iframe = previewFrameRef.current;
+      if (!iframe || event.source !== iframe.contentWindow) return;
+      const data = event.data as { type?: string; height?: unknown } | null;
+      if (!data || data.type !== PREVIEW_SIZE_MESSAGE) return;
+      const measured = Math.ceil(Number(data.height));
+      if (!Number.isFinite(measured) || measured <= 0) return;
+      const clamped = Math.min(760, Math.max(220, measured));
+      iframe.style.height = `${clamped}px`;
+    }
+    window.addEventListener("message", onSizeMessage);
+    return () => window.removeEventListener("message", onSizeMessage);
+  }, [previewOpen]);
 
   useEffect(() => () => {
     if (dynamic) postPreviewAction(DYNAMIC_PREVIEW_ACTIONS.destroy);
@@ -651,6 +739,7 @@ const richSanitizeSchema: Schema = {
     // 播放器永远没有源。type 让浏览器按 MIME 选源（一个视频多容器时有用）。
     source: ["src", "type", "media", "srcSet"],
     canvas: ["width", "height"],
+    input: ["type", "value", "checked", "disabled", "readOnly", "min", "max", "step", "placeholder", "name", "required", "maxLength", "minLength", "pattern", "ariaLabel"],
     button: ["type", "disabled", "name", "value", "form", "formAction"],
     progress: ["max", "value"],
     meter: ["min", "max", "value", "low", "high", "optimum"],
@@ -774,13 +863,28 @@ function markdownComponents(artifactIndex: { current: number }, artifactPrefix: 
       const resolvedSrc = resolveMarkdownAssetUrl(src, { markdownPath, workspace });
       return resolvedSrc ? <source src={resolvedSrc} type={type} /> : null;
     },
-    input({ type, checked, disabled }) {
-      return <input type={type} checked={checked} disabled={disabled} readOnly />;
+    input(props) {
+      const { node: _node, type, checked, disabled, value, defaultValue, defaultChecked, ...rest } = props as Record<string, unknown>;
+      // GFM 任务列表（Markdown 内的 checkbox）保持只读；Div 气泡内的交互控件保留完整交互能力。
+      if (!htmlBubble && type === "checkbox") {
+        return <input type="checkbox" checked={Boolean(checked)} disabled={Boolean(disabled)} readOnly />;
+      }
+      return (
+        <input
+          {...(rest as Record<string, unknown>)}
+          type={typeof type === "string" ? type : undefined}
+          disabled={Boolean(disabled) || undefined}
+          defaultValue={typeof defaultValue === "string" || typeof defaultValue === "number" ? defaultValue : (typeof value === "string" || typeof value === "number" ? value : undefined)}
+          defaultChecked={typeof defaultChecked === "boolean" ? defaultChecked : (typeof checked === "boolean" ? checked : undefined)}
+        />
+      );
     },
     button(props) {
       // passNode 会给每个组件塞一个 `node`（hast 参数），绝不能透到 DOM 上。
+      // 只认显式 data-send / data-prompt / data-message：普通按钮留给气泡内脚本交互，
+      // 避免点 Tab/计数器按钮时误把按钮文案当消息发出。
       const { children, className, node: _node, ...buttonProps } = props;
-      const action = explicitHtmlAction(buttonProps as Record<string, unknown>, children, Boolean(htmlBubble));
+      const action = explicitHtmlAction(buttonProps as Record<string, unknown>, children, false);
       const classes = [typeof className === "string" ? className : "", action ? "html-action-button" : ""].filter(Boolean).join(" ");
       return <button {...buttonProps} className={classes || undefined} type="button" onClick={action && onHtmlAction ? () => onHtmlAction(action) : undefined}>{children}</button>;
     },
@@ -812,6 +916,7 @@ interface ScopedBubbleDocument {
   documentElement: HTMLElement;
   head: HTMLElement;
   createElement(tagName: string): HTMLElement;
+  createElementNS(namespaceURI: string | null, qualifiedName: string): Element;
   createTextNode(value: string): Text;
   querySelector(selector: string): Element | null;
   querySelectorAll(selector: string): NodeListOf<Element>;
@@ -823,6 +928,9 @@ interface ScopedBubbleDocument {
 interface ScopedBubbleWindow {
   document: ScopedBubbleDocument;
   container: HTMLElement;
+  devicePixelRatio: number;
+  getComputedStyle(element: Element, pseudoElement?: string | null): CSSStyleDeclaration;
+  ResizeObserver: typeof ResizeObserver | undefined;
   requestAnimationFrame(callback: FrameRequestCallback): number;
   cancelAnimationFrame(id: number): void;
   setTimeout(callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]): ReturnType<typeof window.setTimeout>;
@@ -831,6 +939,7 @@ interface ScopedBubbleWindow {
   clearInterval(id: ReturnType<typeof window.setInterval>): void;
   addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
   removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions): void;
+  dispatchEvent(event: Event): boolean;
 }
 
 interface BubbleRuntime {
@@ -838,6 +947,7 @@ interface BubbleRuntime {
   timers: Set<ReturnType<typeof window.setTimeout>>;
   intervals: Set<ReturnType<typeof window.setInterval>>;
   rafs: Set<number>;
+  observers: Set<ResizeObserver>;
   listeners: Array<{ target: EventTarget; type: string; listener: EventListenerOrEventListenerObject; options?: boolean | AddEventListenerOptions }>;
   scopedDocument: ScopedBubbleDocument;
   scopedWindow: ScopedBubbleWindow;
@@ -849,18 +959,58 @@ interface BubbleRuntime {
   clearInterval(id: ReturnType<typeof window.setInterval>): void;
 }
 
+const BUBBLE_SHADOWED_GLOBALS = [
+  "globalThis",
+  "self",
+  "top",
+  "parent",
+  "frames",
+  "location",
+  "history",
+  "navigator",
+  "localStorage",
+  "sessionStorage",
+  "indexedDB",
+  "caches",
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "EventSource",
+  "process",
+  "require",
+  "open",
+  "alert",
+  "confirm",
+  "prompt"
+] as const;
+
 function createBubbleRuntime(scope: HTMLElement): BubbleRuntime {
-  const runtimeState = { destroyed: false, timers: new Set<ReturnType<typeof window.setTimeout>>(), intervals: new Set<ReturnType<typeof window.setInterval>>(), rafs: new Set<number>(), listeners: [] };
+  const runtimeState = { destroyed: false, timers: new Set<ReturnType<typeof window.setTimeout>>(), intervals: new Set<ReturnType<typeof window.setInterval>>(), rafs: new Set<number>(), observers: new Set<ResizeObserver>(), listeners: [] };
   const runtime = runtimeState as unknown as BubbleRuntime;
   const trackListener = (target: EventTarget, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void => {
     target.addEventListener(type, listener, options);
     runtime.listeners.push({ target, type, listener, options });
   };
+  const ScopedResizeObserver = typeof ResizeObserver === "function"
+    ? class extends ResizeObserver {
+        constructor(callback: ResizeObserverCallback) {
+          super((entries, observer) => {
+            if (!runtime.destroyed) callback(entries, observer);
+          });
+          runtime.observers.add(this);
+        }
+        override disconnect(): void {
+          runtime.observers.delete(this);
+          super.disconnect();
+        }
+      }
+    : undefined;
   const scopedDocument: ScopedBubbleDocument = {
     body: scope,
     documentElement: scope,
     head: scope,
     createElement: (tagName: string) => document.createElement(tagName),
+    createElementNS: (namespaceURI: string | null, qualifiedName: string) => document.createElementNS(namespaceURI, qualifiedName),
     createTextNode: (value: string) => document.createTextNode(value),
     querySelector: (selector: string) => scope.querySelector(selector),
     querySelectorAll: (selector: string) => scope.querySelectorAll(selector),
@@ -871,7 +1021,14 @@ function createBubbleRuntime(scope: HTMLElement): BubbleRuntime {
     addEventListener: (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => trackListener(scope, type, listener, options),
     removeEventListener: (type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => scope.removeEventListener(type, listener, options)
   };
-  const scopedWindow = { document: scopedDocument, container: scope } as ScopedBubbleWindow;
+  const scopedWindow = {
+    document: scopedDocument,
+    container: scope,
+    devicePixelRatio: typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+    getComputedStyle: (element: Element, pseudoElement?: string | null) => window.getComputedStyle(element, pseudoElement),
+    ResizeObserver: ScopedResizeObserver,
+    dispatchEvent: (event: Event) => scope.dispatchEvent(event)
+  } as ScopedBubbleWindow;
   const requestAnimationFrame = (callback: FrameRequestCallback): number => {
     if (runtime.destroyed) return 0;
     const id = window.requestAnimationFrame((timestamp) => {
@@ -906,16 +1063,18 @@ function destroyBubbleRuntime(runtime: BubbleRuntime | undefined): void {
   runtime.timers.forEach((id) => window.clearTimeout(id));
   runtime.intervals.forEach((id) => window.clearInterval(id));
   runtime.rafs.forEach((id) => window.cancelAnimationFrame(id));
+  runtime.observers.forEach((observer) => observer.disconnect());
   runtime.listeners.forEach(({ target, type, listener, options }) => target.removeEventListener(type, listener, options));
   runtime.timers.clear();
   runtime.intervals.clear();
   runtime.rafs.clear();
+  runtime.observers.clear();
   runtime.listeners = [];
 }
 
-function renderAssistantHtml(content: string, components: Components, scopeSelector: string): ReactNode {
+function renderAssistantHtml(content: string, components: Components, scopeSelector: string, allowBubbleScripts: boolean): ReactNode {
   const tree = fromHtml(content, { fragment: true });
-  sanitizeRichHtmlTree({ allowStyleTags: true, allowBubbleScripts: true, scopeSelector })(tree);
+  sanitizeRichHtmlTree({ allowStyleTags: true, allowBubbleScripts, scopeSelector })(tree);
   const sanitizedTree = sanitize(tree, richSanitizeSchema);
   return toJsxRuntime(sanitizedTree, {
     Fragment,
@@ -934,11 +1093,15 @@ const DynamicHtmlBubble = memo(function DynamicHtmlBubble({ content, closed, str
   const scopeRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<BubbleRuntime | undefined>(undefined);
   const sourceKeyRef = useRef("");
+  const [scriptError, setScriptError] = useState("");
+  const tokens = useThemeTokens(scopeRef);
   const scopeClass = htmlBubbleScopeClass(artifactPrefix);
   const artifactIndex = useRef(0);
-  const components = useMemo(() => markdownComponents(artifactIndex, artifactPrefix, onOpenArtifact, false, true, onHtmlAction, workspace, { markdownPath }), [artifactPrefix, markdownPath, onHtmlAction, onOpenArtifact, workspace]);
+  const components = useMemo(() => markdownComponents(artifactIndex, artifactPrefix, onOpenArtifact, tokens.dark, true, onHtmlAction, workspace, { markdownPath }), [artifactPrefix, markdownPath, onHtmlAction, onOpenArtifact, tokens.dark, workspace]);
   const scopeSelector = `.${scopeClass}`;
-  const renderedContent = useMemo(() => renderAssistantHtml(content, components, scopeSelector), [components, content, scopeSelector]);
+  // 流式未闭合期间照常保留 <style>（消除闭合瞬间无样式→有样式的撕裂跳变），
+  // 但不输出脚本节点（allowBubbleScripts = closed），确保半截脚本绝不落入 DOM。
+  const renderedContent = useMemo(() => renderAssistantHtml(content, components, scopeSelector, closed), [closed, components, content, scopeSelector]);
 
   useEffect(() => {
     const scope = scopeRef.current;
@@ -948,36 +1111,81 @@ const DynamicHtmlBubble = memo(function DynamicHtmlBubble({ content, closed, str
     if (!sourceKey || sourceKey === sourceKeyRef.current) return;
     destroyBubbleRuntime(runtimeRef.current);
     sourceKeyRef.current = sourceKey;
+    setScriptError("");
     const runtime = createBubbleRuntime(scope);
     runtimeRef.current = runtime;
     const scriptDocument = runtime.scopedDocument;
     const scriptWindow = runtime.scopedWindow;
+    const errors: string[] = [];
     for (const script of scripts) {
       const source = script.dataset.scriptSource ?? "";
       try {
-        const execute = new Function("container", "document", "window", "requestAnimationFrame", "cancelAnimationFrame", "setTimeout", "clearTimeout", "setInterval", "clearInterval", `"use strict";\n${source}`);
-        execute(scope, scriptDocument, scriptWindow, runtime.requestAnimationFrame, runtime.cancelAnimationFrame, runtime.setTimeout, runtime.clearTimeout, runtime.setInterval, runtime.clearInterval);
+        // 用内层块作用域 `{ ... }` 包裹脚本，配合形参遮蔽宿主全局对象：
+        // 既阻止未声明直接访问 top/parent/self/localStorage 等，又允许脚本内正常声明
+        // `const top = 10` / `function process(x)` 而不触发 SyntaxError。
+        const execute = new Function(
+          "container",
+          "document",
+          "window",
+          "requestAnimationFrame",
+          "cancelAnimationFrame",
+          "setTimeout",
+          "clearTimeout",
+          "setInterval",
+          "clearInterval",
+          "getComputedStyle",
+          "ResizeObserver",
+          ...BUBBLE_SHADOWED_GLOBALS,
+          `"use strict";\n{\n${source}\n}`
+        );
+        execute(
+          scope,
+          scriptDocument,
+          scriptWindow,
+          runtime.requestAnimationFrame,
+          runtime.cancelAnimationFrame,
+          runtime.setTimeout,
+          runtime.clearTimeout,
+          runtime.setInterval,
+          runtime.clearInterval,
+          scriptWindow.getComputedStyle,
+          scriptWindow.ResizeObserver
+        );
       } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        errors.push(message);
         console.warn("[pidesktop] Div 气泡脚本执行失败", error);
       }
     }
+    if (errors.length > 0) setScriptError(errors.join("\n"));
   }, [closed, content, streaming]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime || runtime.destroyed) return;
+    try {
+      runtime.scopedWindow.dispatchEvent(new CustomEvent("themechange", { detail: { dark: tokens.dark } }));
+    } catch {
+      // 仅通知已监听的动态气泡；忽略环境缺失 CustomEvent 的情况。
+    }
+  }, [tokens.key, tokens.dark]);
 
   useEffect(() => () => destroyBubbleRuntime(runtimeRef.current), []);
 
   return (
     <div ref={scopeRef} className={`html-bubble ${scopeClass}`} data-html-bubble-runtime-key={sourceKeyRef.current || artifactPrefix}>
       {renderedContent}
+      {scriptError && (
+        <details className="render-error bubble-script-error">
+          <summary>气泡交互脚本运行异常（静态内容不受影响）</summary>
+          <pre>{scriptError}</pre>
+        </details>
+      )}
     </div>
   );
 });
 
 const MarkdownSurface = memo(function MarkdownSurface({ content, htmlBubble, artifactPrefix, onOpenArtifact, onHtmlAction, workspace, markdownPath, headings, liveTail = false, streaming = false }: { content: string; htmlBubble?: boolean; artifactPrefix: string; onOpenArtifact(artifact: Artifact): void; onHtmlAction?: (text: string) => void; workspace?: string; markdownPath?: string; headings?: MarkdownHeading[]; liveTail?: boolean; streaming?: boolean }): ReactNode {
-  {
-    const g = globalThis as Record<string, unknown>;
-    const list = (g.__mdFingerprints as string[]) ?? (g.__mdFingerprints = []);
-    list.push(`${content.length}|${content.slice(0, 6)}|${content.slice(-6)}`);
-  }
   const dark = useThemeTokens().dark;
   const artifactIndex = useRef(0);
   // 段内行号 → 全文大纲条目。放在 ref 里并每次渲染刷新：components 被 useMemo 缓存，
@@ -1016,34 +1224,270 @@ const MarkdownSurface = memo(function MarkdownSurface({ content, htmlBubble, art
   );
 });
 
-// dsh-raw-html v6.38 教训：CommonMark 的 HTML 块遇到空行即结束——卡片内部
-// 排版空行会把整卡拆成多个节点（结构撕裂、后半显示源码）。流式预览先压缩
-// 空行保住单一 HTML 块；闭合后由 DynamicHtmlBubble 的 fragment 管线接管，
-// 不受 CommonMark 约束。
-function compressStreamingBubbleHtml(content: string): string {
-  return content.replace(/\n[ \t]*\n+/gu, "\n");
-}
+const WIDGET_MIN_HEIGHT = 80;
+const WIDGET_MAX_HEIGHT = 720;
+
+const InlineWidgetCard = memo(function InlineWidgetCard({
+  id,
+  title,
+  content: inlineContent,
+  embedSrc,
+  closed = true,
+  workspace,
+  onOpenArtifact,
+  onHtmlAction
+}: {
+  id: string;
+  title?: string;
+  content?: string;
+  embedSrc?: string;
+  closed?: boolean;
+  workspace?: string;
+  onOpenArtifact(artifact: Artifact): void;
+  onHtmlAction?: (text: string) => void;
+}): ReactNode {
+  const cardRef = useRef<HTMLElement | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const tokens = useThemeTokens(cardRef);
+  // 首帧冻结进 srcDoc 的主题快照：后续切主题走 postMessage 热同步，绝不重载 iframe 丢交互状态。
+  const initialThemeRef = useRef<WidgetThemeTokens>(tokens);
+  const [tailwindUrl, setTailwindUrl] = useState<string | undefined>(undefined);
+  const [tailwindResolved, setTailwindResolved] = useState(() => typeof window === "undefined" || typeof window.piDesktop?.widgetRuntimeUrl !== "function");
+  const [loadedEmbed, setLoadedEmbed] = useState<{ src: string; content?: string; language: string; baseHref?: string; error?: string } | undefined>(undefined);
+  const [frameHeight, setFrameHeight] = useState<number>(200);
+  const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    if (tailwindResolved) return;
+    let active = true;
+    void getWidgetRuntimeUrl().then((url) => {
+      if (!active) return;
+      setTailwindUrl(url);
+      setTailwindResolved(true);
+    });
+    return () => { active = false; };
+  }, [tailwindResolved]);
+
+  const safeEmbedPath = embedSrc ? sanitizeEmbedRelativePath(embedSrc) : undefined;
+  useEffect(() => {
+    if (!embedSrc) return;
+    if (!safeEmbedPath) {
+      setLoadedEmbed({ src: embedSrc, language: "html", error: `无效的微件路径：${embedSrc}（仅允许工作区内的 .html / .svg 相对路径）` });
+      return;
+    }
+    if (!workspace) {
+      setLoadedEmbed({ src: embedSrc, language: "html", error: `未打开工作区，无法加载内嵌微件：${safeEmbedPath}` });
+      return;
+    }
+    let active = true;
+    void (async () => {
+      try {
+        const preview = await window.piDesktop.readWorkspaceFile(safeEmbedPath, workspace);
+        if (!active) return;
+        if (!preview.content || (preview.kind !== "html" && preview.kind !== "svg")) {
+          setLoadedEmbed({ src: embedSrc, language: "html", error: `无法预览微件文件：${safeEmbedPath}` });
+          return;
+        }
+        let baseHref: string | undefined;
+        try {
+          const fileUrl = await window.piDesktop.galleryFileUrl(galleryAbsolutePath(workspace, safeEmbedPath), workspace);
+          baseHref = previewBaseHrefFromFileUrl(fileUrl);
+        } catch {
+          baseHref = undefined;
+        }
+        if (!active) return;
+        setLoadedEmbed({ src: embedSrc, content: preview.content, language: preview.kind, baseHref });
+      } catch (reason) {
+        if (!active) return;
+        const message = reason instanceof Error ? reason.message : String(reason);
+        setLoadedEmbed({ src: embedSrc, language: "html", error: `加载微件失败（${safeEmbedPath}）：${message}` });
+      }
+    })();
+    return () => { active = false; };
+  }, [embedSrc, safeEmbedPath, workspace]);
+
+  const resolvedContent = embedSrc ? (loadedEmbed?.src === embedSrc ? loadedEmbed.content : undefined) : inlineContent;
+  const resolvedLanguage = embedSrc ? (loadedEmbed?.language ?? "html") : (/^\s*<svg\b/iu.test(inlineContent ?? "") ? "svg" : "html");
+  const resolvedBaseHref = embedSrc ? loadedEmbed?.baseHref : undefined;
+  const embedError = embedSrc && loadedEmbed?.src === embedSrc ? loadedEmbed.error : undefined;
+  const displayTitle = title || (safeEmbedPath ? safeEmbedPath.split("/").at(-1) : undefined) || "交互微件";
+  const dynamic = Boolean(resolvedContent && isDynamicArtifact({ language: resolvedLanguage, content: resolvedContent }));
+
+  const srcDoc = useMemo(() => {
+    if (!closed || !resolvedContent || !tailwindResolved) return undefined;
+    return buildWidgetPreviewSource(resolvedContent, {
+      theme: initialThemeRef.current,
+      tailwindUrl,
+      baseHref: resolvedBaseHref,
+      language: resolvedLanguage
+    });
+  }, [closed, resolvedBaseHref, resolvedContent, resolvedLanguage, tailwindResolved, tailwindUrl]);
+
+  // 实时同步宿主主题变更到已挂载的沙箱 iframe（触发微件内 themechange 事件，Canvas/SVG 原地重绘）。
+  useEffect(() => {
+    const win = frameRef.current?.contentWindow;
+    if (!win) return;
+    try {
+      win.postMessage({ type: WIDGET_THEME_MESSAGE, dark: tokens.dark, css: buildWidgetThemeCss(tokens) }, "*");
+    } catch {
+      // 忽略尚未就绪的 iframe。
+    }
+  }, [tokens.key, tokens]);
+
+  // 监听微件上报的自适应高度与受控快捷回复消息（严格校验 event.source 防止串台）。
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    function onMessage(event: MessageEvent): void {
+      if (event.source !== frameRef.current?.contentWindow) return;
+      const data = event.data as { type?: string; height?: unknown; text?: unknown } | null;
+      if (!data) return;
+      if (data.type === PREVIEW_SIZE_MESSAGE) {
+        const next = Math.ceil(Number(data.height));
+        if (Number.isFinite(next) && next > 0) {
+          const clamped = Math.min(WIDGET_MAX_HEIGHT, Math.max(WIDGET_MIN_HEIGHT, next));
+          setFrameHeight((current) => Math.abs(current - clamped) < 1 ? current : clamped);
+        }
+        return;
+      }
+      if (data.type === WIDGET_ACTION_MESSAGE && typeof data.text === "string" && data.text.trim()) {
+        onHtmlAction?.(data.text.trim().slice(0, 500));
+      }
+    }
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [onHtmlAction]);
+
+  // 滚出视口自动暂停 rAF / 动画，卸载时销毁回收。
+  useEffect(() => {
+    if (!dynamic || !srcDoc || typeof IntersectionObserver === "undefined" || !cardRef.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry) return;
+      const action = entry.isIntersecting ? DYNAMIC_PREVIEW_ACTIONS.resume : DYNAMIC_PREVIEW_ACTIONS.pause;
+      frameRef.current?.contentWindow?.postMessage({ action }, "*");
+      setPaused(!entry.isIntersecting);
+    }, { threshold: 0.01 });
+    observer.observe(cardRef.current);
+    return () => observer.disconnect();
+  }, [dynamic, srcDoc]);
+
+  useEffect(() => () => {
+    frameRef.current?.contentWindow?.postMessage({ action: DYNAMIC_PREVIEW_ACTIONS.destroy }, "*");
+  }, []);
+
+  function openInPreviewPane(): void {
+    if (!resolvedContent) return;
+    onOpenArtifact({ id, title: displayTitle, language: resolvedLanguage, content: resolvedContent, dynamic: dynamic || undefined });
+  }
+
+  return (
+    <article className="inline-widget" data-inline-widget="true" ref={cardRef}>
+      <header className="inline-widget-toolbar">
+        <span className="inline-widget-title">
+          <Sparkles size={13} />
+          <span>{displayTitle}</span>
+          {safeEmbedPath && <small>{safeEmbedPath}</small>}
+        </span>
+        {closed && resolvedContent && (
+          <div className="inline-widget-actions">
+            {dynamic && (
+              <button
+                className="inline-widget-btn"
+                type="button"
+                aria-pressed={paused}
+                onClick={() => {
+                  const next = !paused;
+                  frameRef.current?.contentWindow?.postMessage({ action: next ? DYNAMIC_PREVIEW_ACTIONS.pause : DYNAMIC_PREVIEW_ACTIONS.resume }, "*");
+                  setPaused(next);
+                }}
+              >
+                {paused ? <Play size={12} /> : <Pause size={12} />}
+                {paused ? "继续" : "暂停"}
+              </button>
+            )}
+            <button className="inline-widget-btn" type="button" onClick={openInPreviewPane}>
+              <ExternalLink size={12} />
+              右侧打开
+            </button>
+          </div>
+        )}
+      </header>
+      {!closed ? (
+        <div className="inline-widget-placeholder">
+          <LoaderCircle size={14} className="spinning" />
+          <span>正在构建交互微件…</span>
+        </div>
+      ) : embedError ? (
+        <div className="inline-widget-error">{embedError}</div>
+      ) : !srcDoc ? (
+        <div className="inline-widget-placeholder">
+          <LoaderCircle size={14} className="spinning" />
+          <span>正在加载微件…</span>
+        </div>
+      ) : (
+        <div className="inline-widget-frame-wrap">
+          <iframe
+            ref={frameRef}
+            className="inline-widget-frame"
+            style={{ height: `${frameHeight}px` }}
+            title={`${displayTitle}内联微件`}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            srcDoc={srcDoc}
+          />
+        </div>
+      )}
+      {closed && resolvedContent && (
+        <details className="inline-widget-source">
+          <summary>查看微件源码</summary>
+          <pre><code>{resolvedContent}</code></pre>
+        </details>
+      )}
+    </article>
+  );
+});
 
 function renderSegment(segment: RichContentSegment, index: number, artifactPrefix: string, streaming: boolean, onOpenArtifact: (artifact: Artifact) => void, onHtmlAction?: (text: string) => void, workspace?: string, markdownPath?: string, headings?: MarkdownHeading[], liveTail = false): ReactNode {
   // key 走源码偏移（段缺偏移时回落序号）：内容局部变化时 React 才会 reconcile 而不是
   // 整棵子树重挂载（dsh 的教训：块跨越冻结边界时序号 key 会 remount，DOM 全丢）。
   const segmentKey = segment.start ?? index;
   if (segment.type === "mermaid") return <MermaidBlock key={`mermaid-${segmentKey}`} code={segment.content} language={segment.language} />;
+  if (segment.type === "widget") {
+    return (
+      <InlineWidgetCard
+        key={`widget-${segmentKey}`}
+        id={`${artifactPrefix}-widget-${segmentKey}`}
+        title={segment.title}
+        content={segment.content}
+        closed={segment.closed !== false}
+        workspace={workspace}
+        onOpenArtifact={onOpenArtifact}
+        onHtmlAction={onHtmlAction}
+      />
+    );
+  }
+  if (segment.type === "embed") {
+    return (
+      <InlineWidgetCard
+        key={`embed-${segmentKey}`}
+        id={`${artifactPrefix}-embed-${segmentKey}`}
+        title={segment.title}
+        embedSrc={segment.src}
+        closed
+        workspace={workspace}
+        onOpenArtifact={onOpenArtifact}
+        onHtmlAction={onHtmlAction}
+      />
+    );
+  }
   if (segment.type === "artifact") {
     const artifact: Artifact = { ...segment.artifact, id: `${artifactPrefix}-artifact-${segmentKey}` };
     return <ArtifactCard key={`artifact-${segmentKey}`} artifact={artifact} onOpenArtifact={onOpenArtifact} />;
   }
   if (segment.type === "html" && segment.source === "assistant-html") {
-    // While the assistant_html block is still streaming (no closing tag yet),
-    // render it as lightweight markdown instead of the full DynamicHtmlBubble
-    // pipeline (rehypeRaw + double sanitize). That pipeline is too heavy to
-    // rerun on every token now that streaming updates flow through (the store
-    // streaming-identity fix), and would render half-parsed intermediate HTML.
-    // The interactive bubble mounts once the closing tag arrives.
-    if (segment.closed === false) {
-      return <MarkdownSurface key={`assistant-html-${segmentKey}`} content={compressStreamingBubbleHtml(segment.content)} artifactPrefix={`${artifactPrefix}-${segmentKey}`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace} markdownPath={markdownPath} liveTail={liveTail} streaming={liveTail} />;
-    }
-    return <DynamicHtmlBubble key={`assistant-html-${segmentKey}`} content={segment.content} closed streaming={streaming} artifactPrefix={`${artifactPrefix}-${segmentKey}`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace} markdownPath={markdownPath} />;
+    // 统一走 DynamicHtmlBubble（闭合前 closed=false 仅保留 <style> 与 fragment DOM、
+    // 剥离 <script> 且不激活脚本），彻底消除流式→定稿的双管线切换撕裂与跳变；
+    // 尾部由 useStreamingChunks 的 100ms 节流控频。
+    return <DynamicHtmlBubble key={`assistant-html-${segmentKey}`} content={segment.content} closed={segment.closed !== false} streaming={streaming} artifactPrefix={`${artifactPrefix}-${segmentKey}`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace} markdownPath={markdownPath} />;
   }
   return <MarkdownSurface key={`${segment.type}-${segmentKey}`} content={segment.content} htmlBubble={segment.type === "html"} artifactPrefix={`${artifactPrefix}-${segmentKey}`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace} markdownPath={markdownPath} headings={headings} liveTail={liveTail} streaming={liveTail} />;
 }

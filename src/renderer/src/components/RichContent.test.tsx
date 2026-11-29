@@ -456,4 +456,55 @@ describe("RichContent dynamic bubbles", () => {
     expect(markup).toContain('<span class="s1"');
     expect(markup).toContain("beta");
   });
+
+  it("only treats explicit data-send buttons as chat actions and keeps range inputs interactive", () => {
+    const markup = renderToStaticMarkup(
+      <RichContent
+        artifactPrefix="message-controls"
+        onOpenArtifact={() => undefined}
+        onHtmlAction={() => undefined}
+        children={'<assistant_html><div><button id="tab-a">切换视图</button><button data-send="继续分析">下一步</button><input id="workers" type="range" min="1" max="16" value="8" /></div></assistant_html>'}
+      />
+    );
+    // 普通交互按钮不加 html-action-button（留给气泡脚本），只有显式 data-send 才作为快捷回复按钮。
+    expect(markup).toContain('<button id="tab-a" type="button">切换视图</button>');
+    expect(markup).toContain('class="html-action-button"');
+    expect(markup).toContain('data-send="继续分析"');
+    // 气泡内表单控件保留 id/min/max/value 且不强制 readOnly。
+    expect(markup).toContain('id="workers"');
+    expect(markup).toContain('type="range"');
+    expect(markup).toContain('min="1"');
+    expect(markup).toContain('max="16"');
+    expect(markup).toContain('value="8"');
+    expect(markup).not.toContain('readOnly');
+  });
+
+  it("renders inline widget fences as sandboxed iframes (and placeholder while streaming) without global debug leaks", () => {
+    delete (globalThis as Record<string, unknown>).__mdFingerprints;
+
+    const streamingWidget = renderToStaticMarkup(
+      <RichContent
+        streaming
+        artifactPrefix="message-widget-stream"
+        onOpenArtifact={() => undefined}
+        children={'```widget title="延迟分布"\n<div>loading'}
+      />
+    );
+    expect(streamingWidget).toContain("正在构建交互微件");
+    expect(streamingWidget).not.toContain("<iframe");
+
+    const settledWidget = renderToStaticMarkup(
+      <RichContent
+        artifactPrefix="message-widget-ready"
+        onOpenArtifact={() => undefined}
+        children={'说明文字\n\n```widget title="延迟分布"\n<div class="p-3">chart</div>\n```'}
+      />
+    );
+    expect(settledWidget).toContain('data-inline-widget="true"');
+    expect(settledWidget).toContain("延迟分布");
+    expect(settledWidget).toContain('sandbox="allow-scripts"');
+    expect(settledWidget).not.toContain("allow-same-origin");
+    expect(settledWidget).toContain("右侧打开");
+    expect((globalThis as Record<string, unknown>).__mdFingerprints).toBeUndefined();
+  });
 });

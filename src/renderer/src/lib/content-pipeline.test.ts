@@ -441,3 +441,55 @@ describe("围栏密集文档的合并", () => {
     expect(segment.content.startsWith("```bash\necho hi\n```")).toBe(true);
   });
 });
+
+describe("输出渲染稳定性与内联沙箱微件解析", () => {
+  it("允许带前导空格的 <assistant_html> 保护气泡内围栏不被斩断", () => {
+    const text = "  <assistant_html><div>\n```ts\nconst x = 1\n```\n<p>完</p></div></assistant_html>";
+    const segments = parseRichContent(text);
+    expect(segments).toEqual([{
+      type: "html",
+      content: expect.stringContaining("```ts"),
+      source: "assistant-html"
+    }]);
+  });
+
+  it("normalizeRichContent 不改写 <assistant_html> 内部的 CSS 兄弟选择器 ~", () => {
+    const text = "<assistant_html><style>.a~p{color:red}</style><div>~keep</div></assistant_html>\n~outside";
+    expect(normalizeRichContent(text)).toBe("<assistant_html><style>.a~p{color:red}</style><div>~keep</div></assistant_html>\n~ outside");
+  });
+
+  it("Markdown 正文里的 <details> 后跟标题时不再吞并后续整篇 Markdown", () => {
+    const text = "前言\n\n<details><summary>展开</summary>细节</details>\n\n## 下一章节\n\n正常正文";
+    const segments = parseRichContent(text);
+    expect(segments).toHaveLength(1);
+    expect(segments[0]?.type).toBe("markdown");
+  });
+
+  it("解析 ```widget 围栏（流式未闭合与闭合态）并在文档模式关闭", () => {
+    const streaming = parseRichContent("前缀\n\n```widget title=\"吞吐模拟\"\n<div>hi</div>", { isStreaming: true });
+    expect(streaming).toEqual([
+      { type: "markdown", content: "前缀\n" },
+      { type: "widget", title: "吞吐模拟", content: "<div>hi</div>", closed: false }
+    ]);
+
+    const settled = parseRichContent("```widget title=\"吞吐模拟\"\n<div>hi</div>\n```");
+    expect(settled).toEqual([{ type: "widget", title: "吞吐模拟", content: "<div>hi</div>" }]);
+
+    const docMode = parseRichContent("```widget title=\"吞吐模拟\"\n<div>hi</div>\n```", { document: true });
+    expect(docMode.every((segment) => segment.type === "markdown")).toBe(true);
+  });
+
+  it("解析 <pidesktop-embed> 内嵌微件标签（自闭合与成对标签），文档模式忽略", () => {
+    const text = "说明\n\n<pidesktop-embed src=\".pidesktop/widgets/a.html\" title=\"图表A\" />\n\n补充\n\n<pidesktop-embed src=\"outputs/b.svg\"></pidesktop-embed>";
+    const segments = parseRichContent(text);
+    expect(segments).toEqual([
+      { type: "markdown", content: "说明\n\n" },
+      { type: "embed", src: ".pidesktop/widgets/a.html", title: "图表A" },
+      { type: "markdown", content: "\n\n补充\n\n" },
+      { type: "embed", src: "outputs/b.svg" }
+    ]);
+
+    const docMode = parseRichContent(text, { document: true });
+    expect(docMode.every((segment) => segment.type === "markdown")).toBe(true);
+  });
+});

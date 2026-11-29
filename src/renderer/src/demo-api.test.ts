@@ -292,7 +292,6 @@ describe("demo workspace-first semantics", () => {
         appearance: before.appearance,
         browser: before.browser,
         computer: before.computer,
-        design: before.design,
         ssh: before.ssh,
         jev: before.jev,
         defaultWorkspace: "D:\\Projects\\另一个默认目录",

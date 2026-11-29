@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { artifactSandbox, buildArtifactPreviewSource, extractArtifacts, extractMentionTokens, injectBaseHref, isDynamicArtifact, formatDuration, previewBaseHrefFromFileUrl } from "./content";
+import { artifactSandbox, buildArtifactPreviewSource, buildWidgetPreviewSource, buildWidgetThemeCss, extractArtifacts, extractMentionTokens, injectBaseHref, isDynamicArtifact, formatDuration, previewBaseHrefFromFileUrl, type WidgetThemeTokens } from "./content";
 
 describe("rich content helpers", () => {
   it("extracts HTML and SVG artifacts without treating ordinary code as an artifact", () => {
@@ -142,6 +142,73 @@ describe("rich content helpers", () => {
       expect(previewBaseHrefFromFileUrl("")).toBeUndefined();
       expect(previewBaseHrefFromFileUrl("about:blank")).toBeUndefined();
       expect(previewBaseHrefFromFileUrl("/page.html")).toBeUndefined();
+    });
+  });
+
+  describe("buildWidgetPreviewSource（内联沙箱微件构建）", () => {
+    const darkTheme: WidgetThemeTokens = {
+      dark: true,
+      surface: "#141418",
+      surfaceRaised: "#1b1c22",
+      surfaceMuted: "#101114",
+      border: "#2c2e38",
+      borderStrong: "#3a3d4a",
+      text: "#f4f4f6",
+      muted: "#a1a1aa",
+      accent: "#60a5fa",
+      accentSoft: "#172554",
+      accentText: "#93c5fd",
+      accentBorder: "#284577",
+      codeSurface: "#16181d",
+      codeText: "#e6e8ee",
+      success: "#34d399",
+      successSoft: "#0f2e24",
+      successBorder: "#10b981",
+      successText: "#6ee7b7",
+      warning: "#fbbf24",
+      warningSoft: "#36260b",
+      warningBorder: "#d97706",
+      warningText: "#fde68a",
+      danger: "#fb7185",
+      dangerSoft: "#3b1522",
+      dangerBorder: "#e11d48",
+      dangerText: "#fda4af",
+      chart1: "#60a5fa",
+      chart2: "#34d399",
+      chart3: "#fbbf24",
+      chart4: "#fb7185",
+      chart5: "#22d3ee",
+      chart6: "#a78bfa"
+    };
+
+    it("注入语义与图表主题变量、离线基础类、主题同步桥与尺寸运行时", () => {
+      const css = buildWidgetThemeCss(darkTheme);
+      expect(css).toContain("--chart-1: #60a5fa;");
+      expect(css).toContain("--surface-raised: #1b1c22;");
+      expect(css).toContain("--card: var(--surface-raised);");
+
+      const doc = buildWidgetPreviewSource('<div class="p-3">hello</div>', {
+        theme: darkTheme,
+        tailwindUrl: "http://127.0.0.1:43210/a/deadbeef01234567/tailwind.js",
+        baseHref: "http://127.0.0.1:43210/w/deadbeef01234567/1/outputs/"
+      });
+      expect(doc).toContain('<base href="http://127.0.0.1:43210/w/deadbeef01234567/1/outputs/">');
+      expect(doc).toContain('<script src="http://127.0.0.1:43210/a/deadbeef01234567/tailwind.js"></script>');
+      expect(doc).toContain("pidesktop-tw-pending");
+      expect(doc).toContain("pidesktop-widget-theme");
+      expect(doc).toContain("pidesktop-preview-size");
+      expect(doc).toContain("display: flow-root");
+      expect(doc).toContain("body.getBoundingClientRect()");
+      expect(doc).not.toContain("doc.scrollHeight");
+      expect(doc).toContain("themechange");
+    });
+
+    it("将模型习惯写的外网 Tailwind CDN 脚本自动改写为本地离线地址（不重复注入）", () => {
+      const html = '<!doctype html><html><head><script src="https://cdn.tailwindcss.com"></script></head><body><div class="p-2">ok</div></body></html>';
+      const localUrl = "http://127.0.0.1:43210/a/deadbeef01234567/tailwind.js";
+      const doc = buildWidgetPreviewSource(html, { theme: darkTheme, tailwindUrl: localUrl });
+      expect(doc).not.toContain("cdn.tailwindcss.com");
+      expect(doc.match(/tailwind\.js/gu)).toHaveLength(1);
     });
   });
 });
