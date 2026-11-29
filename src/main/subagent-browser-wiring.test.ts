@@ -57,9 +57,10 @@ describe("子智能体浏览器能力的接线", () => {
     expect(subagent).toMatch(/child\.setActiveToolsByName\(\[\.\.\.enabledBuiltinTools, \.\.\.childBrowserTools\.map\(\(tool\) => tool\.name\)\]\)/u);
   });
 
-  it("主进程侧提供构建器：sessionKey 用父会话、总闸实时读、截图/上传按父工作区", () => {
+  it("主进程侧提供构建器：sessionKey 用父会话、总闸实时读、润视/上传按父工作区", () => {
     expect(runtime).toMatch(/buildBrowserTools: \(\) => runtimeBrowser\.buildBrowserTools\(\{/u);
-    expect(runtime).toMatch(/request: \(op\) => requestBrowserAutomation\(sessionId \?\? "", op\)/u);
+    // 第三个参数是「无人值守/自动化会话」标记：后台会话的浏览器操作走隐藏宿主，不抢前台预览。
+    expect(runtime).toMatch(/request: \(op\) => requestBrowserAutomation\(sessionId \?\? "", op, Boolean\(record\.unattended\)\)/u);
     expect(runtime).toMatch(/enabled: \(\) => settings\?\.browser\?\.enabled !== false/u);
     expect(runtime).toMatch(/saveScreenshot: \(data, mimeType\) => saveBrowserScreenshot\(record\.workspace, data, mimeType\)/u);
   });
