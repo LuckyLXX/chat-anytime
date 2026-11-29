@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "PiDesktop 运行时架构",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/LuckyLXX/chat-anytime",
+      "provider": "github",
+      "revision": "dd3cd5467c1cb95db2e8ac2f566574502e9db4ea"
+    },
+    "views": [
+      {
+        "id": "request-path",
+        "label": "主请求路径",
+        "focus": ["ui", "bridge", "main", "runtime", "llm"],
+        "note": "从界面到 preload 桥、主进程、运行时，最终到达模型提供方的唯一主链。"
+      },
+      {
+        "id": "tool-and-gate",
+        "label": "工具执行与权限门",
+        "focus": ["runtime", "gate", "tools", "browser", "python"],
+        "note": "工具调用先过权限门，再分发到浏览器与桌面控制等工具族。"
+      },
+      {
+        "id": "data-and-external",
+        "label": "数据与外部依赖",
+        "focus": ["runtime", "store", "llm", "mcp", "apps"],
+        "note": "本地数据域与三类外部依赖：模型提供方、MCP 服务器、桌面应用。"
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "渲染端",
+      "sublabel": "React 界面",
+      "pos": [40, 130],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/renderer/src/App.tsx", "line": 449, "label": "window.piDesktop.send" }
+      ]
+    },
+    {
+      "id": "bridge",
+      "type": "security",
+      "label": "Preload 桥",
+      "sublabel": "contextBridge",
+      "pos": [264, 130],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/preload/index.ts", "line": 54, "label": "exposeInMainWorld" }
+      ]
+    },
+    {
+      "id": "main",
+      "type": "backend",
+      "label": "Electron 主进程",
+      "sublabel": "窗口 · 文件协议",
+      "pos": [488, 130],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/index.ts", "line": 270, "label": "utilityProcess.fork" },
+        { "path": "src/main/index.ts", "line": 344, "label": "createWindow" },
+        { "path": "src/main/index.ts", "line": 283, "label": "browser-automation.request" }
+      ]
+    },
+    {
+      "id": "runtime",
+      "type": "backend",
+      "label": "Pi 运行时",
+      "sublabel": "utility 进程",
+      "pos": [712, 130],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/pi-runtime.ts", "line": 2505, "label": "AgentSession" },
+        { "path": "src/main/pi-runtime.ts", "line": 3195, "label": "handleCommand" },
+        { "path": "src/main/pi-runtime.ts", "line": 1826, "label": "handleSessionEvent" }
+      ]
+    },
+    {
+      "id": "llm",
+      "type": "external",
+      "label": "模型提供方",
+      "sublabel": "Provider API",
+      "pos": [1160, 130],
+      "size": [125, 64]
+    },
+    {
+      "id": "store",
+      "type": "database",
+      "label": "本地数据域",
+      "sublabel": "~/.pi/agent",
+      "pos": [488, 290],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/session-scope.ts", "line": 9, "label": "agentWorkspaceSessionDir" },
+        { "path": "src/main/checkpoint-store.ts", "line": 43, "label": "checkpointPathFor" }
+      ]
+    },
+    {
+      "id": "gate",
+      "type": "security",
+      "label": "工具权限门",
+      "sublabel": "四级访问模式",
+      "pos": [712, 290],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/permissions.ts", "line": 44, "label": "PermissionAction" },
+        { "path": "src/main/runtime-permissions.ts", "line": 57, "label": "权限门扩展" }
+      ]
+    },
+    {
+      "id": "tools",
+      "type": "backend",
+      "label": "内建工具集",
+      "sublabel": "agent 工具",
+      "pos": [936, 290],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/pi-runtime.ts", "line": 1620, "label": "buildRecordTools" }
+      ]
+    },
+    {
+      "id": "mcp",
+      "type": "external",
+      "label": "MCP 服务器",
+      "sublabel": "stdio / HTTP",
+      "pos": [1160, 290],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/mcp-client.ts", "line": 177, "label": "McpClientManager" },
+        { "path": "src/main/pi-runtime.ts", "line": 445, "label": "mcpClient 实例" }
+      ]
+    },
+    {
+      "id": "browser",
+      "type": "backend",
+      "label": "浏览器自动化",
+      "sublabel": "CDP · 预览页",
+      "pos": [712, 450],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/browser-automation.ts", "line": 742, "label": "BrowserAutomationController" },
+        { "path": "src/main/runtime-browser.ts", "line": 204, "label": "buildBrowserTools" }
+      ]
+    },
+    {
+      "id": "python",
+      "type": "backend",
+      "label": "桌面控制",
+      "sublabel": "ljqCtrl · Python",
+      "pos": [936, 450],
+      "size": [125, 64],
+      "sources": [
+        { "path": "src/main/runtime-computer.ts", "line": 61, "label": "buildComputerTools" },
+        { "path": "src/main/runtime-computer.ts", "line": 4, "label": "ljqCtrl Python 进程" }
+      ]
+    },
+    {
+      "id": "apps",
+      "type": "external",
+      "label": "桌面应用",
+      "sublabel": "Windows 窗口",
+      "pos": [1160, 450],
+      "size": [125, 64]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "security-group",
+      "label": "沙箱渲染端 · contextIsolation",
+      "wraps": ["ui", "bridge"]
+    },
+    {
+      "kind": "region",
+      "label": "外部依赖",
+      "wraps": ["llm", "mcp", "apps"]
+    }
+  ],
+  "connections": [
+    { "id": "ui-to-bridge", "from": "ui", "to": "bridge", "label": "DesktopApi", "variant": "emphasis" },
+    { "id": "bridge-to-main", "from": "bridge", "to": "main", "label": "IPC invoke", "variant": "emphasis" },
+    { "id": "main-to-runtime", "from": "main", "to": "runtime", "label": "postMessage", "variant": "emphasis" },
+    { "id": "runtime-to-llm", "from": "runtime", "to": "llm", "label": "流式请求", "variant": "emphasis" },
+    { "id": "runtime-to-store", "from": "runtime", "to": "store", "label": "持久化" },
+    { "id": "runtime-to-gate", "from": "runtime", "to": "gate", "label": "授权判定", "variant": "security", "labelAt": [775, 208] },
+    { "id": "gate-to-tools", "from": "gate", "to": "tools", "label": "执行工具" },
+    { "id": "tools-to-browser", "from": "tools", "to": "browser", "label": "browser_*" },
+    { "id": "tools-to-python", "from": "tools", "to": "python", "label": "computer_*", "labelAt": [999, 362] },
+    { "id": "tools-to-mcp", "from": "tools", "to": "mcp", "label": "mcp__*" },
+    { "id": "python-to-apps", "from": "python", "to": "apps", "label": "模拟输入" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "主路径",
+      "items": [
+        "渲染端 → preload 桥 → 主进程 → utility 运行时 → 模型提供方",
+        "界面只经 window.piDesktop 暴露的 DesktopApi 发起请求",
+        "命令 postMessage 进入运行时，事件原路流回界面"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "进程与运行时",
+      "items": [
+        "三段式 Electron：渲染端 / 主进程 / utility 进程",
+        "主进程 fork Pi 运行时，每个会话一个 AgentSession",
+        "内联扩展管线：权限门、工具审计、用户 hooks、检查点"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "信任边界与外部依赖",
+      "items": [
+        "渲染端沙箱 + contextIsolation，IPC 只走 preload 白名单",
+        "工具调用经权限门：read-only / ask / workspace / full",
+        "MCP OAuth 授权页经系统浏览器打开，调用留痕于审计与 hooks"
+      ]
+    }
+  ]
+}
