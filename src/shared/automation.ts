@@ -1,4 +1,10 @@
-import type { AutomationConfig, AutomationSchedule, AutomationTask } from "./protocol.js";
+import type {
+  AutomationCompletionPolicy,
+  AutomationConfig,
+  AutomationRunRecord,
+  AutomationSchedule,
+  AutomationTask
+} from "./protocol.js";
 import { parseCron, zonedDateTimeParts } from "./automation-cron.js";
 
 /** 工作台全局运行策略缺省值：最多 2 路并发（同工作区/同任务自动互斥），默认单次 30 分钟超时。 */
@@ -30,31 +36,167 @@ export function isDispatchTask(task: Pick<AutomationTask, "kind" | "schedule">):
 
 /**
  * 把助手最后一段输出清洗为可读纯文本摘要：
- * - 剥掉 `<assistant_html>` 气泡包装与 `<style>`/`<script>` 块及 HTML 标签，
- *   防止原始 div/style 源码泄进工作台摘要行；
- * - 还原常见 HTML 实体、剥掉 Markdown 标题/代码围栏噪声，折叠空白后截断。
+ * - 剥掉 `<assistant_html>` 气泡包装与 `<style>`/`<script>` 块（含历史截断造成的未闭合块）及 HTML 标签（含截断的未闭合标签），
+ *   防止原始 div/style/CSS 源码泄进工作台摘要行；
+ * - 还原常见 HTML 实体、剥掉残留的 CSS 变量声明噪声与 Markdown 标题/代码围栏噪声，折叠空白后截断。
  */
 export function plainTextAutomationPreview(text: string, max = 240): string {
   if (!text) return "";
-  const cleaned = text
+  let cleaned = text
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/giu, " ")
+    .replace(/<style\b[\s\S]*$/giu, " ")
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/giu, " ")
+    .replace(/<script\b[\s\S]*$/giu, " ")
     .replace(/<\/?assistant_html>/giu, " ")
     .replace(/<br\s*\/?>/giu, " ")
     .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer)>/giu, " ")
     .replace(/<[^>]+>/gu, " ")
+    .replace(/<[a-zA-Z!/][^>]*$/gu, " ")
     .replace(/&nbsp;/giu, " ")
     .replace(/&lt;/giu, "<")
     .replace(/&gt;/giu, ">")
     .replace(/&amp;/giu, "&")
     .replace(/&quot;/giu, "\"")
     .replace(/&#39;/giu, "'")
-    .replace(/```[a-zA-Z0-9_-]*\s*/gu, " ")
+    .replace(/```[a-zA-Z0-9_-]*\s*/gu, " ");
+
+  // 兜底清理历史截断残留的裸 CSS 变量块（例如 `aidrl --bg: 060e18; --panel: 0b1626; ...`）。
+  const cssVarMatches = cleaned.match(/--[a-zA-Z0-9_-]+\s*:\s*[^;]{1,80};?/gu);
+  if (cssVarMatches && cssVarMatches.length >= 2) {
+    cleaned = cleaned.replace(/(?:[.#]?[a-zA-Z0-9_-]+\s*\{?\s*)?(?:--[a-zA-Z0-9_-]+\s*:\s*[^;{}]{1,80};?\s*){2,}\}?/gu, " ");
+  }
+
+  cleaned = cleaned
     .replace(/[#*_`~>|]+/gu, " ")
     .replace(/\s+/gu, " ")
     .trim();
-  if (!cleaned) return "";
+  if (!cleaned || /^[.…\-:;{}\s]+$/u.test(cleaned)) return "";
   return cleaned.length > max ? `${cleaned.slice(0, max)}…` : cleaned;
+}
+
+const SILENT_TASK_NAME_HINT = /(?:无需审核|自删自改|静默|记忆整理|自动维护|自动清理)/u;
+
+/**
+ * 推导一条运行记录在工作台收件箱中的结算策略：
+ * - 显式配置（`completionPolicy`）始终最高优先级；
+ * - 实际改动了工作区文件（`changedFileCount > 0`）→ `review`（必须进待验收改动）；
+ * - 一次性派发单（`dispatch`）→ `review`；
+ * - 名称显式表明静默/无需审核的例行维护 → `silent`；
+ * - 其余周期定时/巡检/日报 → `briefing`（仅保留最新一期未读）。
+ */
+export function inferAutomationCompletionPolicy(input: {
+  explicit?: AutomationCompletionPolicy;
+  trigger: AutomationRunRecord["trigger"];
+  taskName?: string;
+  changedFileCount?: number;
+  taskKind?: AutomationTask["kind"];
+}): AutomationCompletionPolicy {
+  if (input.explicit === "review" || input.explicit === "briefing" || input.explicit === "silent") {
+    return input.explicit;
+  }
+  if ((input.changedFileCount ?? 0) > 0) return "review";
+  if (input.trigger === "dispatch" || input.taskKind === "dispatch") return "review";
+  if (input.taskName && SILENT_TASK_NAME_HINT.test(input.taskName)) return "silent";
+  if (input.trigger === "cron" || input.taskKind === "schedule") return "briefing";
+  return "review";
+}
+
+export type WorkbenchInboxBucket = "attention" | "review" | "briefing" | "archived";
+
+/** 为每条简报类规则计算最新一次成功运行 id，保证收件箱「最新简报」不堆积多天历史红点。 */
+export function computeLatestBriefingRunIds(
+  runs: readonly AutomationRunRecord[],
+  taskById?: ReadonlyMap<string, AutomationTask>
+): Map<string, string> {
+  const latest = new Map<string, { id: string; startedAt: number }>();
+  for (const run of runs) {
+    if (run.status !== "ok") continue;
+    const task = taskById?.get(run.taskId);
+    const policy = inferAutomationCompletionPolicy({
+      explicit: run.completionPolicy ?? task?.completionPolicy,
+      trigger: run.trigger,
+      taskName: run.taskName,
+      changedFileCount: run.changedFiles?.length ?? 0,
+      taskKind: task?.kind
+    });
+    if (policy !== "briefing") continue;
+    const prev = latest.get(run.taskId);
+    if (!prev || run.startedAt > prev.startedAt) {
+      latest.set(run.taskId, { id: run.id, startedAt: run.startedAt });
+    }
+  }
+  const result = new Map<string, string>();
+  for (const [taskId, entry] of latest) result.set(taskId, entry.id);
+  return result;
+}
+
+/** 将单条运行记录归入工作台收件箱分组（attention / review / briefing / archived）。 */
+export function classifyWorkbenchRun(
+  run: AutomationRunRecord,
+  options: {
+    taskById?: ReadonlyMap<string, AutomationTask>;
+    latestBriefingByTask?: ReadonlyMap<string, string>;
+  } = {}
+): WorkbenchInboxBucket {
+  if (run.status === "skipped" || run.status === "delivered") return "archived";
+  if (run.reviewState === "approved" || run.reviewState === "reworked") return "archived";
+  if (run.status === "error" || run.status === "aborted") return "attention";
+  const task = options.taskById?.get(run.taskId);
+  const policy = inferAutomationCompletionPolicy({
+    explicit: run.completionPolicy ?? task?.completionPolicy,
+    trigger: run.trigger,
+    taskName: run.taskName,
+    changedFileCount: run.changedFiles?.length ?? 0,
+    taskKind: task?.kind
+  });
+  if (policy === "silent") return "archived";
+  if (policy === "briefing") {
+    const latestId = options.latestBriefingByTask?.get(run.taskId);
+    if (latestId && latestId !== run.id) return "archived";
+    return "briefing";
+  }
+  return "review";
+}
+
+export interface WorkbenchRunPartitions {
+  /** 异常/中止且未忽略处理。 */
+  attention: AutomationRunRecord[];
+  /** 有改动或显式需验收的交付单。 */
+  review: AutomationRunRecord[];
+  /** 每个简报类规则最新一期未读简报。 */
+  briefing: AutomationRunRecord[];
+  /** 已归档/已读/静默维护/旧期简报/已跳过。 */
+  archived: AutomationRunRecord[];
+  /** 真正需要用户关注的计数（仅异常 + 待验收改动，不含日报简报，避免红点疲劳）。 */
+  attentionCount: number;
+}
+
+/** 统一把运行历史划分为收件箱四桶（按开始时间倒序），供工作台与侧栏角标共用同一口径。 */
+export function partitionWorkbenchRuns(
+  runs: readonly AutomationRunRecord[],
+  tasks: readonly AutomationTask[] = []
+): WorkbenchRunPartitions {
+  const sorted = [...runs].sort((left, right) => right.startedAt - left.startedAt);
+  const taskById = new Map(tasks.map((task) => [task.id, task]));
+  const latestBriefingByTask = computeLatestBriefingRunIds(sorted, taskById);
+  const attention: AutomationRunRecord[] = [];
+  const review: AutomationRunRecord[] = [];
+  const briefing: AutomationRunRecord[] = [];
+  const archived: AutomationRunRecord[] = [];
+  for (const run of sorted) {
+    const bucket = classifyWorkbenchRun(run, { taskById, latestBriefingByTask });
+    if (bucket === "attention") attention.push(run);
+    else if (bucket === "review") review.push(run);
+    else if (bucket === "briefing") briefing.push(run);
+    else archived.push(run);
+  }
+  return {
+    attention,
+    review,
+    briefing,
+    archived,
+    attentionCount: attention.length + review.length
+  };
 }
 
 /**

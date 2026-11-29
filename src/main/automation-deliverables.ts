@@ -17,7 +17,9 @@ export interface WorkspaceGitSnapshot {
 
 async function runGit(cwd: string, args: string[]): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync("git", args, {
+    // 禁用 core.quotePath，让 git 直接输出 UTF-8 中文/非 ASCII 路径，
+    // 避免 status/diff 把中文文件名编码成 \351\200\232 这类八进制转义串。
+    const { stdout } = await execFileAsync("git", ["-c", "core.quotePath=false", ...args], {
       cwd,
       timeout: GIT_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
@@ -29,10 +31,39 @@ async function runGit(cwd: string, args: string[]): Promise<string | undefined> 
   }
 }
 
+/** 解码 git C-style 引号路径（含八进制 UTF-8 字节序列，例如 `\351\200\232`）。 */
+function decodeGitEscapedString(inner: string): string {
+  const bytes: number[] = [];
+  for (let i = 0; i < inner.length; i += 1) {
+    const ch = inner[i]!;
+    if (ch === "\\" && i + 1 < inner.length) {
+      const oct = inner.slice(i + 1, i + 4);
+      if (/^[0-7]{3}$/u.test(oct)) {
+        bytes.push(Number.parseInt(oct, 8));
+        i += 3;
+        continue;
+      }
+      const next = inner[i + 1]!;
+      i += 1;
+      if (next === "n") bytes.push(0x0a);
+      else if (next === "r") bytes.push(0x0d);
+      else if (next === "t") bytes.push(0x09);
+      else if (next === "b") bytes.push(0x08);
+      else if (next === "f") bytes.push(0x0c);
+      else if (next === "v") bytes.push(0x0b);
+      else if (next === "a") bytes.push(0x07);
+      else bytes.push(...Buffer.from(next, "utf8"));
+      continue;
+    }
+    bytes.push(...Buffer.from(ch, "utf8"));
+  }
+  return Buffer.from(bytes).toString("utf8");
+}
+
 function unquoteGitPath(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.startsWith("\"") && trimmed.endsWith("\"")) {
-    return trimmed.slice(1, -1).replace(/\\"/gu, "\"").replace(/\\\\/gu, "\\");
+    return decodeGitEscapedString(trimmed.slice(1, -1));
   }
   return trimmed;
 }

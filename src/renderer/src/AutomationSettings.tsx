@@ -4,7 +4,7 @@
 
 import { ArrowUpRight, ChevronDown, Clock, Cpu, Gauge, ListChecks, MessageSquarePlus, ShieldCheck, SlidersHorizontal, Users, X, Zap } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import type { AccessMode, AutomationSchedule, AutomationTask, DesktopSettings, ModelOption, ProviderOption } from "../../shared/protocol";
+import type { AccessMode, AutomationCompletionPolicy, AutomationSchedule, AutomationTask, DesktopSettings, ModelOption, ProviderOption } from "../../shared/protocol";
 import { formatAutomationDelay } from "../../shared/automation";
 import { buildCron, describeCron, DEFAULT_SCHEDULE_PARTS, pad2, SCHEDULE_PRESETS, WEEKDAY_OPTIONS, type SchedulePreset } from "./lib/automation-schedule";
 import { selectableCatalogModels } from "./lib/model-list";
@@ -54,6 +54,13 @@ const ACCESS_MODES: { value: AccessMode; label: string }[] = [
   { value: "workspace", label: "工作区访问" },
   { value: "ask", label: "每次询问" },
   { value: "read-only", label: "只读" }
+];
+
+const COMPLETION_POLICIES: { value: "" | AutomationCompletionPolicy; label: string }[] = [
+  { value: "", label: "自动判断（有改动待验收 · 日报仅留最新 · 维护静默）" },
+  { value: "review", label: "进入「待验收改动」（适合代码修改/需核对产物）" },
+  { value: "briefing", label: "进入「最新简报」（同规则仅保留最新一期未读）" },
+  { value: "silent", label: "静默归档（成功不打扰，仅失败/超时提醒）" }
 ];
 
 const TIMEOUT_OPTIONS: { value: string; label: string }[] = [
@@ -150,6 +157,8 @@ export function AutomationForm({ initial, models, providers, settings, workspace
   const [timeoutValue, setTimeoutValue] = useState(initial?.timeoutMinutes !== undefined ? String(initial.timeoutMinutes) : "");
   const [maxRetries, setMaxRetries] = useState(initial?.maxRetries ?? 0);
   const [misfirePolicy, setMisfirePolicy] = useState<"skip" | "catchup">(initial?.misfirePolicy ?? "skip");
+  const [completionPolicy, setCompletionPolicy] = useState<"" | AutomationCompletionPolicy>(initial?.completionPolicy ?? "");
+  const [reportToPersonal, setReportToPersonal] = useState(initial?.reportToPersonal === true);
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(
     initial?.model
     || initial?.teamMode
@@ -157,6 +166,8 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     || initial?.timeoutMinutes !== undefined
     || (initial?.maxRetries ?? 0) > 0
     || initial?.misfirePolicy === "catchup"
+    || initial?.completionPolicy
+    || initial?.reportToPersonal
     || (initial?.schedule.kind === "cron" && initial.schedule.timezone)
     || initial?.skillName
     || initial?.subagentName
@@ -178,12 +189,16 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     if (target === "background" && sessionPolicy === "daily") tags.push("按日复用");
     if (target === "background" && timeoutValue !== "") tags.push(timeoutValue === "0" ? "不限时" : `${timeoutValue}m 超时`);
     if (target === "background" && maxRetries > 0) tags.push(`重试 ${maxRetries} 次`);
+    if (target === "background" && completionPolicy === "silent") tags.push("静默归档");
+    else if (target === "background" && completionPolicy === "briefing") tags.push("最新简报");
+    else if (target === "background" && completionPolicy === "review") tags.push("需验收");
+    if (target === "background" && reportToPersonal) tags.push("汇报总控");
     if (timing === "cron" && misfirePolicy === "catchup") tags.push("4h 补跑");
     if (timing === "cron" && timezone.trim()) tags.push(timezone.trim());
     if (target === "background" && skillName) tags.push(`/skill:${skillName}`);
     if (target === "background" && subagentName) tags.push(`子代理:${subagentName}`);
     return tags.length > 0 ? tags.join(" · ") : "默认模型 · 沿用助手技能 · 全局超时";
-  }, [modelValue, target, teamMode, sessionPolicy, timeoutValue, maxRetries, timing, misfirePolicy, timezone, skillName, subagentName]);
+  }, [modelValue, target, teamMode, sessionPolicy, timeoutValue, maxRetries, completionPolicy, reportToPersonal, timing, misfirePolicy, timezone, skillName, subagentName]);
 
   const sessionChoices = useMemo(() => {
     const sorted = sessions
@@ -298,6 +313,9 @@ export function AutomationForm({ initial, models, providers, settings, workspace
       ...(target === "background" && parsedTimeout !== undefined && Number.isFinite(parsedTimeout) ? { timeoutMinutes: parsedTimeout } : {}),
       ...(target === "background" && maxRetries > 0 ? { maxRetries } : {}),
       ...(timing === "cron" && misfirePolicy === "catchup" ? { misfirePolicy: "catchup" } : {}),
+      ...(target === "background" && completionPolicy ? { completionPolicy } : {}),
+      ...(target === "background" && reportToPersonal ? { reportToPersonal: true } : {}),
+      ...(initial?.replyTo ? { replyTo: initial.replyTo } : {}),
       enabled,
       createdAt: initial?.createdAt ?? Date.now(),
       ...(initial?.lastRun ? { lastRun: initial.lastRun } : {})
@@ -438,9 +456,18 @@ export function AutomationForm({ initial, models, providers, settings, workspace
                         </div>
                       </label>
                     </div>
+                    <label>完成后收件箱策略
+                      <select aria-label="完成后收件箱策略" value={completionPolicy} onChange={(event) => setCompletionPolicy(event.target.value as "" | AutomationCompletionPolicy)}>
+                        {COMPLETION_POLICIES.map((item) => <option key={item.value || "auto"} value={item.value}>{item.label}</option>)}
+                      </select>
+                    </label>
                     <label className="automation-checkbox-row">
                       <input type="checkbox" checked={teamMode} onChange={(event) => setTeamMode(event.target.checked)} />
                       <span><Users size={13} />开启团队模式（后台 Lead 可拉起成员或外部 CLI 并行协作与审查）</span>
+                    </label>
+                    <label className="automation-checkbox-row">
+                      <input type="checkbox" aria-label="汇报到 Personal 总控" checked={reportToPersonal} onChange={(event) => setReportToPersonal(event.target.checked)} />
+                      <span>跑完自动向 Personal 总控主线（及唯一 IM Bot）汇报结论</span>
                     </label>
                   </>
                 )}

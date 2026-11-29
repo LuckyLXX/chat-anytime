@@ -19,6 +19,15 @@ describe("parsePorcelainStatus & parseNumstat", () => {
     expect(map.get("src/b.ts")?.status).toBe("renamed");
   });
 
+  it("decodes git octal-escaped UTF-8 paths in porcelain and numstat outputs", () => {
+    // "docs/中文说明.md" in UTF-8 octal escapes
+    const octal = String.raw`"docs/\344\270\255\346\226\207\350\257\264\346\230\216.md"`;
+    const map = parsePorcelainStatus(`?? ${octal}\n`);
+    expect(map.get("docs/中文说明.md")?.status).toBe("added");
+    const stats = parseNumstat(`10\t2\t${octal}\n`);
+    expect(stats.get("docs/中文说明.md")).toEqual({ added: 10, removed: 2 });
+  });
+
   it("parses git numstat and ignores binary '-' rows", () => {
     const stats = parseNumstat([
       "12\t3\tsrc/existing.ts",
@@ -63,16 +72,19 @@ describe("snapshotWorkspaceGitState & diffWorkspaceDeliverables", () => {
     const before = await snapshotWorkspaceGitState(repoDir);
     expect(before).toBeDefined();
 
-    // Changes made DURING the run
+    // Changes made DURING the run (including non-ASCII Chinese filename)
     writeFileSync(join(repoDir, "tracked.txt"), "line1\nline2-updated\nline3\n", "utf8");
     writeFileSync(join(repoDir, "created.md"), "# Report\n", "utf8");
+    writeFileSync(join(repoDir, "中文报告.md"), "# 中文交付\n", "utf8");
 
     const deliverables = await diffWorkspaceDeliverables(repoDir, before);
     const paths = deliverables.map((item) => item.path);
     expect(paths).toContain("tracked.txt");
     expect(paths).toContain("created.md");
+    expect(paths).toContain("中文报告.md");
     expect(paths).not.toContain("pre-dirty.txt");
     expect(deliverables.find((item) => item.path === "tracked.txt")).toMatchObject({ status: "modified", added: 2, removed: 1 });
     expect(deliverables.find((item) => item.path === "created.md")).toMatchObject({ status: "added" });
+    expect(deliverables.find((item) => item.path === "中文报告.md")).toMatchObject({ status: "added" });
   });
 });

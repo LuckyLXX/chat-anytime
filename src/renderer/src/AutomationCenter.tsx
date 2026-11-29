@@ -1,16 +1,21 @@
-// 统一全页「任务工作台（Agent Workbench）」：
-// - 任务看板（overview / runs 统一）：去聊天框化，聚焦四列异步工单流转（待执行 → 执行中 → 待验收 → 已归档）
-//   与右侧交付验收抽屉（改动文件摘要 + 结论要点 + 一键验收归档 / 打回原会话续跑 / 完整转写）；
-// - 定时规则（tasks）：周期与提醒规则管理 + 提示词/参数详情 + 7 天趋势 + 单任务运行回放；
-// - 派发任务单（+ 派发任务单弹窗）：支持常用模板与多工作区一键批量并发派发。
+// 统一全页「任务工作台（Personal Agent 后台控制塔与交付收件箱）」：
+// - 收件箱（inbox / overview）：顶部动态 Live 运行与审批条（空闲自动折叠为单行）+ 左聚焦高信号收件箱
+//   （需处理异常 / 待验收改动 / 最新简报，空组不占位、日报同规则仅留最新一期）+ 右常驻阅读/验收画布；
+// - 定时规则（tasks）：周期与提醒规则管理 + 提示词/结算策略/Personal 回报参数 + 7 天趋势 + 单任务运行回放；
+// - 执行历史（history / runs）：独立归档流水，支持按日期分组或按规则折叠，避免旧日报挤占主视图；
+// - 派发任务单（+ 派发任务单弹窗）：复用 Personal 项目路由表，支持 SOP 模板与多工作区并发派发。
 
 import {
   AlertCircle,
+  AlertTriangle,
+  Archive,
   ArrowLeft,
   Bot,
   CalendarClock,
   Check,
+  CheckCheck,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   CircleSlash,
   CircleStop,
@@ -18,14 +23,20 @@ import {
   Cpu,
   ExternalLink,
   FileCode2,
+  FileText,
   Folder,
+  Globe2,
+  History,
+  Inbox,
   Key,
   Layers,
   Loader2,
   MessageSquare,
+  Newspaper,
   Pencil,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   ScrollText,
@@ -44,17 +55,33 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   AccessMode,
   AutomationActiveRun,
+  AutomationCompletionPolicy,
   AutomationDeliverableFile,
   AutomationDispatchInput,
   AutomationQueuedRun,
   AutomationReviewState,
   AutomationRunRecord,
   AutomationTask,
+  BrowserBackgroundSessionInfo,
   DesktopSettings,
   ModelOption,
+  PermissionDecision,
+  PermissionRequest,
   ProviderOption
 } from "../../shared/protocol";
-import { formatAutomationNextRun, formatAutomationSchedule, isDispatchTask, nextAutomationRun, plainTextAutomationPreview } from "../../shared/automation";
+import {
+  classifyWorkbenchRun,
+  formatAutomationNextRun,
+  formatAutomationSchedule,
+  inferAutomationCompletionPolicy,
+  isDispatchTask,
+  nextAutomationRun,
+  partitionWorkbenchRuns,
+  plainTextAutomationPreview,
+  type WorkbenchInboxBucket
+} from "../../shared/automation";
+import { findPersonalRouteByWorkspace } from "../../shared/personal";
+import { toolLabel } from "../../shared/locale";
 import { humanCronLabel } from "./lib/automation-schedule";
 import { AutomationDispatchDialog } from "./AutomationDispatchDialog";
 import { AutomationForm } from "./AutomationSettings";
@@ -76,7 +103,9 @@ import { ExitWrap, useExitPresenceValue } from "./components/Presence";
 import { useDesktopStore } from "./store";
 
 export type AutomationCenterTab = "overview" | "tasks" | "runs";
-type ActiveView = "overview" | "tasks";
+type ActiveView = "inbox" | "tasks" | "history";
+type HistoryGroupMode = "day" | "task";
+type HistoryStatusFilter = "all" | "ok" | "error" | "aborted";
 
 export interface AutomationCenterProps {
   models: ModelOption[];
@@ -84,6 +113,11 @@ export interface AutomationCenterProps {
   settings: DesktopSettings;
   workspacePath?: string;
   activeAgentId: string;
+  /** 后台派发任务的待审批权限（Personal Agent 透传审批）。 */
+  permissions?: PermissionRequest[];
+  /** 当前活跃的后台浏览器会话（供运行条一键拉起围观/接管）。 */
+  backgroundBrowsers?: BrowserBackgroundSessionInfo[];
+  onOpenBackgroundBrowser?(tabId: string): void;
   initialTab?: AutomationCenterTab;
   initialTaskId?: string;
   highlight?: AutomationRunsHighlight;
@@ -96,8 +130,13 @@ export interface AutomationCenterProps {
 
 type TaskFilter = "all" | "active" | "paused" | "dispatch";
 
-type DrawerTarget =
-  | { kind: "run"; run: AutomationRunRecord }
+type CanvasSelection =
+  | { kind: "run"; id: string }
+  | { kind: "live"; taskId: string }
+  | { kind: "queued"; taskId: string };
+
+type CanvasTarget =
+  | { kind: "run"; run: AutomationRunRecord; bucket: WorkbenchInboxBucket }
   | { kind: "live"; active: AutomationActiveRun }
   | { kind: "queued"; queued: AutomationQueuedRun };
 
@@ -113,6 +152,12 @@ const ACCESS_LABEL: Record<AccessMode, string> = {
   workspace: "工作区访问",
   ask: "每次询问",
   "read-only": "只读"
+};
+
+const POLICY_LABEL: Record<AutomationCompletionPolicy, string> = {
+  review: "待验收改动",
+  briefing: "仅留最新简报",
+  silent: "静默归档"
 };
 
 const TRIGGER_LABEL: Record<AutomationRunRecord["trigger"], string> = {
@@ -131,10 +176,11 @@ const FILE_STATUS_LABEL: Record<AutomationDeliverableFile["status"], string> = {
 const DAY_MS = 86_400_000;
 const WEEKDAY_LABEL = ["日", "一", "二", "三", "四", "五", "六"] as const;
 
-function normalizeView(tab?: AutomationCenterTab, initialTaskId?: string): ActiveView {
+function normalizeView(tab?: AutomationCenterTab, initialTaskId?: string, hasHighlight?: boolean): ActiveView {
   if (tab === "tasks") return "tasks";
-  if (tab === "overview" || tab === "runs") return "overview";
-  return initialTaskId ? "tasks" : "overview";
+  if (tab === "runs") return hasHighlight ? "inbox" : "history";
+  if (tab === "overview") return "inbox";
+  return initialTaskId ? "tasks" : "inbox";
 }
 
 /** 推导运行记录的看板验收态（兼容未写入 reviewState 的历史记录）。 */
@@ -177,17 +223,31 @@ function weekTrend(taskRuns: readonly AutomationRunRecord[], taskId: string, now
   });
 }
 
+function historyDayLabel(ts: number, now: number): string {
+  const startOfToday = new Date(now);
+  startOfToday.setHours(0, 0, 0, 0);
+  const date = new Date(ts);
+  const startOfThatDay = new Date(date);
+  startOfThatDay.setHours(0, 0, 0, 0);
+  const diffDays = Math.round((startOfToday.getTime() - startOfThatDay.getTime()) / DAY_MS);
+  if (diffDays === 0) return "今天";
+  if (diffDays === 1) return "昨天";
+  const pad = (v: number): string => String(v).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
 function ParamRow({ icon, label, value, title }: { icon: ReactNode; label: string; value: ReactNode; title?: string }): ReactNode {
   return <div className="automation-center-param" title={title}><span className="automation-center-param-icon">{icon}</span><span>{label}</span><b>{value}</b></div>;
 }
 
 /**
- * 交付验收与转写抽屉：
- * - 完结任务默认展示「交付摘要」（结论 + 改动文件清单 + 风险提示 + 任务要求），不用翻原始聊天泡泡；
- * - 一键切换「完整转写」查看实时或历史对话；
- * - 底部固定验收闭环动作：「验收通过（归档）」/「打回并补充要求（原会话续跑）」/「进入会话接管」。
+ * 常驻阅读 / 验收画布（Master-Detail 右栏，或规则详情内联预览）：
+ * - 简报（briefing）默认优先切到「正文阅读（完整转写）」，直接舒适阅读排版后的日报内容；
+ * - 有文件改动的交付单默认展「交付摘要」（结论 + 改动文件清单 + 任务要求）；
+ * - 异常/已中止单语义明确，主操作是「重新运行」与「忽略归档」，不误导为“验收通过”；
+ * - 底部提供完整闭环：「验收通过 / 标为已读 / 忽略归档」「打回补充要求（原会话续跑）」「进入完整会话」。
  */
-function ReviewDrawer({
+function ReviewCanvas({
   target,
   tasks,
   now,
@@ -200,13 +260,15 @@ function ReviewDrawer({
   onReopenReview,
   onRejectRun,
   onOpenArtifact,
+  onOpenBackgroundBrowser,
+  backgroundBrowser,
   onClose,
   inline = false
 }: {
-  target: DrawerTarget;
+  target: CanvasTarget;
   tasks: readonly AutomationTask[];
   now: number;
-  onOpenFullSession(target: DrawerTarget): void;
+  onOpenFullSession(target: CanvasTarget): void;
   onSelectTask(taskId: string): void;
   onRunTask(task: AutomationTask): void;
   onStopTask(taskId: string, agentId: string): void;
@@ -215,6 +277,8 @@ function ReviewDrawer({
   onReopenReview(runId: string): void;
   onRejectRun(runId: string, feedback: string): void;
   onOpenArtifact(artifact: Artifact): void;
+  onOpenBackgroundBrowser?: (tabId: string) => void;
+  backgroundBrowser?: BrowserBackgroundSessionInfo;
   onClose?: () => void;
   inline?: boolean;
 }): ReactNode {
@@ -234,17 +298,21 @@ function ReviewDrawer({
   const targetSessionId = isRun ? target.run.sessionId : isLive ? target.active.sessionId : undefined;
   const targetAgentId = isRun ? target.run.agentId : isLive ? target.active.agentId : target.queued.agentId;
 
-  const [drawerTab, setDrawerTab] = useState<"summary" | "transcript">(() => (isLive ? "transcript" : "summary"));
+  const isBriefing = isRun && target.bucket === "briefing";
+  const isAttention = isRun && target.bucket === "attention";
+  const defaultTab: "summary" | "transcript" = isLive || isBriefing ? "transcript" : "summary";
+
+  const [drawerTab, setDrawerTab] = useState<"summary" | "transcript">(defaultTab);
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectText, setRejectText] = useState("");
 
   useEffect(() => {
-    setDrawerTab(isLive ? "transcript" : "summary");
+    setDrawerTab(isLive || isBriefing ? "transcript" : "summary");
     setRejectOpen(false);
     setRejectText("");
-  }, [key, isLive, isQueued]);
+  }, [key, isLive, isQueued, isBriefing]);
 
-  // 预拉转写：实时任务 2.5s 轮询，历史运行打开抽屉即预载以便切到「完整转写」零等待。
+  // 预拉转写：实时任务 2.5s 轮询，历史/收件箱条目打开即预载。
   useEffect(() => {
     if (isQueued || !key) return;
     if (isRun && (target.run.status === "skipped" || !target.run.sessionId)) return;
@@ -289,9 +357,13 @@ function ReviewDrawer({
       ? "queued"
       : target.run.status === "error"
         ? "error"
-        : reviewState === "pending"
-          ? "review"
-          : target.run.status;
+        : target.run.status === "aborted"
+          ? "aborted"
+          : isBriefing
+            ? "briefing"
+            : target.bucket === "review"
+              ? "review"
+              : target.run.status;
 
   const statusLabel = isLive
     ? "后台执行中"
@@ -305,11 +377,15 @@ function ReviewDrawer({
             ? "执行失败"
             : target.run.status === "aborted"
               ? "已中止"
-              : reviewState === "pending"
-                ? "待验收交付"
-                : reviewState === "approved"
-                  ? "已验收归档"
-                  : AUTOMATION_LAST_RUN_LABEL[target.run.status as keyof typeof AUTOMATION_LAST_RUN_LABEL] ?? target.run.status;
+              : isBriefing
+                ? "最新简报"
+                : target.bucket === "review"
+                  ? "待验收改动"
+                  : reviewState === "approved"
+                    ? "已归档"
+                    : reviewState === "reworked"
+                      ? "已打回续跑"
+                      : AUTOMATION_LAST_RUN_LABEL[target.run.status as keyof typeof AUTOMATION_LAST_RUN_LABEL] ?? target.run.status;
 
   const fullSummary = isRun && target.run.preview ? plainTextAutomationPreview(target.run.preview, 1_200) : undefined;
   const changedFiles = isRun ? (target.run.changedFiles ?? []) : [];
@@ -329,17 +405,18 @@ function ReviewDrawer({
   }
 
   return (
-    <section className={`workbench-drawer${inline ? " inline" : ""}`} aria-label="交付验收详情">
+    <section className={`workbench-drawer${inline ? " inline" : " canvas"}`} aria-label="交付验收详情">
       <header className="workbench-drawer-head">
         <div className="workbench-drawer-top">
           <span className={`workbench-status-pill ${statusTone}`}>
-            {isLive ? <Loader2 size={11} className="spinning" /> : isQueued ? <Clock size={11} /> : target.run.status === "error" ? <XCircle size={11} /> : target.run.status === "aborted" ? <CircleStop size={11} /> : target.run.status === "skipped" ? <CircleSlash size={11} /> : <CheckCircle2 size={11} />}
+            {isLive ? <Loader2 size={11} className="spinning" /> : isQueued ? <Clock size={11} /> : target.run.status === "error" ? <XCircle size={11} /> : target.run.status === "aborted" ? <CircleStop size={11} /> : target.run.status === "skipped" ? <CircleSlash size={11} /> : isBriefing ? <Newspaper size={11} /> : <CheckCircle2 size={11} />}
             {statusLabel}
           </span>
           {round && round > 1 ? <span className="workbench-round-pill">第 {round} 轮</span> : null}
+          {isRun && target.run.reportedToPersonal ? <span className="workbench-personal-pill" title="已自动向 Personal 总控主线汇报"><Radio size={10} />已报总控</span> : null}
           <h2 title={taskName}>{taskName}</h2>
           {canOpenSession && (
-            <button type="button" className="automation-center-action icon-only" title="刷新转写" aria-label="刷新转写" onClick={refreshNow}>
+            <button type="button" className="automation-center-action icon-only" title="刷新内容" aria-label="刷新内容" onClick={refreshNow}>
               <RefreshCw size={12} />
             </button>
           )}
@@ -358,16 +435,39 @@ function ReviewDrawer({
           {modelId && <span><Cpu size={11} />{modelId}</span>}
           {skillName && <span><Sparkles size={11} />/skill:{skillName}</span>}
           {teamMode && <span><Users size={11} />团队模式</span>}
+          {isLive && backgroundBrowser && onOpenBackgroundBrowser && (
+            <button
+              type="button"
+              className="workbench-inline-browser-pill"
+              onClick={() => onOpenBackgroundBrowser(backgroundBrowser.tabId)}
+            >
+              <Globe2 size={11} />
+              <span>{backgroundBrowser.automating ? `浏览器：${backgroundBrowser.automating}` : "围观/接管后台浏览器"}</span>
+            </button>
+          )}
         </div>
 
         {!isQueued && (
           <div className="workbench-drawer-tabs" role="tablist" aria-label="详情内容切换">
-            <button type="button" role="tab" aria-selected={drawerTab === "summary"} className={drawerTab === "summary" ? "active" : ""} onClick={() => setDrawerTab("summary")}>
-              <FileCode2 size={11} />交付摘要{changedFiles.length > 0 ? <em>{changedFiles.length}</em> : null}
-            </button>
-            <button type="button" role="tab" aria-selected={drawerTab === "transcript"} className={drawerTab === "transcript" ? "active" : ""} onClick={() => setDrawerTab("transcript")}>
-              <ScrollText size={11} />完整转写{isLive ? <em className="live">实时</em> : null}
-            </button>
+            {isBriefing ? (
+              <>
+                <button type="button" role="tab" aria-selected={drawerTab === "transcript"} className={drawerTab === "transcript" ? "active" : ""} onClick={() => setDrawerTab("transcript")}>
+                  <FileText size={11} />正文阅读
+                </button>
+                <button type="button" role="tab" aria-selected={drawerTab === "summary"} className={drawerTab === "summary" ? "active" : ""} onClick={() => setDrawerTab("summary")}>
+                  <FileCode2 size={11} />摘要与元信息{changedFiles.length > 0 ? <em>{changedFiles.length}</em> : null}
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" role="tab" aria-selected={drawerTab === "summary"} className={drawerTab === "summary" ? "active" : ""} onClick={() => setDrawerTab("summary")}>
+                  <FileCode2 size={11} />交付摘要{changedFiles.length > 0 ? <em>{changedFiles.length}</em> : null}
+                </button>
+                <button type="button" role="tab" aria-selected={drawerTab === "transcript"} className={drawerTab === "transcript" ? "active" : ""} onClick={() => setDrawerTab("transcript")}>
+                  <ScrollText size={11} />完整转写{isLive ? <em className="live">实时</em> : null}
+                </button>
+              </>
+            )}
           </div>
         )}
       </header>
@@ -381,7 +481,7 @@ function ReviewDrawer({
             </div>
             {feedback && (
               <div className="workbench-summary-block">
-                <h4>打回修改意见（第 {round ?? 2} 轮）</h4>
+                <h4>补充修改意见（第 {round ?? 2} 轮）</h4>
                 <p>{feedback}</p>
               </div>
             )}
@@ -403,7 +503,7 @@ function ReviewDrawer({
             {isRun && target.run.status === "aborted" && (
               <div className="workbench-callout warning">
                 <CircleStop size={14} />
-                <span>{target.run.error ?? "该次运行已中止，可检查中间产出或直接打回续跑。"}</span>
+                <span>{target.run.error ?? "该次运行已中止，可直接重新运行、补充要求续跑或忽略归档。"}</span>
               </div>
             )}
             {isRun && target.run.status === "skipped" && (
@@ -432,7 +532,7 @@ function ReviewDrawer({
             ) : isRun && target.run.status === "ok" ? (
               <div className="workbench-summary-block">
                 <h4>交付结论摘要</h4>
-                <p className="muted">已完成执行，可切换「完整转写」或进入会话查看详细输出。</p>
+                <p className="muted">已完成执行，可切换「{isBriefing ? "正文阅读" : "完整转写"}」查看排版后的完整输出。</p>
               </div>
             ) : null}
 
@@ -458,7 +558,7 @@ function ReviewDrawer({
                     ))}
                   </ul>
                 ) : (
-                  <p className="muted">本次运行未检测到工作区 git 文件变更（可能是纯分析/巡检类报告，或该目录非 git 仓库）。</p>
+                  <p className="muted">本次运行未检测到工作区 git 文件变更（纯分析 / 简报 / 巡检任务，或该目录非 git 仓库）。</p>
                 )}
               </div>
             )}
@@ -490,7 +590,7 @@ function ReviewDrawer({
             ) : transcript === undefined ? (
               <div className="workbench-inspector-placeholder">
                 <Loader2 size={18} className="spinning" />
-                <span>正在读取运行记录…</span>
+                <span>正在读取运行内容…</span>
               </div>
             ) : transcript.messages.length === 0 ? (
               <div className="workbench-inspector-placeholder">
@@ -503,17 +603,23 @@ function ReviewDrawer({
         )}
       </div>
 
-      {/* 底部验收与操作闭环 */}
+      {/* 底部语义化操作闭环 */}
       <footer className="workbench-drawer-foot">
-        {isRun && reviewState === "pending" && rejectOpen && (
+        {isRun && rejectOpen && (
           <div className="workbench-reject-box">
             <label>
-              <span>补充返工意见（将在原后台会话中接着修改）：</span>
+              <span>补充要求（将在原后台会话中接着修改，完成后自动回报）：</span>
               <textarea
                 rows={2}
                 value={rejectText}
                 placeholder="例如：把报错根因补进文档并重新跑通回归测试…"
                 onChange={(event) => setRejectText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                    event.preventDefault();
+                    submitReject();
+                  }
+                }}
               />
             </label>
             <div className="workbench-reject-actions">
@@ -525,7 +631,7 @@ function ReviewDrawer({
           </div>
         )}
 
-        {!(isRun && reviewState === "pending" && rejectOpen) && (
+        {!(isRun && rejectOpen) && (
           <div className="workbench-drawer-actions">
             {isQueued ? (
               <button type="button" className="automation-center-action danger" onClick={() => onCancelQueued(target.queued.taskId)}>
@@ -542,6 +648,29 @@ function ReviewDrawer({
                   <Square size={11} />停止本次
                 </button>
               </>
+            ) : isAttention ? (
+              <>
+                {linkedTask && (
+                  <button type="button" className="workbench-approve-btn" data-control="automation-run" disabled={Boolean(linkedTask.workspaceIssue)} onClick={() => onRunTask(linkedTask)}>
+                    <Play size={13} />重新运行
+                  </button>
+                )}
+                <button type="button" className="automation-center-action" data-action="reject-run" onClick={() => setRejectOpen(true)}>
+                  <Undo2 size={12} />补充要求续跑
+                </button>
+                <button type="button" className="automation-center-action" data-action="approve-run" onClick={() => onApproveRun(target.run.id)}>
+                  <X size={12} />忽略并归档
+                </button>
+              </>
+            ) : isBriefing ? (
+              <>
+                <button type="button" className="workbench-approve-btn" data-action="approve-run" onClick={() => onApproveRun(target.run.id)}>
+                  <Check size={13} />标为已读
+                </button>
+                <button type="button" className="automation-center-action" data-action="reject-run" onClick={() => setRejectOpen(true)}>
+                  <Undo2 size={12} />追问续跑
+                </button>
+              </>
             ) : reviewState === "pending" ? (
               <>
                 <button type="button" className="workbench-approve-btn" data-action="approve-run" onClick={() => onApproveRun(target.run.id)}>
@@ -556,8 +685,13 @@ function ReviewDrawer({
             ) : (
               <>
                 {target.run.status !== "skipped" && (
+                  <button type="button" className="automation-center-action" data-action="reject-run" onClick={() => setRejectOpen(true)}>
+                    <Undo2 size={11} />追问续跑
+                  </button>
+                )}
+                {target.run.status !== "skipped" && (
                   <button type="button" className="automation-center-action" onClick={() => onReopenReview(target.run.id)}>
-                    <RotateCcw size={11} />移回待验收
+                    <RotateCcw size={11} />移回收件箱
                   </button>
                 )}
                 {linkedTask && (
@@ -577,7 +711,7 @@ function ReviewDrawer({
                 <ExternalLink size={11} />进入完整会话
               </button>
             )}
-            {isRun && reviewState === "pending" && linkedTask && (
+            {isRun && !isAttention && reviewState === "pending" && linkedTask && (
               <button type="button" className="workbench-text-action" data-control="automation-run" disabled={Boolean(linkedTask.workspaceIssue)} onClick={() => onRunTask(linkedTask)}>
                 <Play size={10} />全新重跑
               </button>
@@ -600,6 +734,9 @@ export function AutomationCenter({
   settings,
   workspacePath,
   activeAgentId,
+  permissions = [],
+  backgroundBrowsers = [],
+  onOpenBackgroundBrowser,
   initialTab,
   initialTaskId,
   highlight,
@@ -613,23 +750,40 @@ export function AutomationCenter({
   const queue = useDesktopStore((state) => state.automationQueue);
   const config = useDesktopStore((state) => state.automationConfig);
 
-  const [view, setView] = useState<ActiveView>(() => normalizeView(initialTab, initialTaskId));
+  const [view, setView] = useState<ActiveView>(() => normalizeView(initialTab, initialTaskId, Boolean(highlight)));
   const [selectedTaskId, setSelectedTaskId] = useState<string | undefined>(initialTaskId);
-  const [drawerKey, setDrawerKey] = useState<{ kind: "run"; id: string } | { kind: "live"; taskId: string } | { kind: "queued"; taskId: string } | undefined>(() =>
+  const [inboxSelection, setInboxSelection] = useState<CanvasSelection | undefined>(() =>
     highlight ? { kind: "run", id: highlight.runId } : undefined
   );
+  const [historySelectionId, setHistorySelectionId] = useState<string | undefined>(undefined);
   const [taskDetailPreviewRun, setTaskDetailPreviewRun] = useState<AutomationRunRecord | undefined>(undefined);
+
+  // 收件箱筛选
   const [boardQuery, setBoardQuery] = useState("");
   const [boardWorkspace, setBoardWorkspace] = useState<string>("all");
+
+  // 执行历史筛选与折叠
+  const [historyQuery, setHistoryQuery] = useState("");
+  const [historyWorkspace, setHistoryWorkspace] = useState<string>("all");
+  const [historyStatus, setHistoryStatus] = useState<HistoryStatusFilter>("all");
+  const [historyGroupMode, setHistoryGroupMode] = useState<HistoryGroupMode>("day");
   const [showSkipped, setShowSkipped] = useState(false);
+  const [expandedRuleGroups, setExpandedRuleGroups] = useState<Record<string, boolean>>({});
+
+  // 定时规则筛选
   const [query, setQuery] = useState("");
   const [taskFilter, setTaskFilter] = useState<TaskFilter>("all");
+
   const [now, setNow] = useState(() => Date.now());
   const [dispatchOpen, setDispatchOpen] = useState(false);
   const [form, setForm] = useState<{ mode: "create" } | { mode: "edit"; task: AutomationTask } | null>(null);
   const [actionError, setActionError] = useState<string>();
   const formPresence = useExitPresenceValue(form, 160);
   const dispatchPresence = useExitPresenceValue(dispatchOpen ? true : null, 160);
+
+  const dispatchPermissions = useMemo(() => permissions.filter((item) => Boolean(item.principal.dispatch)), [permissions]);
+  const browserBySession = useMemo(() => new Map(backgroundBrowsers.map((entry) => [entry.sessionKey, entry])), [backgroundBrowsers]);
+  const personalRoutes = useMemo(() => settings.personal?.routes ?? [], [settings.personal?.routes]);
 
   const activeTaskIds = useMemo(() => {
     const ids = new Set<string>(queue.active.map((item) => item.taskId));
@@ -641,8 +795,8 @@ export function AutomationCenter({
   const hasRunning = activeTaskIds.size > 0;
 
   useEffect(() => {
-    if (initialTab) setView(normalizeView(initialTab, initialTaskId));
-  }, [initialTab, initialTaskId]);
+    if (initialTab) setView(normalizeView(initialTab, initialTaskId, Boolean(highlight)));
+  }, [initialTab, initialTaskId, highlight]);
 
   useEffect(() => {
     if (initialTaskId) {
@@ -651,16 +805,28 @@ export function AutomationCenter({
     }
   }, [initialTaskId]);
 
+  const sortedRuns = useMemo(() => [...runs].sort((left, right) => right.startedAt - left.startedAt), [runs]);
+  const taskById = useMemo(() => new Map(automation.map((item) => [item.id, item])), [automation]);
+  const partitions = useMemo(() => partitionWorkbenchRuns(sortedRuns, automation), [sortedRuns, automation]);
+
+  // 高亮直达：若该记录仍在收件箱则切收件箱，否则切执行历史并精准选中。
   const highlightAt = highlight?.at;
   useEffect(() => {
     if (!highlight) return;
-    setView("overview");
-    setDrawerKey({ kind: "run", id: highlight.runId });
+    const targetRun = sortedRuns.find((run) => run.id === highlight.runId);
+    if (!targetRun) return;
+    const inInbox = partitions.attention.some((r) => r.id === targetRun.id)
+      || partitions.review.some((r) => r.id === targetRun.id)
+      || partitions.briefing.some((r) => r.id === targetRun.id);
+    if (inInbox) {
+      setView("inbox");
+      setInboxSelection({ kind: "run", id: targetRun.id });
+    } else {
+      setView("history");
+      setHistorySelectionId(targetRun.id);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- at 唯一驱动
   }, [highlightAt]);
-
-  // 严格按开始时间倒序。
-  const sortedRuns = useMemo(() => [...runs].sort((left, right) => right.startedAt - left.startedAt), [runs]);
 
   useEffect(() => {
     if (selectedTaskId && automation.some((task) => task.id === selectedTaskId)) return;
@@ -676,24 +842,20 @@ export function AutomationCenter({
     return () => window.clearInterval(timer);
   }, [hasRunning]);
 
-  // Esc 关闭右侧抽屉（弹窗打开时由弹窗自己接管）。
-  useEffect(() => {
-    if (!drawerKey || form || dispatchOpen) return;
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setDrawerKey(undefined);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [drawerKey, form, dispatchOpen]);
-
   const agentNames = useMemo(() => {
     const names = new Map<string, string>();
     for (const agent of settings.agents) names.set(agent.id, agent.name);
     return names;
   }, [settings.agents]);
 
-  // 看板工作区筛选下拉项
-  const boardWorkspaces = useMemo(() => {
+  const workspaceLabelFor = (ws?: string): string => {
+    if (!ws) return "";
+    const route = findPersonalRouteByWorkspace(personalRoutes, ws);
+    return route ? route.name : (workspaceDisplayName(ws) ?? ws);
+  };
+
+  // 工作区筛选选项（Personal 项目路由置顶）
+  const allWorkspaces = useMemo(() => {
     const map = new Map<string, string>();
     const add = (ws?: string): void => {
       const trimmed = ws?.trim();
@@ -701,74 +863,147 @@ export function AutomationCenter({
       const key = workspaceKey(trimmed);
       if (!map.has(key)) map.set(key, trimmed);
     };
+    for (const route of personalRoutes) add(route.workspace);
     for (const item of queue.active) add(item.workspace);
     for (const item of queue.queued) add(item.workspace);
     for (const run of sortedRuns) add(run.workspace);
     return [...map.values()];
-  }, [queue.active, queue.queued, sortedRuns]);
+  }, [personalRoutes, queue.active, queue.queued, sortedRuns]);
 
-  const matchesBoardFilter = (title: string, agentName: string, workspace?: string, extra?: string): boolean => {
-    if (boardWorkspace !== "all") {
-      if (!workspace || workspaceKey(workspace) !== workspaceKey(boardWorkspace)) return false;
+  const matchesFilter = (queryText: string, wsFilter: string, title: string, agentName: string, workspace?: string, extra?: string): boolean => {
+    if (wsFilter !== "all") {
+      if (!workspace || workspaceKey(workspace) !== workspaceKey(wsFilter)) return false;
     }
-    const kw = boardQuery.trim().toLowerCase();
+    const kw = queryText.trim().toLowerCase();
     if (!kw) return true;
+    const routeName = workspace ? (findPersonalRouteByWorkspace(personalRoutes, workspace)?.name ?? "") : "";
     return title.toLowerCase().includes(kw)
       || agentName.toLowerCase().includes(kw)
+      || routeName.toLowerCase().includes(kw)
       || (workspace?.toLowerCase().includes(kw) ?? false)
       || (extra?.toLowerCase().includes(kw) ?? false);
   };
 
-  // 四列看板数据
-  const queuedColumn = useMemo(
-    () => queue.queued.filter((item) => matchesBoardFilter(item.taskName, item.agentName, item.workspace, item.waitingFor)),
+  // 收件箱过滤后分组
+  const liveActive = useMemo(
+    () => queue.active.filter((item) => matchesFilter(boardQuery, boardWorkspace, item.taskName, item.agentName, item.workspace, item.feedback)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [queue.queued, boardWorkspace, boardQuery]
+    [queue.active, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const liveQueued = useMemo(
+    () => queue.queued.filter((item) => matchesFilter(boardQuery, boardWorkspace, item.taskName, item.agentName, item.workspace, item.waitingFor)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [queue.queued, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const attentionList = useMemo(
+    () => partitions.attention.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.error ?? run.preview)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [partitions.attention, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const reviewList = useMemo(
+    () => partitions.review.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.preview)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [partitions.review, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const briefingList = useMemo(
+    () => partitions.briefing.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.preview)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [partitions.briefing, boardQuery, boardWorkspace, personalRoutes]
   );
 
-  const runningColumn = useMemo(
-    () => queue.active.filter((item) => matchesBoardFilter(item.taskName, item.agentName, item.workspace, item.feedback)),
+  const inboxItemsCount = attentionList.length + reviewList.length + briefingList.length;
+  const totalInboxCount = partitions.attention.length + partitions.review.length + partitions.briefing.length;
+  const totalAttentionCount = dispatchPermissions.length + partitions.attentionCount;
+
+  // 收件箱默认选中第一项（保持画布常驻，不再空屏或弹浮层遮挡）
+  const resolvedInboxTarget: CanvasTarget | undefined = useMemo(() => {
+    const resolveSelection = (sel: CanvasSelection | undefined): CanvasTarget | undefined => {
+      if (!sel) return undefined;
+      if (sel.kind === "live") {
+        const found = queue.active.find((item) => item.taskId === sel.taskId);
+        return found ? { kind: "live", active: found } : undefined;
+      }
+      if (sel.kind === "queued") {
+        const found = queue.queued.find((item) => item.taskId === sel.taskId);
+        return found ? { kind: "queued", queued: found } : undefined;
+      }
+      const found = sortedRuns.find((run) => run.id === sel.id);
+      if (!found) return undefined;
+      const bucket = partitions.attention.some((r) => r.id === found.id)
+        ? "attention"
+        : partitions.review.some((r) => r.id === found.id)
+          ? "review"
+          : partitions.briefing.some((r) => r.id === found.id)
+            ? "briefing"
+            : "archived";
+      return { kind: "run", run: found, bucket };
+    };
+
+    const explicit = resolveSelection(inboxSelection);
+    if (explicit) return explicit;
+    if (liveActive[0]) return { kind: "live", active: liveActive[0] };
+    if (attentionList[0]) return { kind: "run", run: attentionList[0], bucket: "attention" };
+    if (reviewList[0]) return { kind: "run", run: reviewList[0], bucket: "review" };
+    if (briefingList[0]) return { kind: "run", run: briefingList[0], bucket: "briefing" };
+    if (liveQueued[0]) return { kind: "queued", queued: liveQueued[0] };
+    return undefined;
+  }, [inboxSelection, queue.active, queue.queued, sortedRuns, partitions, liveActive, attentionList, reviewList, briefingList, liveQueued]);
+
+  // 执行历史视图数据
+  const filteredHistoryRuns = useMemo(() => {
+    return sortedRuns.filter((run) => {
+      if (run.status === "skipped" && !showSkipped) return false;
+      if (historyStatus === "ok" && run.status !== "ok" && run.status !== "delivered") return false;
+      if (historyStatus === "error" && run.status !== "error") return false;
+      if (historyStatus === "aborted" && run.status !== "aborted") return false;
+      return matchesFilter(historyQuery, historyWorkspace, run.taskName, run.agentName, run.workspace, run.preview ?? run.error ?? run.skipReason);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [queue.active, boardWorkspace, boardQuery]
-  );
+  }, [sortedRuns, showSkipped, historyStatus, historyQuery, historyWorkspace, personalRoutes]);
 
-  const pendingReviewAll = useMemo(
-    () => sortedRuns.filter((run) => effectiveReviewState(run) === "pending"),
-    [sortedRuns]
-  );
-
-  const reviewColumn = useMemo(
-    () => pendingReviewAll.filter((run) => matchesBoardFilter(run.taskName, run.agentName, run.workspace, run.preview ?? run.error)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pendingReviewAll, boardWorkspace, boardQuery]
-  );
-
-  const archivedColumn = useMemo(() => {
-    return sortedRuns
-      .filter((run) => {
-        const rs = effectiveReviewState(run);
-        if (rs !== "approved") return false;
-        if (run.status === "skipped" && !showSkipped) return false;
-        return matchesBoardFilter(run.taskName, run.agentName, run.workspace, run.preview ?? run.skipReason);
-      })
-      .slice(0, 40);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sortedRuns, showSkipped, boardWorkspace, boardQuery]);
-
-  const drawerTarget: DrawerTarget | undefined = useMemo(() => {
-    if (!drawerKey) return undefined;
-    if (drawerKey.kind === "live") {
-      const found = queue.active.find((item) => item.taskId === drawerKey.taskId);
-      return found ? { kind: "live", active: found } : undefined;
+  const historyByDay = useMemo(() => {
+    const map = new Map<string, AutomationRunRecord[]>();
+    for (const run of filteredHistoryRuns) {
+      const label = historyDayLabel(run.startedAt, now);
+      const list = map.get(label) ?? [];
+      list.push(run);
+      map.set(label, list);
     }
-    if (drawerKey.kind === "queued") {
-      const found = queue.queued.find((item) => item.taskId === drawerKey.taskId);
-      return found ? { kind: "queued", queued: found } : undefined;
-    }
-    const found = sortedRuns.find((run) => run.id === drawerKey.id);
-    return found ? { kind: "run", run: found } : undefined;
-  }, [drawerKey, queue.active, queue.queued, sortedRuns]);
+    return [...map.entries()];
+  }, [filteredHistoryRuns, now]);
 
+  const historyByTask = useMemo(() => {
+    const map = new Map<string, { taskId: string; taskName: string; agentName: string; workspace?: string; runs: AutomationRunRecord[]; okCount: number; errCount: number }>();
+    for (const run of filteredHistoryRuns) {
+      const existing = map.get(run.taskId);
+      if (existing) {
+        existing.runs.push(run);
+        if (run.status === "ok" || run.status === "delivered") existing.okCount += 1;
+        else if (run.status === "error") existing.errCount += 1;
+      } else {
+        map.set(run.taskId, {
+          taskId: run.taskId,
+          taskName: run.taskName,
+          agentName: run.agentName,
+          workspace: run.workspace,
+          runs: [run],
+          okCount: run.status === "ok" || run.status === "delivered" ? 1 : 0,
+          errCount: run.status === "error" ? 1 : 0
+        });
+      }
+    }
+    return [...map.values()];
+  }, [filteredHistoryRuns]);
+
+  const resolvedHistoryTarget: CanvasTarget | undefined = useMemo(() => {
+    const picked = (historySelectionId ? filteredHistoryRuns.find((run) => run.id === historySelectionId) : undefined)
+      ?? filteredHistoryRuns[0];
+    if (!picked) return undefined;
+    const bucket = classifyWorkbenchRun(picked, { taskById });
+    return { kind: "run", run: picked, bucket };
+  }, [historySelectionId, filteredHistoryRuns, taskById]);
+
+  // 定时规则视图数据
   const scheduledRulesCount = useMemo(() => automation.filter((task) => !isDispatchTask(task)).length, [automation]);
 
   const filteredTasks = useMemo(() => {
@@ -815,11 +1050,16 @@ export function AutomationCenter({
   const trend = useMemo(() => (selectedTask ? weekTrend(sortedRuns, selectedTask.id, now) : []), [sortedRuns, selectedTask, now]);
   const trendMax = Math.max(1, ...trend.map((day) => day.total));
 
-  const nextAny = automation
-    .filter((task) => task.enabled && !task.completedAt && !task.workspaceIssue)
-    .map((task) => nextAutomationRun(task.schedule, now))
-    .filter((value): value is number => value !== undefined)
-    .sort((left, right) => left - right)[0];
+  const nextScheduledEntry = useMemo(() => {
+    let best: { task: AutomationTask; nextAt: number } | undefined;
+    for (const task of automation) {
+      if (!task.enabled || task.completedAt || task.workspaceIssue) continue;
+      const nextAt = nextAutomationRun(task.schedule, now);
+      if (nextAt === undefined) continue;
+      if (!best || nextAt < best.nextAt) best = { task, nextAt };
+    }
+    return best;
+  }, [automation, now]);
 
   const handleOpenArtifact = onOpenArtifact ?? (() => {});
 
@@ -830,6 +1070,16 @@ export function AutomationCenter({
     });
   }
 
+  async function resolvePermission(requestId: string, decision: PermissionDecision): Promise<void> {
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({ type: "permission.resolve", id: requestId, decision });
+      useDesktopStore.getState().handleRuntimeMessage({ type: "permission.dismiss", id: requestId });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "提交审批失败");
+    }
+  }
+
   function handleDispatchSubmit(inputs: AutomationDispatchInput[]): void {
     if (inputs.length === 1) {
       send({ type: "automation.dispatch", input: inputs[0]! });
@@ -837,15 +1087,24 @@ export function AutomationCenter({
       send({ type: "automation.dispatch.batch", inputs });
     }
     setDispatchOpen(false);
-    setView("overview");
+    setView("inbox");
+  }
+
+  function advanceInboxSelection(removedIds: ReadonlySet<string>): void {
+    if (inboxSelection?.kind !== "run" || !removedIds.has(inboxSelection.id)) return;
+    const remaining = [...attentionList, ...reviewList, ...briefingList].find((item) => !removedIds.has(item.id));
+    setInboxSelection(remaining ? { kind: "run", id: remaining.id } : undefined);
   }
 
   function handleApproveRun(runId: string): void {
     send({ type: "automation.run.review", runId, reviewState: "approved" });
-    if (drawerKey?.kind === "run" && drawerKey.id === runId) {
-      const nextPending = reviewColumn.find((item) => item.id !== runId);
-      setDrawerKey(nextPending ? { kind: "run", id: nextPending.id } : undefined);
-    }
+    advanceInboxSelection(new Set([runId]));
+  }
+
+  function handleBatchApprove(runIds: string[]): void {
+    if (runIds.length === 0) return;
+    send({ type: "automation.run.review.batch", runIds, reviewState: "approved" });
+    advanceInboxSelection(new Set(runIds));
   }
 
   function handleReopenReview(runId: string): void {
@@ -854,9 +1113,7 @@ export function AutomationCenter({
 
   function handleRejectRun(runId: string, feedback: string): void {
     send({ type: "automation.run.reject", runId, feedback });
-    if (drawerKey?.kind === "run" && drawerKey.id === runId) {
-      setDrawerKey(undefined);
-    }
+    advanceInboxSelection(new Set([runId]));
   }
 
   function deleteTask(task: AutomationTask): void {
@@ -870,7 +1127,7 @@ export function AutomationCenter({
     onOpenSession();
   }
 
-  function openDrawerSession(target: DrawerTarget): void {
+  function openCanvasSession(target: CanvasTarget): void {
     if (target.kind === "queued") return;
     if (target.kind === "run") {
       if (target.run.status === "skipped" || !target.run.sessionId) return;
@@ -904,9 +1161,75 @@ export function AutomationCenter({
 
   const capacityTooltip = [
     `并发槽位：${activeTaskIds.size}/${config.maxConcurrent}（不同工作区并发，同工作区自动串行互斥）`,
-    `待验收交付：${pendingReviewAll.length} 项`,
-    nextAny !== undefined ? `下次定时触发：${formatAutomationNextRun(nextAny, now)}` : "当前无待触发定时规则"
+    `需处理 / 待验收：${totalAttentionCount} 项`,
+    `未读简报：${partitions.briefing.length} 条`,
+    nextScheduledEntry ? `下次定时：${formatAutomationNextRun(nextScheduledEntry.nextAt, now)}（${nextScheduledEntry.task.name}）` : "当前无待触发定时规则"
   ].join("\n");
+
+  const hasLiveStripContent = dispatchPermissions.length > 0 || liveActive.length > 0 || liveQueued.length > 0;
+  const activeCanvasBrowser = resolvedInboxTarget?.kind === "live" && resolvedInboxTarget.active.sessionId
+    ? browserBySession.get(resolvedInboxTarget.active.sessionId)
+    : undefined;
+
+  function renderInboxCard(run: AutomationRunRecord, bucket: "attention" | "review" | "briefing"): ReactNode {
+    const summary = runSummaryLine(run);
+    const where = workspaceLabelFor(run.workspace);
+    const selected = resolvedInboxTarget?.kind === "run" && resolvedInboxTarget.run.id === run.id;
+    const fileCount = run.changedFiles?.length ?? 0;
+    const quickTitle = bucket === "attention" ? "忽略并归档" : bucket === "briefing" ? "标为已读" : "直接验收通过并归档";
+    return (
+      <div
+        key={run.id}
+        data-run-id={run.id}
+        data-bucket={bucket}
+        role="button"
+        tabIndex={0}
+        className={`workbench-inbox-card ${bucket} ${run.status}${selected ? " selected" : ""}`}
+        onClick={() => setInboxSelection({ kind: "run", id: run.id })}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "run", id: run.id }); } }}
+      >
+        <div className="workbench-ticket-top">
+          <span className={`automation-runs-status ${bucket === "briefing" ? "briefing" : run.status}`} aria-hidden="true">
+            {bucket === "briefing"
+              ? <Newspaper size={13} />
+              : run.status === "ok"
+                ? <CheckCircle2 size={13} />
+                : run.status === "aborted"
+                  ? <CircleStop size={13} />
+                  : <XCircle size={13} />}
+          </span>
+          <strong title={run.taskName}>{run.taskName}</strong>
+          {run.round && run.round > 1 ? <span className="workbench-round-pill">第{run.round}轮</span> : null}
+          <button
+            type="button"
+            className={`workbench-quick-approve${bucket === "attention" ? " dismiss" : ""}`}
+            title={quickTitle}
+            aria-label={`${quickTitle}：${run.taskName}`}
+            onClick={(event) => { event.stopPropagation(); handleApproveRun(run.id); }}
+          >
+            {bucket === "attention" ? <X size={11} /> : <Check size={11} />}
+          </button>
+        </div>
+        <div className="workbench-ticket-meta">
+          <span>{run.agentName}{where ? ` · ${where}` : ""}</span>
+          <span>{formatShortTime(run.startedAt, now)}</span>
+        </div>
+        {summary && <p className={`workbench-ticket-summary ${run.status}`}>{summary}</p>}
+        <div className="workbench-ticket-tags">
+          {fileCount > 0 && <span className="workbench-mini-tag"><FileCode2 size={9} />改动 {fileCount} 文件</span>}
+          {run.reportedToPersonal && <span className="workbench-mini-tag accent"><Radio size={9} />已报总控</span>}
+          {run.teamMode && <span className="workbench-mini-tag"><Users size={9} />团队</span>}
+          {bucket === "attention" && (
+            <span className="workbench-ticket-badge warn">
+              {run.timedOut ? "超时中止" : run.status === "aborted" ? "已中止" : "执行失败"}
+            </span>
+          )}
+          {bucket === "review" && <span className="workbench-ticket-badge ok">待验收</span>}
+          {bucket === "briefing" && <span className="workbench-ticket-badge briefing">最新一期</span>}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <section className="automation-center" data-pane="automation-center" aria-label="任务工作台">
@@ -923,17 +1246,19 @@ export function AutomationCenter({
           <button
             type="button"
             role="tab"
-            aria-selected={view === "overview"}
-            className={view === "overview" ? "active" : ""}
+            aria-selected={view === "inbox"}
+            className={view === "inbox" ? "active" : ""}
             data-control="automation-runs-tab"
-            onClick={() => setView("overview")}
+            onClick={() => setView("inbox")}
           >
-            <Layers size={12} />任务看板
+            <Inbox size={12} />收件箱
             {activeTaskIds.size > 0
               ? <em className="live">{activeTaskIds.size}</em>
-              : pendingReviewAll.length > 0
-                ? <em className="review">{pendingReviewAll.length}</em>
-                : null}
+              : totalAttentionCount > 0
+                ? <em className="review">{totalAttentionCount}</em>
+                : partitions.briefing.length > 0
+                  ? <em>{partitions.briefing.length}</em>
+                  : null}
           </button>
           <button
             type="button"
@@ -944,6 +1269,16 @@ export function AutomationCenter({
           >
             <CalendarClock size={12} />定时规则<em>{scheduledRulesCount}</em>
           </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "history"}
+            className={view === "history" ? "active" : ""}
+            data-control="automation-history-tab"
+            onClick={() => setView("history")}
+          >
+            <History size={12} />执行历史<em>{sortedRuns.length}</em>
+          </button>
         </nav>
 
         <span className="automation-center-grow" />
@@ -953,11 +1288,11 @@ export function AutomationCenter({
           {hasRunning ? (
             <>执行 <b>{activeTaskIds.size}/{config.maxConcurrent}</b>{queue.queued.length > 0 ? <> · 排队 <b>{queue.queued.length}</b></> : null}</>
           ) : (
-            <>待验收 <b>{pendingReviewAll.length}</b> · 并发上限 <b>{config.maxConcurrent}</b></>
+            <>并发上限 <b>{config.maxConcurrent}</b>{nextScheduledEntry ? <> · 下次 <b>{formatAutomationNextRun(nextScheduledEntry.nextAt, now)}</b></> : null}</>
           )}
         </span>
 
-        {view === "overview" ? (
+        {view !== "tasks" ? (
           <>
             <button type="button" className="automation-center-action" onClick={() => setForm({ mode: "create" })}>
               <CalendarClock size={12} />新建定时
@@ -973,28 +1308,320 @@ export function AutomationCenter({
         )}
       </header>
 
-      {view === "overview" ? (
-        <div className="workbench-kanban-shell">
+      {view === "inbox" ? (
+        <div className="workbench-inbox-shell">
+          {/* 顶部动态 Live 运行与审批条：空闲时折叠为紧凑单行，不浪费半屏空白 */}
+          <section className={`workbench-live-strip${hasLiveStripContent ? " expanded" : " idle"}`} data-section="live-strip" aria-label="后台实时动态">
+            {hasLiveStripContent ? (
+              <div className="workbench-live-strip-grid">
+                {dispatchPermissions.map((req) => {
+                  const dispatch = req.principal.dispatch!;
+                  return (
+                    <div key={req.id} className="workbench-live-chip approval" data-permission-id={req.id}>
+                      <div className="workbench-live-chip-head">
+                        <AlertTriangle size={12} className="tone-warn" />
+                        <strong>待审批 · {dispatch.agentName}</strong>
+                        <span className="workbench-live-chip-ws"><Folder size={10} />{workspaceLabelFor(dispatch.workspace)}</span>
+                      </div>
+                      <p className="workbench-live-chip-desc" title={req.summary}>{toolLabel(req.toolName)}：{req.summary}</p>
+                      <div className="workbench-live-chip-actions">
+                        <button type="button" className="automation-center-action danger compact" onClick={() => void resolvePermission(req.id, "deny")}>拒绝</button>
+                        <button type="button" className="automation-center-action compact" onClick={() => void resolvePermission(req.id, "allow-once")}>允许一次</button>
+                        <button type="button" className="automation-center-action primary compact" onClick={() => void resolvePermission(req.id, "allow-session")}>本次允许</button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {liveActive.map((item) => {
+                  const selected = resolvedInboxTarget?.kind === "live" && resolvedInboxTarget.active.taskId === item.taskId;
+                  const bgBrowser = item.sessionId ? browserBySession.get(item.sessionId) : undefined;
+                  return (
+                    <div
+                      key={`live-${item.taskId}`}
+                      role="button"
+                      tabIndex={0}
+                      className={`workbench-live-chip running${selected ? " selected" : ""}`}
+                      onClick={() => setInboxSelection({ kind: "live", taskId: item.taskId })}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "live", taskId: item.taskId }); } }}
+                    >
+                      <div className="workbench-live-chip-head">
+                        <Loader2 size={12} className="spinning workbench-running-icon" />
+                        <strong title={item.taskName}>{item.taskName}</strong>
+                        <span className="workbench-live-elapsed">{formatElapsed(now - item.startedAt)}</span>
+                        <button
+                          type="button"
+                          className="workbench-quick-approve dismiss visible"
+                          title="停止本次运行"
+                          aria-label={`停止 ${item.taskName}`}
+                          onClick={(event) => { event.stopPropagation(); send({ type: "automation.stop", id: item.taskId, agentId: item.agentId }); }}
+                        >
+                          <Square size={10} />
+                        </button>
+                      </div>
+                      <div className="workbench-live-chip-meta">
+                        <span>{item.agentName}{item.workspace ? ` · ${workspaceLabelFor(item.workspace)}` : ""}</span>
+                        {bgBrowser && onOpenBackgroundBrowser && (
+                          <button
+                            type="button"
+                            className="workbench-inline-browser-pill"
+                            onClick={(event) => { event.stopPropagation(); onOpenBackgroundBrowser(bgBrowser.tabId); }}
+                          >
+                            <Globe2 size={10} />围观浏览器
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+                {liveQueued.map((item) => {
+                  const selected = resolvedInboxTarget?.kind === "queued" && resolvedInboxTarget.queued.taskId === item.taskId;
+                  return (
+                    <div
+                      key={`queued-${item.taskId}`}
+                      role="button"
+                      tabIndex={0}
+                      className={`workbench-live-chip queued${selected ? " selected" : ""}`}
+                      onClick={() => setInboxSelection({ kind: "queued", taskId: item.taskId })}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "queued", taskId: item.taskId }); } }}
+                    >
+                      <div className="workbench-live-chip-head">
+                        <Clock size={12} className="workbench-queued-icon" />
+                        <strong title={item.taskName}>{item.taskName}</strong>
+                        <button
+                          type="button"
+                          className="workbench-quick-approve dismiss visible"
+                          title="取消排队"
+                          aria-label={`取消排队 ${item.taskName}`}
+                          onClick={(event) => { event.stopPropagation(); send({ type: "automation.queue.cancel", taskId: item.taskId }); }}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                      <div className="workbench-live-chip-meta">
+                        <span>{item.agentName}{item.workspace ? ` · ${workspaceLabelFor(item.workspace)}` : ""}</span>
+                        <span className="workbench-live-wait-tag">{item.waitingFor}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="workbench-live-idle-row">
+                <span className="workbench-live-idle-status">
+                  <span className="automation-center-dot scheduled" />
+                  后台空闲（并发上限 {config.maxConcurrent}）
+                </span>
+                {nextScheduledEntry && (
+                  <span className="workbench-live-idle-next">
+                    <CalendarClock size={11} />
+                    下次值守：<strong>{nextScheduledEntry.task.name}</strong> · {formatAutomationNextRun(nextScheduledEntry.nextAt, now)}
+                  </span>
+                )}
+                <span className="automation-center-grow" />
+                <span className="workbench-board-tip">
+                  {settings.personal?.enabled ? "Personal 总控主线已联动：只读核对自动汇报，改动与简报在此集中处理" : "后台任务在此集中阅读简报、验收改动与处理异常"}
+                </span>
+              </div>
+            )}
+          </section>
+
+          {/* 筛选与批量操作栏 */}
           <div className="workbench-board-bar">
             <div className="workbench-board-filters">
               <label className="workbench-board-search">
                 <Search size={12} />
                 <input
                   value={boardQuery}
-                  placeholder="筛选任务单、助手或工作区…"
-                  aria-label="筛选任务单"
+                  placeholder="筛选任务、助手或项目路由…"
+                  aria-label="筛选收件箱"
                   onChange={(event) => setBoardQuery(event.target.value)}
                 />
               </label>
-              {boardWorkspaces.length > 0 && (
+              {allWorkspaces.length > 0 && (
                 <label className="workbench-feed-task-select" aria-label="按工作区筛选">
                   <Folder size={11} />
                   <select value={boardWorkspace} onChange={(event) => setBoardWorkspace(event.target.value)}>
-                    <option value="all">全部工作区</option>
-                    {boardWorkspaces.map((ws) => <option key={workspaceKey(ws)} value={ws}>{workspaceDisplayName(ws)}</option>)}
+                    <option value="all">全部项目 / 工作区</option>
+                    {allWorkspaces.map((ws) => <option key={workspaceKey(ws)} value={ws}>{workspaceLabelFor(ws)}</option>)}
                   </select>
                 </label>
               )}
+            </div>
+            <div className="workbench-board-filters">
+              {inboxItemsCount > 0 && (
+                <button
+                  type="button"
+                  className="workbench-bar-toggle"
+                  data-action="clear-inbox"
+                  title="将当前筛选出的全部待处理/待验收/简报一次性归档"
+                  onClick={() => handleBatchApprove([...attentionList, ...reviewList, ...briefingList].map((item) => item.id))}
+                >
+                  <CheckCheck size={12} />全部标已处理（{inboxItemsCount}）
+                </button>
+              )}
+              <button type="button" className="workbench-bar-toggle" onClick={() => setView("history")}>
+                <Archive size={11} />执行历史（{sortedRuns.length}）
+              </button>
+            </div>
+          </div>
+
+          {/* Master-Detail 双栏：左高信号收件箱 + 右常驻阅读/验收画布 */}
+          <div className="workbench-inbox-stage">
+            <aside className="workbench-inbox-list" aria-label="聚焦收件箱">
+              {inboxItemsCount === 0 ? (
+                <div className="workbench-inbox-empty">
+                  <CheckCircle2 size={24} className="tone-ok" />
+                  <strong>{totalInboxCount === 0 ? "收件箱已清空" : "没有匹配的条目"}</strong>
+                  <p>
+                    {totalInboxCount === 0
+                      ? "例行自维护已静默归档；新简报与代码改动会出现在这里，旧历史可在「执行历史」按天或按规则回看。"
+                      : "清空搜索词或切换项目筛选即可查看全部待处理项。"}
+                  </p>
+                  <div className="workbench-inbox-empty-actions">
+                    <button type="button" className="automation-center-action primary" onClick={() => setDispatchOpen(true)}>
+                      <Plus size={12} />派发任务单
+                    </button>
+                    {sortedRuns.length > 0 && (
+                      <button type="button" className="automation-center-action" onClick={() => setView("history")}>
+                        <History size={12} />看执行历史
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="workbench-inbox-scroll">
+                  {attentionList.length > 0 && (
+                    <section className="workbench-inbox-group" data-group="attention" aria-label="需处理分组">
+                      <header className="workbench-inbox-group-head attention">
+                        <AlertCircle size={12} />
+                        <h3>需处理（异常 / 中止）</h3>
+                        <em>{attentionList.length}</em>
+                        <button
+                          type="button"
+                          className="workbench-group-clear"
+                          onClick={() => handleBatchApprove(attentionList.map((r) => r.id))}
+                        >
+                          全部忽略
+                        </button>
+                      </header>
+                      <div className="workbench-inbox-cards">
+                        {attentionList.map((run) => renderInboxCard(run, "attention"))}
+                      </div>
+                    </section>
+                  )}
+
+                  {reviewList.length > 0 && (
+                    <section className="workbench-inbox-group" data-group="review" aria-label="待验收改动分组">
+                      <header className="workbench-inbox-group-head review">
+                        <FileCode2 size={12} />
+                        <h3>待验收改动</h3>
+                        <em>{reviewList.length}</em>
+                        <button
+                          type="button"
+                          className="workbench-group-clear"
+                          onClick={() => handleBatchApprove(reviewList.map((r) => r.id))}
+                        >
+                          全部通过
+                        </button>
+                      </header>
+                      <div className="workbench-inbox-cards">
+                        {reviewList.map((run) => renderInboxCard(run, "review"))}
+                      </div>
+                    </section>
+                  )}
+
+                  {briefingList.length > 0 && (
+                    <section className="workbench-inbox-group" data-group="briefing" aria-label="最新简报分组">
+                      <header className="workbench-inbox-group-head briefing">
+                        <Newspaper size={12} />
+                        <h3>最新简报</h3>
+                        <em>{briefingList.length}</em>
+                        <button
+                          type="button"
+                          className="workbench-group-clear"
+                          onClick={() => handleBatchApprove(briefingList.map((r) => r.id))}
+                        >
+                          全部已读
+                        </button>
+                      </header>
+                      <div className="workbench-inbox-cards">
+                        {briefingList.map((run) => renderInboxCard(run, "briefing"))}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              )}
+            </aside>
+
+            <main className="workbench-canvas-pane">
+              {resolvedInboxTarget ? (
+                <ReviewCanvas
+                  target={resolvedInboxTarget}
+                  tasks={automation}
+                  now={now}
+                  backgroundBrowser={activeCanvasBrowser}
+                  onOpenBackgroundBrowser={onOpenBackgroundBrowser}
+                  onOpenFullSession={openCanvasSession}
+                  onSelectTask={(taskId) => { setSelectedTaskId(taskId); setView("tasks"); }}
+                  onRunTask={(task) => runAction(task)}
+                  onStopTask={(taskId, agentId) => send({ type: "automation.stop", id: taskId, agentId })}
+                  onCancelQueued={(taskId) => { send({ type: "automation.queue.cancel", taskId }); setInboxSelection(undefined); }}
+                  onApproveRun={handleApproveRun}
+                  onReopenReview={handleReopenReview}
+                  onRejectRun={handleRejectRun}
+                  onOpenArtifact={handleOpenArtifact}
+                />
+              ) : (
+                <div className="workbench-canvas-empty">
+                  <Sparkles size={24} />
+                  <strong>准备就绪</strong>
+                  <p>从左侧选择任意简报或待验收任务即可在此直接阅读与操作，或在右上角派发新的后台任务单。</p>
+                </div>
+              )}
+            </main>
+          </div>
+        </div>
+      ) : view === "history" ? (
+        <div className="workbench-inbox-shell">
+          <div className="workbench-board-bar">
+            <div className="workbench-board-filters">
+              <label className="workbench-board-search">
+                <Search size={12} />
+                <input
+                  value={historyQuery}
+                  placeholder="搜索历史任务、助手或摘要…"
+                  aria-label="搜索执行历史"
+                  onChange={(event) => setHistoryQuery(event.target.value)}
+                />
+              </label>
+              {allWorkspaces.length > 0 && (
+                <label className="workbench-feed-task-select" aria-label="按工作区筛选历史">
+                  <Folder size={11} />
+                  <select value={historyWorkspace} onChange={(event) => setHistoryWorkspace(event.target.value)}>
+                    <option value="all">全部项目 / 工作区</option>
+                    {allWorkspaces.map((ws) => <option key={workspaceKey(ws)} value={ws}>{workspaceLabelFor(ws)}</option>)}
+                  </select>
+                </label>
+              )}
+              <div className="workbench-seg-group" role="tablist" aria-label="历史状态筛选">
+                {([
+                  ["all", "全部"],
+                  ["ok", "成功"],
+                  ["error", "失败"],
+                  ["aborted", "已中止"]
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="tab"
+                    aria-selected={historyStatus === value}
+                    className={historyStatus === value ? "active" : ""}
+                    onClick={() => setHistoryStatus(value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 className={`workbench-bar-toggle${showSkipped ? " active" : ""}`}
@@ -1004,222 +1631,167 @@ export function AutomationCenter({
                 显示已跳过
               </button>
             </div>
-            <span className="workbench-board-tip">同步讨论留主对话，也可让助手直接拆单入队；后台结果在此集中验收</span>
+            <div className="workbench-seg-group" role="tablist" aria-label="历史分组方式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={historyGroupMode === "day"}
+                className={historyGroupMode === "day" ? "active" : ""}
+                onClick={() => setHistoryGroupMode("day")}
+              >
+                按日期
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={historyGroupMode === "task"}
+                className={historyGroupMode === "task" ? "active" : ""}
+                data-action="history-group-task"
+                onClick={() => setHistoryGroupMode("task")}
+              >
+                按规则折叠
+              </button>
+            </div>
           </div>
 
-          <div className={`workbench-board-stage${drawerTarget ? " has-drawer" : ""}`}>
-            <div className="workbench-board" aria-label="四列任务看板">
-              {/* 列 1：待执行（队列） */}
-              <section className="workbench-col" data-col="queued" aria-label="待执行列">
-                <header className="workbench-col-head">
-                  <span className="automation-center-dot queued" />
-                  <h3>待执行</h3>
-                  <em>{queuedColumn.length}</em>
-                </header>
-                <div className="workbench-col-body">
-                  {queuedColumn.length === 0 ? (
-                    <div className="workbench-col-empty">暂无排队任务</div>
-                  ) : queuedColumn.map((item) => {
-                    const selected = drawerKey?.kind === "queued" && drawerKey.taskId === item.taskId;
-                    return (
-                      <div
-                        key={`q-${item.taskId}`}
-                        role="button"
-                        tabIndex={0}
-                        className={`workbench-ticket queued${selected ? " selected" : ""}`}
-                        onClick={() => setDrawerKey({ kind: "queued", taskId: item.taskId })}
-                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDrawerKey({ kind: "queued", taskId: item.taskId }); } }}
-                      >
-                        <div className="workbench-ticket-top">
-                          <Clock size={12} className="workbench-queued-icon" />
-                          <strong title={item.taskName}>{item.taskName}</strong>
-                          {item.round && item.round > 1 ? <span className="workbench-round-pill">第{item.round}轮</span> : null}
-                        </div>
-                        <div className="workbench-ticket-meta">
-                          <span>{item.agentName}{item.workspace ? ` · ${workspaceDisplayName(item.workspace)}` : ""}</span>
-                        </div>
-                        <div className="workbench-ticket-wait">{item.waitingFor}</div>
-                      </div>
-                    );
-                  })}
+          <div className="workbench-inbox-stage">
+            <aside className="workbench-inbox-list history" aria-label="执行历史列表">
+              {filteredHistoryRuns.length === 0 ? (
+                <div className="workbench-inbox-empty">
+                  <History size={22} />
+                  <strong>暂无符合条件的执行历史</strong>
+                  <p>任务执行完毕后会按时间自动归档保存在这里。</p>
                 </div>
-              </section>
-
-              {/* 列 2：执行中 */}
-              <section className="workbench-col" data-col="running" aria-label="执行中列">
-                <header className="workbench-col-head">
-                  <span className="automation-center-dot running" />
-                  <h3>执行中</h3>
-                  <em>{runningColumn.length}</em>
-                </header>
-                <div className="workbench-col-body">
-                  {runningColumn.length === 0 ? (
-                    <div className="workbench-col-empty">当前空闲（并发上限 {config.maxConcurrent}）</div>
-                  ) : runningColumn.map((item) => {
-                    const selected = drawerKey?.kind === "live" && drawerKey.taskId === item.taskId;
-                    return (
-                      <div
-                        key={`a-${item.taskId}`}
-                        role="button"
-                        tabIndex={0}
-                        className={`workbench-ticket running${selected ? " selected" : ""}`}
-                        onClick={() => setDrawerKey({ kind: "live", taskId: item.taskId })}
-                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDrawerKey({ kind: "live", taskId: item.taskId }); } }}
-                      >
-                        <div className="workbench-ticket-top">
-                          <Loader2 size={12} className="spinning workbench-running-icon" />
-                          <strong title={item.taskName}>{item.taskName}</strong>
-                          {item.round && item.round > 1 ? <span className="workbench-round-pill">第{item.round}轮</span> : null}
-                        </div>
-                        <div className="workbench-ticket-meta">
-                          <span>{item.agentName}{item.workspace ? ` · ${workspaceDisplayName(item.workspace)}` : ""}</span>
-                          <span className="workbench-live-elapsed">{formatElapsed(now - item.startedAt)}</span>
-                        </div>
-                        {item.feedback ? (
-                          <p className="workbench-ticket-summary">返工：{item.feedback}</p>
-                        ) : (
-                          <div className="workbench-ticket-progress">后台独立执行中 · 点击查看实时输出</div>
-                        )}
-                        <div className="workbench-ticket-tags">
-                          {item.teamMode && <span className="workbench-mini-tag"><Users size={9} />团队</span>}
-                          {item.maxAttempts > 1 && <span className="workbench-mini-tag">第 {item.attempt}/{item.maxAttempts} 次</span>}
-                        </div>
+              ) : historyGroupMode === "day" ? (
+                <div className="workbench-inbox-scroll">
+                  {historyByDay.map(([label, dayRuns]) => (
+                    <section key={label} className="workbench-inbox-group">
+                      <header className="workbench-inbox-group-head muted">
+                        <Clock size={11} />
+                        <h3>{label}</h3>
+                        <em>{dayRuns.length}</em>
+                      </header>
+                      <div className="workbench-history-rows">
+                        {dayRuns.map((run) => {
+                          const selected = resolvedHistoryTarget?.kind === "run" && resolvedHistoryTarget.run.id === run.id;
+                          const summary = runSummaryLine(run);
+                          const where = workspaceLabelFor(run.workspace);
+                          const fileCount = run.changedFiles?.length ?? 0;
+                          return (
+                            <button
+                              key={run.id}
+                              type="button"
+                              data-run-id={run.id}
+                              className={`workbench-history-row ${run.status}${selected ? " selected" : ""}`}
+                              onClick={() => setHistorySelectionId(run.id)}
+                            >
+                              <div className="workbench-ticket-top">
+                                <span className={`automation-runs-status ${run.status}`} aria-hidden="true">
+                                  {run.status === "skipped" ? <CircleSlash size={12} /> : run.status === "delivered" ? <Check size={12} /> : run.status === "error" ? <XCircle size={12} /> : run.status === "aborted" ? <CircleStop size={12} /> : <CheckCircle2 size={12} />}
+                                </span>
+                                <strong title={run.taskName}>{run.taskName}</strong>
+                                <span className="workbench-history-time">{formatShortTime(run.startedAt, now)}</span>
+                              </div>
+                              <div className="workbench-ticket-meta">
+                                <span>{run.agentName}{where ? ` · ${where}` : ""}</span>
+                                <span>
+                                  {fileCount > 0 ? `改动 ${fileCount} 文件 · ` : ""}
+                                  {run.durationMs > 0 ? formatRunDuration(run.durationMs) : ""}
+                                </span>
+                              </div>
+                              {summary && <p className="workbench-ticket-summary">{summary}</p>}
+                            </button>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
+                    </section>
+                  ))}
                 </div>
-              </section>
-
-              {/* 列 3：待验收（核心价值列） */}
-              <section className="workbench-col highlight" data-col="review" aria-label="待验收列">
-                <header className="workbench-col-head">
-                  <span className="automation-center-dot review" />
-                  <h3>待验收</h3>
-                  <em>{reviewColumn.length}</em>
-                </header>
-                <div className="workbench-col-body">
-                  {reviewColumn.length === 0 ? (
-                    <div className="workbench-col-empty">
-                      <span>✓ 全部已验收</span>
-                      <small>后台任务完成后会汇总交付物出现在这里</small>
-                    </div>
-                  ) : reviewColumn.map((run) => {
-                    const summary = runSummaryLine(run);
-                    const where = workspaceDisplayName(run.workspace);
-                    const selected = drawerKey?.kind === "run" && drawerKey.id === run.id;
-                    const fileCount = run.changedFiles?.length ?? 0;
-                    const isProblem = run.status === "error" || run.status === "aborted";
+              ) : (
+                <div className="workbench-inbox-scroll">
+                  {historyByTask.map((group) => {
+                    const expanded = expandedRuleGroups[group.taskId] === true;
+                    const latest = group.runs[0]!;
+                    const where = workspaceLabelFor(group.workspace);
                     return (
-                      <div
-                        key={run.id}
-                        data-run-id={run.id}
-                        role="button"
-                        tabIndex={0}
-                        className={`workbench-ticket review ${run.status}${selected ? " selected" : ""}`}
-                        onClick={() => setDrawerKey({ kind: "run", id: run.id })}
-                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDrawerKey({ kind: "run", id: run.id }); } }}
-                      >
-                        <div className="workbench-ticket-top">
-                          <span className={`automation-runs-status ${run.status}`} aria-hidden="true">
-                            {run.status === "ok" ? <CheckCircle2 size={13} /> : run.status === "aborted" ? <CircleStop size={13} /> : <XCircle size={13} />}
+                      <section key={group.taskId} className="workbench-rule-fold">
+                        <button
+                          type="button"
+                          className={`workbench-rule-fold-head${expanded ? " open" : ""}`}
+                          onClick={() => {
+                            setExpandedRuleGroups((prev) => ({ ...prev, [group.taskId]: !expanded }));
+                            setHistorySelectionId(latest.id);
+                          }}
+                        >
+                          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          <div className="workbench-rule-fold-copy">
+                            <strong>{group.taskName}</strong>
+                            <small>
+                              {group.agentName}{where ? ` · ${where}` : ""} · 最近 {formatShortTime(latest.startedAt, now)}
+                            </small>
+                          </div>
+                          <span className="workbench-rule-fold-stats">
+                            <em>{group.runs.length} 次</em>
+                            {group.errCount > 0 && <b className="err">{group.errCount} 失败</b>}
                           </span>
-                          <strong title={run.taskName}>{run.taskName}</strong>
-                          {run.round && run.round > 1 ? <span className="workbench-round-pill">第{run.round}轮</span> : null}
-                          <button
-                            type="button"
-                            className="workbench-quick-approve"
-                            title="直接验收通过并归档"
-                            aria-label={`验收通过：${run.taskName}`}
-                            onClick={(event) => { event.stopPropagation(); handleApproveRun(run.id); }}
-                          >
-                            <Check size={11} />
-                          </button>
-                        </div>
-                        <div className="workbench-ticket-meta">
-                          <span>{run.agentName}{where ? ` · ${where}` : ""}</span>
-                          <span>{formatShortTime(run.startedAt, now)}</span>
-                        </div>
-                        {summary && <p className={`workbench-ticket-summary ${run.status}`}>{summary}</p>}
-                        <div className="workbench-ticket-tags">
-                          {fileCount > 0 && <span className="workbench-mini-tag"><FileCode2 size={9} />改动 {fileCount} 文件</span>}
-                          {run.teamMode && <span className="workbench-mini-tag"><Users size={9} />团队</span>}
-                          <span className={`workbench-ticket-badge ${isProblem ? "warn" : "ok"}`}>
-                            {run.status === "error" ? "失败需处理" : run.status === "aborted" ? "已中止" : "可验收"}
-                          </span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-
-              {/* 列 4：已归档 */}
-              <section className="workbench-col muted" data-col="done" aria-label="已归档列">
-                <header className="workbench-col-head">
-                  <span className="automation-center-dot scheduled" />
-                  <h3>已归档</h3>
-                  <em>{archivedColumn.length}</em>
-                </header>
-                <div className="workbench-col-body">
-                  {archivedColumn.length === 0 ? (
-                    <div className="workbench-col-empty">暂无已归档任务</div>
-                  ) : archivedColumn.map((run) => {
-                    const summary = runSummaryLine(run);
-                    const where = workspaceDisplayName(run.workspace);
-                    const selected = drawerKey?.kind === "run" && drawerKey.id === run.id;
-                    const fileCount = run.changedFiles?.length ?? 0;
-                    return (
-                      <div
-                        key={run.id}
-                        data-run-id={run.id}
-                        role="button"
-                        tabIndex={0}
-                        className={`workbench-ticket done ${run.status}${selected ? " selected" : ""}`}
-                        onClick={() => setDrawerKey({ kind: "run", id: run.id })}
-                        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDrawerKey({ kind: "run", id: run.id }); } }}
-                      >
-                        <div className="workbench-ticket-top">
-                          <span className={`automation-runs-status ${run.status}`} aria-hidden="true">
-                            {run.status === "skipped" ? <CircleSlash size={12} /> : run.status === "delivered" ? <Check size={12} /> : run.status === "error" ? <XCircle size={12} /> : <CheckCircle2 size={12} />}
-                          </span>
-                          <strong title={run.taskName}>{run.taskName}</strong>
-                        </div>
-                        <div className="workbench-ticket-meta">
-                          <span>{run.agentName}{where ? ` · ${where}` : ""}</span>
-                          <span>{formatShortTime(run.startedAt, now)}</span>
-                        </div>
-                        {summary && <p className="workbench-ticket-summary">{summary}</p>}
-                        {fileCount > 0 && (
-                          <div className="workbench-ticket-tags">
-                            <span className="workbench-mini-tag"><FileCode2 size={9} />改动 {fileCount} 文件</span>
+                        </button>
+                        {expanded && (
+                          <div className="workbench-rule-fold-body">
+                            {group.runs.map((run) => {
+                              const selected = resolvedHistoryTarget?.kind === "run" && resolvedHistoryTarget.run.id === run.id;
+                              const summary = runSummaryLine(run);
+                              return (
+                                <button
+                                  key={run.id}
+                                  type="button"
+                                  data-run-id={run.id}
+                                  className={`workbench-history-row compact ${run.status}${selected ? " selected" : ""}`}
+                                  onClick={() => setHistorySelectionId(run.id)}
+                                >
+                                  <div className="workbench-ticket-top">
+                                    <span className={`automation-runs-status ${run.status}`} aria-hidden="true">
+                                      {run.status === "error" ? <XCircle size={11} /> : run.status === "aborted" ? <CircleStop size={11} /> : run.status === "skipped" ? <CircleSlash size={11} /> : <CheckCircle2 size={11} />}
+                                    </span>
+                                    <span>{formatShortTime(run.startedAt, now)}</span>
+                                    <span className="workbench-history-time">{run.durationMs > 0 ? formatRunDuration(run.durationMs) : ""}</span>
+                                  </div>
+                                  {summary && <p className="workbench-ticket-summary">{summary}</p>}
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
-                      </div>
+                      </section>
                     );
                   })}
                 </div>
-              </section>
-            </div>
+              )}
+            </aside>
 
-            {drawerTarget && (
-              <div className="workbench-drawer-host">
-                <ReviewDrawer
-                  target={drawerTarget}
+            <main className="workbench-canvas-pane">
+              {resolvedHistoryTarget ? (
+                <ReviewCanvas
+                  target={resolvedHistoryTarget}
                   tasks={automation}
                   now={now}
-                  onOpenFullSession={openDrawerSession}
-                  onSelectTask={(taskId) => { setSelectedTaskId(taskId); setDrawerKey(undefined); setView("tasks"); }}
+                  onOpenFullSession={openCanvasSession}
+                  onSelectTask={(taskId) => { setSelectedTaskId(taskId); setView("tasks"); }}
                   onRunTask={(task) => runAction(task)}
                   onStopTask={(taskId, agentId) => send({ type: "automation.stop", id: taskId, agentId })}
-                  onCancelQueued={(taskId) => { send({ type: "automation.queue.cancel", taskId }); setDrawerKey(undefined); }}
+                  onCancelQueued={(taskId) => send({ type: "automation.queue.cancel", taskId })}
                   onApproveRun={handleApproveRun}
                   onReopenReview={handleReopenReview}
                   onRejectRun={handleRejectRun}
                   onOpenArtifact={handleOpenArtifact}
-                  onClose={() => setDrawerKey(undefined)}
                 />
-              </div>
-            )}
+              ) : (
+                <div className="workbench-canvas-empty">
+                  <History size={24} />
+                  <strong>选择任意历史记录查看详情</strong>
+                  <p>可切换「按规则折叠」把同一定时任务的数十次运行收拢成一行。</p>
+                </div>
+              )}
+            </main>
           </div>
         </div>
       ) : (
@@ -1281,7 +1853,7 @@ export function AutomationCenter({
               <div className="automation-center-empty">
                 <CalendarClock size={24} />
                 <strong>{automation.length === 0 ? "还没有定时规则" : "选择左侧规则查看详情"}</strong>
-                <p>定时规则会按周期自动交由所选助手在后台执行，结果进入「任务看板 · 待验收」统一审阅。</p>
+                <p>定时规则会按周期自动交由所选助手执行，并按「收件箱策略」静默归档、保留最新简报或进入待验收。</p>
                 <button type="button" className="automation-center-new" onClick={() => setForm({ mode: "create" })}>
                   <Plus size={14} />新建第一条定时规则
                 </button>
@@ -1290,6 +1862,12 @@ export function AutomationCenter({
               const state = automationTaskState(selectedTask, activeTaskIds, queuedTaskIds);
               const running = state === "running";
               const queued = state === "queued";
+              const effectivePolicy = inferAutomationCompletionPolicy({
+                explicit: selectedTask.completionPolicy,
+                trigger: isDispatchTask(selectedTask) ? "dispatch" : "cron",
+                taskName: selectedTask.name,
+                taskKind: selectedTask.kind
+              });
               return (
                 <>
                   <div className="automation-center-detail-head">
@@ -1307,9 +1885,11 @@ export function AutomationCenter({
                       </div>
                       <div className="automation-center-chips">
                         <span><Bot size={11} />{agentNames.get(selectedTask.agentId) ?? selectedTask.agentId}</span>
-                        {selectedTask.workspace ? <span><Folder size={11} />{workspaceDisplayName(selectedTask.workspace)}</span> : null}
+                        {selectedTask.workspace ? <span><Folder size={11} />{workspaceLabelFor(selectedTask.workspace)}</span> : null}
                         <span><Cpu size={11} />{selectedTask.model ? selectedTask.model.id : "沿用默认模型"}</span>
                         <span><Key size={11} />{ACCESS_LABEL[selectedTask.accessMode]}</span>
+                        <span><Inbox size={11} />{POLICY_LABEL[effectivePolicy]}</span>
+                        {selectedTask.reportToPersonal ? <span><Radio size={11} />回报 Personal 总控</span> : null}
                         {selectedTask.sessionId ? <span><MessageSquare size={11} />关联会话投递</span> : selectedTask.sessionPolicy === "daily" ? <span><MessageSquare size={11} />按日复用会话</span> : null}
                         {selectedTask.skillName ? <span><Sparkles size={11} />/skill:{selectedTask.skillName}</span> : null}
                         {selectedTask.teamMode ? <span><Users size={11} />团队模式</span> : null}
@@ -1368,19 +1948,19 @@ export function AutomationCenter({
                       />
                     </section>
                     {taskDetailPreviewRun ? (
-                      <ReviewDrawer
+                      <ReviewCanvas
                         inline
-                        target={{ kind: "run", run: taskDetailPreviewRun }}
+                        target={{ kind: "run", run: taskDetailPreviewRun, bucket: classifyWorkbenchRun(taskDetailPreviewRun, { taskById }) }}
                         tasks={automation}
                         now={now}
-                        onOpenFullSession={openDrawerSession}
+                        onOpenFullSession={openCanvasSession}
                         onSelectTask={(taskId) => setSelectedTaskId(taskId)}
                         onRunTask={(task) => runAction(task)}
                         onStopTask={(taskId, agentId) => send({ type: "automation.stop", id: taskId, agentId })}
                         onCancelQueued={(taskId) => send({ type: "automation.queue.cancel", taskId })}
                         onApproveRun={(runId) => { handleApproveRun(runId); setTaskDetailPreviewRun((prev) => (prev && prev.id === runId ? { ...prev, reviewState: "approved" } : prev)); }}
                         onReopenReview={(runId) => { handleReopenReview(runId); setTaskDetailPreviewRun((prev) => (prev && prev.id === runId ? { ...prev, reviewState: "pending" } : prev)); }}
-                        onRejectRun={(runId, feedback) => { handleRejectRun(runId, feedback); setTaskDetailPreviewRun(undefined); setView("overview"); }}
+                        onRejectRun={(runId, feedback) => { handleRejectRun(runId, feedback); setTaskDetailPreviewRun(undefined); setView("inbox"); }}
                         onOpenArtifact={handleOpenArtifact}
                         onClose={() => setTaskDetailPreviewRun(undefined)}
                       />
@@ -1401,8 +1981,10 @@ export function AutomationCenter({
                             <ParamRow icon={<CalendarClock size={11} />} label="调度" value={selectedTask.schedule.kind === "cron" ? selectedTask.schedule.cron : isDispatchTask(selectedTask) ? "派发单" : "仅一次"} title={formatAutomationSchedule(selectedTask.schedule, now)} />
                             {selectedTask.schedule.kind === "cron" && selectedTask.schedule.timezone && <ParamRow icon={<Clock size={11} />} label="时区" value={selectedTask.schedule.timezone} />}
                             {selectedTask.schedule.kind === "cron" && <ParamRow icon={<RotateCcw size={11} />} label="错过策略" value={selectedTask.misfirePolicy === "catchup" ? "4h 内补跑" : "跳过"} />}
+                            <ParamRow icon={<Inbox size={11} />} label="收件箱策略" value={`${POLICY_LABEL[effectivePolicy]}${selectedTask.completionPolicy ? "" : "（自动）"}`} />
+                            <ParamRow icon={<Radio size={11} />} label="总控汇报" value={selectedTask.reportToPersonal ? "已开启" : "关闭"} />
                             <ParamRow icon={<Bot size={11} />} label="执行助手" value={agentNames.get(selectedTask.agentId) ?? selectedTask.agentId} />
-                            <ParamRow icon={<Folder size={11} />} label="工作区" value={selectedTask.workspace ? workspaceDisplayName(selectedTask.workspace) : selectedTask.sessionId ? "关联会话" : "默认工作区"} title={selectedTask.workspace} />
+                            <ParamRow icon={<Folder size={11} />} label="工作区" value={selectedTask.workspace ? workspaceLabelFor(selectedTask.workspace) : selectedTask.sessionId ? "关联会话" : "默认工作区"} title={selectedTask.workspace} />
                             <ParamRow icon={<MessageSquare size={11} />} label="会话策略" value={selectedTask.sessionId ? "关联会话" : selectedTask.sessionPolicy === "daily" ? "按日复用" : "每次新建"} />
                             {selectedTask.skillName && <ParamRow icon={<Sparkles size={11} />} label="开场技能" value={`/skill:${selectedTask.skillName}`} />}
                             {selectedTask.subagentName && <ParamRow icon={<Bot size={11} />} label="委派子代理" value={selectedTask.subagentName} />}

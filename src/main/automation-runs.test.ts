@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AutomationRunRecord } from "../shared/protocol.js";
-import { appendAutomationRun, automationRunsPath, MAX_RUNS, normalizeAutomationRun, readAutomationRuns, updateAutomationRun } from "./automation-runs.js";
+import { appendAutomationRun, automationRunsPath, MAX_RUNS, normalizeAutomationRun, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
 
 let dir: string;
 
@@ -222,5 +222,19 @@ describe("review state, deliverables, and updateAutomationRun", () => {
     const reread = readAutomationRuns(dir);
     expect(reread.find((r) => r.id === "run-b")?.reviewState).toBe("approved");
     expect(reread.find((r) => r.id === "run-a")?.reviewState).toBe("reworked");
+  });
+
+  it("preserves completionPolicy/reportedToPersonal and supports batch atomic review updates", () => {
+    appendAutomationRun(dir, makeRun({ id: "b1", startedAt: 1000, reviewState: "pending", completionPolicy: "briefing", reportedToPersonal: true }));
+    appendAutomationRun(dir, makeRun({ id: "b2", startedAt: 2000, reviewState: "pending", completionPolicy: "review" }));
+    appendAutomationRun(dir, makeRun({ id: "b3", startedAt: 3000, reviewState: "pending", completionPolicy: "silent" }));
+
+    const loaded = readAutomationRuns(dir);
+    expect(loaded.find((r) => r.id === "b1")).toMatchObject({ completionPolicy: "briefing", reportedToPersonal: true });
+
+    const batched = updateAutomationRunsBatch(dir, ["b1", "b2"], { reviewState: "approved", reviewedAt: 9000 });
+    expect(batched.find((r) => r.id === "b1")?.reviewState).toBe("approved");
+    expect(batched.find((r) => r.id === "b2")?.reviewState).toBe("approved");
+    expect(batched.find((r) => r.id === "b3")?.reviewState).toBe("pending");
   });
 });

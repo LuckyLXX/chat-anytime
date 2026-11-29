@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import type { AccessMode, AgentProfile, AutomationConfig, AutomationReplyTarget, AutomationSchedule, AutomationTask } from "../shared/protocol.js";
+import type { AccessMode, AgentProfile, AutomationCompletionPolicy, AutomationConfig, AutomationReplyTarget, AutomationSchedule, AutomationTask } from "../shared/protocol.js";
 import { DEFAULT_AUTOMATION_CONFIG, normalizeAutomationConfig } from "../shared/automation.js";
 import { isValidCron } from "../shared/automation-cron.js";
 
@@ -124,6 +124,11 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
     : undefined;
   const sessionPolicy = task.sessionPolicy === "daily" ? "daily" : task.sessionPolicy === "new" ? "new" : undefined;
   const misfirePolicy = task.misfirePolicy === "catchup" ? "catchup" : task.misfirePolicy === "skip" ? "skip" : undefined;
+  const completionPolicy: AutomationCompletionPolicy | undefined =
+    task.completionPolicy === "review" || task.completionPolicy === "briefing" || task.completionPolicy === "silent"
+      ? task.completionPolicy
+      : undefined;
+  const reportToPersonal = task.reportToPersonal === true ? true : undefined;
   let replyTo: AutomationReplyTarget | undefined;
   if (task.replyTo && typeof task.replyTo === "object") {
     const rawReply = task.replyTo as Record<string, unknown>;
@@ -166,6 +171,8 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
     ...(maxRetries !== undefined ? { maxRetries } : {}),
     ...(sessionPolicy ? { sessionPolicy } : {}),
     ...(misfirePolicy ? { misfirePolicy } : {}),
+    ...(completionPolicy ? { completionPolicy } : {}),
+    ...(reportToPersonal ? { reportToPersonal } : {}),
     ...(replyTo ? { replyTo } : {}),
     enabled,
     createdAt,

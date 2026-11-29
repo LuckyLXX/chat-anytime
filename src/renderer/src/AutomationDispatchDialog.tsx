@@ -1,9 +1,10 @@
 // 「派发任务单」弹窗：支持一键套用常用任务模板、单/多工作区批量派发、选定执行助手（自动沿用其全部技能）、覆盖模型与团队模式。
 // 取代原先工作台顶部像聊天框的自由输入条，让「主对话框（同步聊天）」与「任务工作台（异步工单交付）」边界分明。
 
-import { Bot, Check, Folder, Plus, Send, Sparkles, Users, X, Zap } from "lucide-react";
+import { Bot, Check, Compass, Folder, Plus, Send, Sparkles, Users, X, Zap } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import type { AutomationDispatchInput, DesktopSettings, ModelOption, ProviderOption } from "../../shared/protocol";
+import type { AutomationDispatchInput, DesktopSettings, ModelOption, PersonalDispatchRoute, ProviderOption } from "../../shared/protocol";
+import { effectivePersonalWorkerAccessMode, findPersonalRouteByWorkspace } from "../../shared/personal";
 import { selectableCatalogModels } from "./lib/model-list";
 import { workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
 import { ModelSelect } from "./components/ModelSelect";
@@ -75,6 +76,7 @@ export function AutomationDispatchDialog({
   const sessions = useDesktopStore((state) => state.snapshot.sessions);
   const availableAgents = useMemo(() => settings.agents.filter((agent) => !agent.archived), [settings.agents]);
   const configuredModels = useMemo(() => selectableCatalogModels(models).filter((model) => model.configured), [models]);
+  const personalRoutes = useMemo(() => settings.personal?.routes ?? [], [settings.personal?.routes]);
 
   const [extraWorkspaces, setExtraWorkspaces] = useState<string[]>([]);
 
@@ -86,12 +88,13 @@ export function AutomationDispatchDialog({
       const key = workspaceKey(trimmed);
       if (!map.has(key)) map.set(key, trimmed);
     };
+    for (const route of personalRoutes) add(route.workspace);
     add(workspacePath);
     for (const item of extraWorkspaces) add(item);
     for (const item of recentWorkspaces) if (!item.missing) add(item.path);
     for (const item of sessions) if (!item.workspaceMissing) add(item.workspace);
     return [...map.values()];
-  }, [workspacePath, extraWorkspaces, recentWorkspaces, sessions]);
+  }, [personalRoutes, workspacePath, extraWorkspaces, recentWorkspaces, sessions]);
 
   const [title, setTitle] = useState("");
   const [prompt, setPrompt] = useState("");
@@ -128,6 +131,20 @@ export function AutomationDispatchDialog({
     setError(undefined);
   }
 
+  function applyPersonalRoute(route: PersonalDispatchRoute): void {
+    const key = workspaceKey(route.workspace);
+    const alreadySelected = selectedWorkspaces.some((item) => workspaceKey(item) === key);
+    if (alreadySelected) {
+      setSelectedWorkspaces((current) => current.filter((item) => workspaceKey(item) !== key));
+    } else {
+      setSelectedWorkspaces((current) => [...current, route.workspace]);
+      if (route.agentId && availableAgents.some((agent) => agent.id === route.agentId)) {
+        setAgentId(route.agentId);
+      }
+    }
+    setError(undefined);
+  }
+
   async function addWorkspace(): Promise<void> {
     try {
       const picked = await window.piDesktop.chooseWorkspace();
@@ -158,15 +175,23 @@ export function AutomationDispatchDialog({
         })()
       : undefined;
     const baseName = title.trim() || deriveTitle(trimmedPrompt);
-    const inputs: AutomationDispatchInput[] = selectedWorkspaces.map((workspace) => ({
-      name: baseName,
-      prompt: trimmedPrompt,
-      agentId,
-      workspace,
-      ...(model ? { model } : {}),
-      ...(teamMode ? { teamMode: true } : {}),
-      accessMode: "full"
-    }));
+    const personalEnabled = settings.personal?.enabled === true;
+    const defaultPersonalAccess = personalEnabled ? effectivePersonalWorkerAccessMode(settings.personal) : "full";
+    const inputs: AutomationDispatchInput[] = selectedWorkspaces.map((workspace) => {
+      const route = findPersonalRouteByWorkspace(personalRoutes, workspace);
+      const effectiveAgentId = (selectedWorkspaces.length > 1 && route?.agentId && availableAgents.some((agent) => agent.id === route.agentId))
+        ? route.agentId
+        : agentId;
+      return {
+        name: baseName,
+        prompt: trimmedPrompt,
+        agentId: effectiveAgentId,
+        workspace,
+        ...(model ? { model } : {}),
+        ...(teamMode ? { teamMode: true } : {}),
+        accessMode: route?.accessMode ?? defaultPersonalAccess
+      };
+    });
     onDispatch(inputs);
   }
 
@@ -178,7 +203,7 @@ export function AutomationDispatchDialog({
             <Zap size={18} />
             <div>
               <h2 id="dispatch-dialog-title">派发后台任务单</h2>
-              <p>异步交给后台助手执行，不同工作区自动并发、同工作区串行防冲突，完成后统一进入「待验收」看板。</p>
+              <p>异步交给后台助手执行，不同工作区自动并发、同工作区串行防冲突，完成后统一汇入工作台收件箱。</p>
             </div>
           </div>
           <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={onCancel}><X size={17} /></button>
@@ -221,6 +246,34 @@ export function AutomationDispatchDialog({
             />
           </label>
 
+          {personalRoutes.length > 0 && (
+            <div className="dispatch-workspaces-block">
+              <div className="dispatch-workspaces-head">
+                <span className="dispatch-section-label"><Compass size={11} />Personal 项目路由（点选自动匹配助手与工作区权限）</span>
+              </div>
+              <div className="dispatch-workspace-chips">
+                {personalRoutes.map((route) => {
+                  const checked = selectedWorkspaces.some((item) => workspaceKey(item) === workspaceKey(route.workspace));
+                  const routeAgent = route.agentId ? availableAgents.find((a) => a.id === route.agentId)?.name : undefined;
+                  return (
+                    <button
+                      key={route.id}
+                      type="button"
+                      className={`dispatch-ws-chip route${checked ? " selected" : ""}`}
+                      aria-pressed={checked}
+                      title={`${route.name} → ${route.workspace}${routeAgent ? `（默认助手：${routeAgent}）` : ""}`}
+                      onClick={() => applyPersonalRoute(route)}
+                    >
+                      <span className="dispatch-ws-check">{checked ? <Check size={10} /> : null}</span>
+                      <span>{route.name}</span>
+                      {routeAgent && <em>{routeAgent}</em>}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="dispatch-workspaces-block">
             <div className="dispatch-workspaces-head">
               <span className="dispatch-section-label"><Folder size={11} />目标工作区（可多选，一键批量并发派发）</span>
@@ -248,7 +301,7 @@ export function AutomationDispatchDialog({
               </button>
             </div>
             {selectedWorkspaces.length > 1 && (
-              <p className="automation-hint">将同时生成 {selectedWorkspaces.length} 张任务单并按全局并发上限自动调度，完成后分别在「待验收」汇总改动文件与结果。</p>
+              <p className="automation-hint">将同时生成 {selectedWorkspaces.length} 张任务单并按全局并发上限自动调度，完成后分别在工作台收件箱汇总改动文件与结果。</p>
             )}
           </div>
 

@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { AutomationDeliverableFile, AutomationReviewState, AutomationRunRecord } from "../shared/protocol.js";
+import type { AutomationCompletionPolicy, AutomationDeliverableFile, AutomationReviewState, AutomationRunRecord } from "../shared/protocol.js";
 
 /**
  * 自动化运行历史持久化：全角色共用一份 append-only 事件流
@@ -46,6 +46,11 @@ function normalizeReviewState(raw: unknown): AutomationReviewState | undefined {
   return undefined;
 }
 
+function normalizeCompletionPolicy(raw: unknown): AutomationCompletionPolicy | undefined {
+  if (raw === "review" || raw === "briefing" || raw === "silent") return raw;
+  return undefined;
+}
+
 /**
  * 归一化一条运行记录：校验必填字段（id/taskId/taskName/agentId/agentName/
  * sessionId/startedAt/durationMs/status/trigger），非法即 undefined（调用方丢弃）。
@@ -64,6 +69,7 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
   if (run.status !== "skipped" && !str(run.sessionId)) return undefined;
   if (run.trigger !== "cron" && run.trigger !== "manual" && run.trigger !== "dispatch") return undefined;
   const reviewState = normalizeReviewState(run.reviewState);
+  const completionPolicy = normalizeCompletionPolicy(run.completionPolicy);
   const changedFiles = normalizeDeliverableFiles(run.changedFiles);
   return {
     id: run.id,
@@ -85,6 +91,8 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
     ...(typeof run.attempt === "number" && Number.isFinite(run.attempt) && run.attempt > 1 ? { attempt: Math.round(run.attempt) } : {}),
     ...(run.timedOut === true ? { timedOut: true } : {}),
     ...(reviewState ? { reviewState } : {}),
+    ...(completionPolicy ? { completionPolicy } : {}),
+    ...(run.reportedToPersonal === true ? { reportedToPersonal: true } : {}),
     ...(typeof run.reviewedAt === "number" && Number.isFinite(run.reviewedAt) && run.reviewedAt > 0 ? { reviewedAt: Math.round(run.reviewedAt) } : {}),
     ...(typeof run.round === "number" && Number.isFinite(run.round) && run.round > 1 ? { round: Math.round(run.round) } : {}),
     ...(str(run.feedback) ? { feedback: run.feedback.trim() } : {}),
@@ -159,10 +167,24 @@ export function updateAutomationRun(
   runId: string,
   patch: Partial<Pick<AutomationRunRecord, "reviewState" | "reviewedAt" | "feedback">>
 ): AutomationRunRecord[] {
+  return updateAutomationRunsBatch(agentDir, [runId], patch);
+}
+
+/**
+ * 批量原地更新多条运行记录的验收状态 / 审阅时间 / 反馈并单次原子写回（tmp+rename）。
+ * 用于「一键全部归档 / 标已读 / 忽略异常」以及新简报覆盖旧期未读态，避免 N 次重写整文件。
+ */
+export function updateAutomationRunsBatch(
+  agentDir: string,
+  runIds: readonly string[],
+  patch: Partial<Pick<AutomationRunRecord, "reviewState" | "reviewedAt" | "feedback">>
+): AutomationRunRecord[] {
   const runs = readAutomationRuns(agentDir);
+  if (runIds.length === 0) return runs;
+  const targetSet = new Set(runIds);
   let changed = false;
   const updated = runs.map((run) => {
-    if (run.id !== runId) return run;
+    if (!targetSet.has(run.id)) return run;
     changed = true;
     const next: AutomationRunRecord = {
       ...run,

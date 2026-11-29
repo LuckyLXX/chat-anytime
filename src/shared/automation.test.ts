@@ -1,17 +1,20 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_AUTOMATION_CONFIG,
+  classifyWorkbenchRun,
   formatAutomationDelay,
   formatAutomationNextRun,
   formatAutomationSchedule,
+  inferAutomationCompletionPolicy,
   isDispatchTask,
   isOneShotSchedule,
   nextAutomationRun,
   normalizeAutomationConfig,
   parseScheduledReminderText,
+  partitionWorkbenchRuns,
   plainTextAutomationPreview
 } from "./automation.js";
-import type { AutomationSchedule } from "./protocol.js";
+import type { AutomationRunRecord, AutomationSchedule, AutomationTask } from "./protocol.js";
 
 const CRON: AutomationSchedule = { kind: "cron", cron: "0 9 * * 1-5" };
 const AFTER: AutomationSchedule = { kind: "after", afterSeconds: 300, scheduledAt: new Date(2026, 9, 21, 15, 30).getTime() };
@@ -169,6 +172,92 @@ describe("plainTextAutomationPreview", () => {
   it("returns empty string for empty or markup-only content", () => {
     expect(plainTextAutomationPreview("")).toBe("");
     expect(plainTextAutomationPreview("<style>.a{}</style><div>   </div>")).toBe("");
+  });
+
+  it("strips truncated unclosed div/style tags and raw CSS variable fragments from legacy runs", () => {
+    const truncatedDiv = '<div style="background:var(--surface, 0a1526);color:var(--text, e8f0fb);border:1px solid var(--border, 22394f);border-…';
+    expect(plainTextAutomationPreview(truncatedDiv)).toBe("");
+
+    const truncatedStyle = "aidrl --bg: 060e18; --panel: 0b1626; --line: 22394f; --txt: e8f0fb; --dim: 93abc6; --amber: f2a65a; --green: 7fd6a2;";
+    expect(plainTextAutomationPreview(truncatedStyle)).toBe("");
+
+    const mixed = "自检完成，已整理 24 主题。 <div style=\"background:var(--surface…";
+    expect(plainTextAutomationPreview(mixed)).toBe("自检完成，已整理 24 主题。");
+  });
+});
+
+describe("completion policy and workbench inbox partitioning", () => {
+  const baseRun = (overrides: Partial<AutomationRunRecord>): AutomationRunRecord => ({
+    id: "r1",
+    taskId: "t1",
+    taskName: "每日新闻日报",
+    agentId: "a1",
+    agentName: "助手",
+    sessionId: "s1",
+    startedAt: 1_000,
+    durationMs: 3_000,
+    status: "ok",
+    trigger: "cron",
+    reviewState: "pending",
+    ...overrides
+  });
+
+  it("infers sensible default policies when not explicitly configured", () => {
+    expect(inferAutomationCompletionPolicy({ trigger: "cron", taskName: "AI每日新闻日报" })).toBe("briefing");
+    expect(inferAutomationCompletionPolicy({ trigger: "cron", taskName: "记忆整理·每日（自删自改，无需审核）" })).toBe("silent");
+    expect(inferAutomationCompletionPolicy({ trigger: "cron", taskName: "每日巡检", changedFileCount: 2 })).toBe("review");
+    expect(inferAutomationCompletionPolicy({ trigger: "dispatch", taskName: "提交改动" })).toBe("review");
+    expect(inferAutomationCompletionPolicy({ explicit: "silent", trigger: "dispatch", changedFileCount: 5 })).toBe("silent");
+  });
+
+  it("partitions runs cleanly: deduplicates older briefings, silences self-maintenance, isolates failures", () => {
+    const tasks: AutomationTask[] = [
+      {
+        id: "t-news",
+        name: "AI每日新闻日报",
+        kind: "schedule",
+        schedule: CRON,
+        prompt: "news",
+        agentId: "a1",
+        accessMode: "full",
+        enabled: true,
+        createdAt: 1
+      },
+      {
+        id: "t-mem",
+        name: "记忆整理·每日（自删自改，无需审核）",
+        kind: "schedule",
+        schedule: CRON,
+        prompt: "mem",
+        agentId: "a1",
+        accessMode: "full",
+        enabled: true,
+        createdAt: 1
+      }
+    ];
+    const runs: AutomationRunRecord[] = [
+      baseRun({ id: "news-old", taskId: "t-news", taskName: "AI每日新闻日报", startedAt: 1_000 }),
+      baseRun({ id: "news-new", taskId: "t-news", taskName: "AI每日新闻日报", startedAt: 2_000 }),
+      baseRun({ id: "mem-ok", taskId: "t-mem", taskName: "记忆整理·每日（自删自改，无需审核）", startedAt: 3_000 }),
+      baseRun({ id: "aborted-1", taskId: "t-disp", taskName: "未提交改动", trigger: "dispatch", status: "aborted", startedAt: 4_000 }),
+      baseRun({
+        id: "review-1",
+        taskId: "t-code",
+        taskName: "修复构建",
+        trigger: "dispatch",
+        changedFiles: [{ path: "src/index.ts", status: "modified" }],
+        startedAt: 5_000
+      })
+    ];
+
+    const parts = partitionWorkbenchRuns(runs, tasks);
+    expect(parts.attention.map((r) => r.id)).toEqual(["aborted-1"]);
+    expect(parts.review.map((r) => r.id)).toEqual(["review-1"]);
+    expect(parts.briefing.map((r) => r.id)).toEqual(["news-new"]);
+    expect(parts.archived.map((r) => r.id)).toEqual(["mem-ok", "news-old"]);
+    // 全局角标只计 attention + review，不把日报简报算成红点
+    expect(parts.attentionCount).toBe(2);
+    expect(classifyWorkbenchRun(runs[2]!)).toBe("archived");
   });
 });
 

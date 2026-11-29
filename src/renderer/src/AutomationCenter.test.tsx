@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import type { AutomationQueueState, AutomationRunRecord, AutomationTask, DesktopSettings } from "../../shared/protocol";
+import type { AutomationQueueState, AutomationRunRecord, AutomationTask, DesktopSettings, PermissionRequest } from "../../shared/protocol";
 import { AutomationCenter, type AutomationCenterTab } from "./AutomationCenter";
 import { useDesktopStore } from "./store";
 
@@ -46,17 +46,27 @@ const settings: DesktopSettings = {
   thinkingLevel: "medium",
   accessMode: "ask",
   providers: [],
-  agents: [{ id: "default", name: "默认助手", systemPrompt: "", archived: false } as DesktopSettings["agents"][number]],
+  agents: [
+    { id: "default", name: "默认助手", systemPrompt: "", archived: false } as DesktopSettings["agents"][number],
+    { id: "dev", name: "开发助手", systemPrompt: "", archived: false } as DesktopSettings["agents"][number]
+  ],
   currentAgentId: "default",
   appearance: { theme: "system", themePreset: "default", customCss: "", customThemes: [], showThinking: true, showGalleryWall: true },
   browser: { enabled: true },
-  ssh: { enabled: true }
+  ssh: { enabled: true },
+  personal: {
+    enabled: true,
+    routes: [
+      { id: "route-1", name: "核心仓库", aliases: ["core"], workspace: "D:\\projects\\repo-b", agentId: "dev", accessMode: "workspace" }
+    ]
+  }
 };
 
 function task(overrides: Partial<AutomationTask> = {}): AutomationTask {
   return {
     id: "task-1",
     name: "每日新闻日报",
+    kind: "schedule",
     schedule: { kind: "cron", cron: "0 9 * * *" },
     prompt: "汇总今日新闻",
     agentId: "default",
@@ -91,7 +101,13 @@ function run(overrides: Partial<AutomationRunRecord> = {}): AutomationRunRecord 
 function render(
   tasks: AutomationTask[],
   runs: AutomationRunRecord[] = [],
-  options: { initialTab?: AutomationCenterTab; initialTaskId?: string; queue?: AutomationQueueState; workspacePath?: string } = {}
+  options: {
+    initialTab?: AutomationCenterTab;
+    initialTaskId?: string;
+    queue?: AutomationQueueState;
+    workspacePath?: string;
+    permissions?: PermissionRequest[];
+  } = {}
 ): void {
   act(() => {
     useDesktopStore.setState({
@@ -116,6 +132,7 @@ function render(
         settings={settings}
         workspacePath={options.workspacePath ?? "D:\\projects\\demo"}
         activeAgentId="default"
+        permissions={options.permissions}
         initialTab={options.initialTab}
         initialTaskId={options.initialTaskId}
         onClose={() => { closed += 1; }}
@@ -139,65 +156,122 @@ function setTextareaValue(element: HTMLTextAreaElement, value: string): void {
   });
 }
 
-describe("AutomationCenter (Kanban Agent Workbench)", () => {
-  it("renders 4-column Kanban with no chat-like top bar, opens deliverable drawer, and supports approve + reject-resume", async () => {
+describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
+  it("renders dynamic live strip, separates attention/review/latest-briefing, and supports inline approve, reject-resume, and batch clear", () => {
     useDesktopStore.setState({
       automationTranscripts: {
-        "run-1": {
+        "run-review": {
           live: false,
           messages: [{ id: "m1", role: "assistant", timestamp: Date.now(), blocks: [{ type: "text", text: "工作台就地回放正文" }] }]
         }
       }
     });
-    render([task()], [
-      run({ id: "run-1", taskName: "待验收任务", reviewState: "pending" }),
-      run({ id: "run-2", taskName: "已归档任务", reviewState: "approved" })
-    ], {
-      initialTab: "overview",
-      queue: {
-        active: [],
-        queued: [{ taskId: "task-2", taskName: "排队巡检", agentId: "default", agentName: "默认助手", workspace: "D:\\projects\\demo", trigger: "dispatch", enqueuedAt: Date.now(), waitingFor: "同工作区执行中" }]
+    const now = Date.now();
+    render(
+      [task({ id: "task-news", name: "AI每日新闻日报" })],
+      [
+        run({ id: "run-aborted", taskId: "task-d", taskName: "中止的任务", trigger: "dispatch", status: "aborted", changedFiles: undefined, error: "Request was aborted", startedAt: now - 10_000 }),
+        run({ id: "run-review", taskId: "task-code", taskName: "待验收改动任务", trigger: "dispatch", startedAt: now - 20_000 }),
+        run({ id: "run-news-new", taskId: "task-news", taskName: "AI每日新闻日报", trigger: "cron", changedFiles: undefined, preview: "今日 8 条新闻", startedAt: now - 30_000 }),
+        run({ id: "run-news-old", taskId: "task-news", taskName: "AI每日新闻日报", trigger: "cron", changedFiles: undefined, preview: "昨日新闻", startedAt: now - 86_400_000 }),
+        run({ id: "run-silent", taskId: "task-mem", taskName: "记忆整理·每日（自删自改，无需审核）", trigger: "cron", changedFiles: undefined, preview: "自检完成", startedAt: now - 40_000 })
+      ],
+      {
+        initialTab: "overview",
+        queue: {
+          active: [],
+          queued: [{ taskId: "task-2", taskName: "排队巡检", agentId: "default", agentName: "默认助手", workspace: "D:\\projects\\demo", trigger: "dispatch", enqueuedAt: now, waitingFor: "同工作区执行中" }]
+        }
       }
-    });
+    );
 
     expect(container.querySelector('[data-pane="automation-center"]')).not.toBeNull();
-    expect(container.querySelector('[data-col="queued"]')?.textContent).toContain("排队巡检");
-    expect(container.querySelector('[data-col="review"]')?.textContent).toContain("待验收任务");
-    expect(container.querySelector('[data-col="review"]')?.textContent).toContain("改动 1 文件");
-    expect(container.querySelector('[data-col="done"]')?.textContent).toContain("已归档任务");
-    expect(container.textContent).not.toContain("不绑定技能");
+    // 顶部动态运行条展开并显示排队任务
+    expect(container.querySelector('[data-section="live-strip"]')?.textContent).toContain("排队巡检");
+    // 三个聚焦分组严格分流，旧日报与静默维护不污染收件箱
+    expect(container.querySelector('[data-group="attention"]')?.textContent).toContain("中止的任务");
+    expect(container.querySelector('[data-group="review"]')?.textContent).toContain("待验收改动任务");
+    expect(container.querySelector('[data-group="review"]')?.textContent).toContain("改动 1 文件");
+    expect(container.querySelector('[data-group="briefing"]')?.textContent).toContain("AI每日新闻日报");
+    expect(container.querySelector('[data-run-id="run-news-old"]')).toBeNull();
+    expect(container.querySelector('[data-run-id="run-silent"]')).toBeNull();
 
-    // 点击待验收卡片打开右侧交付验收抽屉
-    const ticket = container.querySelector<HTMLElement>('[data-run-id="run-1"]')!;
-    act(() => ticket.click());
+    // 选中「待验收改动任务」并在右侧常驻画布查看改动文件 + 打回续跑 + 验收通过
+    const reviewTicket = container.querySelector<HTMLElement>('[data-run-id="run-review"]')!;
+    act(() => reviewTicket.click());
     expect(container.textContent).toContain("reports/daily.md");
-    expect(sent).toContainEqual({ type: "automation.run.transcript", runId: "run-1" });
+    expect(sent).toContainEqual({ type: "automation.run.transcript", runId: "run-review" });
 
-    // 打回并填写返工意见 → 发 automation.run.reject
     act(() => button('[data-action="reject-run"]').click());
     const textarea = container.querySelector<HTMLTextAreaElement>(".workbench-reject-box textarea")!;
     setTextareaValue(textarea, "把表格补全并重跑验证");
     const confirmReject = [...container.querySelectorAll<HTMLButtonElement>(".workbench-reject-actions button")].find((b) => b.textContent?.includes("确认打回续跑"))!;
     act(() => confirmReject.click());
-    expect(sent).toContainEqual({ type: "automation.run.reject", runId: "run-1", feedback: "把表格补全并重跑验证" });
+    expect(sent).toContainEqual({ type: "automation.run.reject", runId: "run-review", feedback: "把表格补全并重跑验证" });
 
-    // 重新点开卡片点验收通过 → 发 automation.run.review (approved)
-    act(() => ticket.click());
+    act(() => reviewTicket.click());
     act(() => button('[data-action="approve-run"]').click());
-    expect(sent).toContainEqual({ type: "automation.run.review", runId: "run-1", reviewState: "approved" });
+    expect(sent).toContainEqual({ type: "automation.run.review", runId: "run-review", reviewState: "approved" });
+
+    // 一键清空收件箱发批量归档命令
+    act(() => button('[data-action="clear-inbox"]').click());
+    expect(sent).toContainEqual({
+      type: "automation.run.review.batch",
+      runIds: expect.arrayContaining(["run-aborted", "run-review", "run-news-new"]),
+      reviewState: "approved"
+    });
   });
 
-  it("opens dispatch modal, applies SOP preset, selects multiple workspaces, and submits batch dispatch", () => {
+  it("surfaces Personal dispatch permission approvals in live strip and supports history fold-by-rule", () => {
+    const now = Date.now();
+    render(
+      [task()],
+      [
+        run({ id: "h1", taskId: "task-1", taskName: "每日新闻日报", reviewState: "approved", changedFiles: undefined, startedAt: now - 10_000 }),
+        run({ id: "h2", taskId: "task-1", taskName: "每日新闻日报", reviewState: "approved", changedFiles: undefined, startedAt: now - 90_000 })
+      ],
+      {
+        initialTab: "overview",
+        permissions: [
+          {
+            id: "perm-1",
+            toolName: "bash",
+            summary: "git push origin main",
+            reason: "高风险命令",
+            principal: {
+              kind: "subagent",
+              dispatch: { taskId: "t1", taskName: "发布构建", agentId: "dev", agentName: "开发助手", workspace: "D:\\projects\\repo-b" }
+            }
+          } as unknown as PermissionRequest
+        ]
+      }
+    );
+
+    const approvalCard = container.querySelector('[data-permission-id="perm-1"]');
+    expect(approvalCard).not.toBeNull();
+    expect(approvalCard?.textContent).toContain("开发助手");
+    expect(approvalCard?.textContent).toContain("核心仓库");
+
+    // 切到执行历史并按规则折叠
+    act(() => button('[data-control="automation-history-tab"]').click());
+    act(() => button('[data-action="history-group-task"]').click());
+    expect(container.querySelector(".workbench-rule-fold-head")?.textContent).toContain("2 次");
+  });
+
+  it("opens dispatch modal with Personal project routes, applies SOP preset, and submits batch dispatch", () => {
     render([task()], [], { initialTab: "overview", workspacePath: "D:\\projects\\demo" });
     act(() => button('[data-control="automation-dispatch"]').click());
+
+    // Personal 项目路由胶囊可见
+    const routeChip = [...container.querySelectorAll<HTMLButtonElement>(".dispatch-ws-chip.route")].find((b) => b.textContent?.includes("核心仓库"))!;
+    expect(routeChip).toBeDefined();
 
     // 点击「代码审查与回归」SOP 模板（自动填提示词并勾团队模式）
     const presetBtn = [...container.querySelectorAll<HTMLButtonElement>(".dispatch-preset-card")].find((b) => b.textContent?.includes("代码审查与回归"))!;
     act(() => presetBtn.click());
 
-    // 勾选第二个工作区 repo-b，触发批量派发
-    const secondWs = [...container.querySelectorAll<HTMLButtonElement>(".dispatch-ws-chip")].find((b) => b.textContent?.includes("repo-b"))!;
-    act(() => secondWs.click());
+    // 点击 Personal 项目路由「核心仓库」自动勾选 repo-b 并切默认助手
+    act(() => routeChip.click());
 
     const submitBtn = button('[data-action="dispatch-submit"]');
     expect(submitBtn.textContent).toContain("批量派发到 2 个工作区");
@@ -207,7 +281,7 @@ describe("AutomationCenter (Kanban Agent Workbench)", () => {
       type: "automation.dispatch.batch",
       inputs: expect.arrayContaining([
         expect.objectContaining({ name: "代码审查与回归", workspace: "D:\\projects\\demo", teamMode: true }),
-        expect.objectContaining({ name: "代码审查与回归", workspace: "D:\\projects\\repo-b", teamMode: true })
+        expect.objectContaining({ name: "代码审查与回归", workspace: "D:\\projects\\repo-b", agentId: "dev", accessMode: "workspace", teamMode: true })
       ])
     });
   });
