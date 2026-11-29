@@ -220,7 +220,7 @@ const readerToolNames = new Set([
 ]);
 
 /** 不落盘工作区的内置工具：输出是清单/记忆/网页/问答文本，路径扫描误报率高。 */
-const nonProducingToolNames = new Set(["ask_question", "recognize_images", "subagent", "memory_read"]);
+const nonProducingToolNames = new Set(["ask_question", "recognize_images", "subagent", "memory_get"]);
 const nonProducingToolPrefixes = ["todo_", "memory_", "browser_"];
 
 /** 该工具调用可能产出工作区文件（bash 落盘、MCP 生图、扩展工具等），结果文本值得做产物扫描。 */

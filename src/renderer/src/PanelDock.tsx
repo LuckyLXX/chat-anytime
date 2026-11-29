@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Brain, ListTodo, Terminal, X } from "lucide-react";
-import type { MemoryTopicSummary } from "../../shared/protocol";
+import type { MemoryEntry } from "../../shared/protocol";
 import { ExitWrap, useExitPresence } from "./components/Presence";
 import { useDesktopStore } from "./store";
 import { MIN_RUNNING_AGE_MS, TaskPanelContent } from "./TaskPanel";
@@ -22,7 +22,7 @@ export function PanelDock({
   onOpenMemoryCenter,
   onBeforeOpen
 }: {
-  onOpenMemoryTopic(topic: MemoryTopicSummary): void;
+  onOpenMemoryTopic(entry: MemoryEntry): void;
   onOpenMemoryCenter?: () => void;
   onBeforeOpen?: () => void;
 }): ReactNode {
@@ -80,8 +80,8 @@ export function PanelDock({
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open && tab === "memory"}
-        title={`长期记忆（${memory.length} 个主题）`}
-        aria-label={`长期记忆，${memory.length} 个主题`}
+        title={`长期记忆（${memory.filter((item) => item.status === "active").length} 条活跃）`}
+        aria-label={`长期记忆，${memory.filter((item) => item.status === "active").length} 条活跃`}
         onClick={() => toggleTab("memory")}
       >
         <Brain size={14} />
@@ -110,7 +110,7 @@ export function PanelDock({
                 <TaskPanelContent />
               </div>
               <div className="panel-dock-pane" hidden={tab !== "memory"}>
-                <MemoryPanelContent onOpenTopic={onOpenMemoryTopic} onOpenCenter={onOpenMemoryCenter} />
+                <MemoryPanelContent onSelectEntry={onOpenMemoryTopic} onOpenCenter={onOpenMemoryCenter} />
               </div>
             </div>
           </div>

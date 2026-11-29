@@ -2,246 +2,123 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MemoryLayer, MemoryOverview, MemoryTopicSummary } from "../../shared/protocol";
+import type { MemoryEntry, MemoryOverview } from "../../shared/protocol";
 import { MemoryCenter } from "./MemoryCenter";
 import { useDesktopStore } from "./store";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-function topic(id: string, title: string, layer: MemoryLayer, extra: Partial<MemoryTopicSummary> = {}): MemoryTopicSummary {
+function makeEntry(overrides: Partial<MemoryEntry> = {}): MemoryEntry {
+  const now = Date.UTC(2026, 10, 29);
   return {
-    id,
-    title,
-    description: `${title} 的描述`,
-    layer,
-    contentChars: 1200,
-    contentRevision: 1,
-    createdAt: "2026-10-01",
-    updatedAt: "2026-10-20",
-    ...extra
+    id: overrides.id ?? "mem_a1",
+    scope: overrides.scope ?? "project",
+    agentId: overrides.agentId ?? "",
+    kind: overrides.kind ?? "pitfall",
+    title: overrides.title ?? "SSH 必须开启 TCP_NODELAY",
+    body: overrides.body ?? "否则 Nagle 导致连续输入每包等待 RTT。",
+    evidence: overrides.evidence ?? "真机探针 p50 15.8ms -> 0.8ms",
+    anchors: overrides.anchors ?? ["src/main/ssh.ts"],
+    keywords: overrides.keywords ?? ["Nagle"],
+    pinned: overrides.pinned ?? false,
+    status: overrides.status ?? "active",
+    useCount: overrides.useCount ?? 2,
+    createdAt: overrides.createdAt ?? now,
+    updatedAt: overrides.updatedAt ?? now,
+    library: overrides.library ?? "project",
+    workspace: overrides.workspace ?? "D:\\repo\\PiDesktop",
+    ...overrides
   };
 }
 
-const overview: MemoryOverview = {
-  at: 1,
-  agents: [
+const sendMock = vi.fn(async () => undefined);
+let container: HTMLDivElement;
+let root: Root;
+
+const sampleOverview: MemoryOverview = {
+  at: Date.UTC(2026, 10, 29),
+  libraries: [
     {
-      agentId: "agent-a",
-      agentName: "黑鱼河",
-      workspace: "D:\\PiDesktop",
-      topics: [
-        topic("a-core", "用户偏好", "core", { summaryChars: 12, summaryPreview: "中文回复 · 先给结论" }),
-        topic("a-standard", "踩坑记录", "standard", { contentChars: 26_000, workspace: "D:\\PiDesktop" }),
-        topic("a-archive", "历史结论", "archive", { workspace: "D:\\PiDesktop" })
-      ],
+      id: "project:D:\\repo\\PiDesktop",
+      name: "项目库 · PiDesktop",
+      library: "project",
+      workspace: "D:\\repo\\PiDesktop",
+      entries: [makeEntry()],
       index: {
-        markdown: "[核心 · 每会话在场]\n- 用户偏好 — 中文回复\n[项目知识]\n- 踩坑记录 — 回归与坑",
-        characters: 1294,
-        budget: 2000,
+        markdown: "[活跃索引]\n- [mem_a1][踩坑] SSH 必须开启 TCP_NODELAY",
+        characters: 36,
+        budget: 1400,
+        entries: [{ id: "mem_a1", title: "SSH 必须开启 TCP_NODELAY", kind: "pitfall", pinned: false, placed: true, chars: 30, omitted: false }],
         omitted: 0,
-        compacted: true,
-        entries: [
-          { topicId: "a-core", title: "用户偏好", layer: "core", placed: true, chars: 46, compacted: false, omitted: false },
-          { topicId: "a-standard", title: "踩坑记录", layer: "standard", placed: true, chars: 30, compacted: true, omitted: false },
-          { topicId: "a-archive", title: "历史结论", layer: "archive", placed: false, chars: 0, compacted: false, omitted: false }
-        ]
-      },
-      health: { topics: 3, chars: 30_000, layers: { core: 1, standard: 1, archive: 1 }, indexChars: 1294, indexBudget: 2000, issues: [], duplicates: [], checkedAt: 1 }
-    },
-    {
-      agentId: "agent-b",
-      agentName: "值班鲸",
-      topics: [topic("b-ws", "巡检约定", "core", { workspace: "D:\\运维" }), topic("b-global", "值班手册", "standard")],
-      index: {
-        markdown: "[核心 · 每会话在场]\n- 巡检约定 — 每两小时轮询",
-        characters: 300,
-        budget: 2000,
-        omitted: 1,
-        compacted: false,
-        entries: [
-          { topicId: "b-ws", title: "巡检约定", layer: "core", placed: true, chars: 52, compacted: false, omitted: false },
-          { topicId: "b-global", title: "值班手册", layer: "standard", placed: false, chars: 0, compacted: true, omitted: true }
-        ]
+        compacted: false
       },
       health: {
-        topics: 2,
-        chars: 2400,
-        layers: { core: 1, standard: 1, archive: 0 },
-        indexChars: 300,
-        indexBudget: 2000,
-        issues: [
-          { kind: "large", severity: "warn", topicId: "b-global", title: "值班手册", message: "正文 20,000 字，超过 8,000 字提醒线。", suggestion: "拆成子主题或下沉归档。" }
-        ],
+        total: 1,
+        active: 1,
+        pinned: 0,
+        archived: 0,
+        superseded: 0,
+        chars: 40,
+        byKind: { preference: 0, decision: 0, pitfall: 1, fact: 0, workflow: 0 },
+        indexChars: 36,
+        indexBudget: 1400,
+        issues: [],
         duplicates: [],
-        checkedAt: 1
+        checkedAt: Date.UTC(2026, 10, 29)
       }
     }
   ]
 };
 
-let container: HTMLDivElement;
-let root: Root;
-let send: ReturnType<typeof vi.fn>;
-
 beforeEach(() => {
-  container = document.createElement("div");
-  document.body.append(container);
-  root = createRoot(container);
-  send = vi.fn(async () => undefined);
-  (window as unknown as { piDesktop: unknown }).piDesktop = { send };
+  sendMock.mockClear();
+  (window as unknown as { piDesktop: { send: typeof sendMock } }).piDesktop = { send: sendMock };
   useDesktopStore.setState({
-    snapshot: { ...useDesktopStore.getState().snapshot, agentId: "agent-a" },
-    memory: overview.agents[0]!.topics,
-    memoryContents: {},
-    memoryTopicErrors: {},
-    memoryOverview: overview,
-    settings: { ...useDesktopStore.getState().settings, memory: { enabled: true } }
+    memoryOverview: sampleOverview,
+    memoryExport: undefined,
+    snapshot: { ...useDesktopStore.getState().snapshot, agentId: "coder" }
   });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
 });
 
-afterEach(async () => {
-  await act(async () => root.unmount());
+afterEach(() => {
+  act(() => { root.unmount(); });
   container.remove();
-  useDesktopStore.setState({ memory: [], memoryContents: {}, memoryTopicErrors: {}, memoryOverview: undefined });
 });
 
-async function render(): Promise<{ onClose: ReturnType<typeof vi.fn>; onOpenTopic: ReturnType<typeof vi.fn> }> {
-  const onClose = vi.fn();
-  const onOpenTopic = vi.fn();
-  await act(async () => {
-    root.render(<MemoryCenter onClose={onClose} onOpenTopic={onOpenTopic} />);
-  });
-  // 默认只展开当前助手；测试要跨助手断言，先点「全部展开」。
-  const toggle = container.querySelector('.mg-toggle-all') as HTMLButtonElement | null;
-  if (toggle && toggle.textContent === "全部展开") await act(async () => toggle.click());
-  return { onClose, onOpenTopic };
-}
-
-function nodeButton(topicId: string): HTMLButtonElement {
-  return container.querySelector(`[data-topic-id="${topicId}"] .mg-node-body`) as HTMLButtonElement;
-}
-
-async function setInputValue(element: HTMLInputElement, value: string): Promise<void> {
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
-    setter.call(element, value);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-}
-
-describe("MemoryCenter v5 graph", () => {
-  it("renders the cross-agent overview and requests it on mount", async () => {
-    await render();
-    expect(container.textContent).toContain("记忆中心");
-    expect(container.textContent).toContain("2 个助手");
-    expect(container.textContent).toContain("5 个主题");
-    expect(container.textContent).toContain("核心 2 / 标准 2 / 归档 1");
-    expect(container.textContent).toContain("黑鱼河 索引 1,294/2,000 字");
-    expect(container.querySelectorAll("[data-memory-agent]")).toHaveLength(2);
-    expect(container.querySelectorAll("[data-memory-node]")).toHaveLength(5);
-    expect(send).toHaveBeenCalledWith({ type: "memory.overview" });
-  });
-
-  it("filters by layer, scope and query without hiding the structure", async () => {
-    await render();
-    const layerTab = Array.from(container.querySelectorAll(".memory-center-tabs button")).find((button) => button.textContent === "归档") as HTMLButtonElement;
-    await act(async () => layerTab.click());
-    expect(container.querySelectorAll("[data-memory-node]")).toHaveLength(1);
-    expect(container.textContent).toContain("历史结论");
-
-    const allTab = Array.from(container.querySelectorAll(".memory-center-tabs button")).find((button) => button.textContent === "全部") as HTMLButtonElement;
-    await act(async () => allTab.click());
-    const scope = container.querySelector('select[aria-label="按归属筛选"]') as HTMLSelectElement;
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(scope, "");
-      scope.dispatchEvent(new Event("change", { bubbles: true }));
+describe("MemoryCenter (v5)", () => {
+  it("loads overview, selects entry, saves edits, and switches to index/health tabs", async () => {
+    act(() => {
+      root.render(<MemoryCenter onClose={vi.fn()} />);
     });
-    expect(container.querySelectorAll("[data-memory-node]")).toHaveLength(2);
-    expect(container.textContent).toContain("值班手册");
-    expect(container.textContent).toContain("用户偏好");
 
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(scope, "all");
-      scope.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    const search = container.querySelector(".memory-center-search input") as HTMLInputElement;
-    await setInputValue(search, "踩坑");
-    expect(container.querySelectorAll("[data-memory-node]")).toHaveLength(5);
-    expect(container.querySelector('[data-topic-id="a-standard"]')!.className).not.toContain("dimmed");
-    expect(container.querySelector('[data-topic-id="a-core"]')!.className).toContain("dimmed");
-  });
+    expect(sendMock).toHaveBeenCalledWith({ type: "memory.overview" });
+    expect(container.textContent).toContain("项目库 · PiDesktop");
 
-  it("shows the agent name filter and switches the visible agent", async () => {
-    await render();
-    const agent = container.querySelector('select[aria-label="按助手筛选"]') as HTMLSelectElement;
-    expect(agent.textContent).toContain("黑鱼河（3） · 当前");
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
-      setter.call(agent, "agent-b");
-      agent.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(container.querySelectorAll("[data-memory-agent]")).toHaveLength(1);
-    expect(container.textContent).toContain("值班鲸");
-    expect(container.textContent).not.toContain("踩坑记录");
-  });
+    const cardBtn = container.querySelector(".memory-card-main") as HTMLButtonElement;
+    await act(async () => { cardBtn.click(); });
 
-  it("reads and saves meta for another agent with its agentId", async () => {
-    await render();
-    await act(async () => nodeButton("b-ws").click());
-    expect(send).toHaveBeenCalledWith({ type: "memory.read", topicId: "b-ws", agentId: "agent-b" });
-    expect(container.textContent).toContain("巡检约定");
-    expect(container.textContent).toContain("模型索引：占 52 字");
+    // 默认进入阅读视图，点击编辑后切入编辑表单并保存
+    expect(container.textContent).toContain("核心内容");
+    const editBtn = container.querySelector('[data-control="memory-center-edit"]') as HTMLButtonElement;
+    await act(async () => { editBtn.click(); });
 
-    const save = container.querySelector('[data-control="memory-center-save"]') as HTMLButtonElement;
-    await act(async () => save.click());
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+    const saveBtn = container.querySelector('[data-control="memory-center-save"]') as HTMLButtonElement;
+    await act(async () => { saveBtn.click(); });
+
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
       type: "memory.update",
-      topic: "巡检约定",
-      layer: "core",
-      agentId: "agent-b"
+      id: "mem_a1",
+      library: "project"
     }));
-  });
 
-  it("archives with the owning agent and requires a second click to delete", async () => {
-    await render();
-    await act(async () => nodeButton("b-global").click());
-    const archive = container.querySelector('[data-control="memory-center-archive"]') as HTMLButtonElement;
-    await act(async () => archive.click());
-    expect(send).toHaveBeenCalledWith({ type: "memory.update", topic: "值班手册", layer: "archive", agentId: "agent-b" });
+    const tabs = [...container.querySelectorAll('[role="tab"]')];
+    act(() => { (tabs[1] as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain("[mem_a1][踩坑]");
 
-    const remove = container.querySelector('[data-control="memory-center-delete"]') as HTMLButtonElement;
-    await act(async () => remove.click());
-    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "memory.delete" }));
-    const confirm = Array.from(container.querySelectorAll(".memory-center-actions button")).find((button) => button.textContent?.includes("确认删除")) as HTMLButtonElement;
-    await act(async () => confirm.click());
-    expect(send).toHaveBeenCalledWith({ type: "memory.delete", topic: "值班手册", agentId: "agent-b" });
-  });
-
-  it("shows the focus agent's index and health", async () => {
-    await render();
-    await act(async () => nodeButton("b-global").click());
-    const tabs = Array.from(container.querySelectorAll(".memory-center-detail-tabs button")) as HTMLButtonElement[];
-    await act(async () => tabs[1]!.click());
-    expect(container.textContent).toContain("这是「值班鲸」在新会话里会注入的索引");
-    expect(container.textContent).toContain("[核心 · 每会话在场]");
-    expect(container.textContent).toContain("300 / 2,000 字");
-
-    await act(async () => tabs[2]!.click());
-    expect(container.textContent).toContain("1 条建议（警告 1）");
-    expect(container.textContent).toContain("值班手册");
-    expect(container.textContent).toContain("拆成子主题或下沉归档");
-    const archive = Array.from(container.querySelectorAll(".memory-health-actions button")).find((button) => button.textContent?.includes("归档")) as HTMLButtonElement;
-    await act(async () => archive.click());
-    expect(send).toHaveBeenCalledWith({ type: "memory.update", topic: "值班手册", layer: "archive", agentId: "agent-b" });
-  });
-
-  it("opens the topic body with its agentId", async () => {
-    const { onOpenTopic } = await render();
-    await act(async () => nodeButton("b-ws").click());
-    const open = container.querySelector('[data-control="memory-center-open"]') as HTMLButtonElement;
-    await act(async () => open.click());
-    expect(onOpenTopic).toHaveBeenCalledWith(expect.objectContaining({ title: "巡检约定" }), "agent-b");
+    act(() => { (tabs[2] as HTMLButtonElement).click(); });
+    expect(container.textContent).toContain("记忆库健康，无需处理");
   });
 });

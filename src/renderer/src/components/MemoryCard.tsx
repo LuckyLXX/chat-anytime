@@ -1,71 +1,93 @@
-import { Archive, ArchiveRestore, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, FileCode2, Pin, Trash2 } from "lucide-react";
 import type { ReactNode } from "react";
-import type { MemoryTopicSummary } from "../../../shared/protocol";
-import { formatMemoryChars, memoryCardText, memoryLayerLabel, memoryLayerOf, memoryTopicLarge } from "../lib/memory-format";
+import type { MemoryEntry } from "../../../shared/protocol";
+import { formatMemoryDate, memoryKindLabel, memoryLibraryLabel } from "../lib/memory-format";
 
 export interface MemoryCardProps {
-  topic: MemoryTopicSummary;
-  /** 中心里选中态；面板里可不用。 */
+  entry: MemoryEntry;
   active?: boolean;
-  /** 点击卡片主体：缺省 = 打开正文；中心里传「选中详情」。 */
-  onSelect?(topic: MemoryTopicSummary): void;
-  onOpen(topic: MemoryTopicSummary): void;
-  onToggleArchive?(topic: MemoryTopicSummary): void;
-  onDelete?(topic: MemoryTopicSummary): void;
-}
-
-function workspaceName(path: string | undefined): string {
-  if (!path) return "全局";
-  const normalized = path.replaceAll("\\", "/").replace(/\/+$/u, "");
-  const slash = normalized.lastIndexOf("/");
-  return slash >= 0 ? normalized.slice(slash + 1) : normalized;
+  /** 记忆中心宽屏模式：隐藏机器 ID 与冗余归属词，留出更清爽的阅读排版。 */
+  comfortable?: boolean;
+  onSelect(entry: MemoryEntry): void;
+  onTogglePin?(entry: MemoryEntry): void;
+  onToggleArchive?(entry: MemoryEntry): void;
+  onDelete?(entry: MemoryEntry): void;
+  /** 可选徽标（如失效锚点/疑似重复）。 */
+  warningBadge?: string;
 }
 
 /**
- * 记忆卡片：面板（窄，单列）与记忆中心（宽，网格）共用同一份结构。
- * 主题钩子：`data-memory-card` / `data-layer` / `data-topic-id`，便于主题与测试定位。
+ * 原子记忆卡片（v5）：面板（紧凑）与记忆中心（舒适阅读）共用。
+ * 保留主题钩子：`data-memory-card` / `.memory-card`。
  */
-export function MemoryCard({ topic, active, onSelect, onOpen, onToggleArchive, onDelete }: MemoryCardProps): ReactNode {
-  const layer = memoryLayerOf(topic);
-  const label = memoryLayerLabel(topic);
-  const large = memoryTopicLarge(topic);
-  const archived = layer === "archive";
+export function MemoryCard({ entry, active, comfortable, onSelect, onTogglePin, onToggleArchive, onDelete, warningBadge }: MemoryCardProps): ReactNode {
+  const inactive = entry.status !== "active";
+  const statusText = entry.status === "archived"
+    ? "已归档"
+    : entry.status === "superseded"
+      ? "已取代"
+      : undefined;
 
   return (
-    <article className={`memory-card${active ? " active" : ""}${archived ? " archived" : ""}`} data-memory-card data-layer={layer} data-topic-id={topic.id}>
+    <article
+      className={`memory-card${comfortable ? " comfortable" : ""}${active ? " active" : ""}${inactive ? " archived" : ""}${entry.pinned ? " pinned" : ""}`}
+      data-memory-card
+      data-kind={entry.kind}
+      data-entry-id={entry.id}
+    >
       <button
         className="memory-card-main"
         type="button"
-        title={onSelect ? "查看详情" : "在预览窗口打开正文"}
-        onClick={() => (onSelect ? onSelect(topic) : onOpen(topic))}
+        title="查看该条记忆详情"
+        onClick={() => onSelect(entry)}
       >
         <span className="memory-card-head">
-          <strong>{topic.title}</strong>
-          <span className={`memory-layer-chip ${layer}`}>{label}</span>
-          {large && <span className="memory-card-large" title="正文偏大：建议拆分或把已解细节下沉到归档">偏大</span>}
+          <span className={`memory-kind-chip ${entry.kind}`}>{memoryKindLabel(entry.kind)}</span>
+          {entry.pinned && <Pin size={12} className="memory-card-pin-icon" aria-label="常驻核心" />}
+          <strong>{entry.title}</strong>
+          {statusText && <span className="memory-layer-chip archive">{statusText}</span>}
+          {warningBadge && <span className="memory-card-large">{warningBadge}</span>}
         </span>
-        <span className="memory-card-text">{memoryCardText(topic)}</span>
+        <span className="memory-card-text">{entry.body}</span>
         <span className="memory-card-meta">
-          <span>{formatMemoryChars(topic.contentChars)}</span>
-          <span>{topic.updatedAt}</span>
-          <span className={topic.workspace ? "scope" : undefined}>{workspaceName(topic.workspace)}</span>
-          {topic.summaryChars ? <span className="memory-card-summary-mark" title="已维护要点层">要点</span> : null}
+          {!comfortable && <span className="memory-card-id">{entry.id}</span>}
+          {!comfortable && <span>{memoryLibraryLabel(entry)}</span>}
+          {entry.anchors.length > 0 && (
+            <span className="scope" title={entry.anchors.join("\n")}>
+              <FileCode2 size={11} />
+              {entry.anchors[0]}
+              {entry.anchors.length > 1 ? ` +${entry.anchors.length - 1}` : ""}
+            </span>
+          )}
+          <span>命中 {entry.useCount}</span>
+          <span>{formatMemoryDate(entry.updatedAt)}</span>
         </span>
       </button>
-      {(onToggleArchive || onDelete) && (
+      {(onTogglePin || onToggleArchive || onDelete) && (
         <div className="memory-card-actions">
-          {onToggleArchive && (
+          {onTogglePin && entry.status === "active" && (
             <button
               type="button"
-              title={archived ? "移出归档（回到标准层）" : "归档：不进常驻索引，仍可检索"}
-              aria-label={archived ? `恢复 ${topic.title}` : `归档 ${topic.title}`}
-              onClick={() => onToggleArchive(topic)}
+              className={entry.pinned ? "active" : undefined}
+              title={entry.pinned ? "取消常驻置顶" : "置顶为常驻核心"}
+              aria-label={entry.pinned ? `取消置顶 ${entry.title}` : `置顶 ${entry.title}`}
+              onClick={() => onTogglePin(entry)}
             >
-              {archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+              <Pin size={13} />
+            </button>
+          )}
+          {onToggleArchive && entry.status !== "superseded" && (
+            <button
+              type="button"
+              title={entry.status === "archived" ? "恢复为活跃记忆" : "软归档（不进索引，仍可检索）"}
+              aria-label={entry.status === "archived" ? `恢复 ${entry.title}` : `归档 ${entry.title}`}
+              onClick={() => onToggleArchive(entry)}
+            >
+              {entry.status === "archived" ? <ArchiveRestore size={13} /> : <Archive size={13} />}
             </button>
           )}
           {onDelete && (
-            <button type="button" className="danger" title={`删除 ${topic.title}`} aria-label={`删除记忆主题 ${topic.title}`} onClick={() => onDelete(topic)}>
+            <button type="button" className="danger" title={`永久删除 ${entry.title}`} aria-label={`删除记忆 ${entry.title}`} onClick={() => onDelete(entry)}>
               <Trash2 size={13} />
             </button>
           )}

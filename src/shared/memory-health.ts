@@ -1,48 +1,51 @@
-import type { MemoryLayer, MemoryTopicSummary } from "./protocol.js";
 import {
+  MEMORY_DEDUPE_SIMILARITY_THRESHOLD,
+  MEMORY_PINNED_MAX_PER_LIBRARY,
   MEMORY_SNAPSHOT_BUDGET_CHARS,
-  MEMORY_TOPIC_INDEX_DEGRADE_CHARS,
-  MEMORY_TOPIC_WARN_CHARS
+  MEMORY_UNUSED_STALE_DAYS,
+  type MemoryEntry,
+  type MemoryKind
 } from "./memory.js";
 
 /**
- * 记忆库健康检查（纯函数，无 IO）。
+ * 记忆库健康检查 v5（纯函数，无直接 IO）。
  *
- * 目的：把「记忆会自然变脏」这件事变成可显示、可行动的清单——过大的主题、
- * 没有要点的核心主题、九十天没动过的项目知识、标题/描述高度重叠的重复主题、
- * 快顶满的索引预算、内容过短的空壳。它只给建议，不自动改数据：
- * 分类与删除仍由人（面板）或模型（memory_* 工具）决定。
+ * 只关注真正有行动价值的四类信号：
+ * 1. missing-anchor：记忆锚定的代码路径在工作区已不存在（最精准的过时信号）；
+ * 2. unused：创建超过 60 天且 0 命中的非置顶条目（可能是噪音）；
+ * 3. duplicate：同库活跃条目之间标题/关键词高度重叠；
+ * 4. index-pressure / pinned-pressure：冻结索引或常驻置顶接近上限。
  */
 export type MemoryHealthIssueKind =
   | "index-pressure"
-  | "large"
-  | "index-degraded"
-  | "core-no-summary"
-  | "stale"
-  | "tiny"
+  | "pinned-pressure"
+  | "missing-anchor"
+  | "unused"
   | "duplicate";
 
 export interface MemoryHealthIssue {
   kind: MemoryHealthIssueKind;
   severity: "warn" | "info";
-  /** 主题级问题时给出；索引级问题（index-pressure）没有。 */
-  topicId?: string;
+  entryId?: string;
   title?: string;
   message: string;
   suggestion: string;
 }
 
 export interface MemoryDuplicateGroup {
-  titles: string[];
   ids: string[];
-  /** 标题 + 描述的 Jaccard 相似度（0–1）。 */
+  titles: string[];
   score: number;
 }
 
 export interface MemoryHealth {
-  topics: number;
+  total: number;
+  active: number;
+  pinned: number;
+  archived: number;
+  superseded: number;
   chars: number;
-  layers: Record<MemoryLayer, number>;
+  byKind: Record<MemoryKind, number>;
   indexChars: number;
   indexBudget: number;
   issues: MemoryHealthIssue[];
@@ -51,22 +54,19 @@ export interface MemoryHealth {
 }
 
 export interface MemoryHealthInput {
-  /** 当前工作区可见主题的索引快照字数（与会话注入同一函数）。 */
   indexChars: number;
   indexBudget?: number;
   now?: number;
+  /** 可选：检验某条记忆锚定的工作区相对路径是否仍存在（项目库注入 fs.existsSync）。 */
+  anchorExists?: (anchor: string) => boolean;
 }
 
-const STALE_DAYS = 90;
-const DUPLICATE_THRESHOLD = 0.55;
-const TINY_CHARS = 50;
-
-function tokenize(text: string): Set<string> {
+export function tokenizeMemorySimilarity(text: string): Set<string> {
   const normalized = text.normalize("NFKC").toLowerCase();
   const tokens = new Set<string>();
-  for (const match of normalized.matchAll(/[a-z0-9]+|[\u3400-\u9fff]+/gu)) {
+  for (const match of normalized.matchAll(/[a-z0-9_]+|[\u3400-\u9fff]+/gu)) {
     const run = match[0]!;
-    if (/^[a-z0-9]+$/u.test(run)) {
+    if (/^[a-z0-9_]+$/u.test(run)) {
       tokens.add(run);
       continue;
     }
@@ -74,130 +74,138 @@ function tokenize(text: string): Set<string> {
       tokens.add(run);
       continue;
     }
-    for (let index = 0; index < run.length - 1; index += 1) tokens.add(run.slice(index, index + 2));
+    for (let index = 0; index < run.length - 1; index += 1) {
+      tokens.add(run.slice(index, index + 2));
+    }
   }
   return tokens;
 }
 
-function jaccard(left: Set<string>, right: Set<string>): number {
+/** Sørensen-Dice 相似度（对中文 bigram 词序微调比 Jaccard 更平滑）。 */
+export function tokenSimilarity(left: Set<string>, right: Set<string>): number {
   if (left.size === 0 || right.size === 0) return 0;
   let intersection = 0;
-  for (const token of left) if (right.has(token)) intersection += 1;
-  return intersection / (left.size + right.size - intersection);
+  for (const token of left) {
+    if (right.has(token)) intersection += 1;
+  }
+  return (2 * intersection) / (left.size + right.size);
 }
 
-function daysSince(date: string, now: number): number {
-  const timestamp = Date.parse(`${date}T00:00:00Z`);
-  if (!Number.isFinite(timestamp)) return 0;
-  return Math.max(0, Math.floor((now - timestamp) / 86_400_000));
-}
-
-function layerOf(topic: Pick<MemoryTopicSummary, "layer">): MemoryLayer {
-  return topic.layer ?? "standard";
-}
-
-export function analyzeMemoryHealth(topics: readonly MemoryTopicSummary[], input: MemoryHealthInput): MemoryHealth {
+export function analyzeMemoryHealth(entries: readonly MemoryEntry[], input: MemoryHealthInput): MemoryHealth {
   const budget = input.indexBudget ?? MEMORY_SNAPSHOT_BUDGET_CHARS;
   const now = input.now ?? Date.now();
-  const layers: Record<MemoryLayer, number> = { core: 0, standard: 0, archive: 0 };
-  for (const topic of topics) layers[layerOf(topic)] += 1;
-  const chars = topics.reduce((sum, topic) => sum + topic.contentChars, 0);
+  const byKind: Record<MemoryKind, number> = {
+    preference: 0,
+    decision: 0,
+    pitfall: 0,
+    fact: 0,
+    workflow: 0
+  };
+  let active = 0;
+  let pinned = 0;
+  let archived = 0;
+  let superseded = 0;
+  let chars = 0;
+
+  const activeEntries: MemoryEntry[] = [];
+  for (const entry of entries) {
+    chars += entry.title.length + entry.body.length;
+    if (entry.status === "active") {
+      active += 1;
+      byKind[entry.kind] += 1;
+      if (entry.pinned) pinned += 1;
+      activeEntries.push(entry);
+    } else if (entry.status === "archived") {
+      archived += 1;
+    } else {
+      superseded += 1;
+    }
+  }
+
   const issues: MemoryHealthIssue[] = [];
 
   if (input.indexChars > budget * 0.9) {
     issues.push({
       kind: "index-pressure",
       severity: "warn",
-      message: `索引 ${input.indexChars.toLocaleString("en-US")} / ${budget.toLocaleString("en-US")} 字，已用超过 90%。`,
-      suggestion: "把已解细节下沉到归档，或合并相近主题；标准主题的描述会先被压缩。"
+      message: `冻结索引已占 ${input.indexChars.toLocaleString("en-US")} / ${budget.toLocaleString("en-US")} 字（超过 90%）。`,
+      suggestion: "归档不再活跃的条目或取消低频置顶，避免新记忆被挤出索引。"
     });
   }
 
-  const seen: Array<{ topic: MemoryTopicSummary; tokens: Set<string> }> = [];
-  const duplicates: MemoryDuplicateGroup[] = [];
-  const reported = new Set<string>();
+  if (pinned >= MEMORY_PINNED_MAX_PER_LIBRARY) {
+    issues.push({
+      kind: "pinned-pressure",
+      severity: "warn",
+      message: `常驻置顶已达上限（${pinned} / ${MEMORY_PINNED_MAX_PER_LIBRARY} 条）。`,
+      suggestion: "只保留每会话都必用的高危红线或核心偏好，其余取消置顶走按需检索。"
+    });
+  }
 
-  for (const topic of topics) {
-    const layer = layerOf(topic);
-    if (topic.contentChars > MEMORY_TOPIC_WARN_CHARS) {
-      issues.push({
-        kind: "large",
-        severity: "warn",
-        topicId: topic.id,
-        title: topic.title,
-        message: `正文 ${topic.contentChars.toLocaleString("en-US")} 字，超过 ${MEMORY_TOPIC_WARN_CHARS.toLocaleString("en-US")} 字提醒线。`,
-        suggestion: "拆成子主题，或把已解细节用 memory_append 下沉到归档主题。"
-      });
-    }
-    if (topic.contentChars > MEMORY_TOPIC_INDEX_DEGRADE_CHARS) {
-      issues.push({
-        kind: "index-degraded",
-        severity: "warn",
-        topicId: topic.id,
-        title: topic.title,
-        message: `索引里已降级为只有标题（正文超过 ${MEMORY_TOPIC_INDEX_DEGRADE_CHARS.toLocaleString("en-US")} 字）。`,
-        suggestion: "拆分主题是唯一能恢复「标题 + 描述」索引的办法。"
-      });
-    }
-    if (layer === "core" && !topic.summaryChars) {
-      issues.push({
-        kind: "core-no-summary",
-        severity: "warn",
-        topicId: topic.id,
-        title: topic.title,
-        message: "核心主题没有要点，索引里只有标题，模型每次都要整篇读。",
-        suggestion: "在记忆中心补 3–8 行要点（≤400 字）。"
-      });
-    }
-    if (layer === "standard" && topic.updatedAt) {
-      const age = daysSince(topic.updatedAt, now);
-      if (age >= STALE_DAYS) {
+  const seen: Array<{ entry: MemoryEntry; tokens: Set<string> }> = [];
+  const duplicates: MemoryDuplicateGroup[] = [];
+  const reportedPairs = new Set<string>();
+
+  for (const entry of activeEntries) {
+    if (input.anchorExists && entry.anchors.length > 0) {
+      const missing = entry.anchors.filter((anchor) => !input.anchorExists!(anchor));
+      if (missing.length > 0) {
         issues.push({
-          kind: "stale",
-          severity: "info",
-          topicId: topic.id,
-          title: topic.title,
-          message: `${age} 天没有更新。`,
-          suggestion: "确认是否仍然有效：还有用就补一句现状，过时了就移到归档。"
+          kind: "missing-anchor",
+          severity: "warn",
+          entryId: entry.id,
+          title: entry.title,
+          message: `关联代码路径已不存在：${missing.join("、")}。`,
+          suggestion: "核实该事实是否已随代码移除；若已失效请归档，否则更新锚点路径。"
         });
       }
     }
-    if (topic.contentChars < TINY_CHARS) {
+
+    const ageDays = Math.max(0, Math.floor((now - entry.createdAt) / 86_400_000));
+    if (!entry.pinned && entry.useCount === 0 && ageDays >= MEMORY_UNUSED_STALE_DAYS) {
       issues.push({
-        kind: "tiny",
+        kind: "unused",
         severity: "info",
-        topicId: topic.id,
-        title: topic.title,
-        message: `正文只有 ${topic.contentChars} 字，可能是空壳。`,
-        suggestion: "补全内容，或合并进相关主题后删除。"
+        entryId: entry.id,
+        title: entry.title,
+        message: `创建已 ${ageDays} 天，从未被检索或读取过。`,
+        suggestion: "确认未来是否还会用到；若已过时直接归档，或补充更准确的检索关键词。"
       });
     }
 
-    const tokens = tokenize(`${topic.title}\n${topic.description}`);
+    const tokens = tokenizeMemorySimilarity(`${entry.title}\n${entry.keywords.join(" ")}`);
     for (const other of seen) {
-      const score = jaccard(tokens, other.tokens);
-      if (score < DUPLICATE_THRESHOLD) continue;
-      const key = [topic.id, other.topic.id].sort().join("|");
-      if (reported.has(key)) continue;
-      reported.add(key);
-      duplicates.push({ titles: [other.topic.title, topic.title], ids: [other.topic.id, topic.id], score: Math.round(score * 100) / 100 });
+      const score = tokenSimilarity(tokens, other.tokens);
+      if (score < MEMORY_DEDUPE_SIMILARITY_THRESHOLD) continue;
+      const pairKey = [entry.id, other.entry.id].sort().join("|");
+      if (reportedPairs.has(pairKey)) continue;
+      reportedPairs.add(pairKey);
+      duplicates.push({
+        ids: [other.entry.id, entry.id],
+        titles: [other.entry.title, entry.title],
+        score: Math.round(score * 100) / 100
+      });
       issues.push({
         kind: "duplicate",
         severity: "info",
-        topicId: topic.id,
-        title: topic.title,
-        message: `标题/描述与「${other.topic.title}」高度重叠（相似度 ${Math.round(score * 100)}%）。`,
-        suggestion: "合并成一个主题（保留更准确的标题），或给各自补上区分的触发词。"
+        entryId: entry.id,
+        title: entry.title,
+        message: `与「${other.entry.title}」（${other.entry.id}）高度重叠（相似度 ${Math.round(score * 100)}%）。`,
+        suggestion: "合并为一条更精炼的记忆，或用 supersedes 标记取代关系。"
       });
     }
-    seen.push({ topic, tokens });
+    seen.push({ entry, tokens });
   }
 
   issues.sort((left, right) => (left.severity === right.severity ? 0 : left.severity === "warn" ? -1 : 1));
   return {
-    topics: topics.length,
+    total: entries.length,
+    active,
+    pinned,
+    archived,
+    superseded,
     chars,
-    layers,
+    byKind,
     indexChars: input.indexChars,
     indexBudget: budget,
     issues,

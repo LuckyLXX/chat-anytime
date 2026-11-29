@@ -1,41 +1,74 @@
 import { LayoutGrid, Plus, Search } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
-import type { MemoryLayer, MemoryTopicSummary } from "../../shared/protocol";
-import { MEMORY_LAYER_LABEL, compareMemoryTopics, formatMemoryChars, memoryLayerOf } from "./lib/memory-format";
+import {
+  MEMORY_BODY_MAX_CHARS,
+  MEMORY_EVIDENCE_MAX_CHARS,
+  MEMORY_TITLE_MAX_CHARS,
+  type MemoryEntry,
+  type MemoryKind,
+  type MemoryLibrary
+} from "../../shared/memory";
+import {
+  MEMORY_KIND_LABEL,
+  MEMORY_KINDS,
+  compareMemoryEntries,
+  formatMemoryChars,
+  parseMemoryListInput,
+  type MemoryKindFilter
+} from "./lib/memory-format";
 import { MemoryCard } from "./components/MemoryCard";
 import { useDesktopStore } from "./store";
 
 export { formatMemoryChars } from "./lib/memory-format";
 
-interface TopicDraft {
+interface QuickDraft {
+  kind: MemoryKind;
   title: string;
-  description: string;
-  summary: string;
-  content: string;
-  layer: MemoryLayer;
-  scoped: boolean;
+  body: string;
+  evidence: string;
+  rejected: string;
+  anchors: string;
+  keywords: string;
+  pinned: boolean;
+  library: MemoryLibrary;
 }
 
-const emptyDraft: TopicDraft = { title: "", description: "", summary: "", content: "", layer: "standard", scoped: false };
+function createEmptyDraft(hasWorkspace: boolean): QuickDraft {
+  return {
+    kind: "decision",
+    title: "",
+    body: "",
+    evidence: "用户手动记录",
+    rejected: "",
+    anchors: "",
+    keywords: "",
+    pinned: false,
+    library: hasWorkspace ? "project" : "agent"
+  };
+}
 
 /**
- * 记忆页内容（由 PanelDock 的 tab 承载）。卡片列表是「记忆中心」的紧凑版：
- * 按层标注、可筛选、可直接归档/恢复/删除；正文仍在右侧预览窗口查看与编辑。
- * 窄面板里不做内联正文编辑，复用同一张 MemoryCard 保证两处口径一致。
+ * 记忆页内容（由 PanelDock 的 tab 承载，v5 原子记忆版）。
+ * 保留主题钩子：`data-pane="memory-panel"` / `data-control="memory-layer-filter"` / `data-control="memory-center-open"`。
  */
-export function MemoryPanelContent({ onOpenTopic, onOpenCenter }: { onOpenTopic(topic: MemoryTopicSummary): void; onOpenCenter?: () => void }): ReactNode {
+export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
+  onSelectEntry(entry: MemoryEntry): void;
+  onOpenCenter?: () => void;
+}): ReactNode {
   const memory = useDesktopStore((state) => state.memory);
   const workspace = useDesktopStore((state) => state.snapshot.workspace);
   const activeAgentId = useDesktopStore((state) => state.snapshot.agentId);
   const settings = useDesktopStore((state) => state.settings);
   const memoryEnabled = settings.memory?.enabled !== false;
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<TopicDraft>(emptyDraft);
+  const [draft, setDraft] = useState<QuickDraft>(() => createEmptyDraft(Boolean(workspace)));
   const [filter, setFilter] = useState("");
-  const [layer, setLayer] = useState<"all" | MemoryLayer>("all");
+  const [kindFilter, setKindFilter] = useState<MemoryKindFilter>("all");
+  const [showArchived, setShowArchived] = useState(false);
 
   async function run(command: Parameters<typeof window.piDesktop.send>[0]): Promise<boolean> {
     setBusy(true);
@@ -53,55 +86,95 @@ export function MemoryPanelContent({ onOpenTopic, onOpenCenter }: { onOpenTopic(
 
   function toggleEnabled(): void {
     const next = !memoryEnabled;
-    // 乐观更新本地设置视图；落盘由主进程 updateSettings 完成。
     useDesktopStore.setState({ settings: { ...settings, memory: { enabled: next } } });
     void run({ type: "memory.save", memory: { enabled: next } });
   }
 
-  async function removeTopic(topic: MemoryTopicSummary): Promise<void> {
-    const done = await run({ type: "memory.delete", topic: topic.title });
+  function togglePin(entry: MemoryEntry): void {
+    void run({
+      type: "memory.update",
+      id: entry.id,
+      pinned: !entry.pinned,
+      library: entry.library,
+      ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.agentId ? { agentId: entry.agentId } : {})
+    });
+  }
+
+  function toggleArchive(entry: MemoryEntry): void {
+    void run({
+      type: "memory.update",
+      id: entry.id,
+      status: entry.status === "archived" ? "active" : "archived",
+      library: entry.library,
+      ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.agentId ? { agentId: entry.agentId } : {})
+    });
+  }
+
+  async function removeEntry(entry: MemoryEntry): Promise<void> {
+    const done = await run({
+      type: "memory.delete",
+      id: entry.id,
+      permanent: true,
+      library: entry.library,
+      ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.agentId ? { agentId: entry.agentId } : {})
+    });
     if (done) setConfirmDeleteId(undefined);
   }
 
-  function toggleArchive(topic: MemoryTopicSummary): void {
-    const current = memoryLayerOf(topic);
-    void run({ type: "memory.update", topic: topic.title, layer: current === "archive" ? "standard" : "archive" });
-  }
-
-  async function createTopic(): Promise<void> {
+  async function createEntry(): Promise<void> {
     const done = await run({
       type: "memory.create",
-      topic: draft.title,
-      description: draft.description,
-      content: draft.content,
-      layer: draft.layer,
-      ...(draft.summary.trim() ? { summary: draft.summary } : {}),
-      ...(draft.scoped && workspace ? { workspaceScoped: true } : {})
+      kind: draft.kind,
+      title: draft.title,
+      body: draft.body,
+      evidence: draft.evidence,
+      ...(draft.rejected.trim() ? { rejected: draft.rejected } : {}),
+      ...(draft.anchors.trim() ? { anchors: parseMemoryListInput(draft.anchors) } : {}),
+      ...(draft.keywords.trim() ? { keywords: parseMemoryListInput(draft.keywords) } : {}),
+      pinned: draft.pinned,
+      library: draft.library,
+      ...(draft.library === "project" && workspace ? { workspace } : {})
     });
     if (done) {
       setCreating(false);
-      setDraft(emptyDraft);
+      setDraft(createEmptyDraft(Boolean(workspace)));
     }
   }
 
   const needle = filter.trim().toLowerCase();
-  const topics = useMemo(() => {
-    const matched = memory.filter((topic) => (layer === "all" || memoryLayerOf(topic) === layer)
-      && (!needle || topic.title.toLowerCase().includes(needle) || topic.description.toLowerCase().includes(needle) || (topic.summaryPreview ?? "").toLowerCase().includes(needle)));
-    return [...matched].sort(compareMemoryTopics);
-  }, [memory, layer, needle]);
+  const activeCount = useMemo(() => memory.filter((item) => item.status === "active").length, [memory]);
+  const totalChars = useMemo(() => memory.filter((item) => item.status === "active").reduce((sum, item) => sum + item.title.length + item.body.length, 0), [memory]);
 
-  const counts = useMemo(() => {
-    const result: Record<MemoryLayer, number> = { core: 0, standard: 0, archive: 0 };
-    for (const topic of memory) result[memoryLayerOf(topic)] += 1;
-    return result;
-  }, [memory]);
-  const totalChars = useMemo(() => memory.reduce((sum, topic) => sum + topic.contentChars, 0), [memory]);
+  const entries = useMemo(() => {
+    const matched = memory.filter((entry) => {
+      if (!showArchived && entry.status !== "active") return false;
+      if (kindFilter !== "all" && entry.kind !== kindFilter) return false;
+      if (!needle) return true;
+      return entry.title.toLowerCase().includes(needle)
+        || entry.body.toLowerCase().includes(needle)
+        || entry.id.toLowerCase().includes(needle)
+        || entry.keywords.some((item) => item.toLowerCase().includes(needle))
+        || entry.anchors.some((item) => item.toLowerCase().includes(needle));
+    });
+    return [...matched].sort(compareMemoryEntries);
+  }, [memory, showArchived, kindFilter, needle]);
+
+  const countsByKind = useMemo(() => {
+    const counts: Record<MemoryKind, number> = { preference: 0, decision: 0, pitfall: 0, fact: 0, workflow: 0 };
+    for (const item of memory) {
+      if (!showArchived && item.status !== "active") continue;
+      counts[item.kind] += 1;
+    }
+    return counts;
+  }, [memory, showArchived]);
 
   return (
     <div className="memory-panel" data-pane="memory-panel">
       <div className="memory-panel-toolbar">
-        <small>{memory.length} 个主题 · {formatMemoryChars(totalChars)} · {settings.agents.find((agent) => agent.id === activeAgentId)?.name ?? "当前助手"}</small>
+        <small>{activeCount} 条活跃 · {formatMemoryChars(totalChars)} · {settings.agents.find((agent) => agent.id === activeAgentId)?.name ?? "当前助手"}</small>
         <label className="memory-panel-enabled" title="停用后不注入索引快照、memory_* 工具拒绝执行；面板编辑仍可用">
           <input type="checkbox" checked={memoryEnabled} onChange={toggleEnabled} />
           <span>启用</span>
@@ -109,93 +182,103 @@ export function MemoryPanelContent({ onOpenTopic, onOpenCenter }: { onOpenTopic(
       </div>
       <div className="memory-panel-filter">
         <Search size={12} />
-        <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="筛选标题、描述或要点…" aria-label="筛选记忆主题" />
-        {needle && <span className="memory-panel-match">{topics.length} / {memory.length}</span>}
+        <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="筛选标题、正文、锚点或 ID…" aria-label="筛选记忆条目" />
+        {needle && <span className="memory-panel-match">{entries.length} / {memory.length}</span>}
       </div>
-      <div className="memory-panel-layers" role="group" aria-label="按层筛选">
-        <button type="button" className={layer === "all" ? "active" : ""} data-control="memory-layer-filter" onClick={() => setLayer("all")}>全部 {memory.length}</button>
-        {(["core", "standard", "archive"] as MemoryLayer[]).map((item) => (
-          <button key={item} type="button" className={layer === item ? "active" : ""} data-control="memory-layer-filter" title={`${MEMORY_LAYER_LABEL[item]}层`} onClick={() => setLayer(item)}>
-            {MEMORY_LAYER_LABEL[item]} {counts[item]}
+      <div className="memory-panel-layers" role="group" aria-label="按类型筛选">
+        <button type="button" className={kindFilter === "all" ? "active" : ""} data-control="memory-layer-filter" onClick={() => setKindFilter("all")}>全部</button>
+        {MEMORY_KINDS.map((kind) => (
+          <button key={kind} type="button" className={kindFilter === kind ? "active" : ""} data-control="memory-layer-filter" onClick={() => setKindFilter(kind)}>
+            {MEMORY_KIND_LABEL[kind]} {countsByKind[kind]}
           </button>
         ))}
+        <button type="button" className={showArchived ? "active" : ""} onClick={() => setShowArchived(!showArchived)} title="显示已归档与被取代的历史记忆">含归档</button>
       </div>
       {!memoryEnabled && <p className="memory-panel-notice">记忆已停用：不注入索引，memory_* 工具将拒绝执行。此处的人工编辑仍会保存，重新启用后生效。</p>}
       {error && <p className="task-panel-error">{error}</p>}
       <div className="memory-panel-list">
         {memory.length === 0 && !creating && (
-          <p className="task-panel-empty">暂无记忆主题。对话中说“记住 …”让助手写入，或点下方“新建主题”手动添加。</p>
+          <p className="task-panel-empty">暂无长期记忆。对话中说“记住 …”由助手按门禁写入，或点下方“新建记忆”手动添加。</p>
         )}
-        {memory.length > 0 && topics.length === 0 && !creating && (
-          <p className="task-panel-empty">没有匹配当前筛选的主题。</p>
+        {memory.length > 0 && entries.length === 0 && !creating && (
+          <p className="task-panel-empty">没有匹配当前筛选的记忆条目。</p>
         )}
-        {topics.map((topic) => (
+        {entries.map((entry) => (
           <MemoryCard
-            key={topic.id}
-            topic={topic}
-            onOpen={onOpenTopic}
+            key={`${entry.library}:${entry.id}`}
+            entry={entry}
+            onSelect={onSelectEntry}
+            onTogglePin={togglePin}
             onToggleArchive={toggleArchive}
             onDelete={(item) => setConfirmDeleteId(confirmDeleteId === item.id ? undefined : item.id)}
           />
         ))}
         {confirmDeleteId && (() => {
-          const target = memory.find((topic) => topic.id === confirmDeleteId);
+          const target = memory.find((item) => item.id === confirmDeleteId);
           if (!target) return null;
           return (
             <div className="memory-panel-confirm" role="alert">
-              <span>删除「{target.title}」？不可恢复。</span>
-              <button type="button" className="danger" disabled={busy} onClick={() => void removeTopic(target)}>确认删除</button>
+              <span>永久删除「{target.title}」？不可恢复。</span>
+              <button type="button" className="danger" disabled={busy} onClick={() => void removeEntry(target)}>确认删除</button>
               <button type="button" disabled={busy} onClick={() => setConfirmDeleteId(undefined)}>取消</button>
             </div>
           );
         })()}
         {creating && (
           <section className="memory-topic-editor creating">
-            <h4>新建主题</h4>
+            <h4>新建原子记忆</h4>
             <label>
-              <span>标题</span>
-              <input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder="如：用户偏好 / 项目名 协作约定" />
-            </label>
-            <label>
-              <span>索引描述</span>
-              <input value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} placeholder="一句话索引行（≤45 字）" />
-            </label>
-            <label>
-              <span>分层</span>
-              <select value={draft.layer} onChange={(event) => setDraft({ ...draft, layer: event.target.value as MemoryLayer })}>
-                <option value="core">核心（每会话在场，带要点）</option>
-                <option value="standard">标准（按需查）</option>
-                <option value="archive">归档（不进索引，可检索）</option>
+              <span>类型</span>
+              <select value={draft.kind} onChange={(event) => setDraft({ ...draft, kind: event.target.value as MemoryKind })}>
+                {MEMORY_KINDS.map((kind) => <option key={kind} value={kind}>{MEMORY_KIND_LABEL[kind]}</option>)}
               </select>
             </label>
             <label>
-              <span>要点（可选，3–8 行）</span>
-              <textarea value={draft.summary} rows={2} onChange={(event) => setDraft({ ...draft, summary: event.target.value })} placeholder="一行一条结论；core 主题会进索引" />
+              <span>一句话结论（≤{MEMORY_TITLE_MAX_CHARS} 字）</span>
+              <input value={draft.title} maxLength={MEMORY_TITLE_MAX_CHARS} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder="如：模型下拉统一复用 ModelSelect" />
             </label>
             <label>
-              <span>正文</span>
-              <textarea value={draft.content} rows={5} onChange={(event) => setDraft({ ...draft, content: event.target.value })} placeholder="markdown 正文" />
+              <span>核心细节（≤{MEMORY_BODY_MAX_CHARS} 字，当前 {draft.body.length}）</span>
+              <textarea value={draft.body} rows={4} onChange={(event) => setDraft({ ...draft, body: event.target.value })} placeholder="只写读代码看不出来的边界、数值或口径" />
             </label>
-            {workspace && (
+            <label>
+              <span>来源依据（必填，≤{MEMORY_EVIDENCE_MAX_CHARS} 字）</span>
+              <input value={draft.evidence} maxLength={MEMORY_EVIDENCE_MAX_CHARS} onChange={(event) => setDraft({ ...draft, evidence: event.target.value })} placeholder="如：用户 2026-11-29 明确确认 / 真机实测" />
+            </label>
+            <label>
+              <span>关联代码锚点（可选，逗号分隔）</span>
+              <input value={draft.anchors} onChange={(event) => setDraft({ ...draft, anchors: event.target.value })} placeholder="如：src/main/memory-store.ts" />
+            </label>
+            <div className="memory-panel-check-row">
               <label className="memory-panel-check">
-                <input type="checkbox" checked={draft.scoped} onChange={(event) => setDraft({ ...draft, scoped: event.target.checked })} />
-                <span>仅绑定当前工作区</span>
+                <input type="checkbox" checked={draft.pinned} onChange={(event) => setDraft({ ...draft, pinned: event.target.checked })} />
+                <span>置顶常驻</span>
               </label>
-            )}
+              {workspace && (
+                <label className="memory-panel-check">
+                  <input
+                    type="checkbox"
+                    checked={draft.library === "project"}
+                    onChange={(event) => setDraft({ ...draft, library: event.target.checked ? "project" : "agent" })}
+                  />
+                  <span>写入项目库（跨助手共享）</span>
+                </label>
+              )}
+            </div>
             <div className="memory-topic-editor-actions">
-              <button className="memory-panel-primary" type="button" disabled={busy || !draft.title.trim() || !draft.description.trim() || !draft.content.trim()} onClick={() => void createTopic()}>保存</button>
-              <button type="button" disabled={busy} onClick={() => { setCreating(false); setDraft(emptyDraft); }}>取消</button>
+              <button className="memory-panel-primary" type="button" disabled={busy || !draft.title.trim() || !draft.body.trim() || !draft.evidence.trim()} onClick={() => void createEntry()}>保存</button>
+              <button type="button" disabled={busy} onClick={() => { setCreating(false); setDraft(createEmptyDraft(Boolean(workspace))); }}>取消</button>
             </div>
           </section>
         )}
       </div>
       <footer className="memory-panel-footer">
-        <button className="memory-panel-new" type="button" disabled={busy} onClick={() => { setCreating(!creating); setDraft(emptyDraft); setConfirmDeleteId(undefined); }}>
+        <button className="memory-panel-new" type="button" disabled={busy} onClick={() => { setCreating(!creating); setDraft(createEmptyDraft(Boolean(workspace))); setConfirmDeleteId(undefined); }}>
           <Plus size={12} />
-          <span>新建主题</span>
+          <span>新建记忆</span>
         </button>
         {onOpenCenter && (
-          <button className="memory-panel-center" type="button" data-control="memory-center-open" title="打开记忆中心（卡片墙 + 索引预览）" onClick={onOpenCenter}>
+          <button className="memory-panel-center" type="button" data-control="memory-center-open" title="打开记忆中心（SQLite 原子记忆管理）" onClick={onOpenCenter}>
             <LayoutGrid size={12} />
             <span>记忆中心</span>
           </button>

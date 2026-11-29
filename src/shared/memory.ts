@@ -1,115 +1,132 @@
 /**
- * 长期记忆的跨进程常量（main / utility / renderer 共用）。
+ * 长期记忆 v5（SQLite 原子记忆）的跨进程常量与核心类型（main / utility / renderer 共用）。
  *
- * 这些阈值是「token 预算」的一部分，不是随手可调的装饰值。v4（2026-11-05）
- * 把预算从「一个阈值」拆成四段，对应四种召回形态：
- * - 索引快照（会话创建时冻结）：2,000 字，按 core / standard / archive 分账；
- * - 默认读取（不带 section）：≤1,300 字（要点 + 目录），小主题 ≤1,200 字直接全文；
- * - 单节读取：≤4,000 字（与分节 chunk 一致）；
- * - 全文读取（section="*"）：≤12,000 字，超出显式截断并给续读路径。
- *
- * 检索侧另有三条上限：单条命中 260 字、单次结果 1,200 字、默认 5 条。
- * 会话内去重只做兜底（实测同会话重复读同一节极少），TTL 20 分钟、40 条。
+ * 设计理念：
+ * - 最小单元是「原子条目」而非长篇 Markdown 文档：单条正文硬限 800 字，
+ *   不再需要分节切片、4 档截断、已读去重或定期大清洗。
+ * - 三道写入门禁：Schema（强类型 + 必填依据 + 硬字数上限）、写前自动查重拦截、
+ *   取代链（superseded_by）与软归档。
+ * - 前缀缓存纪律不变：会话创建时按 2,000 字预算（项目库 1,400 + 助手库 600）
+ *   冻结一次索引快照，会话内零变化。
  */
-export type MemoryLayer = "core" | "standard" | "archive";
 
-export const MEMORY_LAYERS: readonly MemoryLayer[] = ["core", "standard", "archive"];
+export type MemoryKind = "preference" | "decision" | "pitfall" | "fact" | "workflow";
 
-/** 会话创建时注入的索引快照总预算（字符）。 */
+export const MEMORY_KINDS: readonly MemoryKind[] = [
+  "preference",
+  "decision",
+  "pitfall",
+  "fact",
+  "workflow"
+];
+
+export const MEMORY_KIND_LABEL: Record<MemoryKind, string> = {
+  preference: "偏好",
+  decision: "决策",
+  pitfall: "踩坑",
+  fact: "实测",
+  workflow: "流程"
+};
+
+export type MemoryScope = "project" | "agent" | "user";
+
+export const MEMORY_SCOPES: readonly MemoryScope[] = ["project", "agent", "user"];
+
+export type MemoryStatus = "active" | "superseded" | "archived";
+
+export const MEMORY_STATUSES: readonly MemoryStatus[] = ["active", "superseded", "archived"];
+
+/** 记忆所在的物理库：project = `<workspace>/.pidesktop/memory.db`，agent = `<agentDir>/pidesktop-memory/memory.db`。 */
+export type MemoryLibrary = "project" | "agent";
+
+/** 字段硬上限（Schema 门禁：超限直接拒写，绝不静默截断）。 */
+export const MEMORY_TITLE_MAX_CHARS = 80;
+export const MEMORY_BODY_MAX_CHARS = 800;
+export const MEMORY_REJECTED_MAX_CHARS = 300;
+export const MEMORY_EVIDENCE_MAX_CHARS = 240;
+export const MEMORY_KEYWORD_MAX_CHARS = 16;
+export const MEMORY_KEYWORD_MAX_COUNT = 5;
+export const MEMORY_ANCHOR_MAX_COUNT = 6;
+export const MEMORY_ANCHOR_MAX_CHARS = 160;
+
+/** 单库常驻置顶（pinned）条目上限，防止把整个库都钉进每轮前缀。 */
+export const MEMORY_PINNED_MAX_PER_LIBRARY = 10;
+
+/** 会话创建时注入的冻结索引快照总预算（字符）：项目库 1,400 + 助手库 600 = 2,000。 */
 export const MEMORY_SNAPSHOT_BUDGET_CHARS = 2000;
-/**
- * 双库快照（2026-11-09，GitHub issue #2 配套）：项目库段与助手库段各占的预算。
- * 总预算不变（2,000），项目段 1,400 优先——项目知识是双库改造的主目标；
- * 助手段 600 放用户偏好/纪律的索引行（core 层通常一二十字/行，够用）。
- * 单库形态（无项目库）仍用总预算 2,000，行为与旧版完全一致。
- */
 export const MEMORY_SNAPSHOT_PROJECT_CHARS = 1400;
 export const MEMORY_SNAPSHOT_AGENT_CHARS = 600;
-/** 标准主题在索引里的描述上限（core 用要点、archive 不进索引）。 */
-export const MEMORY_SNAPSHOT_DESC_MAX = 24;
-export const MEMORY_SNAPSHOT_DESC_COMPACT = 12;
-/** core 主题在索引里的要点：最多几条、总字数上限。 */
-export const MEMORY_SNAPSHOT_CORE_BULLETS = 4;
-export const MEMORY_SNAPSHOT_CORE_CHARS = 120;
+/** 常驻条目在快照里附带正文要点的最大字数。 */
+export const MEMORY_SNAPSHOT_PINNED_BODY_MAX = 72;
 
-/** 主题正文超过这个字数，写入回执提示拆分/下沉（软提示）。 */
-export const MEMORY_TOPIC_WARN_CHARS = 8000;
-/** 超过这个字数，索引里自动降级为「只有标题」一行，避免挤占预算。 */
-export const MEMORY_TOPIC_INDEX_DEGRADE_CHARS = 12000;
+/** 检索参数上限。 */
+export const MEMORY_SEARCH_LIMIT = 8;
+export const MEMORY_SEARCH_LIMIT_MAX = 20;
+export const MEMORY_SEARCH_TOTAL_MAX_CHARS = 3200;
+export const MEMORY_SEARCH_PREVIEW_CHARS = 240;
 
-/** 要点层（summary）单行化的总字数上限。 */
-export const MEMORY_SUMMARY_MAX_CHARS = 400;
-/** 卡片/列表里展示的要点预览长度。 */
-export const MEMORY_SUMMARY_PREVIEW_CHARS = 80;
-/** 触发词：单个长度、数量上限。 */
-export const MEMORY_TRIGGER_MAX_CHARS = 12;
-export const MEMORY_TRIGGER_MAX_COUNT = 3;
+/** 检索排序的新近度与使用频次权重。 */
+export const MEMORY_RECENCY_HALF_LIFE_DAYS = 45;
+export const MEMORY_RECENCY_MIN = 0.55;
+export const MEMORY_RECENCY_IMMUNE_DAYS = 14;
 
-/** 默认读取：正文不超过这个字数直接给全文。 */
-export const MEMORY_READ_SMALL_TOPIC_CHARS = 1200;
-/** 默认读取（要点 + 目录）的总字数上限。 */
-export const MEMORY_READ_DEFAULT_MAX_CHARS = 1300;
-/** 单节读取上限（分节 chunk 上限）。 */
-export const MEMORY_READ_SECTION_MAX_CHARS = 4000;
-/** 无标题/超大节自动切片的字符上限（memory-sections 使用）。 */
-export const MEMORY_SECTION_CHUNK_CHARS = 4000;
-/** section="*" 的硬上限：超出即截断并给续读路径。 */
-export const MEMORY_READ_FULL_CAP_CHARS = 12000;
-/** 默认读取里目录最多列多少节、每节预览多少字。 */
-export const MEMORY_READ_OUTLINE_SECTIONS = 12;
-export const MEMORY_OUTLINE_PREVIEW_CHARS = 80;
+/** 写前自动查重门禁：标题 + 关键词 Jaccard 相似度阈值，超过即拦截并给出已有候选。 */
+export const MEMORY_DEDUPE_SIMILARITY_THRESHOLD = 0.52;
 
-/** 检索：默认条数、上限、单条上限、总上限。 */
-export const MEMORY_SEARCH_LIMIT = 5;
-export const MEMORY_SEARCH_LIMIT_MAX = 10;
-export const MEMORY_SEARCH_HIT_MAX_CHARS = 260;
-export const MEMORY_SEARCH_TOTAL_MAX_CHARS = 1200;
-/** 检索片段：命中点前后保留的字数。 */
-export const MEMORY_SEARCH_SNIPPET_BEFORE = 70;
-export const MEMORY_SEARCH_SNIPPET_AFTER = 150;
+/** 健康检查：创建超过该天数且 0 命中的非置顶条目提示复核。 */
+export const MEMORY_UNUSED_STALE_DAYS = 60;
 
-/** 列表默认条数与单行展示上限。 */
-export const MEMORY_LIST_LIMIT = 30;
-export const MEMORY_LIST_LIMIT_MAX = 200;
-
-/** 目录（memory_read 无 section）最多列多少节。 */
-export const MEMORY_OUTLINE_MAX_SECTIONS = 40;
-
-/** 会话内已读表：容量与 TTL（只用于返回「已读过」回执，不影响正确性）。 */
-export const MEMORY_DEDUPE_MAX_ENTRIES = 40;
-export const MEMORY_DEDUPE_TTL_MS = 20 * 60 * 1000;
-
-/**
- * 会话注入索引的结构化投影（`memory.overview` 与记忆中心图谱使用）。
- *
- * markdown 与会话注入走同一函数（snapshotMarkdown），entries 只是把「每一行
- * 属于哪个主题、占多少字、有没有被压缩/省略」显式化，避免 UI 再解析文本。
- */
-export interface MemorySnapshotEntry {
-  topicId: string;
+/** 一条原子长期记忆（完整投影，跨进程共用；单条 ≤800 字，无需按需二次拉取）。 */
+export interface MemoryEntry {
+  id: string;
+  scope: MemoryScope;
+  /** scope="agent" 时为助手 id；项目库或全局用户偏好为空串。 */
+  agentId: string;
+  kind: MemoryKind;
+  /** 一句话结论（≤80 字，同时作为冻结索引行）。 */
   title: string;
-  layer: MemoryLayer;
-  /** 是否在索引里拥有一行；false = 没进索引（归档、或标准层被预算省略）。 */
+  /** 核心边界、数值与操作细节（≤800 字）。 */
+  body: string;
+  /** 被否决方案及原因（避免未来反复提出已否决方案）。 */
+  rejected?: string;
+  /** 来源依据：用户原话+日期 / 实测命令 / 报错原文 / commit。 */
+  evidence: string;
+  /** 关联的代码文件或目录相对路径，用于按文件召回与自动检测失效。 */
+  anchors: string[];
+  /** 反直觉检索词 / 别名（≤5 个）。 */
+  keywords: string[];
+  /** 是否置顶常驻（会话创建时直接带正文要点进入前缀）。 */
+  pinned: boolean;
+  status: MemoryStatus;
+  /** 若已被新规则/决策取代，指向新条目 id。 */
+  supersededBy?: string;
+  /** 真实被检索/读取次数。 */
+  useCount: number;
+  /** 最近一次被检索/读取的时间戳（epoch ms）。 */
+  lastUsedAt?: number;
+  createdAt: number;
+  updatedAt: number;
+  /** 所属物理库（project / agent）。 */
+  library: MemoryLibrary;
+  /** 项目库展示用工作区路径（不参与可见性过滤）。 */
+  workspace?: string;
+}
+
+export interface MemorySnapshotEntry {
+  id: string;
+  title: string;
+  kind: MemoryKind;
+  pinned: boolean;
   placed: boolean;
-  /** 该行占用的字符数（含行前换行，与预算口径一致）；未放置为 0。 */
   chars: number;
-  /** 是否被压缩（要点/描述被截短，或只剩标题）。 */
-  compacted: boolean;
-  /** 是否因预算被省略（只有标准层可能）。 */
   omitted: boolean;
 }
 
 export interface MemorySnapshot {
   markdown: string;
-  /** markdown 字符数（含脚注，脚注不占预算）。 */
   characters: number;
   budget: number;
   entries: MemorySnapshotEntry[];
   omitted: number;
   compacted: boolean;
 }
-
-/** 检索排序的新近度：30 天半衰、下限 0.5；7 天内更新的主题免疫。 */
-export const MEMORY_RECENCY_HALF_LIFE_DAYS = 30;
-export const MEMORY_RECENCY_MIN = 0.5;
-export const MEMORY_RECENCY_IMMUNE_DAYS = 7;

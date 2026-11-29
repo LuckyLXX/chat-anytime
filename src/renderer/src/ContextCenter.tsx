@@ -144,10 +144,19 @@ export function ContextCenter({ onClose }: { onClose(): void }): ReactNode {
   const visibleGroups = toolFilter === "all" ? groups : groups.filter((group) => group.id === toolFilter);
   const filters = [{ id: "all", label: `全部 ${inspection?.tools.declared.length ?? 0}` }, ...groups.map((group) => ({ id: group.id, label: `${group.label} ${group.tools.length}` }))];
 
-  const memoryByLayer = useMemo(() => {
-    const counts = { core: 0, standard: 0, archive: 0 };
-    for (const topic of memoryTopics) counts[topic.layer ?? "standard"] += 1;
-    return counts;
+  const memoryStats = useMemo(() => {
+    let active = 0;
+    let pinned = 0;
+    let archived = 0;
+    for (const entry of memoryTopics) {
+      if (entry.status === "active") {
+        active += 1;
+        if (entry.pinned) pinned += 1;
+      } else {
+        archived += 1;
+      }
+    }
+    return { active, pinned, archived };
   }, [memoryTopics]);
   const enabledSkills = resources.skills.filter((skill) => skill.enabled);
   const enabledHooks = resources.hooks.filter((hook) => hook.enabled);
@@ -573,14 +582,14 @@ export function ContextCenter({ onClose }: { onClose(): void }): ReactNode {
 
                     <div className="context-center-res-card">
                       <div className="context-center-res-head">
-                        <h4>长期记忆</h4><span>核心 {memoryByLayer.core} / 标准 {memoryByLayer.standard} / 归档 {memoryByLayer.archive}</span>
+                        <h4>长期记忆</h4><span>活跃 {memoryStats.active}（常驻 {memoryStats.pinned}） / 归档与历史 {memoryStats.archived}</span>
                         <span className="context-center-res-badge"><span className="context-center-tag freeze">已注入提示词</span></span>
                       </div>
                       <div className="context-center-res-body">
-                        <div className="context-center-res-row"><div><span className="context-center-res-name">索引快照</span><span className="context-center-res-desc">会话创建时写入 preamble；正文不注入，模型按需 memory_read</span></div><span className="context-center-tag">冻结</span></div>
-                        <div className="context-center-res-row"><div><span className="context-center-res-name">分层</span><span className="context-center-res-desc">核心常驻要点 · 标准按需查 · 归档不进索引</span></div><span className="context-center-tag">{memoryTopics.length} 个主题</span></div>
+                        <div className="context-center-res-row"><div><span className="context-center-res-name">索引快照</span><span className="context-center-res-desc">会话创建时写入 preamble；详情按需 memory_get / memory_search</span></div><span className="context-center-tag">冻结</span></div>
+                        <div className="context-center-res-row"><div><span className="context-center-res-name">SQLite 原子库</span><span className="context-center-res-desc">常驻核心带要点 · 活跃条目列 ID 索引 · 归档按需检索</span></div><span className="context-center-tag">{memoryStats.active} 条活跃</span></div>
                       </div>
-                      <div className="context-center-res-foot">记忆按助手分库；索引预算与条目见记忆中心。归档主题仍可检索，但不进模型索引。</div>
+                      <div className="context-center-res-foot">项目库跟随工作区共享、助手库跟角色走；写入内置字数、依据与查重三道门禁。</div>
                     </div>
                   </div>
                   <div className="context-center-section-note">
