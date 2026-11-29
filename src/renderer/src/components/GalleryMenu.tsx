@@ -93,7 +93,7 @@ export function GalleryMenu({ apps, onRun, onDevelop, onOpenWall, onPublish, run
         ].filter(Boolean).join(" · ")}
         onClick={() => toggle(!open)}
       >
-        <LayoutGrid size={18} />
+        <LayoutGrid size={16} />
         {apps.length > 0 && <span className="gallery-toggle-count">{apps.length}</span>}
         {runningServices > 0 && <span className="gallery-toggle-dot" aria-hidden="true" />}
       </button>

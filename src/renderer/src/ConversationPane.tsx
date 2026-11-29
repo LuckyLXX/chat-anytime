@@ -1,11 +1,15 @@
 import {
   AlertCircle,
   ArrowLeft,
+  ArrowUp,
+  ArrowUpRight,
   Bot,
   Brain,
   Check,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   Copy,
   ChevronDown,
@@ -46,7 +50,7 @@ import type {
   ChatMessage,
   DelegationProgress,
   DelegationStep,
-  MemoryTopicSummary,
+  MemoryEntry,
   PromptAttachment,
   QueuedMessage,
   RuntimeCommand,
@@ -80,12 +84,21 @@ import { resizeComposerTextarea } from "./lib/composer-input";
 import { findRevealMessage, findRevealTurnKey } from "./lib/reveal";
 import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, writeArgsSummary, type DelegateCallPreview, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
 import { DiffView } from "./components/DiffView";
+import { BrandMark } from "./components/BrandMark";
 import { TurnMinimap } from "./components/TurnMinimap";
 import { shareElementAsImage } from "./lib/share-image";
 import { automationTaskIdFromOutput, parseAutomationCreateArgs } from "./lib/automation-call-preview";
 import { AUTOMATION_LAST_RUN_LABEL, formatElapsed, formatShortTime } from "./lib/automation-task-view";
 import { formatAutomationSchedule, parseScheduledReminderText } from "../../shared/automation";
+import {
+  PERSONAL_BUILTIN_AGENT_ID,
+  parsePersonalTaskCallbackText,
+  resolvePersonalAvatar,
+  resolvePersonalDisplayName,
+  type ParsedPersonalTaskCallback
+} from "../../shared/personal";
 import { isAutomationSessionSummary } from "../../shared/session-origin";
+import { AgentAvatar } from "./components/AgentAvatar";
 import { selectableCatalogModels } from "./lib/model-list";
 import { currentQuestionRequest, useDesktopStore } from "./store";
 import { PanelDock } from "./PanelDock";
@@ -260,15 +273,134 @@ function ElapsedText({ startedAt, active }: { startedAt: number; active: boolean
   return <>{formatDuration(startedAt, now)}</>;
 }
 
-function PendingResponse({ label, timing }: { label: string; timing?: TurnTiming }): ReactNode {
+function PendingResponse({ label, timing, assistantName, assistantAvatar }: { label: string; timing?: TurnTiming; assistantName?: string; assistantAvatar?: string }): ReactNode {
   return (
     <article className="message message-assistant pending-response" data-role="assistant">
-      <div className="message-avatar pi-avatar"><Bot size={17} /></div>
-      <div className="message-body message-bubble pending-response-body">
+      <AgentAvatar name={assistantName} avatar={assistantAvatar} className="message-avatar pi-avatar" part="avatar" />
+      <div className="message-body message-bubble pending-response-body" data-part="bubble">
         <div className="response-progress"><LoaderCircle size={14} className="spinning" /><span>{label}</span></div>
       </div>
       {timing && <TimingMeta timing={timing} />}
     </article>
+  );
+}
+
+/**
+ * 总控模式后台任务回报的轻量胶囊视图：
+ * - 默认收起为单行胶囊（状态图标 + 后台回报标签 + 任务名 + 助手/耗时/文件数），
+ *   不顶着「我」头像刷屏，也保留上下两轮总控发言的视觉边界；
+ * - 点击胶囊可展开查看工作区、改动文件（兼容历史八进制转义解码）、失败原因或摘要；
+ * - 若有 runId/taskId 与工作台回调，右侧支持一键直达运行详情。
+ */
+function TaskCallbackCapsule({
+  callback,
+  onOpenAutomationWorkbench
+}: {
+  callback: ParsedPersonalTaskCallback;
+  onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void;
+}): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const statusIcon = callback.status === "ok"
+    ? <CheckCircle2 size={13} className="task-callback-status-icon is-ok" />
+    : callback.status === "aborted"
+      ? <CircleStop size={13} className="task-callback-status-icon is-aborted" />
+      : <AlertCircle size={13} className="task-callback-status-icon is-error" />;
+  const metaParts: string[] = [];
+  if (callback.agentName) metaParts.push(callback.agentName);
+  if (callback.durationText) metaParts.push(callback.durationText);
+  if (callback.changedFileCount && callback.changedFileCount > 0) metaParts.push(`${callback.changedFileCount} 个文件`);
+  if (callback.round && callback.round > 1) metaParts.push(`第 ${callback.round} 轮`);
+  const hasDetails = Boolean(
+    callback.workspaceName
+    || callback.workspacePath
+    || (callback.changedFiles && callback.changedFiles.length > 0)
+    || callback.error
+    || callback.preview
+    || callback.runId
+  );
+  const canJumpWorkbench = Boolean(onOpenAutomationWorkbench && (callback.runId || callback.taskId));
+  return (
+    <div className={`task-callback-wrap${expanded ? " is-expanded" : ""}`} data-status={callback.status}>
+      <div className="task-callback-bar">
+        <button
+          type="button"
+          className="task-callback-pill"
+          aria-expanded={expanded}
+          disabled={!hasDetails}
+          title={hasDetails ? (expanded ? "收起后台任务回报详情" : "展开后台任务回报详情") : undefined}
+          onClick={() => { if (hasDetails) setExpanded((open) => !open); }}
+        >
+          {statusIcon}
+          <span className="task-callback-kind">后台回报</span>
+          <strong className="task-callback-name">{callback.taskName}</strong>
+          <span className={`task-callback-status is-${callback.status}`}>{callback.statusLabel}</span>
+          {metaParts.length > 0 && <span className="task-callback-meta">{metaParts.join(" · ")}</span>}
+          {hasDetails && (
+            <span className="task-callback-chevron" aria-hidden="true">
+              {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </span>
+          )}
+        </button>
+        {canJumpWorkbench && (
+          <button
+            type="button"
+            className="task-callback-jump"
+            title="在任务工作台查看本次运行与交付物"
+            aria-label={`查看「${callback.taskName}」运行详情`}
+            onClick={() => onOpenAutomationWorkbench?.({
+              tab: "runs",
+              ...(callback.taskId ? { taskId: callback.taskId } : {}),
+              ...(callback.runId ? { highlight: { runId: callback.runId, at: Date.now() } } : {})
+            })}
+          >
+            <span>查看</span>
+            <ArrowUpRight size={12} />
+          </button>
+        )}
+      </div>
+      {expanded && hasDetails && (
+        <div className="task-callback-details">
+          {(callback.workspaceName || callback.workspacePath) && (
+            <div className="task-callback-detail-row">
+              <span className="task-callback-detail-label">工作区</span>
+              <span className="task-callback-detail-value" title={callback.workspacePath}>
+                {callback.workspaceName || callback.workspacePath}
+                {callback.workspacePath && callback.workspaceName ? ` (${callback.workspacePath})` : ""}
+              </span>
+            </div>
+          )}
+          {callback.error && (
+            <div className="task-callback-detail-row is-error">
+              <span className="task-callback-detail-label">失败原因</span>
+              <span className="task-callback-detail-value">{callback.error}</span>
+            </div>
+          )}
+          {callback.changedFiles && callback.changedFiles.length > 0 && (
+            <div className="task-callback-detail-row">
+              <span className="task-callback-detail-label">改动文件{callback.changedFileCount ? ` (${callback.changedFileCount})` : ""}</span>
+              <div className="task-callback-files">
+                {callback.changedFiles.map((file, idx) => (
+                  <code key={`${idx}:${file}`} className="task-callback-file-chip" title={file}>{file}</code>
+                ))}
+                {callback.changedFilesTruncated && <span className="task-callback-more">…</span>}
+              </div>
+            </div>
+          )}
+          {callback.preview && (
+            <div className="task-callback-detail-row">
+              <span className="task-callback-detail-label">输出摘要</span>
+              <p className="task-callback-preview">{callback.preview}</p>
+            </div>
+          )}
+          {callback.runId && (
+            <div className="task-callback-detail-foot">
+              <span>runId: {callback.runId.slice(0, 8)}</span>
+              {callback.taskId && <span>taskId: {callback.taskId.slice(0, 8)}</span>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -628,7 +760,7 @@ function ActionTimeline({ message, executions, turnActive, showThinking, thinkin
   const summary = stats.active ? "正在处理" : elapsed ? `已处理 ${elapsed}` : "已处理";
   return (
     <>
-      <details className={`action-timeline${stats.active ? " active" : ""}`} open={stats.active}>
+      <details className={`action-timeline${stats.active ? " active" : ""}`} data-part="timeline" open={stats.active}>
         <summary className="action-timeline-summary">
           <span className="action-timeline-summary-title"><Workflow size={15} /><strong>{summary}</strong></span>
           <span className="action-timeline-summary-meta">{stats.thinkingCount > 0 && `${stats.thinkingCount} 段思考`}{stats.thinkingCount > 0 && stats.toolCount > 0 ? " · " : ""}{stats.toolCount > 0 && `${stats.toolCount} 次工具调用`}{stats.failedCount > 0 && ` · ${stats.failedCount} 个失败`}</span>
@@ -721,7 +853,7 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
 // Memoized so an unchanged message bubble (stable ChatMessage reference from
 // the store's uuid-based reuse) is skipped during high-frequency streaming
 // updates that only mutate other bubbles.
-export const MessageView = memo(function MessageView({ message, executions, workspace, onOpenArtifact, onOpenFile, onOpenDiff, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
+export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
   const text = messageText(message);
   const shareTargetRef = useRef<HTMLDivElement | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -748,8 +880,8 @@ export const MessageView = memo(function MessageView({ message, executions, work
     const images = message.blocks.filter((block): block is Extract<import("../../shared/protocol").MessageBlock, { type: "image" }> => block.type === "image");
     return (
       <article ref={rootRef} className="message message-extension" data-role="extension" data-turn-key={turnKey} data-revealed={revealed || undefined}>
-        <div className="message-avatar extension-avatar"><Puzzle size={16} /></div>
-        <div className="message-body extension-message-callout">
+        <div className="message-avatar extension-avatar" data-part="avatar"><Puzzle size={16} /></div>
+        <div className="message-body extension-message-callout" data-part="bubble">
           <strong>{extensionCalloutTitle(message.extension?.customType, message.extension?.details)}</strong>
           {images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-extension-image-${index}`} block={block} />)}</div>}
           {text && <RichContent streaming={false} artifactPrefix={`${message.id}-extension`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace}>{text}</RichContent>}
@@ -760,6 +892,15 @@ export const MessageView = memo(function MessageView({ message, executions, work
 
   if (message.role === "user") {
     const images = message.blocks.filter((block): block is Extract<import("../../shared/protocol").MessageBlock, { type: "image" }> => block.type === "image");
+    // 总控模式后台任务回报：收起为单行事件胶囊（无「我」头像与用户气泡），可点开看详情或跳工作台。
+    const taskCallback = images.length === 0 ? parsePersonalTaskCallbackText(text) : undefined;
+    if (taskCallback) {
+      return (
+        <article ref={rootRef} className="message message-task-callback" data-role="user" data-task-callback="true" data-status={taskCallback.status} data-turn-key={turnKey} data-revealed={revealed || undefined}>
+          <TaskCallbackCapsule callback={taskCallback} onOpenAutomationWorkbench={onOpenAutomationWorkbench} />
+        </article>
+      );
+    }
     // @文件引用在气泡里渲染为 chip 行（同 skill badge），正文去掉路径尾巴；
     // 复制/编辑仍用原始全文，重新发送后同样回环成 chip。
     const { mentions, body } = extractMentionTokens(text);
@@ -768,23 +909,23 @@ export const MessageView = memo(function MessageView({ message, executions, work
     const displayBody = scheduled ? scheduled.body : body;
     return (
       <article ref={rootRef} className="message message-user" data-role="user" data-turn-key={turnKey} data-revealed={revealed || undefined}>
-        <div className="message-avatar user-avatar">我</div>
-        <div className="message-body message-bubble">{message.invocations?.map((item) => <div className="message-skill-badge" key={`${item.kind}:${item.name}`}>{item.kind === "skill" ? <Puzzle size={13} /> : <Zap size={13} />}<strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong></div>)}{mentions.length > 0 && <div className="message-mention-badges">{mentions.map((token) => <span className="message-skill-badge" key={token} title={token}><File size={13} /><strong>{token}</strong></span>)}</div>}{images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-image-${index}`} block={block} />)}</div>}{scheduled && <div className="message-skill-badge message-schedule-badge"><Clock size={13} /><strong>定时任务{scheduled.title ? ` · ${scheduled.title}` : ""}</strong></div>}{displayBody && <p className="user-text">{displayBody}</p>}{!isControlMessage && <div className="message-actions"><button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button><button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button></div>}</div>
+        <div className="message-avatar user-avatar" data-part="avatar">我</div>
+        <div className="message-body message-bubble" data-part="bubble">{message.invocations?.map((item) => <div className="message-skill-badge" key={`${item.kind}:${item.name}`}>{item.kind === "skill" ? <Puzzle size={13} /> : <Zap size={13} />}<strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong></div>)}{mentions.length > 0 && <div className="message-mention-badges">{mentions.map((token) => <span className="message-skill-badge" key={token} title={token}><File size={13} /><strong>{token}</strong></span>)}</div>}{images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-image-${index}`} block={block} />)}</div>}{scheduled && <div className="message-skill-badge message-schedule-badge"><Clock size={13} /><strong>定时任务{scheduled.title ? ` · ${scheduled.title}` : ""}</strong></div>}{displayBody && <p className="user-text">{displayBody}</p>}{!isControlMessage && <div className="message-actions" data-part="actions"><button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button><button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button></div>}</div>
       </article>
     );
   }
 
   return (
     <article ref={rootRef} className="message message-assistant" data-role="assistant" data-turn-key={turnKey} data-revealed={revealed || undefined}>
-      <div className="message-avatar pi-avatar"><Bot size={17} /></div>
-      <div className="message-body message-bubble">
+      <AgentAvatar name={assistantName} avatar={assistantAvatar} className="message-avatar pi-avatar" part="avatar" />
+      <div className="message-body message-bubble" data-part="bubble">
         <div className="assistant-share-content" ref={shareTargetRef}>
           <ActionTimeline message={message} executions={executions} turnActive={turnActive} showThinking={showThinking} thinkingLabel={hiddenThinkingLabel} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} timing={timing} onOpenTranscript={onOpenTranscript} workspace={workspace} />
           {message.error && <p className="inline-error"><AlertCircle size={15} />{message.error}</p>}
           {message.aborted && <p className="inline-abort"><CircleStop size={14} />已停止生成</p>}
         </div>
         {changedFiles.length > 0 && <ChangedFilesPanel files={changedFiles} workspace={workspace} onOpenFile={onOpenFile} onOpenDiff={onOpenDiff} onRollback={onRollback} rollbackStates={rollbackStates} rollbackDisabled={busy} />}
-        {!isControlMessage && !message.streaming && !busy && <div className="message-actions"><button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button><button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>{hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}</div>}
+        {!isControlMessage && !message.streaming && !busy && <div className="message-actions" data-part="actions"><button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button><button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>{hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}</div>}
       </div>
       {timing && (isControlMessage ? <CompactTimingMeta timing={timing} /> : <TimingMeta timing={timing} />)}
     </article>
@@ -848,7 +989,7 @@ export interface ConversationPaneProps {
   onOpenDiff(execution: ToolExecution): void;
   onOpenPlanDetail(detail: string): void;
   /** 记忆面板点击主题：在右侧预览窗口打开该主题的 markdown 正文。 */
-  onOpenMemoryTopic(topic: MemoryTopicSummary): void;
+  onOpenMemoryTopic(entry: MemoryEntry): void;
   /** 打开记忆中心（卡片墙 + 索引预览）；缺省时面板不显示入口。 */
   onOpenMemoryCenter?(): void;
   /** 打开上下文中心（会话成分页）；缺省时上下文弹层不显示「查看全部成分」入口。 */
@@ -910,9 +1051,19 @@ export const ConversationPane = memo(function ConversationPane({
   const data = usePaneData(sessionId);
   const settings = useDesktopStore((state) => state.settings);
   const agentOptions = useMemo(() => settings.agents.filter((agent) => !agent.archived), [settings.agents]);
-  const currentAgentName = data.agentName
-    ?? settings.agents.find((agent) => agent.id === data.agentId)?.name
-    ?? "助手";
+  const sessionSummary = useDesktopStore((state) => {
+    const id = sessionId ?? state.snapshot.sessionId;
+    return id ? state.snapshot.sessions.find((item) => item.id === id) : undefined;
+  });
+  const isPersonalMainPane = data.agentId === PERSONAL_BUILTIN_AGENT_ID
+    || sessionSummary?.origin?.kind === "personal";
+  const matchedAgent = settings.agents.find((agent) => agent.id === data.agentId);
+  const currentAgentName = isPersonalMainPane
+    ? resolvePersonalDisplayName(settings.agents, settings.personal)
+    : (matchedAgent?.name ?? data.agentName ?? "助手");
+  const currentAgentAvatar = isPersonalMainPane
+    ? resolvePersonalAvatar(settings.agents, settings.personal)
+    : matchedAgent?.avatar;
   const [teamBoardOpen, setTeamBoardOpen] = useState(false);
   const [teamBoardMode, setTeamBoardMode] = useState<"dock" | "full">("dock");
   const [teamBoardWidth, setTeamBoardWidth] = useState(424);
@@ -938,10 +1089,6 @@ export const ConversationPane = memo(function ConversationPane({
   const automationTasks = useDesktopStore((state) => state.automation);
   const automationRuns = useDesktopStore((state) => state.automationRuns);
   const automationQueue = useDesktopStore((state) => state.automationQueue);
-  const sessionSummary = useDesktopStore((state) => {
-    const id = sessionId ?? state.snapshot.sessionId;
-    return id ? state.snapshot.sessions.find((item) => item.id === id) : undefined;
-  });
   const automationOrigin = useMemo(() => {
     const currentId = data.sessionId ?? sessionId;
     if (!currentId) return undefined;
@@ -2293,7 +2440,7 @@ export const ConversationPane = memo(function ConversationPane({
     const nextSettings = { ...settings, accessMode: value };
     useDesktopStore.setState({ settings: nextSettings });
     try {
-      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, design: nextSettings.design, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
+      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
     } catch (error) {
       useDesktopStore.setState({ settings: previousSettings });
       onActionError(error instanceof Error ? error.message : "访问模式切换失败");
@@ -2435,7 +2582,32 @@ export const ConversationPane = memo(function ConversationPane({
           // 空态优先渲染作品墙（App 注入）；无 renderLanding 时保留原空态文案。
           // `landing-empty` 只是给壁纸模式用的钩子（见 styles.css：壁纸下隐藏图标与标题，
           // 别压在壁纸上）；载入中的空态是另一条分支，故意没有这个类，保持可见。
-          renderLanding ? renderLanding() : <div className="empty-conversation landing-empty" data-pane="landing"><div className="empty-icon"><CodeXml size={27} /></div><h1>今天想开发什么？</h1></div>
+          renderLanding ? renderLanding() : <div className="empty-conversation landing-empty" data-pane="landing">
+            <div className="empty-icon"><BrandMark size={32} /></div>
+            <h1>今天想开发什么？</h1>
+            <p className="landing-subtitle">{data.workspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? data.workspace} · {currentAgentName}</p>
+            <div className="landing-quick-grid">
+              {[
+                { title: "梳理项目结构", hint: "快速查看仓库模块与核心入口", prompt: "请帮我梳理当前工作区的目录结构与核心模块入口。" },
+                { title: "制定改动计划", hint: "进入计划模式先评审方案", prompt: "/plan 我想重构或新增一个功能，请先帮我调研并拟定实施计划：" },
+                { title: "排查报错与测试", hint: "定位失败用例并修复验证", prompt: "请检查工作区最近改动与测试状态，排查潜在问题。" },
+                { title: "检索会话与记忆", hint: "回顾项目沉淀与上下文", prompt: "请回顾当前项目的记忆沉淀，总结我们目前的上下文与下一步。" }
+              ].map((item) => (
+                <button
+                  key={item.title}
+                  type="button"
+                  className="landing-quick-card"
+                  onClick={() => {
+                    setInput(item.prompt);
+                    window.requestAnimationFrame(() => textareaRef.current?.focus());
+                  }}
+                >
+                  <strong>{item.title}</strong>
+                  <small>{item.hint}</small>
+                </button>
+              ))}
+            </div>
+          </div>
         ) : <>
           {displayMessages.map((message, index) => {
             const timing = showTurnTimingOnLatest && index === latestAssistantMessageIndex && message.role === "assistant" ? data.turnTiming : undefined;
@@ -2461,6 +2633,8 @@ export const ConversationPane = memo(function ConversationPane({
               message={message}
               executions={executionsForMessages[index] ?? EMPTY_EXECUTIONS}
               workspace={data.workspace}
+              assistantName={currentAgentName}
+              assistantAvatar={currentAgentAvatar}
               onOpenArtifact={onOpenArtifact}
               onOpenFile={onOpenFile}
               onOpenDiff={onOpenDiff}
@@ -2478,9 +2652,10 @@ export const ConversationPane = memo(function ConversationPane({
               turnKey={turnKey}
               revealed={entryKey === revealedKey}
               onOpenTranscript={onOpenTranscript}
+              onOpenAutomationWorkbench={onOpenAutomationWorkbench}
             />;
           })}
-          {isGenerating && (assistantBubbleVisible ? <div className="response-progress response-progress-inline"><LoaderCircle size={14} className="spinning" /><span>{workingLabel}</span>{activeTurnTiming && <TimingMeta timing={activeTurnTiming} />}</div> : <PendingResponse label={workingLabel} timing={activeTurnTiming} />)}
+          {isGenerating && (assistantBubbleVisible ? <div className="response-progress response-progress-inline"><LoaderCircle size={14} className="spinning" /><span>{workingLabel}</span>{activeTurnTiming && <TimingMeta timing={activeTurnTiming} />}</div> : <PendingResponse label={workingLabel} timing={activeTurnTiming} assistantName={currentAgentName} assistantAvatar={currentAgentAvatar} />)}
           {failedSend && (
             // 发送被拒的内联提示：与待回复行同位（时间线尾部、气泡列宽），一眼能看出
             // 「这条没发出去」，而不是只在右下角弹一条 toast 了事。
@@ -2492,6 +2667,7 @@ export const ConversationPane = memo(function ConversationPane({
           )}
         </>}
       </div>
+      <div className="timeline-fade-mask" aria-hidden="true" />
       {turns.length >= 2 && <TurnMinimap turns={minimapTurns} activeKey={activeTurnKey} onNavigate={navigateToTurn} />}
       {question && <QuestionPanel request={question} onOpenDetail={onOpenPlanDetail} rootRef={(element) => { questionPanelRef.current = element; }} />}
       {!question && (() => {
@@ -2552,7 +2728,7 @@ export const ConversationPane = memo(function ConversationPane({
         {attachments.length > 0 && <div className="attachment-list" data-composer-zone="attachments">{attachments.map((attachment, index) => <span className="attachment-chip" key={`${attachment.name}-${index}`}>{attachment.kind === "image" ? <button type="button" className="attachment-chip-preview" title="点击放大预览" aria-label={`放大预览 ${attachment.name}`} onClick={() => setPreviewingAttachment(attachment)}><img src={cachedImageSrc(attachment, attachment.mimeType, attachment.data)} alt="" /></button> : <FileDiff size={12} />}<span>{attachment.name}</span>{attachment.kind === "image" && !modelAcceptsImages && visionFallbackAvailable && <small className="attachment-chip-note" title="当前模型不支持图片，将自动调用视觉模型识别">视觉识别</small>}<button type="button" title="移除附件" aria-label={`移除 ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={12} /></button></span>)}</div>}
         {(readOnlyReason || attachmentError) && <div className="attachment-error" data-composer-zone="error" role="alert">{readOnlyReason && <span title={readOnlyReason}>{readOnlyReason}</span>}{attachmentError && <span>{attachmentError}</span>}{attachmentError && <button type="button" title="关闭提示" aria-label="关闭附件提示" onClick={() => setAttachmentError(undefined)}><X size={12} /></button>}</div>}
         {slashOpen && (
-          <div className="slash-menu" role="listbox" aria-label="斜杠指令" data-composer-zone="popup" ref={slashMenuRef}>
+          <div className="slash-menu" role="listbox" aria-label="斜杠指令" data-composer-zone="popup" data-surface="popover" ref={slashMenuRef}>
             {slashGroups.map((group) => (
               <div className="composer-menu-group slash-menu-group" role="group" aria-label={group.title} key={group.key}>
                 <small>{group.title}</small>
@@ -2577,7 +2753,7 @@ export const ConversationPane = memo(function ConversationPane({
         )}
 
         {mentionOpen && (
-          <div className="slash-menu mention-menu" role="listbox" aria-label="引用工作区文件" data-composer-zone="popup" ref={mentionMenuRef}>
+          <div className="slash-menu mention-menu" role="listbox" aria-label="引用工作区文件" data-composer-zone="popup" data-surface="popover" ref={mentionMenuRef}>
             {mentionResults.map((entry, index) => (
               <button
                 type="button"
@@ -2638,7 +2814,7 @@ export const ConversationPane = memo(function ConversationPane({
             <button className="icon-button attach-button" data-control="attach" type="button" title="添加附件" aria-label="添加附件" disabled={data.busy || attachments.length >= 5} onClick={() => void addAttachments()}><Plus size={18} /></button>
             <div className="access-mode-menu-shell" ref={accessModeMenuRef}>
               <button className={`access-mode-button${settings.accessMode === "full" ? " full" : ""}`} data-control="access-mode" type="button" aria-haspopup="menu" aria-expanded={accessModeMenuOpen} onClick={() => { setComposerMenu(undefined); setContextUsageOpen(false); setAccessModeMenuOpen((open) => !open); }}>{settings.accessMode === "full" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}<span>{accessModeOptions.find((option) => option.value === settings.accessMode)?.label ?? "访问模式"}</span><ChevronDown size={13} /></button>
-              {accessModeMenuOpen && <div className="access-mode-menu" data-composer-zone="popup" role="menu" aria-label="访问模式">
+              {accessModeMenuOpen && <div className="access-mode-menu" data-composer-zone="popup" data-surface="popover" role="menu" aria-label="访问模式">
                 {accessModeOptions.map((option) => <button className={`access-mode-menu-item${option.value === settings.accessMode ? " active" : ""}${option.value === "full" ? " full" : ""}`} type="button" role="menuitemradio" aria-checked={option.value === settings.accessMode} key={option.value} onClick={() => void selectAccessMode(option.value)}>{option.value === "full" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}<span><strong>{option.label}</strong><small>{accessModeDescriptions[option.value]}</small></span>{option.value === settings.accessMode && <Check size={14} />}</button>)}
                 <div className="access-mode-menu-divider" />
                 <button className={`access-mode-menu-item plan-mode${data.planMode ? " active" : ""}`} data-control="plan-toggle" type="button" role="menuitemcheckbox" aria-checked={data.planMode} onClick={togglePlanMode}><ClipboardList size={15} /><span><strong>计划模式</strong><small>{data.planMode ? "已开启：先产出计划，批准后才实施" : "先产出计划，批准后才实施"}</small></span>{data.planMode && <Check size={14} />}</button>
@@ -2656,7 +2832,7 @@ export const ConversationPane = memo(function ConversationPane({
                   const breakdown = usage.breakdown;
                   const breakdownTotal = breakdown ? breakdown.system + breakdown.tools + breakdown.messages : 0;
                   return (
-                    <div className={`context-usage-popover tone-${contextUsageTone(usage)}`} data-composer-zone="popup" role="dialog" aria-label="上下文占用明细">
+                    <div className={`context-usage-popover tone-${contextUsageTone(usage)}`} data-composer-zone="popup" data-surface="popover" role="dialog" aria-label="上下文占用明细">
                       <div className="context-usage-popover-head">
                         <strong>{usage.percent == null ? "上下文占用" : `上下文已用 ${contextUsagePercentLabel(usage)}`}</strong>
                         <span className="context-usage-popover-size">{usage.tokens == null ? `— / ${formatTokenCount(usage.contextWindow)}` : `~${formatTokenCount(usage.tokens)} / ${formatTokenCount(usage.contextWindow)}`}</span>
@@ -2710,35 +2886,37 @@ export const ConversationPane = memo(function ConversationPane({
             )}
           </div>
           <div className="composer-footer-right">
-            <div className="composer-control-menu agent-control">
-              <button className="composer-menu-trigger agent-switch-trigger" data-control="agent-switch" type="button" title={`当前助手：${currentAgentName}（点击切换，或在助手下新建话题）`} aria-label="切换助手" aria-haspopup="menu" aria-expanded={composerMenu === "agent"} onClick={() => { setAccessModeMenuOpen(false); setContextUsageOpen(false); setComposerMenu((current) => current === "agent" ? undefined : "agent"); }}><UserRound size={14} /><span>{currentAgentName}</span><ChevronDown size={13} /></button>
-              {composerMenu === "agent" && <div className="composer-select-menu agent-select-menu" data-composer-zone="popup" role="menu" aria-label="切换助手">
-                <div className="agent-select-head"><strong>切换助手</strong><small>点名字切换；＋ 直接以该角色新建话题</small></div>
-                {agentOptions.map((agent) => {
-                  const current = agent.id === data.agentId;
-                  return <div className={`agent-select-row${current ? " active" : ""}`} key={agent.id}>
-                    <button className="agent-select-main" type="button" role="menuitemradio" aria-checked={current} title={current ? `当前助手：${agent.name}` : `切换到 ${agent.name}`} onClick={() => void switchAgent(agent.id)}>
-                      <span className="agent-select-icon"><UserRound size={14} /></span>
-                      <span className="agent-select-copy"><strong>{agent.name}</strong><small>{agent.description || "未填写说明"}</small></span>
-                      {current && <Check size={13} />}
-                    </button>
-                    <button className="agent-select-new" data-control="agent-new-session" type="button" title={`在 ${agent.name} 下新建话题`} aria-label={`在 ${agent.name} 下新建话题`} disabled={!data.workspace} onClick={() => void createSessionForAgent(agent.id)}><Plus size={14} /></button>
-                  </div>;
-                })}
-              </div>}
-            </div>
-            <div className="composer-control-menu">
-              <button className="composer-menu-trigger" data-control="model-select" type="button" title="模型快捷切换" aria-label="模型快捷切换" aria-haspopup="menu" aria-expanded={composerMenu === "model"} disabled={data.busy} onClick={() => { setAccessModeMenuOpen(false); setContextUsageOpen(false); setComposerMenu((current) => current === "model" ? undefined : "model"); }}><Bot size={14} /><span>{selectedModelOption?.name ?? data.model?.id ?? "选择模型"}</span><ChevronDown size={13} /></button>
-              {composerMenu === "model" && <ModelMenu models={availableModels} providers={providers} value={selectedModel} onSelect={(value) => void selectModel(value)} onClose={() => setComposerMenu(undefined)} />}
-            </div>
-            <div className="composer-control-menu thinking-control">
-              <button className="composer-menu-trigger" data-control="thinking-select" type="button" title="思考级别" aria-label="思考级别" aria-haspopup="menu" aria-expanded={composerMenu === "thinking"} disabled={data.busy} onClick={() => { setAccessModeMenuOpen(false); setContextUsageOpen(false); setComposerMenu((current) => current === "thinking" ? undefined : "thinking"); }}><span>思考</span><strong>{thinkingLevelLabels[data.thinkingLevel]}</strong><ChevronDown size={13} /></button>
-              {composerMenu === "thinking" && <div className="composer-select-menu thinking-select-menu" data-composer-zone="popup" role="menu" aria-label="思考级别">{thinkingMenu.map((option) => <button className={[option.level === data.thinkingLevel ? "active" : "", option.supported ? "" : "unsupported"].filter(Boolean).join(" ")} type="button" role="menuitemradio" aria-checked={option.level === data.thinkingLevel} aria-disabled={!option.supported} title={option.supported ? undefined : `该档位不可选：${unsupportedThinkingHint}。它会被自动降级为${option.fallback ? thinkingLevelLabels[option.fallback] : "无"}；想启用请在设置 → 模型服务里为该模型声明`} key={option.level} onClick={() => { if (option.supported) void selectThinkingLevel(option.level); }}><span>{thinkingLevelLabels[option.level]}</span>{!option.supported ? <AlertCircle size={12} /> : option.level === data.thinkingLevel ? <Check size={13} /> : null}</button>)}{thinkingMenu.some((option) => !option.supported) && <p className="thinking-select-note" role="note">{unsupportedThinkingHint}。其余档位会被自动降级；要放开请在设置 → 模型服务里点该模型的「思考等级」声明。</p>}</div>}
+            <div className="composer-param-cluster">
+              <div className="composer-control-menu agent-control">
+                <button className="composer-menu-trigger agent-switch-trigger" data-control="agent-switch" type="button" title={`当前助手：${currentAgentName}（点击切换，或在助手下新建话题）`} aria-label="切换助手" aria-haspopup="menu" aria-expanded={composerMenu === "agent"} onClick={() => { setAccessModeMenuOpen(false); setContextUsageOpen(false); setComposerMenu((current) => current === "agent" ? undefined : "agent"); }}><UserRound size={14} /><span>{currentAgentName}</span><ChevronDown size={13} /></button>
+                {composerMenu === "agent" && <div className="composer-select-menu agent-select-menu" data-composer-zone="popup" data-surface="popover" role="menu" aria-label="切换助手">
+                  <div className="agent-select-head"><strong>切换助手</strong><small>点名字切换；＋ 直接以该角色新建话题</small></div>
+                  {agentOptions.map((agent) => {
+                    const current = agent.id === data.agentId;
+                    return <div className={`agent-select-row${current ? " active" : ""}`} key={agent.id}>
+                      <button className="agent-select-main" type="button" role="menuitemradio" aria-checked={current} title={current ? `当前助手：${agent.name}` : `切换到 ${agent.name}`} onClick={() => void switchAgent(agent.id)}>
+                        <span className="agent-select-icon"><UserRound size={14} /></span>
+                        <span className="agent-select-copy"><strong>{agent.name}</strong><small>{agent.description || "未填写说明"}</small></span>
+                        {current && <Check size={13} />}
+                      </button>
+                      <button className="agent-select-new" data-control="agent-new-session" type="button" title={`在 ${agent.name} 下新建话题`} aria-label={`在 ${agent.name} 下新建话题`} disabled={!data.workspace} onClick={() => void createSessionForAgent(agent.id)}><Plus size={14} /></button>
+                    </div>;
+                  })}
+                </div>}
+              </div>
+              <div className="composer-control-menu">
+                <button className="composer-menu-trigger" data-control="model-select" type="button" title="模型快捷切换" aria-label="模型快捷切换" aria-haspopup="menu" aria-expanded={composerMenu === "model"} disabled={data.busy} onClick={() => { setAccessModeMenuOpen(false); setContextUsageOpen(false); setComposerMenu((current) => current === "model" ? undefined : "model"); }}><Bot size={14} /><span>{selectedModelOption?.name ?? data.model?.id ?? "选择模型"}</span><ChevronDown size={13} /></button>
+                {composerMenu === "model" && <ModelMenu models={availableModels} providers={providers} value={selectedModel} onSelect={(value) => void selectModel(value)} onClose={() => setComposerMenu(undefined)} />}
+              </div>
+              <div className="composer-control-menu thinking-control">
+                <button className="composer-menu-trigger" data-control="thinking-select" type="button" title="思考级别" aria-label="思考级别" aria-haspopup="menu" aria-expanded={composerMenu === "thinking"} disabled={data.busy} onClick={() => { setAccessModeMenuOpen(false); setContextUsageOpen(false); setComposerMenu((current) => current === "thinking" ? undefined : "thinking"); }}><span>思考</span><strong>{thinkingLevelLabels[data.thinkingLevel]}</strong><ChevronDown size={13} /></button>
+                {composerMenu === "thinking" && <div className="composer-select-menu thinking-select-menu" data-composer-zone="popup" data-surface="popover" role="menu" aria-label="思考级别">{thinkingMenu.map((option) => <button className={[option.level === data.thinkingLevel ? "active" : "", option.supported ? "" : "unsupported"].filter(Boolean).join(" ")} type="button" role="menuitemradio" aria-checked={option.level === data.thinkingLevel} aria-disabled={!option.supported} title={option.supported ? undefined : `该档位不可选：${unsupportedThinkingHint}。它会被自动降级为${option.fallback ? thinkingLevelLabels[option.fallback] : "无"}；想启用请在设置 → 模型服务里为该模型声明`} key={option.level} onClick={() => { if (option.supported) void selectThinkingLevel(option.level); }}><span>{thinkingLevelLabels[option.level]}</span>{!option.supported ? <AlertCircle size={12} /> : option.level === data.thinkingLevel ? <Check size={13} /> : null}</button>)}{thinkingMenu.some((option) => !option.supported) && <p className="thinking-select-note" role="note">{unsupportedThinkingHint}。其余档位会被自动降级；要放开请在设置 → 模型服务里点该模型的「思考等级」声明。</p>}</div>}
+              </div>
             </div>
             {data.busy ? (
-              <button className="stop-button" data-control="stop" type="button" title="停止" aria-label="停止" onClick={stopGeneration}><CircleStop size={18} /></button>
+              <button className="stop-button" data-control="stop" type="button" title="停止" aria-label="停止" onClick={stopGeneration}><CircleStop size={17} /></button>
             ) : (
-              <button className="send-button" data-control="send" type="submit" title="发送" aria-label="发送" disabled={!canSubmit}><Play size={17} fill="currentColor" /></button>
+              <button className="send-button" data-control="send" type="submit" title="发送" aria-label="发送" disabled={!canSubmit}><ArrowUp size={17} strokeWidth={2.3} /></button>
             )}
           </div>
         </div>

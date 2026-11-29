@@ -1,6 +1,8 @@
+import { normalizeAvatarDataUrl } from "./avatar.js";
 import type {
   AccessMode,
   AgentProfile,
+  DivBubbleMode,
   ImChannelConfig,
   ImSettings,
   PersonalDispatchRoute,
@@ -35,6 +37,7 @@ export const PERSONAL_MAIN_SESSION_TITLE = "个人总控 · 主线";
 export const PERSONAL_DEFAULT_WORKER_ACCESS_MODE: AccessMode = "workspace";
 
 const VALID_ACCESS_MODES: readonly AccessMode[] = ["read-only", "ask", "workspace", "full"];
+const VALID_DIV_MODES: readonly DivBubbleMode[] = ["off", "auto", "always"];
 
 function trimmed(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -130,11 +133,15 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   const raw = value as Record<string, unknown>;
   const enabled = raw.enabled === true;
   const name = trimmed(raw.name);
+  const avatar = normalizeAvatarDataUrl(raw.avatar);
   const tagline = trimmed(raw.tagline);
   const systemPrompt = trimmed(raw.systemPrompt);
   const defaultModel = normalizeModelRef(raw.defaultModel);
   const defaultThinkingLevel = THINKING_LEVELS.includes(raw.defaultThinkingLevel as ThinkingLevel)
     ? (raw.defaultThinkingLevel as ThinkingLevel)
+    : undefined;
+  const divMode = VALID_DIV_MODES.includes(raw.divMode as DivBubbleMode)
+    ? (raw.divMode as DivBubbleMode)
     : undefined;
   const agentId = trimmed(raw.agentId);
   const primaryChannelId = trimmed(raw.primaryChannelId);
@@ -147,10 +154,12 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   if (
     !enabled
     && !name
+    && !avatar
     && !tagline
     && !systemPrompt
     && !defaultModel
     && !defaultThinkingLevel
+    && !divMode
     && !agentId
     && !primaryChannelId
     && !workerAccessMode
@@ -163,10 +172,12 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   return {
     enabled,
     ...(name ? { name } : {}),
+    ...(avatar ? { avatar } : {}),
     ...(tagline ? { tagline } : {}),
     ...(systemPrompt ? { systemPrompt } : {}),
     ...(defaultModel ? { defaultModel } : {}),
     ...(defaultThinkingLevel ? { defaultThinkingLevel } : {}),
+    ...(divMode ? { divMode } : {}),
     ...(agentId ? { agentId } : {}),
     ...(primaryChannelId ? { primaryChannelId } : {}),
     ...(workerAccessMode ? { workerAccessMode } : {}),
@@ -237,6 +248,199 @@ export function effectivePersonalWorkerAccessMode(personal?: PersonalModeSetting
   return personal?.workerAccessMode && VALID_ACCESS_MODES.includes(personal.workerAccessMode)
     ? personal.workerAccessMode
     : PERSONAL_DEFAULT_WORKER_ACCESS_MODE;
+}
+
+/** 解析个人总控对用户展示的头像（显式自定义头像 > 绑定角色头像 > undefined）。 */
+export function resolvePersonalAvatar(
+  agents: readonly AgentProfile[] | undefined,
+  personal?: PersonalModeSettings
+): string | undefined {
+  const customAvatar = normalizeAvatarDataUrl(personal?.avatar);
+  if (customAvatar) return customAvatar;
+  const agentId = trimmed(personal?.agentId);
+  if (agentId && agentId !== PERSONAL_BUILTIN_AGENT_ID) {
+    const matched = agents?.find((agent) => agent.id === agentId && !agent.archived);
+    const boundAvatar = normalizeAvatarDataUrl(matched?.avatar);
+    if (boundAvatar) return boundAvatar;
+  }
+  return undefined;
+}
+
+/** 注入 Personal 主线会话的后台任务回执前缀（由 main/runtime-personal.ts 生成）。 */
+export const PERSONAL_TASK_CALLBACK_PREFIX = "[后台任务回报]";
+
+const CALLBACK_TRAILING_INSTRUCTION = "请向用户简洁汇报这次后台任务的结论与关键产物";
+
+export interface ParsedPersonalTaskCallback {
+  taskName: string;
+  status: "ok" | "error" | "aborted";
+  statusLabel: string;
+  round?: number;
+  runId?: string;
+  taskId?: string;
+  agentName?: string;
+  workspaceName?: string;
+  workspacePath?: string;
+  durationSeconds?: number;
+  durationText?: string;
+  changedFileCount?: number;
+  changedFiles?: string[];
+  changedFilesTruncated?: boolean;
+  error?: string;
+  preview?: string;
+}
+
+/**
+ * 纯 JS UTF-8 解码旧历史里遗留的 git 八进制转义串（例如 `\351\200\232`），
+ * 让修复 core.quotePath 之前已经落盘的历史会话回执也能正常显示中文路径。
+ */
+export function decodeGitOctalEscapes(text: string): string {
+  if (!text.includes("\\")) return text;
+  const decoder = new TextDecoder("utf-8", { fatal: false });
+  return text.replace(/(?:\\[0-7]{3})+/gu, (seq) => {
+    const bytes = new Uint8Array(seq.length / 4);
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Number.parseInt(seq.slice(i * 4 + 1, i * 4 + 4), 8);
+    }
+    return decoder.decode(bytes);
+  });
+}
+
+/** 将回执里的秒数格式化为更紧凑易读的耗时标签（如 `12s` / `16m05s` / `1h02m`）。 */
+export function formatCallbackDurationSeconds(seconds: number): string {
+  const safe = Math.max(0, Math.round(seconds));
+  if (safe < 60) return `${safe}s`;
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hours > 0) return `${hours}h${String(minutes).padStart(2, "0")}m`;
+  return `${minutes}m${String(secs).padStart(2, "0")}s`;
+}
+
+/**
+ * 解析 Personal 主线会话里注入的 `[后台任务回报]` 文本，供聊天 UI 渲染为轻量折叠胶囊、
+ * 缩略导航展示简洁标题，同时兼容历史会话 JSONL。非回执消息返回 undefined。
+ */
+export function parsePersonalTaskCallbackText(text: string): ParsedPersonalTaskCallback | undefined {
+  const trimmedText = text.trimStart();
+  if (!trimmedText.startsWith(PERSONAL_TASK_CALLBACK_PREFIX)) return undefined;
+  const lines = trimmedText.split(/\r?\n/u);
+  const headerRest = (lines[0] ?? "").slice(PERSONAL_TASK_CALLBACK_PREFIX.length).trim();
+  if (!headerRest) return undefined;
+
+  let taskName = headerRest;
+  let status: "ok" | "error" | "aborted" = "ok";
+  let statusLabel = "已完成";
+  let round: number | undefined;
+
+  const headerMatch = headerRest.match(/^(.*?)\s*[（(](已完成|已中止|执行失败)(?:\s*·\s*第\s*(\d+)\s*轮)?[）)]\s*$/u);
+  if (headerMatch) {
+    taskName = (headerMatch[1] ?? "").trim() || headerRest;
+    statusLabel = headerMatch[2] ?? "已完成";
+    status = statusLabel === "执行失败" ? "error" : statusLabel === "已中止" ? "aborted" : "ok";
+    if (headerMatch[3]) {
+      const parsedRound = Number(headerMatch[3]);
+      if (Number.isFinite(parsedRound) && parsedRound > 1) round = parsedRound;
+    }
+  }
+
+  let runId: string | undefined;
+  let taskId: string | undefined;
+  let agentName: string | undefined;
+  let workspaceName: string | undefined;
+  let workspacePath: string | undefined;
+  let durationSeconds: number | undefined;
+  let durationText: string | undefined;
+  let changedFileCount: number | undefined;
+  let changedFiles: string[] | undefined;
+  let changedFilesTruncated: boolean | undefined;
+  let error: string | undefined;
+  const previewLines: string[] = [];
+  let inPreview = false;
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const cleanLine = line.trim();
+    if (cleanLine.startsWith(CALLBACK_TRAILING_INSTRUCTION)) break;
+
+    if (!inPreview && i === 1 && cleanLine.includes("runId:")) {
+      for (const part of cleanLine.split("|")) {
+        const segment = part.trim();
+        if (segment.startsWith("runId:")) runId = segment.slice("runId:".length).trim() || undefined;
+        else if (segment.startsWith("taskId:")) taskId = segment.slice("taskId:".length).trim() || undefined;
+        else if (segment.startsWith("助手:") || segment.startsWith("助手：")) agentName = segment.slice(3).trim() || undefined;
+        else if (segment.startsWith("工作区:") || segment.startsWith("工作区：")) {
+          const rawWs = segment.slice(4).trim();
+          const wsMatch = rawWs.match(/^(.*?)\s*\((.+)\)$/u);
+          if (wsMatch) {
+            workspaceName = wsMatch[1]?.trim() || undefined;
+            workspacePath = wsMatch[2]?.trim() || undefined;
+          } else if (rawWs) {
+            workspaceName = rawWs;
+          }
+        } else if (segment.startsWith("耗时:") || segment.startsWith("耗时：")) {
+          const rawDur = segment.slice(3).trim();
+          const secMatch = rawDur.match(/^(\d+)s$/u);
+          if (secMatch) {
+            durationSeconds = Number(secMatch[1]);
+            durationText = formatCallbackDurationSeconds(durationSeconds);
+          } else if (rawDur) {
+            durationText = rawDur;
+          }
+        }
+      }
+      continue;
+    }
+
+    if (!inPreview) {
+      const filesMatch = cleanLine.match(/^改动文件[（(](\d+)[）)][：:]\s*(.*)$/u);
+      if (filesMatch) {
+        changedFileCount = Number(filesMatch[1]);
+        let rest = decodeGitOctalEscapes((filesMatch[2] ?? "").trim());
+        if (rest.endsWith("…") || rest.endsWith("...")) {
+          changedFilesTruncated = true;
+          rest = rest.replace(/(?:…|\.{3})$/u, "").trim();
+        }
+        const items = rest.split(/,\s*/u).map((item) => item.trim()).filter(Boolean);
+        if (items.length > 0) changedFiles = items;
+        continue;
+      }
+
+      if (cleanLine.startsWith("失败原因：") || cleanLine.startsWith("失败原因:")) {
+        error = cleanLine.slice(5).trim() || undefined;
+        continue;
+      }
+
+      if (cleanLine.startsWith("输出摘要：") || cleanLine.startsWith("输出摘要:")) {
+        inPreview = true;
+        const firstPreview = decodeGitOctalEscapes(cleanLine.slice(5).trim());
+        if (firstPreview) previewLines.push(firstPreview);
+        continue;
+      }
+    } else {
+      previewLines.push(decodeGitOctalEscapes(line));
+    }
+  }
+
+  const preview = previewLines.join("\n").trim() || undefined;
+  return {
+    taskName,
+    status,
+    statusLabel,
+    ...(round ? { round } : {}),
+    ...(runId ? { runId } : {}),
+    ...(taskId ? { taskId } : {}),
+    ...(agentName ? { agentName } : {}),
+    ...(workspaceName ? { workspaceName } : {}),
+    ...(workspacePath ? { workspacePath } : {}),
+    ...(durationSeconds !== undefined ? { durationSeconds } : {}),
+    ...(durationText ? { durationText } : {}),
+    ...(changedFileCount !== undefined ? { changedFileCount } : {}),
+    ...(changedFiles ? { changedFiles } : {}),
+    ...(changedFilesTruncated ? { changedFilesTruncated } : {}),
+    ...(error ? { error } : {}),
+    ...(preview ? { preview } : {})
+  };
 }
 
 /**

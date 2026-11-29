@@ -12,6 +12,7 @@ import { normalizeShortcuts } from "../shared/shortcuts.js";
 import { parseImSettings } from "../shared/im.js";
 import { normalizePersonalSettings } from "../shared/personal.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
+import { normalizeAvatarDataUrl } from "../shared/avatar.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
 import { normalizeArchivedSessionPaths, normalizePinnedSessionPaths } from "./session-scope.js";
 import type {
@@ -25,7 +26,6 @@ import type {
   ComputerSettings,
   CustomThemeDefinition,
   DesktopSettings,
-  DesignSettings,
   ProviderApiMode,
   DivBubbleMode,
   HooksSettings,
@@ -78,6 +78,7 @@ export function createDefaultAgent(): AgentProfile {
 
 const DENSITY_OPTIONS: readonly InterfaceTuning["density"][] = ["compact", "comfortable", "relaxed"];
 const RADIUS_OPTIONS: readonly InterfaceTuning["radius"][] = ["square", "small", "medium", "round"];
+const CHAT_STYLE_OPTIONS: readonly InterfaceTuning["chatStyle"][] = ["editorial", "bubble"];
 const BLUR_MODES: readonly AppearanceBlurMode[] = ["auto", "on", "off"];
 
 /**
@@ -98,6 +99,7 @@ export function normalizeInterfaceTuning(value: unknown): InterfaceTuning | unde
   const tune: InterfaceTuning = {};
   if (DENSITY_OPTIONS.includes(source.density as InterfaceTuning["density"])) tune.density = source.density as InterfaceTuning["density"];
   if (RADIUS_OPTIONS.includes(source.radius as InterfaceTuning["radius"])) tune.radius = source.radius as InterfaceTuning["radius"];
+  if (CHAT_STYLE_OPTIONS.includes(source.chatStyle as InterfaceTuning["chatStyle"])) tune.chatStyle = source.chatStyle as InterfaceTuning["chatStyle"];
   return Object.keys(tune).length > 0 ? tune : undefined;
 }
 
@@ -212,10 +214,12 @@ export function normalizeAgent(agent: (Omit<Partial<AgentProfile>, "tools"> & { 
   const sourceTools = (agent?.tools ?? {}) as Partial<Record<BuiltinToolName, boolean>>;
   const skillOverrides = normalizeSkillOverrides(agent?.skillOverrides);
   const toolOverrides = normalizeToolOverrides(agent?.toolOverrides);
+  const avatar = normalizeAvatarDataUrl(agent?.avatar);
   return {
     id: String(agent?.id || fallback.id),
     name: String(agent?.name || fallback.name),
     description: String(agent?.description ?? ""),
+    ...(avatar ? { avatar } : {}),
     systemPrompt: String(agent?.systemPrompt ?? (agent?.id === DEFAULT_AGENT_ID ? fallback.systemPrompt : "")),
     // 三档迁移：合法枚举原样保留（幂等）；旧版 boolean true → always、false/缺省/非法 → off。
     divMode: normalizeDivBubbleMode(agent?.divMode),
@@ -369,13 +373,7 @@ export function withBrowserDownloadPrefs(current: BrowserSettings | undefined, p
   return next;
 }
 
-/** 设计模式总开关，语义与 browser 相同：缺省视为启用。 */
-export function normalizeDesign(value: unknown): DesignSettings | undefined {
-  if (!value || typeof value !== "object") return undefined;
-  return { enabled: (value as Record<string, unknown>).enabled !== false };
-}
-
-/** 电脑控制总闸，语义与 browser/design 相同：缺省视为启用（设置页可下架）。
+/** 电脑控制总闸，语义与 browser 相同：缺省视为启用（设置页可下架）。
  *  注意：它只决定「能不能用」；能不能注入工具还看会话级 computerMode。 */
 export function normalizeComputer(value: unknown): ComputerSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -673,7 +671,6 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     hooks: normalizeHooks(source.hooks),
     browser: normalizeBrowser(source.browser),
     computer: normalizeComputer(source.computer),
-    design: normalizeDesign(source.design),
     checkpoint: normalizeCheckpoint(source.checkpoint),
     ssh: normalizeSsh(source.ssh),
     jev: normalizeJev(source.jev),

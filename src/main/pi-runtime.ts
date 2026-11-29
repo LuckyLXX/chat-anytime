@@ -52,10 +52,10 @@ import type {
   HookSummary,
   McpServerSummary,
   McpToolSummary,
-  MemoryOverview,
-  MemoryOverviewAgent,
+  MemoryEntry,
   MemoryLibrary,
-  MemoryTopicSummary,
+  MemoryOverview,
+  MemoryOverviewLibrary,
   ModelOption,
   PermissionDecision,
   PromptAttachment,
@@ -86,7 +86,7 @@ import type {
   AutomationRunRecord,
   UiThemeContext
 } from "../shared/protocol.js";
-import { DEFAULT_AUTOMATION_CONFIG, plainTextAutomationPreview } from "../shared/automation.js";
+import { DEFAULT_AUTOMATION_CONFIG, inferAutomationCompletionPolicy, plainTextAutomationPreview } from "../shared/automation.js";
 import { isDelegationProgress } from "../shared/protocol.js";
 import { parseImSessionKey } from "../shared/im.js";
 import { THINKING_LEVELS, clampThinkingLevel, supportedThinkingLevels } from "../shared/thinking-levels.js";
@@ -160,7 +160,7 @@ import * as commandCatalog from "./command-catalog.js";
 import { COMMAND_NAME_PATTERN, type DiscoveredCommand } from "./command-catalog.js";
 import { createTodoStore, migrateLegacyTodoFile, type TodoStore } from "./todo-store.js";
 import { automationPathFor, deleteAutomation, normalizeAutomation, readAllAutomations, readAutomationConfig, recordAutomationRun, resolveAutomationAgent, toggleAutomation, upsertAutomation, writeAutomationConfig } from "./automation-store.js";
-import { appendAutomationRun, readAutomationRuns, updateAutomationRun } from "./automation-runs.js";
+import { appendAutomationRun, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
 import { diffWorkspaceDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
 import { createAutomationScheduler, type AutomationScheduler, type AutomationTrigger } from "./automation-scheduler.js";
 import { buildAutomationTools, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
@@ -171,7 +171,7 @@ import { agentWorkspaceSessionDir, backfillUnpersistedSessions, isSessionArchive
 import { listSessionScopes, pickRecentSession, resolveSessionOwner, summarizeAllSessions, type SessionScope, type WorkspaceExistsEntry } from "./session-catalog.js";
 import { createWorkspaceResources } from "./workspace-resources.js";
 import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionSummary, summarizeLiveSession, type CachedSessionSummary, type SessionEntrySource, type SessionHeaderLine } from "./session-summary-cache.js";
-import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary } from "../shared/session-origin.js";
+import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary, isPersonalSessionSummary } from "../shared/session-origin.js";
 import { IM_DEFAULT_APPROVAL_TIMEOUT_MS } from "../shared/im.js";
 import {
   effectivePersonalWorkerAccessMode,
@@ -180,8 +180,7 @@ import {
   normalizePersonalSettings,
   normalizePersonalWorkspaceKey,
   PERSONAL_BUILTIN_AGENT_ID,
-  PERSONAL_HOME_DIR_NAME,
-  PERSONAL_MAIN_SESSION_TITLE
+  PERSONAL_HOME_DIR_NAME
 } from "../shared/personal.js";
 import * as runtimePersonal from "./runtime-personal.js";
 import { planSessionOpen } from "./session-open-plan.js";
@@ -214,7 +213,13 @@ import {
 } from "./session-text-index.js";
 import * as runtimeMemoryTools from "./runtime-memory-tools.js";
 import { MEMORY_SNAPSHOT_AGENT_CHARS, MEMORY_SNAPSHOT_BUDGET_CHARS, MEMORY_SNAPSHOT_PROJECT_CHARS } from "../shared/memory.js";
-import { createMemoryStore, memoryDirExists, memoryDirFor, migrateWorkspaceBoundTopics, primaryMemoryWorkspace, workspaceMemoryDirFor, type MemoryMigrationOutcome, type MemoryStore } from "./memory-store.js";
+import {
+  agentMemoryDbPathFor,
+  createMemoryStore,
+  listStoredMemoryAgentIds,
+  workspaceMemoryDbPathFor,
+  type MemoryStore
+} from "./memory-store.js";
 import { analyzeMemoryHealth } from "../shared/memory-health.js";
 import * as runtimeQuestionTool from "./runtime-question-tool.js";
 import * as runtimeSkills from "./runtime-skills.js";
@@ -222,10 +227,6 @@ import * as runtimeVision from "./runtime-vision.js";
 import * as runtimeBrowser from "./runtime-browser.js";
 import * as runtimeSsh from "./runtime-ssh.js";
 import * as runtimeComputer from "./runtime-computer.js";
-import * as runtimeDesign from "./runtime-design.js";
-import { applyDesignOps, createDesignDoc, sanitizeDesignName, type DesignDoc } from "../shared/design-schema.js";
-import { exportDesignHtml } from "../shared/design-export.js";
-import { designFilePath, exportDesignFile, listDesigns, readDesign, writeDesign, writeExportFile, DESIGN_FILE_SUFFIX } from "./design-store.js";
 import * as runtimePermissions from "./runtime-permissions.js";
 import * as runtimeMcp from "./runtime-mcp.js";
 import * as runtimeContextUsage from "./runtime-context-usage.js";
@@ -240,7 +241,6 @@ import { createUiThemeExtension, normalizeUiThemeContext } from "./runtime-ui-th
 import { createDivModeExtension } from "./runtime-div-mode.js";
 import * as runtimeShellKill from "./runtime-shell-kill.js";
 import { planHeading, readPlanMode, saveApprovedPlan, writePlanMode } from "./plan-store.js";
-import { readDesignMode, writeDesignMode } from "./design-mode-store.js";
 import { readComputerMode, writeComputerMode } from "./computer-mode-store.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
@@ -386,14 +386,8 @@ interface SessionRuntimeRecord {
   /** 计划模式状态（会话级，磁盘恢复；narrate 驱动一次性 context 注入）。 */
   planState: runtimePlanTools.PlanModeState;
   /**
-   * 设计模式（会话级，磁盘恢复）：决定 design_* 工具是否进活动工具集。
-   * 冻结在会话维度——用户在设计会话里连续工作时工具集字节不变（前缀缓存），
-   * 切到别的会话也不受牵连。
-   */
-  designMode: { enabled: boolean };
-  /**
    * 电脑控制模式（会话级，磁盘恢复）：决定 computer_* 工具是否进活动工具集。
-   * 与 designMode 同款纪律——冻结在会话维度，前缀缓存整段有效；新会话默认不开。
+   * 冻结在会话维度，前缀缓存整段有效；新会话默认不开。
    */
   computerMode: { enabled: boolean };
   /**
@@ -427,21 +421,16 @@ interface SessionRuntimeRecord {
   computerTools: ToolDefinition[];
   automationTools: ToolDefinition[];
   personalTools: ToolDefinition[];
-  designTools: ToolDefinition[];
   /** 作品发布工具（gallery_publish）；单个轻量定义，无条件激活。 */
   galleryTools: ToolDefinition[];
   /** Jev 快速决策通路（browser_jev_run，实验性、缺省关闭）。 */
   jevTools: ToolDefinition[];
   /** Jev 总闸的实时读取（settings.jev?.enabled === true，缺省关闭）；活动集重算时用。 */
   jevGlobalEnabled: () => boolean;
-  /** 设计模式总闸的实时读取（settings.design?.enabled !== false）；活动集重算时用。 */
-  designGlobalEnabled: () => boolean;
   /** 电脑控制总闸的实时读取（settings.computer?.enabled !== false）；活动集重算时用。 */
   computerGlobalEnabled: () => boolean;
   /** 可单独终止的 bash/powershell 工具（同名覆盖内建定义）；任务面板按命令停止的执行端。 */
   shellKill: runtimeShellKill.KillableShellTools;
-  /** 当前会话绑定的设计文档（设计模式画布的数据源；工具与用户命令共用）。 */
-  designDoc?: { doc: DesignDoc; fileName: string };
   /**
    * 排队消息的图片镜像：与 Pi 会话 steering/followUp 文本数组 index 严格对齐
    * （无图项 = 空数组）。Pi 队列本体完整保存带图消息，但对外只有纯文本数组；
@@ -591,7 +580,7 @@ let todos: Todo[] = [];
 // 长期记忆镜像（面板治理视图，全量、不经工作区过滤）：跟随激活助手，
 // 与 todo 镜像同模式；模型侧走会话创建时的索引快照注入（见 createSession）。
 let memoryStore: MemoryStore | undefined;
-let memoryTopics: MemoryTopicSummary[] = [];
+let memoryTopics: MemoryEntry[] = [];
 let resourceOperationBusy = false;
 let sessionGeneration = 0;
 /** 带 requestId 的新话题可由后续操作取消，取消通知绕过串行命令队列。 */
@@ -840,7 +829,7 @@ let browserRequestSequence = 0;
 const BROWSER_RPC_TIMEOUT_MS = 120_000;
 const pendingBrowserRequests = new Map<string, { resolve: (result: BrowserAutomationResult) => void; timer: ReturnType<typeof setTimeout> }>();
 
-function requestBrowserAutomation(sessionKey: string, request: BrowserAutomationRequest): Promise<BrowserAutomationResult> {
+function requestBrowserAutomation(sessionKey: string, request: BrowserAutomationRequest, background = false): Promise<BrowserAutomationResult> {
   return new Promise((resolve, reject) => {
     const requestId = `browser-rpc-${++browserRequestSequence}`;
     const timer = setTimeout(() => {
@@ -848,7 +837,7 @@ function requestBrowserAutomation(sessionKey: string, request: BrowserAutomation
       reject(new Error("浏览器操作超时（120 秒无响应），请重试"));
     }, BROWSER_RPC_TIMEOUT_MS);
     pendingBrowserRequests.set(requestId, { resolve, timer });
-    post({ type: "browser-automation.request", requestId, sessionKey, request });
+    post({ type: "browser-automation.request", requestId, sessionKey, request, ...(background ? { background: true } : {}) });
   });
 }
 
@@ -1048,7 +1037,7 @@ function buildTeamTools(teamRef: { runtime?: TeamRuntime }): ToolDefinition[] {
  * 时经 getSubagentCatalog 实读：定义为空时调用只会拿到一条明确的报错。
  */
 function buildSubagentTools(
-  record: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps">,
+  record: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps" | "unattended">,
   sessionId: string | undefined,
   model: { provider: string; id: string } | undefined,
   isDelegationChild: boolean,
@@ -1094,7 +1083,7 @@ function buildSubagentTools(
     // 同一控制器与串行锁；sessionKey 用父会话 id——权限弹卡、浏览器横幅与下载部
     // 归属到用户正在看的会话；总闸/工作区/截图目录与父会话完全同源。
     buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
-      request: (op) => requestBrowserAutomation(sessionId ?? "", op),
+      request: (op) => requestBrowserAutomation(sessionId ?? "", op, Boolean(record.unattended)),
       enabled: () => settings?.browser?.enabled !== false,
       workspace: () => record.workspace || undefined,
       resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(record.workspace, files)),
@@ -1415,215 +1404,195 @@ function emitMemory(): void {
   post({ type: "memory", memory: memoryTopics });
 }
 
-/** Reload memory topics from the active stores and broadcast to the renderer. */
+/** Reload memory entries from the active stores and broadcast to the renderer. */
 function refreshMemory(): void {
   if (activeRuntime) {
-    // 双库镜像（issue #2）：面板/资源目录同时看到助手库与当前工作区项目库的主题；
-    // 「当前」跟随激活会话（parked 会话的记忆推送不变——它有自己的 pane 通道）。
-    memoryTopics = recordMemorySummaries(activeRuntime);
+    memoryTopics = recordMemoryEntries(activeRuntime);
   } else if (memoryStore) {
-    memoryTopics = memoryStore.summaries();
+    memoryTopics = memoryStore.list();
   }
   emitMemory();
   emitResourceCatalog();
 }
 
-/** 激活会话的双库摘要：助手库 + 该会话工作区项目库（去重：同名标题项目库优先）。 */
-function recordMemorySummaries(record: SessionRuntimeRecord): MemoryTopicSummary[] {
-  const agentTopics = record.memoryStore.summaries().map((topic) => ({ ...topic, library: "agent" as const }));
-  if (!record.workspaceMemoryStore) return agentTopics;
-  const projectTopics = record.workspaceMemoryStore.summaries().map((topic) => ({ ...topic, library: "project" as const }));
-  const agentNames = new Set(projectTopics.map((topic) => topic.title.toLowerCase()));
-  return [...projectTopics, ...agentTopics.filter((topic) => !agentNames.has(topic.title.toLowerCase()))];
+/** 激活会话的双库条目：项目库在前，助手库在后。 */
+function recordMemoryEntries(record: SessionRuntimeRecord): MemoryEntry[] {
+  const projectEntries = record.workspaceMemoryStore.list();
+  const agentEntries = record.memoryStore.list();
+  return [...projectEntries, ...agentEntries];
 }
 
 /**
- * 激活会话的「模型实际看到的索引」文本（双库口径，issue #2）：
- * 项目段优先 1,400 字、助手段 600 字（见 shared/memory 的常量注释）。
- * 无激活会话时退回旧单库口径（面板仍能预览当前助手的记忆）。
+ * 激活会话的「模型实际看到的索引」文本（双库口径）：
+ * 项目段优先 1,400 字、助手段 600 字（总预算 2,000 字）。
  */
 function activeMemoryIndexMarkdown(): string {
-  if (!activeRuntime) return memoryStore ? memoryStore.snapshotMarkdown(workspace, MEMORY_SNAPSHOT_BUDGET_CHARS) : "";
-  const project = activeRuntime.workspaceMemoryStore.snapshotMarkdown(activeRuntime.workspace, MEMORY_SNAPSHOT_PROJECT_CHARS);
-  const agent = activeRuntime.memoryStore.snapshotMarkdown(activeRuntime.workspace, MEMORY_SNAPSHOT_AGENT_CHARS);
+  if (!activeRuntime) return memoryStore ? memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_BUDGET_CHARS) : "";
+  const project = activeRuntime.workspaceMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_PROJECT_CHARS);
+  const agent = activeRuntime.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS);
   return [project, agent].filter((part) => part.trim()).join("\n\n");
 }
 
-/**
- * 按助手解析记忆库：缺省 = 当前会话的助手（活跃 record 的 store）。
- * 记忆按助手分目录（pidesktop-memory/<agentId>/），所以面板查看/整理其他
- * 助手的记忆时必须显式带上 agentId，否则会写错库。其他助手的 store 按
- * mtime 缓存读取，失效的目录（没有记忆）视为不存在。
- */
-const otherMemoryStores = new Map<string, MemoryStore>();
-/** 工作区项目库缓存（issue #2）：key = 规范化工作区路径，与 record 内的实例互不影响。 */
+/** 助手库与工作区项目库进程级缓存：同进程复用同步 SQLite 连接，零多余句柄。 */
+const agentMemoryStores = new Map<string, MemoryStore>();
 const workspaceMemoryStores = new Map<string, MemoryStore>();
-/** 记忆总览里项目库行的虚拟 id 前缀（`project:<工作区绝对路径>`）。 */
 const PROJECT_ROW_PREFIX = "project:";
 
 function currentAgentId(): string | undefined {
   return activeRuntime?.agent.id;
 }
 
-/**
- * 面板侧的工作区项目库解析（按当前工作区镜像；缓存复用，不重复读盘）。
- */
+function agentMemoryStoreFor(agentId: string): MemoryStore {
+  const key = agentId.trim();
+  const cached = agentMemoryStores.get(key);
+  if (cached) return cached;
+  const store = createMemoryStore({
+    dbPath: agentMemoryDbPathFor(getAgentDir()),
+    library: "agent",
+    agentId: key,
+    onChanged: () => {
+      if (key === currentAgentId()) refreshMemory();
+    }
+  });
+  agentMemoryStores.set(key, store);
+  return store;
+}
+
 function workspaceMemoryStoreFor(workspacePath: string | undefined): MemoryStore | undefined {
   const target = workspacePath?.trim();
   if (!target) return undefined;
-  const key = resolve(target).toLowerCase();
+  const resolved = resolve(target);
+  const key = resolved.toLowerCase();
   const cached = workspaceMemoryStores.get(key);
   if (cached) return cached;
-  const store = createMemoryStore(workspaceMemoryDirFor(target), refreshMemory);
+  const store = createMemoryStore({
+    dbPath: workspaceMemoryDbPathFor(resolved),
+    library: "project",
+    workspace: resolved,
+    onChanged: () => {
+      const activeWs = activeRuntime?.workspace ?? workspace;
+      if (activeWs && resolve(activeWs).toLowerCase() === key) refreshMemory();
+    }
+  });
   workspaceMemoryStores.set(key, store);
   return store;
 }
 
-/**
- * 面板命令里的项目库定位：`library:"project"` 时从虚拟 row id（`project:<路径>`）
- * 还原目标工作区——记忆中心会同时展示多个工作区的项目库，不能用「当前工作区」猜。
- * 没有虚拟 id 时退回当前工作区镜像。
- */
-function projectMemoryStoreFromCommand(command: { library?: MemoryLibrary; agentId?: string }): MemoryStore | undefined {
-  if (command.library !== "project") return undefined;
-  const explicit = command.agentId?.startsWith(PROJECT_ROW_PREFIX) ? command.agentId.slice(PROJECT_ROW_PREFIX.length) : undefined;
-  return workspaceMemoryStoreFor(explicit ?? activeRuntime?.workspace ?? workspace);
+function resolveMemoryCommandStore(command: { library?: MemoryLibrary; agentId?: string; workspace?: string }): MemoryStore {
+  if (command.library === "project") {
+    const explicitWs = command.workspace?.trim()
+      || (command.agentId?.startsWith(PROJECT_ROW_PREFIX) ? command.agentId.slice(PROJECT_ROW_PREFIX.length) : undefined);
+    const store = workspaceMemoryStoreFor(explicitWs ?? activeRuntime?.workspace ?? workspace);
+    if (!store) throw new Error("当前没有可用的工作区项目记忆库");
+    return store;
+  }
+  const targetAgent = command.agentId && !command.agentId.startsWith(PROJECT_ROW_PREFIX)
+    ? command.agentId.trim()
+    : currentAgentId();
+  if (!targetAgent) throw new Error("当前没有可用的助手记忆库，请先打开一个会话");
+  return agentMemoryStoreFor(targetAgent);
 }
 
-/**
- * 面板命令（read/update/delete）的主题定位：先助手库、再当前工作区项目库。
- * 双库下同名标题可能同时存在——与模型侧一致，项目库优先（issue #2），
- * 但用户明确指定 agentId 时先看该助手库（面板按归属筛选时不会误伤项目库）。
- */
-function locateMemoryTopic(topic: string, agentId: string | undefined): { store: MemoryStore; agentId: string; workspaceScoped: boolean } | undefined {
-  const resolved = resolveMemoryStore(agentId);
-  const wanted = topic.trim();
-  const project = workspaceMemoryStoreFor(activeRuntime?.workspace ?? workspace);
-  const inProject = project && wanted ? project.read(wanted) : undefined;
-  const inAgent = resolved && wanted ? resolved.store.read(wanted) : undefined;
-  // 项目库优先：双库同名时与模型侧（findVisible）同口径。
-  if (inProject && project) return { store: project, agentId: resolved?.agentId ?? currentAgentId() ?? "", workspaceScoped: true };
-  if (inAgent && resolved) return { store: resolved.store, agentId: resolved.agentId, workspaceScoped: false };
-  return undefined;
+function locateMemoryStoreById(
+  id: string,
+  hint: { library?: MemoryLibrary; agentId?: string; workspace?: string }
+): MemoryStore {
+  if (hint.library) return resolveMemoryCommandStore(hint);
+  const project = workspaceMemoryStoreFor(hint.workspace ?? activeRuntime?.workspace ?? workspace);
+  if (project?.get(id)) return project;
+  const agentId = hint.agentId && !hint.agentId.startsWith(PROJECT_ROW_PREFIX) ? hint.agentId : currentAgentId();
+  if (agentId) {
+    const agent = agentMemoryStoreFor(agentId);
+    if (agent.get(id)) return agent;
+  }
+  return resolveMemoryCommandStore(hint);
 }
 
-/**
- * 面板命令的主题定位：带 library 时只在指定库找（同名双库时不会误伤），
- * 未带时退回 locateMemoryTopic 的「项目库优先」。
- */
-function locateMemoryTopicForCommand(topic: string, agentId: string | undefined, library: MemoryLibrary | undefined): { store: MemoryStore; agentId: string; workspaceScoped: boolean } | undefined {
-  const wanted = topic.trim();
-  if (!wanted) return undefined;
-  if (library === "project") {
-    const project = projectMemoryStoreFromCommand({ library, ...(agentId ? { agentId } : {}) });
-    if (!project) return undefined;
-    const topicRecord = project.read(wanted);
-    return topicRecord ? { store: project, agentId: agentId?.trim() ?? currentAgentId() ?? "", workspaceScoped: true } : undefined;
-  }
-  if (library === "agent") {
-    const resolved = resolveMemoryStore(agentId);
-    const topicRecord = resolved ? resolved.store.read(wanted) : undefined;
-    return resolved && topicRecord ? { store: resolved.store, agentId: resolved.agentId, workspaceScoped: false } : undefined;
-  }
-  return locateMemoryTopic(topic, agentId);
-}
-
-function resolveMemoryStore(agentId: string | undefined): { store: MemoryStore; agentId: string } | undefined {
-  const target = agentId?.trim();
-  if (!target) {
-    const current = currentAgentId();
-    return memoryStore && current ? { store: memoryStore, agentId: current } : undefined;
-  }
-  if (target === currentAgentId() && memoryStore) return { store: memoryStore, agentId: target };
-  const cached = otherMemoryStores.get(target);
-  if (cached) return { store: cached, agentId: target };
-  const dir = memoryDirFor(getAgentDir(), target);
-  if (!memoryDirExists(dir)) return undefined;
-  const store = createMemoryStore(dir, () => {
-    // 非活跃助手的写操作不影响当前会话的注入快照（索引在会话创建时冻结），
-    // 记忆中心下一次 memory.overview 会按 mtime 读到新数据。
-  });
-  otherMemoryStores.set(target, store);
-  return { store, agentId: target };
-}
-
-/** 面板命令的 store 解析：缺省当前助手；带 agentId 时按该助手的记忆库。 */
-function memoryStoreOrThrow(agentId: string | undefined): { store: MemoryStore; agentId: string } {
-  const resolved = resolveMemoryStore(agentId);
-  if (!resolved) {
-    const target = agentId?.trim();
-    throw new Error(target ? `未找到助手「${target}」的记忆库` : "当前没有可用的记忆存储，请先打开一个会话");
-  }
-  return resolved;
+function anchorCheckerFor(workspacePath: string | undefined): ((anchor: string) => boolean) | undefined {
+  if (!workspacePath) return undefined;
+  const root = resolve(workspacePath);
+  return (anchor: string) => existsSync(join(root, anchor));
 }
 
 /**
- * 记忆总览：目录里每个有主题的助手各一份（主题 + 索引快照 + 健康）。
- * 索引口径 = 该助手记忆里主题最多的那个工作区（primaryMemoryWorkspace），
- * 与「用户在这个助手的主工作区里开会话」看到的一致；没有工作区绑定则按全局。
+ * 记忆总览（v5）：返回所有有数据的项目库与助手库（完整原子条目 + 同源冻结索引 + 健康检查）。
  */
 function buildMemoryOverview(): MemoryOverview {
-  const base = join(getAgentDir(), "pidesktop-memory");
-  const agentIds = new Set<string>();
-  try {
-    for (const entry of readdirSync(base, { withFileTypes: true })) {
-      if (entry.isDirectory() && !entry.name.startsWith(".")) agentIds.add(entry.name);
-    }
-  } catch {
-    // 目录不存在 = 还没有任何记忆库，返回空总览（不报错）。
-  }
-  const nameOf = new Map((settings?.agents ?? []).map((agent) => [agent.id, agent.name]));
+  const dbPath = agentMemoryDbPathFor(getAgentDir());
+  const agentIds = new Set<string>(listStoredMemoryAgentIds(dbPath));
   const current = currentAgentId();
-  const rows: MemoryOverviewAgent[] = [];
+  if (current) agentIds.add(current);
+  const nameOf = new Map((settings?.agents ?? []).map((agent) => [agent.id, agent.name]));
+
+  const agentRows: MemoryOverviewLibrary[] = [];
   for (const agentId of agentIds) {
-    const resolved = resolveMemoryStore(agentId);
-    if (!resolved) continue;
-    const topics = resolved.store.summaries();
-    if (topics.length === 0) continue;
-    const workspace = primaryMemoryWorkspace(topics);
-    const index = resolved.store.snapshotDetailed(workspace, MEMORY_SNAPSHOT_BUDGET_CHARS);
-    rows.push({
+    const store = agentMemoryStoreFor(agentId);
+    const entries = store.list();
+    if (entries.length === 0 && agentId !== current) continue;
+    const index = store.snapshotDetailed(MEMORY_SNAPSHOT_AGENT_CHARS);
+    agentRows.push({
+      id: agentId,
+      name: nameOf.get(agentId) ?? agentId,
+      library: "agent",
       agentId,
-      agentName: nameOf.get(agentId) ?? agentId,
-      topics,
-      ...(workspace ? { workspace } : {}),
+      entries,
       index,
-      health: analyzeMemoryHealth(topics, { indexChars: index.characters, indexBudget: MEMORY_SNAPSHOT_BUDGET_CHARS })
+      health: analyzeMemoryHealth(entries, { indexChars: index.characters, indexBudget: MEMORY_SNAPSHOT_AGENT_CHARS })
     });
   }
-  rows.sort((left, right) => {
+  agentRows.sort((left, right) => {
     if (left.agentId === current) return -1;
     if (right.agentId === current) return 1;
-    return right.topics.length - left.topics.length || left.agentName.localeCompare(right.agentName, "zh");
+    return right.entries.length - left.entries.length || left.name.localeCompare(right.name, "zh");
   });
-  // 项目库行（2026-11-09，issue #2 配套）：工作区项目库也是治理对象，否则用户在
-  // 记忆中心根本看不到项目记忆。行 id 用虚拟前缀 `project:`，前端读正文时据此传
-  // library:"project"（而非一个不存在的助手 id）。只列「出现过的工作区 + 最近工作区」
-  // 里真的有主题的库，避免拖动盘扫描。
-  const projectRows: MemoryOverviewAgent[] = [];
-  const seenWorkspaces = new Set<string>(recentWorkspaces.map((item) => resolve(item.path).toLowerCase()));
-  for (const session of currentSessions) {
-    if (session.workspace) seenWorkspaces.add(resolve(session.workspace).toLowerCase());
-  }
-  for (const workspacePath of seenWorkspaces) {
+
+  const projectRows: MemoryOverviewLibrary[] = [];
+  const seenWorkspaces = new Map<string, string>();
+  const addWorkspace = (ws: string | undefined): void => {
+    const trimmed = ws?.trim();
+    if (!trimmed) return;
+    const resolved = resolve(trimmed);
+    const key = resolved.toLowerCase();
+    if (!seenWorkspaces.has(key)) seenWorkspaces.set(key, resolved);
+  };
+  addWorkspace(activeRuntime?.workspace ?? workspace);
+  for (const item of recentWorkspaces) addWorkspace(item.path);
+  for (const session of currentSessions) addWorkspace(session.workspace);
+
+  const activeWsRaw = activeRuntime?.workspace ?? workspace;
+  const activeWsKey = activeWsRaw ? resolve(activeWsRaw).toLowerCase() : "";
+  for (const [key, workspacePath] of seenWorkspaces) {
+    const isActiveWs = key === activeWsKey;
+    if (!isActiveWs && !existsSync(workspaceMemoryDbPathFor(workspacePath))) continue;
     const store = workspaceMemoryStoreFor(workspacePath);
-    if (!store || !memoryDirExists(workspaceMemoryDirFor(workspacePath))) continue;
-    const topics = store.summaries().map((topic) => ({ ...topic, library: "project" as const }));
-    if (topics.length === 0) continue;
-    const index = store.snapshotDetailed(workspacePath, MEMORY_SNAPSHOT_PROJECT_CHARS);
+    if (!store) continue;
+    const entries = store.list();
+    if (entries.length === 0 && !isActiveWs) continue;
+    const index = store.snapshotDetailed(MEMORY_SNAPSHOT_PROJECT_CHARS);
     const label = basename(workspacePath) || workspacePath;
     projectRows.push({
-      agentId: `${PROJECT_ROW_PREFIX}${workspacePath}`,
-      agentName: `项目库 · ${label}`,
-      topics,
+      id: `${PROJECT_ROW_PREFIX}${workspacePath}`,
+      name: `项目库 · ${label}`,
+      library: "project",
       workspace: workspacePath,
+      entries,
       index,
-      health: analyzeMemoryHealth(topics, { indexChars: index.characters, indexBudget: MEMORY_SNAPSHOT_PROJECT_CHARS }),
-      library: "project"
+      health: analyzeMemoryHealth(entries, {
+        indexChars: index.characters,
+        indexBudget: MEMORY_SNAPSHOT_PROJECT_CHARS,
+        anchorExists: anchorCheckerFor(workspacePath)
+      })
     });
   }
-  projectRows.sort((left, right) => right.topics.length - left.topics.length || left.agentName.localeCompare(right.agentName, "zh"));
-  return { agents: [...rows, ...projectRows], at: Date.now() };
+  projectRows.sort((left, right) => {
+    const leftActive = left.workspace && resolve(left.workspace).toLowerCase() === activeWsKey;
+    const rightActive = right.workspace && resolve(right.workspace).toLowerCase() === activeWsKey;
+    if (leftActive && !rightActive) return -1;
+    if (!leftActive && rightActive) return 1;
+    return right.entries.length - left.entries.length || left.name.localeCompare(right.name, "zh");
+  });
+
+  return { libraries: [...projectRows, ...agentRows], at: Date.now() };
 }
 
 /** 某 Agent 的自动化任务文件路径。 */
@@ -1904,7 +1873,6 @@ async function reuseDailyAutomationSession(
     unattended: true,
     noGenerationGuard: true,
     sessionOrigin: { kind: "automation", taskId: task.id, taskName: task.name },
-    inheritDesignMode: false,
     inheritTeamMode: task.teamMode === true
   });
   return liveSessions.get(candidate.sessionId);
@@ -1942,7 +1910,6 @@ async function reopenAutomationSessionById(
     unattended: true,
     noGenerationGuard: true,
     sessionOrigin: { kind: "automation", taskId: task.id, taskName: task.name },
-    inheritDesignMode: false,
     inheritTeamMode: task.teamMode === true,
     ...(dispatchPermission ? { dispatchPermission } : {}),
     ...(permissionTimeoutMs !== undefined ? { permissionTimeoutMs } : {})
@@ -2057,7 +2024,6 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
           unattended: true,
           noGenerationGuard: true,
           sessionOrigin: { kind: "automation", taskId: recordTaskId, taskName: task.name },
-          inheritDesignMode: false,
           inheritTeamMode: task.teamMode === true,
           ...(dispatchPermission ? { dispatchPermission } : {}),
           ...(dispatchPermissionTimeoutMs !== undefined ? { permissionTimeoutMs: dispatchPermissionTimeoutMs } : {})
@@ -2154,6 +2120,36 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   const changedFiles = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
   const runId = randomUUID();
   const recordedSessionId = finalSessionId || randomUUID();
+  const effectivePolicy = inferAutomationCompletionPolicy({
+    explicit: task.completionPolicy,
+    trigger,
+    taskName: task.name,
+    changedFileCount: changedFiles.length,
+    taskKind: task.kind
+  });
+  const effectiveReplyTo: AutomationReplyTarget | undefined = task.replyTo
+    ?? (task.reportToPersonal && settings?.personal?.enabled
+      ? { sessionId: "personal-main", source: "personal" }
+      : undefined);
+  // 结算降噪：
+  // 1) silent 自维护任务成功即静默归档（仅失败/中止冒泡进「需处理」）；
+  // 2) 由 Personal 总控派发且无文件改动的只读/核对任务，结算即向主线回报，无需在工作台二次点验收；
+  // 3) briefing 新一期简报成功落盘后，同规则此前未读的旧简报自动归档，不堆积多天红点。
+  const autoApproved = finalOutcome === "ok" && (
+    effectivePolicy === "silent"
+    || (Boolean(effectiveReplyTo) && changedFiles.length === 0 && effectivePolicy !== "briefing")
+  );
+  if (finalOutcome === "ok" && effectivePolicy === "briefing") {
+    const staleBriefingIds = automationRuns
+      .filter((prev) => prev.taskId === recordTaskId && prev.status === "ok" && (!prev.reviewState || prev.reviewState === "pending"))
+      .map((prev) => prev.id);
+    if (staleBriefingIds.length > 0) {
+      automationRuns = updateAutomationRunsBatch(getAgentDir(), staleBriefingIds, {
+        reviewState: "approved",
+        reviewedAt: Date.now()
+      });
+    }
+  }
   automationRuns = appendAutomationRun(getAgentDir(), {
     id: runId,
     taskId: recordTaskId,
@@ -2167,7 +2163,9 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     deliveryMode: "background",
     trigger,
     workspace: runWorkspace,
-    reviewState: "pending",
+    reviewState: autoApproved ? "approved" : "pending",
+    completionPolicy: effectivePolicy,
+    ...(effectiveReplyTo ? { reportedToPersonal: true } : {}),
     ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
     ...(changedFiles.length > 0 ? { changedFiles } : {}),
     ...(modelRef ? { modelId: modelRef.id } : {}),
@@ -2189,8 +2187,8 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   }
   post({ type: "automation-run", id: recordTaskId, status: finalOutcome, taskName: task.name, runId, ...(finalError ? { message: finalError } : {}) });
   emitAutomationQueue();
-  if (task.replyTo) {
-    void deliverPersonalTaskCallback(task.replyTo, {
+  if (effectiveReplyTo) {
+    void deliverPersonalTaskCallback(effectiveReplyTo, {
       runId,
       taskId: recordTaskId,
       taskName: task.name,
@@ -2385,12 +2383,10 @@ async function handoffPlanToNewSession(input: {
   const sessionId = manager.getSessionId();
   // 默认激活：焦点切到实施会话（用户直接看到实施进展）；有人值守不传
   // unattended/noGenerationGuard——权限门与提问工具照常，与其他前台会话一致。
-  // 不继承设计模式：实施计划是编码任务，不需要 8 个设计工具的前缀开销。
   await createSession(manager, {
     modelOverride: model,
     agentOverride: targetAgent,
-    workspaceOverride: targetWorkspace,
-    inheritDesignMode: false
+    workspaceOverride: targetWorkspace
   });
   const record = liveSessions.get(sessionId);
   if (!record) throw new Error("实施会话创建失败");
@@ -2950,7 +2946,7 @@ async function ensurePersonalMainSession(options: {
     }
   }
 
-  // 3) 创建全新 Personal 主线会话。
+  // 3) 创建全新 Personal 主线会话（不强行写死固定标题，新建为「新会话」，首条消息后自动以正文摘要命名，方便多条 Personal 会话区分）。
   const manager = SessionManager.create(home, sessionDir);
   const newSessionId = manager.getSessionId();
   await createSession(manager, {
@@ -2966,14 +2962,6 @@ async function ensurePersonalMainSession(options: {
   });
   const created = liveSessions.get(newSessionId);
   if (!created) throw new Error("Personal Agent 主线会话创建失败");
-  try {
-    const title = personalAgent.name.trim() && personalAgent.name.trim() !== "个人总控"
-      ? `${personalAgent.name.trim()} · 主线`
-      : PERSONAL_MAIN_SESSION_TITLE;
-    manager.appendSessionInfo(title);
-  } catch (error) {
-    void post({ type: "log", level: "warn", message: `为 Personal 主线命名失败：${errorText(error)}` });
-  }
   const sessionPath = manager.getSessionFile();
   if (sessionPath) {
     if (settings?.personal) settings.personal = { ...settings.personal, mainSessionPath: sessionPath };
@@ -3097,11 +3085,6 @@ function sessionPlansPath(agentId: string, sessionId: string): string {
   return join(getAgentDir(), "chatanytime-sessions", agentId, "plans", `${sessionId}.json`);
 }
 
-/** 会话级设计模式状态：`<agentDir>/chatanytime-sessions/<agentId>/design-mode/<sessionId>.json`。 */
-function sessionDesignModePath(agentId: string, sessionId: string): string {
-  return join(getAgentDir(), "chatanytime-sessions", agentId, "design-mode", `${sessionId}.json`);
-}
-
 /** 会话级电脑控制模式状态：`<agentDir>/chatanytime-sessions/<agentId>/computer-mode/<sessionId>.json`。 */
 function sessionComputerModePath(agentId: string, sessionId: string): string {
   return join(getAgentDir(), "chatanytime-sessions", agentId, "computer-mode", `${sessionId}.json`);
@@ -3145,30 +3128,6 @@ function setTeamMode(record: SessionRuntimeRecord, enabled: boolean): void {
   } catch (error) {
     void post({ type: "log", level: "warn", message: `保存团队模式状态失败：${errorText(error)}` });
   }
-  reconcileActiveTools(record);
-  if (record === activeRuntime) emitState();
-  else emitPaneStateFor(record);
-}
-
-/**
- * 切换会话的设计模式：更新 record 状态 → 原子写盘（会话级，重开后恢复）→
- * 重算活动工具集（design_* 注入/移除）→ 广播快照（渲染端据此开关画布）。
- *
- * 前缀缓存代价：本次切换使该会话的请求前缀变一次（缓存键失配重算），之后整个
- * 设计会话字节稳定——用户不会在同一会话里反复开关，这正是本设计的成立前提。
- * 状态未变时直接早退（幂等）：同一开关重复到达不会白做一次前缀重算。
- *
- * 写盘是 best-effort，失败不影响内存状态。
- */
-function setDesignMode(record: SessionRuntimeRecord, enabled: boolean): void {
-  if (record.designMode.enabled === enabled) return;
-  record.designMode = { enabled };
-  try {
-    writeDesignMode(sessionDesignModePath(record.agent.id, record.session.sessionId), enabled);
-  } catch (error) {
-    void post({ type: "log", level: "warn", message: `保存设计模式状态失败：${errorText(error)}` });
-  }
-  // 活动集变化：工具清单与系统提示的工具段同步重算。
   reconcileActiveTools(record);
   if (record === activeRuntime) emitState();
   else emitPaneStateFor(record);
@@ -3233,17 +3192,6 @@ function buildTodoTools(
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** 推送当前设计文档全量状态（渲染端画布数据源；revision 单调递增由调用方保证）。
- *  只画激活会话的画布：携带 sessionId，渲染端丢弃非激活会话的推送。 */
-function postDesignState(record: SessionRuntimeRecord, doc: DesignDoc): void {
-  post({ type: "design.state", sessionId: record.session.sessionId, revision: doc.revision, docId: doc.id, name: doc.name, canvas: doc.canvas, nodes: doc.nodes, dirty: false });
-}
-
-/** 推送「会话未绑定文档」的空状态（design.query 未绑定 / design.close 后），渲染端据此清空画布。 */
-function postEmptyDesignState(record: SessionRuntimeRecord): void {
-  post({ type: "design.state", sessionId: record.session.sessionId, revision: 0 });
 }
 
 /** 快照的上下文占用：Pi 官方估算 + record 上的会话累计缓存命中率 + 三段明细。 */
@@ -3423,7 +3371,6 @@ function paneSnapshotFrom(record: SessionRuntimeRecord): SessionPaneSnapshot {
     speedStats: snapshotSpeedStats(record),
     planMode: record.planState.enabled,
     computerMode: record.computerMode.enabled,
-    designMode: record.designMode.enabled,
     teamMode: record.teamMode.enabled,
     ...(record.teamRuntime ? { team: record.teamRuntime.snapshot() } : {}),
     messages,
@@ -3453,10 +3400,9 @@ function snapshot(): RuntimeSnapshot {
     queuedMessages: pane?.queuedMessages ?? [],
     contextUsage: pane?.contextUsage,
     speedStats: pane?.speedStats,
-    // 计划模式/电脑控制模式/设计模式都是会话级协作状态（与访问模式独立）：快照只反映激活会话。
+    // 计划模式/电脑控制模式都是会话级协作状态（与访问模式独立）：快照只反映激活会话。
     planMode: pane?.planMode ?? false,
     computerMode: pane?.computerMode ?? false,
-    designMode: pane?.designMode ?? false,
     teamMode: pane?.teamMode ?? false,
     team: pane?.team,
     messages: pane?.messages ?? [],
@@ -3929,7 +3875,7 @@ function activate(record: SessionRuntimeRecord): void {
   todos = record.todoStore.list();
   emitTodos();
   memoryStore = record.memoryStore;
-  memoryTopics = recordMemorySummaries(record);
+  memoryTopics = recordMemoryEntries(record);
   emitMemory();
   syncSkills();
   syncCommands();
@@ -4285,12 +4231,43 @@ async function pathExists(path: string): Promise<boolean> {
 }
 
 /**
+ * 列出全量会话作用域（含内置虚拟 Personal 总控角色，避免未落盘的 Personal 会话
+ * 在 rename/pin/archive/delete/open 时因尚未创建目录而找不到归属）。
+ */
+async function allSessionScopes(): Promise<SessionScope[]> {
+  const configured = settings?.agents ?? [];
+  const personalAgent = runtimePersonal.resolvePersonalAgent(configured, settings?.personal);
+  const hasPersonal = configured.some((agent) => agent.id.toLowerCase() === personalAgent.id.toLowerCase());
+  return listSessionScopes(getAgentDir(), hasPersonal ? configured : [...configured, personalAgent]);
+}
+
+/** 判定待打开的会话文件是否属于 Personal 模式（用于冷恢复时保留总控轻工具集与主线绑定）。 */
+function isPersonalSessionTarget(
+  target: string,
+  ownerAgentId: string,
+  recordWorkspace: string,
+  summary?: SessionSummary
+): boolean {
+  if (summary && isPersonalSessionSummary(summary, settings?.personal?.mainSessionPath)) return true;
+  if (ownerAgentId.toLowerCase() === PERSONAL_BUILTIN_AGENT_ID) return true;
+  if (settings?.personal?.mainSessionPath && resolve(settings.personal.mainSessionPath).toLowerCase() === target.toLowerCase()) return true;
+  return normalizePersonalWorkspaceKey(recordWorkspace) === normalizePersonalWorkspaceKey(personalHomeDir());
+}
+
+/** 同步当前激活的 Personal 会话为主线指针，保证「返回总控」、重启恢复与外部单 Bot 指向最新切换的会话。 */
+function syncPersonalMainSessionPointer(sessionPath: string | undefined, sessionId: string): void {
+  if (!sessionPath) return;
+  if (settings?.personal) settings.personal = { ...settings.personal, mainSessionPath: sessionPath };
+  post({ type: "personal.mainSession", sessionPath, sessionId });
+}
+
+/**
  * 会话路径归属校验（rename/delete/archive/pin 共用）：会话可能属于任意助手
  * （含已归档助手），归属优先取摘要/live，其次按助手会话根前缀匹配。
  * 返回 owner 的 agentId；无法归属直接抛错，绝不按“当前助手”兜底。
  */
 async function ownerAgentIdForSessionPath(target: string): Promise<string> {
-  const scopes = await listSessionScopes(getAgentDir(), settings?.agents ?? []);
+  const scopes = await allSessionScopes();
   const owner = resolveSessionOwner(target, scopes, {
     summaries: currentSessions,
     live: [...liveSessions.values()].flatMap((record) => {
@@ -4526,10 +4503,10 @@ function wrapModelRuntimeForVision(runtime: ModelRuntime): ModelRuntime {
  * MCP tools are NOT here: they register through Pi's built-in MCP extension
  * (mcp-bridge), living in the session tool registry instead.
  */
-function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "designTools" | "galleryTools" | "jevTools" | "teamTools">): ToolDefinition[] {
+function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "galleryTools" | "jevTools" | "teamTools">): ToolDefinition[] {
   // teamTools **注册常驻**（定义固定不变）：是否进活动集只由 toolNamesFor 按
   // 会话级 teamMode 决定，不在这里分叉。
-  return [...record.subagentTools, ...record.todoTools, ...record.memoryTools, ...record.questionTools, ...record.planTools, ...record.visionTools, ...record.browserTools, ...record.sshTools, ...record.computerTools, ...record.automationTools, ...record.designTools, ...record.galleryTools, ...record.jevTools, ...record.teamTools];
+  return [...record.subagentTools, ...record.todoTools, ...record.memoryTools, ...record.questionTools, ...record.planTools, ...record.visionTools, ...record.browserTools, ...record.sshTools, ...record.computerTools, ...record.automationTools, ...record.galleryTools, ...record.jevTools, ...record.teamTools];
 }
 
 /**
@@ -4538,19 +4515,13 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * models — multimodal models see the same tool set as before, so the request
  * prefix stays stable within each session/model configuration (cache discipline).
  *
- * Design tools are the same discipline with a different trigger: their 8
- * definitions cost ≈1.5K tokens, so they are active only for sessions that
- * opted into design mode (record.designMode + the global master switch). The
- * design flag is fixed per session, so the prefix stays byte-stable for the
- * whole design session; a plain coding chat never pays for the canvas.
- *
- * Computer tools (5 definitions, ≈580 tokens measured) follow the design
- * discipline: a desktop-driving capability nobody asked for in a
+ * Computer tools (5 definitions, ≈580 tokens measured) follow the same
+ * session-gated discipline: a desktop-driving capability nobody asked for in a
  * coding/document chat is pure prefix waste, and its global switch is a
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "personalMode" | "designTools" | "galleryTools" | "jevTools" | "designMode" | "computerMode" | "teamMode" | "teamTools" | "designGlobalEnabled" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
   if (record.personalMode) {
     return runtimePersonal.personalSessionToolNames({
       personalTools: record.personalTools,
@@ -4610,12 +4581,6 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
     // 团队工具只在开了团队模式的会话里激活（9 个 schema 实测 ≈1.1K tokens/请求；
     // 工具定义注册常驻、激活按会话冻结，关掉时零前缀成本）。
     ...(record.teamMode.enabled ? record.teamTools.map((tool) => tool.name) : []),
-    // 设计工具仅在设计模式会话里激活（≈1.5K tokens/请求的前缀成本）；总闸
-    // settings.design.enabled 关闭时任何会话都不注入。会话内开关不变，因此
-    // 前缀缓存整段有效（区别于 browser 的常驻激活策略）。
-    ...(runtimeDesign.shouldActivateDesignTools({ sessionEnabled: record.designMode.enabled, globalEnabled: record.designGlobalEnabled() })
-      ? record.designTools.map((tool) => tool.name)
-      : []),
     // 作品发布工具只有一个且很轻（≈200 tokens/请求），因此**无条件激活**
     // （同 automation 策略）——它服务的是「做完就发布」这个随时可能发生的动作，
     // 做成开关只会让用户/模型多用一次才能找到它。
@@ -4660,7 +4625,8 @@ const TOOL_ORCHESTRATION_PROMPT_BLOCK = [
  * 但兜底永远比不上明确标注。
  */
 const OUTPUT_FORMAT_PROMPT_BLOCK = [
-  "【输出格式】所有 ``` 围栏都必须写语言标注：代码写语言 id（ts / tsx / js / css / json / python / sql / bash / powershell / yaml / dockerfile / html / markdown …），命令与终端输出用 bash（Windows 用 powershell），纯日志与测试结果用 text。没有标注的围栏界面只能当纯文本显示、不会着色；Div 气泡内的代码统一写 <pre><code class=\"language-语言\">。"
+  "【输出格式】所有 ``` 围栏都必须写语言标注：代码写语言 id（ts / tsx / js / css / json / python / sql / bash / powershell / yaml / dockerfile / html / markdown …），命令与终端输出用 bash（Windows 用 powershell），纯日志与测试结果用 text。没有标注的围栏界面只能当纯文本显示、不会着色；Div 气泡内的代码统一写 <pre><code class=\"language-语言\">。",
+  "\n交互图/可视化演示用 ```widget title=\"标题\" 围栏（自动展开、内置 Tailwind 与 --surface/--text/--accent/--chart-1..6，禁 100vh，支持 themechange）；完整独立页用 ```html。"
 ].join("");
 
 
@@ -5694,7 +5660,7 @@ async function performSessionsRefresh(agentIds?: readonly string[]): Promise<voi
   // 能在一个刷新周期内出现，而不必等重启。
   annotateRecentWorkspaces();
   const previousSessions = currentSessions;
-  const scopes = await listSessionScopes(getAgentDir(), settings?.agents ?? []);
+  const scopes = await allSessionScopes();
   const targetScopes = agentIds && agentIds.length > 0
     ? scopes.filter((scope) => agentIds.includes(scope.agentId))
     : scopes;
@@ -5796,7 +5762,7 @@ function isUnstartedRecord(record: SessionRuntimeRecord): boolean {
  * - otherwise (explicit sessionManager, or agent.save's config-apply rebuild)
  *   the record is rebuilt over the same history.
  */
-async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritDesignMode?: boolean; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
+async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
   if (!modelRuntime || options.isCancelled?.()) return;
   // noGenerationGuard（后台自动化会话）：不参与全局代际竞争，避免与用户
   // 的新建/切会话管线互相作废（reviewer P1-2）；它捕获自己的 record 上下文。
@@ -5936,13 +5902,13 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // memory_* 工具调用出现在对话尾部）。enabled 开关从下一个会话起改变注入；
   // 工具 execute 则按实时开关判断。项目库按 recordWorkspace 解析：跨工作区自动化/
   // 总控派发的子会话带 workspaceOverride，天然拿到目标工作区的项目记忆（#2 核心诉求）。
-  const recordMemoryStore = createMemoryStore(memoryDirFor(getAgentDir(), recordAgent.id), refreshMemory);
-  const recordWorkspaceMemoryStore = createMemoryStore(workspaceMemoryDirFor(recordWorkspace), refreshMemory);
+  const recordMemoryStore = agentMemoryStoreFor(recordAgent.id);
+  const recordWorkspaceMemoryStore = workspaceMemoryStoreFor(recordWorkspace)!;
   const memoryPromptBlock = settings?.memory?.enabled === false
     ? undefined
     : [runtimeMemoryTools.buildMemorySystemPromptBlock(), runtimeMemoryTools.buildDualMemorySnapshotBlock(
-        recordWorkspaceMemoryStore.snapshotMarkdown(recordWorkspace, MEMORY_SNAPSHOT_PROJECT_CHARS),
-        recordMemoryStore.snapshotMarkdown(recordWorkspace, MEMORY_SNAPSHOT_AGENT_CHARS)
+        recordWorkspaceMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_PROJECT_CHARS),
+        recordMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
       )].filter(Boolean).join("\n\n");
   // 钩子依赖在会话创建时建一次：既给 pidesktop-hooks 扩展，也给 todo 的验收命令做
   // block 规则评估——验收命令由 todo_write 内部执行、不是真的 bash 工具调用，但用户
@@ -6162,7 +6128,12 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const hasSessionList = sessionsLoaded && currentSessions.length > 0;
   sessionsPromise = hasSessionList ? undefined : refreshSessions();
   emitResourceCatalog();
-  const sessionRecordSeed: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps"> = { workspace: recordWorkspace, agent: recordAgent, permissionDeps };
+  const sessionRecordSeed: Pick<SessionRuntimeRecord, "workspace" | "agent" | "permissionDeps" | "unattended"> = {
+    workspace: recordWorkspace,
+    agent: recordAgent,
+    permissionDeps,
+    unattended: Boolean(options.unattended)
+  };
   const subagentTools = buildSubagentTools(sessionRecordSeed, activeSessionManager.getSessionId(), requested ?? selectedModel, false, () => sessionHolder.session);
   const recordTodoPace = runtimeTodoTools.createTodoPaceTracker();
   const todoVerifyContext = {
@@ -6174,9 +6145,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const todoTools = buildTodoTools(recordTodoStore, recordTodoPace, todoVerifyContext);
   const memoryTools = runtimeMemoryTools.buildMemoryTools({
     store: recordMemoryStore,
-    // 项目库（issue #2）：缺省写入目标，工具按标题定位既有主题的归属库。
     workspaceStore: recordWorkspaceMemoryStore,
-    workspace: recordWorkspace,
     enabled: () => settings?.memory?.enabled !== false
   });
   // 计划模式：会话级状态从磁盘恢复（enabled 保留，narrate 从空开始——
@@ -6185,23 +6154,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     enabled: readPlanMode(sessionPlansPath(recordAgent.id, activeSessionManager.getSessionId())),
     narrate: undefined
   };
-  // 设计模式：同上从磁盘恢复（会话内不再变动，前缀缓存整段有效）。新建会话
-  // 默认不继承——只有 session.new（用户在设计模式里点「新建话题」）显式传
-  // inheritDesignMode，避免工作区/角色切换时意外把设计模式带过去。
-  const inheritDesignMode = !hasExistingMessages && options.inheritDesignMode === true;
-  const recordDesignMode: { enabled: boolean } = {
-    enabled: inheritDesignMode || readDesignMode(sessionDesignModePath(recordAgent.id, activeSessionManager.getSessionId()))
-  };
-  if (inheritDesignMode) {
-    try {
-      writeDesignMode(sessionDesignModePath(recordAgent.id, activeSessionManager.getSessionId()), true);
-    } catch (error) {
-      void post({ type: "log", level: "warn", message: `继承设计模式状态失败：${errorText(error)}` });
-    }
-  }
-  // 电脑控制模式：与 designMode 完全同构（会话级开关 + 总闸，两者都满足才注入
-  // computer_*，省下 ≈580 tokens/请求）；同样只在 session.new 显式继承，工作区/
-  // 角色切换与自动化后台会话都不带过去。
+  // 电脑控制模式：从磁盘恢复（会话内不再变动，前缀缓存整段有效）；仅在 session.new
+  // 显式继承（省下 ≈580 tokens/请求），工作区/角色切换与自动化后台会话都不带过去。
   const inheritComputerMode = !hasExistingMessages && options.inheritComputerMode === true;
   const recordComputerMode: { enabled: boolean } = {
     enabled: inheritComputerMode || readComputerMode(sessionComputerModePath(recordAgent.id, activeSessionManager.getSessionId()))
@@ -6275,7 +6229,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // permission gate，其余页面内操作放行；总开关 settings.browser.enabled
   // 在 execute 内实时读取（关闭时工具保留注册、返回停用提示，无需重建会话）。
   const browserTools = runtimeBrowser.buildBrowserTools({
-    request: (op) => requestBrowserAutomation(recordSessionId, op),
+    request: (op) => requestBrowserAutomation(recordSessionId, op, Boolean(options.unattended)),
     enabled: () => settings?.browser?.enabled !== false,
     // 本地文件导航（file:// → 静态预览服务）需要知道记录工作区，作为挂载根。
     workspace: () => recordWorkspace || undefined,
@@ -6332,38 +6286,6 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     // 「AI 正在操作 XX」；fire-and-forget，失败静默（纯增益不阻塞工具）。
     notify: (text) => post({ type: "computer-overlay.request", kind: "show", text })
   });
-  // 设计模式工具（每会话注册；当前文档绑定在本 record 上，工具闭包经 recordBox 读写）。
-  // 注册常驻（注册 ≠ 激活），是否进活动工具集由 shouldActivateDesignTools 判定
-  // （会话级 designMode + 全局总闸）；enabled 实时读总闸，双保险防总闸刚关时
-  // 已有调用继续写盘。写盘与推送统一走 persistDoc/bindDoc。
-  const designTools = runtimeDesign.buildDesignTools({
-    enabled: () => settings?.design?.enabled !== false,
-    workspace: () => recordWorkspace || undefined,
-    renderSnapshot: async (request) => {
-      try {
-        return await requestDesignSnapshot(request);
-      } catch (error) {
-        return { ok: false, error: errorText(error) };
-      }
-    },
-    getDoc: () => recordBox?.designDoc?.doc,
-    getDocFileName: () => recordBox?.designDoc?.fileName,
-    bindDoc: (doc, fileName) => {
-      if (recordBox) {
-        recordBox.designDoc = { doc, fileName };
-        postDesignState(recordBox, doc);
-        post({ type: "design.docs", docs: listDesigns(recordWorkspace) });
-      }
-    },
-    persistDoc: (doc, previousFileName) => {
-      const fileName = writeDesign(recordWorkspace, doc, previousFileName);
-      if (recordBox) {
-        recordBox.designDoc = { doc, fileName };
-        postDesignState(recordBox, doc);
-      }
-      return fileName;
-    }
-  });
   // 作品发布工具（每会话注册，无条件激活）：把完成的成果登记到全局作品墙。
   // 发布是写入动作，权限走 write 风险轴（已加进 toolRisk 白名单）。
   const galleryTools = runtimeGallery.buildGalleryTools({
@@ -6376,7 +6298,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 走同一个 ModelRuntime.completeSimple 通道（视觉识别同款）；apiKey 走 credentials.json
   // 下发的内存镜像，永不落进 settings。
   const jevTools = runtimeJev.buildJevTools({
-    request: (op) => requestBrowserAutomation(recordSessionId, op),
+    request: (op) => requestBrowserAutomation(recordSessionId, op, Boolean(options.unattended)),
     enabled: () => settings?.jev?.enabled === true,
     settings: () => settings?.jev,
     apiKey: () => apiKeys[JEV_CREDENTIAL_ID]?.trim() || undefined,
@@ -6419,7 +6341,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 需要 Lead 的 AgentSession 才能构造（记录装配后回填）。
   const teamRef: { runtime?: TeamRuntime } = {};
   const teamTools = buildTeamTools(teamRef);
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...personalTools, ...designTools, ...galleryTools, ...jevTools, ...teamTools];
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...personalTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -6474,7 +6396,6 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
         queuedMessages: [],
         planMode: recordPlanState.enabled,
         computerMode: recordComputerMode.enabled,
-        designMode: recordDesignMode.enabled,
         teamMode: recordTeamMode.enabled,
         messages: displayHistory.timeline(earlySession.state.streamingMessage),
         executions: []
@@ -6500,7 +6421,6 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     todoPace: recordTodoPace,
     planState: recordPlanState,
     computerMode: recordComputerMode,
-    designMode: recordDesignMode,
     teamMode: recordTeamMode,
     teamTools,
     memoryStore: recordMemoryStore,
@@ -6519,11 +6439,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     computerTools,
     automationTools,
     personalTools,
-    designTools,
     galleryTools,
     jevTools,
     jevGlobalEnabled: () => settings?.jev?.enabled === true,
-    designGlobalEnabled: () => settings?.design?.enabled !== false,
     computerGlobalEnabled: () => settings?.computer?.enabled !== false,
     shellKill,
     steeringImages: [],
@@ -6709,7 +6627,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       log: (level, message) => post({ type: "log", level, message: `Antigravity：${message}` })
     }),
     buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
-      request: (op) => requestBrowserAutomation(record.session.sessionId, op),
+      request: (op) => requestBrowserAutomation(record.session.sessionId, op, Boolean(record.unattended)),
       enabled: () => settings?.browser?.enabled !== false,
       workspace: () => recordWorkspace || undefined,
       resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(recordWorkspace, files)),
@@ -6846,22 +6764,6 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
     }
   }
   annotateRecentWorkspaces();
-  // 一次性迁移（2026-11-09，GitHub issue #2 配套）：助手库里「已绑定工作区」的主题搬进
-  // 对应工作区自己的项目库（`<workspace>/.pidesktop/memory/`）。旧模型里 workspace 只是
-  // 一个可见性标签，文件锁在助手目录；双库后项目知识归项目，任意被派到该工作区的助手
-  // 都能接续。函数内自带备份 + 幂等（无可搬主题时零写入）+ 目录不存在/标题冲突则原地不动。
-  try {
-    const outcome: MemoryMigrationOutcome = migrateWorkspaceBoundTopics(getAgentDir());
-    if (outcome.movedTopics > 0 || outcome.skippedMissingWorkspace > 0 || outcome.skippedTitleConflict > 0) {
-      void post({
-        type: "log",
-        level: "info",
-        message: `记忆库按工作区拆分：搬走 ${outcome.movedTopics} 个主题（${outcome.targetWorkspaces.length} 个工作区）；工作区已不存在保留 ${outcome.skippedMissingWorkspace} 个、标题冲突保留 ${outcome.skippedTitleConflict} 个`
-      });
-    }
-  } catch (error) {
-    void post({ type: "log", level: "warn", message: `记忆库按工作区拆分失败（下次启动重试）：${errorText(error)}` });
-  }
   // 作品清单：全局一份池子（跨工作区），读盘 + 清掉孤儿缩略图。
   // 读盘 + 顺手修复「缺 id」的历史条目（首版发布路径写过 id:""，见 gallery-store 注释）。
   galleryApps = loadGalleryRepairingIds(galleryFilePath());
@@ -7378,13 +7280,17 @@ async function deleteSessionByPath(deleteTarget: string, agentId?: string): Prom
     return Boolean(liveFile) && resolve(liveFile!).toLowerCase() === deleteTarget.toLowerCase();
   });
   const wasActive = live === activeRuntime;
+  const ownerAgentId = agentId ?? listItem?.agentId ?? agentIdFromSessionPath(deleteTarget);
   if (live) {
     // 删除意味着文件即将消失：不要把它全部历史顺手塞进复用缓存（删文件前的
     // 一次销毁不是「用户还会切回来」）。
     disposeRecord(live, { cacheForReopen: false });
   }
   recentSessionManagers.forget(deleteTarget);
-  const ownerAgentId = agentId ?? listItem?.agentId ?? agentIdFromSessionPath(deleteTarget);
+  if (settings?.personal?.mainSessionPath && resolve(settings.personal.mainSessionPath).toLowerCase() === deleteTarget.toLowerCase()) {
+    const { mainSessionPath: _dropped, ...restPersonal } = settings.personal;
+    settings.personal = restPersonal;
+  }
   const deleteRoot = ownerAgentId ? join(getAgentDir(), "chatanytime-sessions", ownerAgentId) : undefined;
   const teamLeadId = listItem?.id ?? readSessionHeaderId(deleteTarget) ?? sessionId;
   const failures: string[] = [];
@@ -7398,7 +7304,6 @@ async function deleteSessionByPath(deleteTarget: string, agentId?: string): Prom
       [join(deleteRoot, "delegations", "teams", teamLeadId), true],
       [join(deleteRoot, "todos", `${sessionId}.json`), false],
       [join(deleteRoot, "plans", `${sessionId}.json`), false],
-      [join(deleteRoot, "design-mode", `${sessionId}.json`), false],
       [join(deleteRoot, "computer-mode", `${sessionId}.json`), false],
       [join(deleteRoot, "checkpoints", `${sessionId}.jsonl`), false]
     ] as const) {
@@ -7416,8 +7321,16 @@ async function deleteSessionByPath(deleteTarget: string, agentId?: string): Prom
 /** 删除收尾：删掉当前活动会话时补空白会话，然后只刷新一次列表 + 推一次状态。 */
 async function finishSessionDeletion(wasActive: boolean): Promise<void> {
   // 删除当前在用的会话后立即补一个空白会话，保持「当前话题」可用。
-  // 当前会话若属于归档助手，新空白会话按未归档默认助手创建（归档助手不能成为默认）。
-  if (wasActive && workspace) {
+  // Personal 模式下必须走 ensurePersonalMainSession 保持总控轻工具集与主线绑定；
+  // 工作台下若当前会话属于归档助手，新空白会话按未归档默认助手创建。
+  const recreateAsPersonal = Boolean(
+    settings?.personal?.enabled
+    || currentAgent?.id === PERSONAL_BUILTIN_AGENT_ID
+    || (workspace && normalizePersonalWorkspaceKey(workspace) === normalizePersonalWorkspaceKey(personalHomeDir()))
+  );
+  if (wasActive && recreateAsPersonal) {
+    await ensurePersonalMainSession({ activate: true, fresh: true });
+  } else if (wasActive && workspace) {
     const freshAgent = currentAgent?.archived ? activeAgent() : currentAgent;
     if (freshAgent) {
       await createSession(SessionManager.create(workspace, agentWorkspaceSessionDir(getAgentDir(), freshAgent.id, workspace)), {
@@ -7570,8 +7483,8 @@ function currentPromptBlocks(record: SessionRuntimeRecord): contextInspection.Co
   const memoryBlock = settings?.memory?.enabled === false
     ? ""
     : [runtimeMemoryTools.buildMemorySystemPromptBlock(), runtimeMemoryTools.buildDualMemorySnapshotBlock(
-        record.workspaceMemoryStore.snapshotMarkdown(record.workspace, MEMORY_SNAPSHOT_PROJECT_CHARS),
-        record.memoryStore.snapshotMarkdown(record.workspace, MEMORY_SNAPSHOT_AGENT_CHARS)
+        record.workspaceMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_PROJECT_CHARS),
+        record.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
       )].filter(Boolean).join("\n\n");
   return {
     skills: buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(loaded.skillSummaries, record.agent)) ?? "",
@@ -7619,7 +7532,6 @@ function contextRuntimeRows(
     },
     { label: "团队模式", value: record.teamMode.enabled ? "开" : "关" },
     { label: "电脑控制", value: record.computerMode.enabled ? "开" : "关" },
-    { label: "设计模式", value: record.designMode.enabled ? "开" : "关" },
     { label: "记忆注入", value: settings?.memory?.enabled === false ? "关" : "开（项目库 + 助手库）", frozen: true },
     {
       label: "技能注入",
@@ -7734,14 +7646,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       touchRecentWorkspace(targetWorkspace);
       // Always a fresh session id: the previously active session is parked and
       // keeps running, so a busy turn never blocks starting a new topic.
-      // 设计模式下新建话题继承设计模式：用户在连续做设计，新话题不该丢掉画布
-      // 与 design_* 工具（继承结果同步落盘，重启后恢复一致）。
       const manager = SessionManager.create(targetWorkspace, agentWorkspaceSessionDir(getAgentDir(), targetAgent.id, targetWorkspace));
       const newSessionId = manager.getSessionId();
       await createSession(manager, {
         agentOverride: targetAgent,
         workspaceOverride: targetWorkspace,
-        inheritDesignMode: activeRuntime?.designMode.enabled === true,
         inheritComputerMode: activeRuntime?.computerMode.enabled === true,
         inheritTeamMode: activeRuntime?.teamMode.enabled === true,
         ...(claim ? { isCancelled: () => claim.cancelled } : {})
@@ -7782,14 +7691,17 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           pendingOpeningHintPath = undefined;
         }
         activate(fileLive);
+        if (fileLive.personalMode) {
+          syncPersonalMainSessionPointer(fileLive.session.sessionManager.getSessionFile(), fileLive.session.sessionId);
+        }
         emitState();
         break;
       }
       const fileExists = await pathExists(target);
       const header = fileExists ? readSessionHeaderLine(target) : undefined;
-      // 2) 归属解析：会话可能属于任意助手（含已归档助手）；路径必须在该助手
-      //    的会话根下。优先使用摘要/live，索引水合的行也能命中。
-      const scopes = await listSessionScopes(getAgentDir(), settings?.agents ?? []);
+      // 2) 归属解析：会话可能属于任意助手（含已归档助手与内置 Personal 总控）；
+      //    路径必须在该助手的会话根下。优先使用摘要/live，索引水合的行也能命中。
+      const scopes = await allSessionScopes();
       const owner = resolveSessionOwner(target, scopes, {
         summaries: currentSessions,
         live: [...liveSessions.values()].flatMap((record) => {
@@ -7798,11 +7710,14 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         })
       });
       if (!owner) throw new Error("会话不属于任何已配置的助手，无法打开");
-      const ownerAgent: AgentProfile = settings?.agents.find((agent) => agent.id === owner.agentId)
-        ?? { ...createDefaultAgent(), id: owner.agentId, name: owner.agentName, archived: true };
       const summary = currentSessions.find((item) => resolve(item.path).toLowerCase() === target.toLowerCase());
       const recordWorkspace = resolve(header?.cwd || (summary?.workspace && summary.workspace !== "未知工作区" ? summary.workspace : "") || command.workspace || "");
       if (!recordWorkspace) throw new Error("会话缺少工作区信息，无法打开");
+      const isPersonalTarget = isPersonalSessionTarget(target, owner.agentId, recordWorkspace, summary);
+      const ownerAgent: AgentProfile = isPersonalTarget
+        ? runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal)
+        : settings?.agents.find((agent) => agent.id === owner.agentId)
+          ?? { ...createDefaultAgent(), id: owner.agentId, name: owner.agentName, archived: true };
       const recordRoot = agentWorkspaceSessionDir(getAgentDir(), owner.agentId, recordWorkspace);
       const ownerRoot = join(getAgentDir(), "chatanytime-sessions", owner.agentId);
       if (!sameSessionDir(recordRoot, dirname(target)) && !owner.dirs.some((dir) => sameSessionDir(dir, dirname(target)) || pathIsWithin(dir, target)) && !pathIsWithin(ownerRoot, target)) {
@@ -7815,7 +7730,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         await createSession(acquisition.manager, {
           skipActivate: true,
           agentOverride: ownerAgent,
-          workspaceOverride: recordWorkspace
+          workspaceOverride: recordWorkspace,
+          ...(isPersonalTarget ? { personalMode: true, sessionOrigin: { kind: "personal" as const } } : {})
         });
         break;
       }
@@ -7844,12 +7760,16 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       await createSession(acquisition.manager, {
         agentOverride: ownerAgent,
         workspaceOverride: recordWorkspace,
+        ...(isPersonalTarget ? { personalMode: true, sessionOrigin: { kind: "personal" as const } } : {}),
         ...(ticket ? { isCancelled: () => ticket.isSuperseded() } : {}),
         // 装配中途被取代（还没进 SDK）：manager 没被任何会话用过，回缓存等下一次。
         onAbandoned: (stage) => {
           if (stage === "prepared") releaseUnusedSessionManager(acquisition, target, recordWorkspace, owner.agentId);
         }
       });
+      if (isPersonalTarget && activeRuntime?.personalMode) {
+        syncPersonalMainSessionPointer(target, activeRuntime.session.sessionId);
+      }
       pendingOpeningHintPath = undefined;
       break;
     }
@@ -8342,10 +8262,6 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       setPlanMode(resolveTargetRecord(command.sessionId), command.enabled);
       break;
     }
-    case "session.designMode": {
-      setDesignMode(resolveTargetRecord(command.sessionId), command.enabled);
-      break;
-    }
     case "session.computerMode": {
       setComputerMode(resolveTargetRecord(command.sessionId), command.enabled);
       break;
@@ -8494,6 +8410,17 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       emitAutomationRuns();
       break;
     }
+    case "automation.run.review.batch": {
+      const ids = command.runIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+      if (ids.length > 0) {
+        automationRuns = updateAutomationRunsBatch(getAgentDir(), ids, {
+          reviewState: command.reviewState,
+          reviewedAt: Date.now()
+        });
+        emitAutomationRuns();
+      }
+      break;
+    }
     case "automation.run.reject": {
       rejectAndReworkAutomationRun(command.runId, command.feedback);
       break;
@@ -8575,6 +8502,20 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (run.status === "skipped" || !run.sessionId) {
         post({ type: "log", level: "info", message: `该条目是「已跳过」记录（${run.skipReason ?? "本轮未运行"}）：没有可回看的会话。` });
         break;
+      }
+      if (run.status === "ok" && (!run.reviewState || run.reviewState === "pending")) {
+        const linked = automationTasks.find((candidate) => candidate.id === run.taskId);
+        const policy = inferAutomationCompletionPolicy({
+          explicit: run.completionPolicy ?? linked?.completionPolicy,
+          trigger: run.trigger,
+          taskName: run.taskName,
+          changedFileCount: run.changedFiles?.length ?? 0,
+          taskKind: linked?.kind
+        });
+        if (policy === "briefing") {
+          automationRuns = updateAutomationRun(getAgentDir(), run.id, { reviewState: "approved", reviewedAt: Date.now() });
+          emitAutomationRuns();
+        }
       }
       const runSessionId = run.sessionId;
       // 定位会话：live 命中直接激活（不切工作区、不额外建会话）；未命中按
@@ -9077,12 +9018,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           // 空话题可能被用户改过名（Pi 的 session_info 还在内存里）：名字是用户的，
           // 换角色不该把它丢掉。
           if (previousSessionName) nextManager.appendSessionInfo(previousSessionName);
-          // inherit*：换角色不是换话题，设计/电脑控制/团队模式应当跟着走
+          // inherit*：换角色不是换话题，电脑控制/团队模式应当跟着走
           // （session.new 的同一套语义，见 createSession 的注释）。
           await createSession(nextManager, {
             agentOverride: currentAgent,
             workspaceOverride: previousRuntime.workspace,
-            inheritDesignMode: previousRuntime.designMode.enabled,
             inheritComputerMode: previousRuntime.computerMode.enabled,
             inheritTeamMode: previousRuntime.teamMode.enabled
           });
@@ -9182,10 +9122,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     case "settings.save": {
       if (!settings) break;
-      // 总闸是否真的翻转：只有翻转才需要重算活动集（design_* / computer_* 注入与否）。
+      // 总闸是否真的翻转：只有翻转才需要重算活动集（computer_* / jev 注入与否）。
       // 无关保存（只改模型/外观等）不碰活动集，避免白做一次前缀重算。
-      const designSwitchChanged = (settings.design?.enabled !== false) !== (command.settings.design?.enabled !== false);
-      // 电脑控制总闸同理：它同时是能力下架开关与会话级注入的总闸。
+      // 电脑控制总闸同时是能力下架开关与会话级注入的总闸。
       const computerSwitchChanged = (settings.computer?.enabled !== false) !== (command.settings.computer?.enabled !== false);
       // Jev 总闸同理（缺省关闭：=== true 才算开）：它决定 browser_jev_run 是否注入
       // 本次请求的活动工具集，所以翻转必须重算，否则已开的会话要等重启才生效。
@@ -9203,16 +9142,15 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       settings.thinkingLevel = command.settings.thinkingLevel;
       settings.accessMode = command.settings.accessMode;
       settings.appearance = command.settings.appearance;
-      // browser/computer/design 总开关镜像补齐（若内存镜像滞后，保存后开关不生效直至重启）。
+      // browser/computer 总开关镜像补齐（若内存镜像滞后，保存后开关不生效直至重启）。
       // browser/ssh 总闸兼作活动集摘除开关（翻转在下方遍历 liveSessions 重算）；
-      // computer/design 总闸重算活动集（决定 computer_* / design_* 是否注入前缀）。
+      // computer 总闸重算活动集（决定 computer_* 是否注入前缀）。
       // 人工下载偏好（downloadDir/downloadAsk）由主进程单点写入（浏览器面板），
       // 渲染端提交的 browser 对象里没有它们：合并而不是直接赋值，否则在设置页
       // 保存任意其他项就会静默抹掉下载配置。
       settings.browser = mergeBrowserSettings(command.settings.browser, settings.browser);
       settings.jev = command.settings.jev;
       settings.computer = command.settings.computer;
-      settings.design = command.settings.design;
       settings.ssh = command.settings.ssh;
       settings.defaultWorkspace = command.settings.defaultWorkspace;
       // 全局快捷键只有主进程消费；utility 镜像一份只为满足 settings.save 的三处镜像契约。
@@ -9233,10 +9171,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           const model = modelRuntime?.getModel(selectedModel.provider, selectedModel.id);
           if (model) await switchSessionModel(activeRuntime, model);
         }
-        // 总闸刚被切换（settings.design.enabled / settings.computer.enabled）：工具的注入
+        // 总闸刚被切换（settings.computer.enabled / settings.jev.enabled）：工具的注入
         // 由它们把关，重算活动集——已开的会话内关总闸立即撤工具，不必重建会话。放在模型
         // 切换之后，保证最终活动集以最新镜像为准。
-        if (designSwitchChanged || computerSwitchChanged || jevSwitchChanged) reconcileActiveTools(activeRuntime);
+        if (computerSwitchChanged || jevSwitchChanged) reconcileActiveTools(activeRuntime);
       }
       // 浏览器/SSH 总闸翻转：整族注入与否变化，遍历全部 live 会话（含 parked 后台
       // 会话）重算活动集；无关保存不碰，避免白做前缀重算。放在镜像赋值之后，以最新镜像为准。
@@ -9593,79 +9531,79 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "memory.create": {
-      // 双库创建（issue #2）：workspaceScoped=true 写项目库（跟项目走）；否则写助手库
-      // （跟人走）。没打开工作区时强制落助手库（不静默丢数据）。
-      const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const project = command.workspaceScoped && targetWorkspace ? workspaceMemoryStoreFor(targetWorkspace) : undefined;
-      const targetStore = project ?? memoryStoreOrThrow(command.agentId).store;
-      targetStore.save({
-        title: command.topic,
-        description: command.description,
-        content: command.content,
-        ...(command.layer ? { layer: command.layer } : {}),
-        ...(command.summary !== undefined ? { summary: command.summary } : {}),
-        ...(command.triggers ? { triggers: command.triggers } : {}),
-        ...(project && targetWorkspace ? { bindWorkspace: targetWorkspace } : {})
+      const targetWorkspace = command.workspace
+        ?? (command.sessionId ? resolveTargetRecord(command.sessionId).workspace : (activeRuntime?.workspace ?? workspace));
+      const targetStore = resolveMemoryCommandStore({
+        library: command.library ?? (targetWorkspace ? "project" : "agent"),
+        ...(command.agentId ? { agentId: command.agentId } : {}),
+        ...(targetWorkspace ? { workspace: targetWorkspace } : {})
       });
+      const outcome = targetStore.save({
+        kind: command.kind,
+        title: command.title,
+        body: command.body,
+        evidence: command.evidence,
+        ...(command.rejected ? { rejected: command.rejected } : {}),
+        ...(command.anchors ? { anchors: command.anchors } : {}),
+        ...(command.keywords ? { keywords: command.keywords } : {}),
+        ...(command.pinned !== undefined ? { pinned: command.pinned } : {}),
+        force: command.force ?? true
+      });
+      if (!outcome.saved) throw new Error(outcome.reason);
       break;
     }
     case "memory.update": {
-      // 双库定位：优先用面板给的 library，否则按标题在助手势库 + 当前工作区项目库找。
-      const target = locateMemoryTopicForCommand(command.topic, command.agentId, command.library);
-      const resolved = target ?? memoryStoreOrThrow(command.agentId);
-      // 不传 bindWorkspace：面板编辑保留既有工作区绑定。
-      resolved.store.update(command.topic, {
-        ...(command.description !== undefined ? { description: command.description } : {}),
-        ...(command.content !== undefined ? { content: command.content } : {}),
-        ...(command.layer !== undefined ? { layer: command.layer } : {}),
-        ...(command.summary !== undefined ? { summary: command.summary } : {}),
-        ...(command.triggers !== undefined ? { triggers: command.triggers } : {})
+      const targetStore = locateMemoryStoreById(command.id, command);
+      const outcome = targetStore.save({
+        id: command.id,
+        ...(command.kind !== undefined ? { kind: command.kind } : {}),
+        ...(command.title !== undefined ? { title: command.title } : {}),
+        ...(command.body !== undefined ? { body: command.body } : {}),
+        ...(command.evidence !== undefined ? { evidence: command.evidence } : {}),
+        ...(command.rejected !== undefined ? { rejected: command.rejected } : {}),
+        ...(command.anchors !== undefined ? { anchors: command.anchors } : {}),
+        ...(command.keywords !== undefined ? { keywords: command.keywords } : {}),
+        ...(command.pinned !== undefined ? { pinned: command.pinned } : {}),
+        ...(command.status !== undefined ? { status: command.status } : {})
       });
+      if (!outcome.saved) throw new Error(outcome.reason);
       break;
     }
     case "memory.indexPreview": {
-      // 记忆中心的「模型实际看到的索引」：与会话注入走同一个 snapshotMarkdown，
-      // 但按双库口径拼接（issue #2：项目段 + 助手段），预览才不会骗人。
       const markdown = activeMemoryIndexMarkdown();
       post({ type: "memory.index-preview", markdown, characters: markdown.length, budget: MEMORY_SNAPSHOT_BUDGET_CHARS });
       break;
     }
     case "memory.health": {
-      // 健康检查只看摘要（不读正文），索引占用与会话注入同一函数（双库拼接口径）。
-      const summaries = activeRuntime ? recordMemorySummaries(activeRuntime) : (memoryStore ? memoryStore.summaries() : []);
+      const entries = activeRuntime ? recordMemoryEntries(activeRuntime) : (memoryStore ? memoryStore.list() : []);
       const indexChars = activeMemoryIndexMarkdown().length;
-      post({ type: "memory.health", health: analyzeMemoryHealth(summaries, { indexChars, indexBudget: MEMORY_SNAPSHOT_BUDGET_CHARS }) });
+      const activeWs = activeRuntime?.workspace ?? workspace;
+      post({
+        type: "memory.health",
+        health: analyzeMemoryHealth(entries, {
+          indexChars,
+          indexBudget: MEMORY_SNAPSHOT_BUDGET_CHARS,
+          anchorExists: anchorCheckerFor(activeWs)
+        })
+      });
       break;
     }
     case "memory.delete": {
-      const target = locateMemoryTopicForCommand(command.topic, command.agentId, command.library) ?? memoryStoreOrThrow(command.agentId);
-      if (!target.store.remove(command.topic)) throw new Error(`未找到记忆主题「${command.topic}」`);
+      const targetStore = locateMemoryStoreById(command.id, command);
+      const result = targetStore.forget(command.id, { permanent: command.permanent ?? true });
+      if (!result.found) throw new Error(`未找到记忆条目「${command.id}」`);
       break;
     }
     case "memory.overview": {
-      // 记忆中心图谱：所有助手的主题 + 索引快照 + 健康（索引口径见 buildMemoryOverview）。
       post({ type: "memory.overview", overview: buildMemoryOverview() });
       break;
     }
-    case "memory.read": {
-      // 双库读取（issue #2）：面板带 library 时直指该库；否则先助手库再当前工作区项目库
-      // （项目库优先与模型侧同口径）。仍允许读其他工作区绑定的主题（模型侧 memory_read
-      // 仍有可见性过滤）。
-      const key = command.topicId?.trim() || command.topic?.trim() || "";
-      const project = projectMemoryStoreFromCommand(command);
-      const resolved = command.library === "project" ? undefined : resolveMemoryStore(command.agentId);
-      if (!project && !resolved) {
-        post({ type: "memory.topic-error", ...(command.topicId ? { topicId: command.topicId } : {}), ...(command.agentId ? { agentId: command.agentId } : {}), ...(command.library ? { library: command.library } : {}), message: "当前没有可用的记忆存储，请先打开一个会话" });
-        break;
-      }
-      const topicRecord = key ? (project?.read(key) ?? resolved?.store.read(key)) : undefined;
-      if (topicRecord) {
-        const library: MemoryLibrary = project ? "project" : "agent";
-        // 回复里的 library 与请求同源，渲染端的缓存键才能与发请求时用的一致。
-        post({ type: "memory.topic", topic: { ...topicRecord, library }, ...(resolved ? { agentId: resolved.agentId } : command.agentId ? { agentId: command.agentId } : {}) });
-      } else {
-        post({ type: "memory.topic-error", ...(command.topicId ? { topicId: command.topicId } : {}), ...(command.agentId ? { agentId: command.agentId } : {}), ...(command.library ? { library: command.library } : {}), message: `未找到记忆主题「${key}」` });
-      }
+    case "memory.export": {
+      const targetStore = resolveMemoryCommandStore(command);
+      const libraryName = targetStore.library === "project"
+        ? `项目库 · ${basename(targetStore.workspace ?? "") || "project"}`
+        : `助手库 · ${targetStore.agentId}`;
+      post({ type: "memory.export-result", markdown: targetStore.exportMarkdown(libraryName), libraryName });
       break;
     }
     case "background.kill":
@@ -9687,10 +9625,19 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         || (prev?.tagline ?? "") !== (next?.tagline ?? "")
         || (prev?.systemPrompt ?? "") !== (next?.systemPrompt ?? "")
         || modelKey(prev?.defaultModel) !== modelKey(next?.defaultModel)
-        || (prev?.defaultThinkingLevel ?? "") !== (next?.defaultThinkingLevel ?? "");
+        || (prev?.defaultThinkingLevel ?? "") !== (next?.defaultThinkingLevel ?? "")
+        || (prev?.divMode ?? "") !== (next?.divMode ?? "");
       if (settings) settings.personal = next;
-      const livePersonal = [...liveSessions.values()].find((candidate) => candidate.personalMode);
+      const allLivePersonal = [...liveSessions.values()].filter((candidate) => candidate.personalMode);
+      const livePersonal = activeRuntime?.personalMode ? activeRuntime : allLivePersonal[0];
       const resolvedPersonal = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], next);
+      if (profileChanged) {
+        for (const candidate of allLivePersonal) {
+          if (candidate === livePersonal) continue;
+          if (!runActive(candidate)) disposeRecord(candidate, { cacheForReopen: false });
+          else candidate.agent = resolvedPersonal;
+        }
+      }
       if (next?.enabled) {
         if (!wasEnabled && activeRuntime && !activeRuntime.personalMode) {
           lastWorkbenchContext = {
@@ -9797,83 +9744,6 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     }
     case "question.resolve": {
       questionBroker.resolve(command.id, command.answers, command.model);
-      break;
-    }
-    // —— 设计模式：画布命令（与 design_* 工具共用同一存储/推送管线）——
-    case "design.list": {
-      const record = resolveTargetRecord(command.sessionId);
-      post({ type: "design.docs", docs: listDesigns(record.workspace) });
-      break;
-    }
-    case "design.new": {
-      const record = resolveTargetRecord(command.sessionId);
-      assertSessionWritable(record);
-      const name = sanitizeDesignName(command.name);
-      if (!name) throw new Error("请提供有效的文档名");
-      // 同名文档已存在则直接打开（与 design_create 幂等语义一致）。
-      const existing = readDesign(designFilePath(record.workspace, name));
-      const doc = existing ?? createDesignDoc(name, command.width, command.height);
-      if (!existing) writeDesign(record.workspace, doc);
-      record.designDoc = { doc, fileName: `${name}${DESIGN_FILE_SUFFIX}` };
-      postDesignState(record, doc);
-      post({ type: "design.docs", docs: listDesigns(record.workspace) });
-      break;
-    }
-    case "design.open": {
-      const record = resolveTargetRecord(command.sessionId);
-      const name = sanitizeDesignName(command.name);
-      const doc = readDesign(designFilePath(record.workspace, name));
-      if (!doc) throw new Error(`找不到设计文档「${name}」`);
-      record.designDoc = { doc, fileName: `${name}${DESIGN_FILE_SUFFIX}` };
-      postDesignState(record, doc);
-      break;
-    }
-    case "design.edit": {
-      const record = resolveTargetRecord(command.sessionId);
-      assertSessionWritable(record);
-      const bound = record.designDoc;
-      if (!bound) throw new Error("当前会话没有打开的设计文档");
-      const applied = applyDesignOps(bound.doc, command.ops);
-      if (!applied.ok) throw new Error(applied.error);
-      const next: DesignDoc = { ...applied.doc, revision: applied.doc.revision + 1 };
-      const fileName = writeDesign(record.workspace, next, bound.fileName);
-      record.designDoc = { doc: next, fileName };
-      postDesignState(record, next);
-      break;
-    }
-    case "design.save": {
-      const record = resolveTargetRecord(command.sessionId);
-      assertSessionWritable(record);
-      const bound = record.designDoc;
-      if (!bound) throw new Error("当前会话没有打开的设计文档");
-      const fileName = writeDesign(record.workspace, bound.doc, bound.fileName);
-      record.designDoc = { doc: bound.doc, fileName };
-      postDesignState(record, bound.doc);
-      break;
-    }
-    case "design.export": {
-      const record = resolveTargetRecord(command.sessionId);
-      assertSessionWritable(record);
-      const bound = record.designDoc;
-      if (!bound) throw new Error("当前会话没有打开的设计文档");
-      const html = exportDesignHtml(bound.doc);
-      const customPath = command.path?.trim() ?? "";
-      const relativePath = customPath ? writeExportFile(record.workspace, html, customPath) : exportDesignFile(record.workspace, bound.doc, html);
-      post({ type: "design.exported", relativePath });
-      break;
-    }
-    case "design.close": {
-      const record = resolveTargetRecord(command.sessionId);
-      record.designDoc = undefined;
-      // 推空状态同步所有窗口的画布（渲染端只采纳激活会话的推送）。
-      postEmptyDesignState(record);
-      break;
-    }
-    case "design.query": {
-      const record = resolveTargetRecord(command.sessionId);
-      if (record.designDoc) postDesignState(record, record.designDoc.doc);
-      else postEmptyDesignState(record); // 未绑定也要推：切会话后画布随焦点清空
-      post({ type: "design.docs", docs: listDesigns(record.workspace) });
       break;
     }
     // —— 作品（Gallery）：全局清单命令（与 gallery_publish 工具共用同一实现）——

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
 import { resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
@@ -295,6 +295,7 @@ function writeJson(path: string, value: unknown): void {
 function readJson(path: string): unknown {
   try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined; } catch { return undefined; }
 }
+
 // 工作区文件走自定义协议 pidesktop-file:// 由主进程流式读取：PDF 在 iframe 内
 // 交给 Chromium 内置查看器，栅格图片供聊天气泡 <img> 引用工作区相对路径
 // （渲染端 origin 不是工作区，相对路径没有基准，必须经协议映射）。
@@ -477,7 +478,7 @@ function updateSettings(command: RuntimeCommand): void {
     // 镜像必须与 protocol 的 settings.save Pick 逐字段对齐：漏一个字段就是「保存后重启即丢」
     // （ssh 曾因这个 Pick 里有、这里没镜像而中招，2026-09）。jev 同时把用户填的密钥写进
     // credentials.json 的 safeStorage 通道（配置进 settings.json、密钥不进）。
-    case "settings.save": settings.model = command.settings.model; settings.thinkingLevel = command.settings.thinkingLevel; settings.accessMode = command.settings.accessMode; settings.appearance = mergeSavedAppearance(command.settings.appearance, settings.appearance); settings.browser = mergeBrowserSettings(command.settings.browser, settings.browser); settings.jev = normalizeJev(command.settings.jev); settings.computer = command.settings.computer; settings.design = command.settings.design; settings.ssh = command.settings.ssh; settings.defaultWorkspace = command.settings.defaultWorkspace; settings.shortcuts = command.settings.shortcuts; break;
+    case "settings.save": settings.model = command.settings.model; settings.thinkingLevel = command.settings.thinkingLevel; settings.accessMode = command.settings.accessMode; settings.appearance = mergeSavedAppearance(command.settings.appearance, settings.appearance); settings.browser = mergeBrowserSettings(command.settings.browser, settings.browser); settings.jev = normalizeJev(command.settings.jev); settings.computer = command.settings.computer; settings.ssh = command.settings.ssh; settings.defaultWorkspace = command.settings.defaultWorkspace; settings.shortcuts = command.settings.shortcuts; break;
     // 渲染端手里的主题已没有 assets（见 appearance-assets.ts）：按 id 把主进程存的
     // 那份保留回来，只有携带了 assets 的那条（外观页保存主题）才覆盖。
     case "appearance.save": settings.appearance = mergeSavedAppearance(command.appearance, settings.appearance); break;
@@ -971,9 +972,9 @@ function startRuntime(): void {
       return;
     }
     if (message.type === "browser-automation.request") {
-      // AI 浏览器操作：在 main 进程驱动可见预览标签页，完成后原路回传。
+      // AI 浏览器操作：后台会话在隐藏宿主内静默独占运行，前台会话驱动可见预览标签页。
       if (browserAutomationController) {
-        void browserAutomationController.handle(message.sessionKey, message.request).then((result) => {
+        void browserAutomationController.handle(message.sessionKey, message.request, { background: message.background === true }).then((result) => {
           runtimeProcess?.postMessage({ type: "browser-automation.result", requestId: message.requestId, result });
         });
       } else {
@@ -1080,9 +1081,28 @@ function startRuntime(): void {
 }
 function createWindow(): void {
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
-  const nextWindow = new BrowserWindow({ width: 1440, height: 920, minWidth: 1040, minHeight: 680, backgroundColor: "#f5f5f2", titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default", icon: process.platform === "win32" || process.platform === "linux" ? appIconPath : undefined, webPreferences: { preload: join(__dirname, "../preload/index.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: !rendererUrl } });
+  const isWin = process.platform === "win32";
+  const isMac = process.platform === "darwin";
+  const savedTheme = loadSettings().appearance.theme;
+  const initialDark = savedTheme === "dark" || (savedTheme === "system" && nativeTheme.shouldUseDarkColors);
+  const initialBg = initialDark ? "#09090b" : "#f4f4f5";
+  const initialSymbol = initialDark ? "#f4f4f6" : "#18181b";
+  const nextWindow = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1040,
+    minHeight: 680,
+    backgroundColor: initialBg,
+    titleBarStyle: isMac ? "hiddenInset" : isWin ? "hidden" : "default",
+    ...(isWin ? { titleBarOverlay: { color: initialBg, symbolColor: initialSymbol, height: 46 } } : {}),
+    icon: process.platform === "win32" || process.platform === "linux" ? appIconPath : undefined,
+    webPreferences: { preload: join(__dirname, "../preload/index.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: !rendererUrl }
+  });
   const previewController = new BrowserPreviewController(nextWindow, (state, tabId) => {
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send(`browser-preview:state:${tabId}`, state);
+    if (browserAutomationController?.isBackgroundTab(tabId)) {
+      browserAutomationController.emitBackgroundSessions();
+    }
   }, (event) => {
     // AI（或用户）创建/关闭标签页时同步预览面板的标签列表。
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:tabs", event);
@@ -1131,6 +1151,8 @@ function createWindow(): void {
     // 见 BrowserAutomationController 构造注释：force 无条件激活；when-hidden 仅在
     // 面板未开/标签不在面板时展开（不打扰正在看其他标签的用户）。
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:tabs", { action: "automation-started", tabId, ...(reveal ? { reveal } : {}) });
+  }, undefined, (sessions) => {
+    if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:tabs", { action: "background-sessions", sessions });
   });
   // 内置浏览器的静态服务也挂上面板状态端点：AI 写面板作品时会先在这里看效果，
   // 没有数据就只能看到一个空壳（见 browser-automation.setPanelStateEndpoint）。
@@ -1550,7 +1572,7 @@ function registerIpc(): void {
     const settings: DesktopSettings = settingsForRenderer({ ...source, providers: source.providers.map((provider) => ({ ...provider, keyConfigured: Boolean(credentialsCache[provider.id]) })), jevKeyConfigured: Boolean(credentialsCache[JEV_CREDENTIAL_ID]) });
     // 后台服务在主进程里跑，渲染端重载不打断它们 —— 看板必须靠这一帧恢复，否则
     // 「刷新页面 = 服务从看板上消失，而进程还在」。
-    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.tabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), galleryServices: galleryServices?.list() ?? [] };
+    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), galleryServices: galleryServices?.list() ?? [] };
   });
   // 主题导入：对话框与全部文件工作都在主进程（渲染端不再用 webkitdirectory + FileReader
   // 读盘、不再把资产变成 base64 过 IPC）。渲染端只拿 CSS 文本与统计。
@@ -1569,6 +1591,25 @@ function registerIpc(): void {
   ipcMain.handle("appearance:theme-promote", (_event, themeId: unknown): void => {
     if (typeof themeId !== "string") return;
     promoteThemeScope(themeAssetsDirFor(resolveThemeAgentDir()), themeId);
+  });
+  // Windows 一体化标题栏：跟随渲染端主题深浅与背景底色实时同步系统控制按钮配色。
+  ipcMain.handle("desktop:set-titlebar-overlay", (_event, options: unknown): void => {
+    if (process.platform !== "win32" || !mainWindow || mainWindow.isDestroyed()) return;
+    if (!options || typeof options !== "object") return;
+    const raw = options as Record<string, unknown>;
+    const color = typeof raw.color === "string" && raw.color.trim() ? raw.color.trim() : undefined;
+    const symbolColor = typeof raw.symbolColor === "string" && raw.symbolColor.trim() ? raw.symbolColor.trim() : undefined;
+    const height = typeof raw.height === "number" && Number.isFinite(raw.height)
+      ? Math.min(64, Math.max(32, Math.round(raw.height)))
+      : undefined;
+    if (!color || !symbolColor) return;
+    try {
+      if (typeof mainWindow.setTitleBarOverlay === "function") {
+        mainWindow.setTitleBarOverlay({ color, symbolColor, ...(height !== undefined ? { height } : {}) });
+      }
+    } catch {
+      // Ignore overlay errors on unsupported Windows builds / headless test environments.
+    }
   });
   ipcMain.handle("desktop:choose-workspace", async (): Promise<string | undefined> => { const result = mainWindow ? await dialog.showOpenDialog(mainWindow, { title: "选择项目工作区", properties: ["openDirectory", "createDirectory"] }) : await dialog.showOpenDialog({ title: "选择项目工作区", properties: ["openDirectory", "createDirectory"] }); return result.canceled ? undefined : result.filePaths[0]; });
   ipcMain.handle("desktop:choose-preview-file", async (): Promise<WorkspaceFilePreview | undefined> => {
@@ -1700,6 +1741,16 @@ function registerIpc(): void {
     if (!browserAutomationController) throw new Error("本地预览服务当前不可用");
     if (typeof filePath !== "string" || !filePath.trim()) throw new Error("作品入口路径无效");
     return browserAutomationController.fileUrl(filePath, workspace);
+  });
+  // 内联沙箱微件（Generative UI）离线 Tailwind 运行时：经同一 loopback 静态服务
+  // 以 immutable 强缓存暴露，沙箱 iframe 共享浏览器字节码缓存、不内联拷贝进 srcDoc。
+  ipcMain.handle("widget:runtime-url", async (): Promise<string | undefined> => {
+    if (!browserAutomationController) return undefined;
+    const bundled = resolveBundledSkillsDir(app.getAppPath(), app.isPackaged);
+    if (!bundled) return undefined;
+    const assetPath = join(bundled, "generative-ui", "assets", "tailwindcss-browser.js");
+    if (!existsSync(assetPath)) return undefined;
+    return browserAutomationController.immutableAssetUrl("tailwind.js", assetPath);
   });
   // ② 缩略图：作品清单全局跨工作区，缩略图存全局 agentDir（在工作区外），
   //    而 pidesktop-file:// 只服务工作区内文件，所以走这条专用只读通道。

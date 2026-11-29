@@ -9,9 +9,8 @@ export type AccessMode = "read-only" | "ask" | "workspace" | "full";
  */
 export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
 
-import type { DesignCanvasInfo, DesignNode, DesignOp } from "./design-schema.js";
-import type { MemoryLayer, MemorySnapshot } from "./memory.js";
-export type { MemoryLayer, MemorySnapshot, MemorySnapshotEntry } from "./memory.js";
+import type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemoryStatus } from "./memory.js";
+export type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemorySnapshotEntry, MemoryStatus } from "./memory.js";
 import type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult } from "./codex.js";
 export type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult, CodexAuthStatus } from "./codex.js";
 import type { AntigravityCliSettings, AntigravityConnectionState, AntigravityConnectionTestResult } from "./antigravity.js";
@@ -60,8 +59,6 @@ export {
   sshEndpointKey,
   validateSshTriageCheck
 } from "./ssh-triage.js";
-export type { DesignCanvasInfo, DesignDoc, DesignLayout, DesignNode, DesignNodeDraft, DesignOp, DesignNodeType } from "./design-schema.js";
-export { applyDesignOps, cloneNodeWithNewIds, countNodes, createDesignDoc, findNode, makeNodeId, normalizeDesignDoc, sanitizeDesignName, summarizeNode } from "./design-schema.js";
 
 /** 模型请求的 API 模式：OpenAI 兼容 chat completions，或较新的 Responses（/v1/responses）。 */
 export type ProviderApiMode = "openai-completions" | "openai-responses";
@@ -249,6 +246,8 @@ export interface AgentProfile {
   id: string;
   name: string;
   description: string;
+  /** 可选角色自定义头像（data:image/...;base64,...，缺省在聊天与设置中显示角色名首字）。 */
+  avatar?: string;
   systemPrompt: string;
   divMode: DivBubbleMode;
   defaultModel?: { provider: string; id: string };
@@ -267,7 +266,7 @@ export interface AgentProfile {
   archived?: boolean;
 }
 
-export const THEME_PRESET_IDS = ["default", "ocean", "emerald", "indigo", "forest", "rose", "amber", "violet", "carbon", "blue-dream"] as const;
+export const THEME_PRESET_IDS = ["default"] as const;
 export type ThemePresetId = typeof THEME_PRESET_IDS[number];
 
 /**
@@ -331,6 +330,7 @@ export interface PanelOpacityOverrides {
 export interface InterfaceTuning {
   density?: "compact" | "comfortable" | "relaxed";
   radius?: "square" | "small" | "medium" | "round";
+  chatStyle?: "editorial" | "bubble";
 }
 
 /**
@@ -526,6 +526,8 @@ export interface PersonalModeSettings {
   enabled: boolean;
   /** 总控自定义显示名（如「贾维斯」「个人总控」；缺省取对应角色名或内置「个人总控」）。 */
   name?: string;
+  /** 总控自定义头像（data:image/...;base64,...；缺省继承绑定角色头像或显示总控名首字）。 */
+  avatar?: string;
   /** 总控副标题 / 身份简介（显示在 Personal 顶栏与配置页）。 */
   tagline?: string;
   /** 总控自定义人设与派单偏好（追加至总控系统提示词末尾，留空使用内置默认规范）。 */
@@ -534,6 +536,8 @@ export interface PersonalModeSettings {
   defaultModel?: { provider: string; id: string };
   /** 总控默认思考等级（缺省沿用内置 medium 或绑定角色默认值）。 */
   defaultThinkingLevel?: ThinkingLevel;
+  /** 总控 Div 气泡回复模式（缺省为内置 off 或继承绑定角色配置；外部 IM 通道仍强制 off）。 */
+  divMode?: DivBubbleMode;
   /** 总控使用的助手角色 id；缺省 = 使用内置轻量「个人总控」（`personal-concierge`）。 */
   agentId?: string;
   /** Personal 模式下唯一对外提供服务的 IM 通道 id；缺省自动选取已启用的主通道（飞书优先）。 */
@@ -606,7 +610,6 @@ export interface DesktopSettings {
    */
   antigravity?: AntigravityCliSettings;
   computer?: ComputerSettings;
-  design?: DesignSettings;
   checkpoint?: CheckpointSettings;
   ssh?: SshSettings;
   customProvider?: CustomProviderSettings;
@@ -1213,6 +1216,10 @@ export interface BrowserPreviewState {
   error?: string;
   /** AI 正在操作此标签页时的操作描述（如「点击 @e3」）；缺省表示无 AI 操作。 */
   automating?: string;
+  /** 该标签页归属于后台自动化会话（关闭预览/切走时无缝放回隐藏宿主继续跑，不杀会话）。 */
+  backgroundOwned?: boolean;
+  /** 该标签页当前是否正托管在隐藏后台宿主中（false/缺省表示在主窗口前台或未挂载）。 */
+  background?: boolean;
   /** 页面实测内容尺寸（scrollWidth/Height，主进程 executeJavaScript 量测后推送）；缺省=未量测。 */
   contentWidth?: number;
   contentHeight?: number;
@@ -1354,13 +1361,17 @@ export type BrowserAutomationWait =
   | { kind: "load"; timeoutMs: number }
   | { kind: "selector"; selector: string; timeoutMs: number }
   | { kind: "url"; pattern: string; timeoutMs: number }
-  | { kind: "ms"; ms: number };
+  | { kind: "ms"; ms: number }
+  | { kind: "text"; text: string; timeoutMs: number }
+  | { kind: "hidden"; selector: string; timeoutMs: number }
+  | { kind: "networkIdle"; idleMs?: number; timeoutMs: number };
 
 export type BrowserAutomationRequest =
   | { op: "attach" }
-  /** workspace：本地文件导航（file:// / 绝对路径）挂载静态预览服务的优先根目录。 */
-  | { op: "navigate"; url: string; workspace?: string }
-  | { op: "snapshot" }
+  /** workspace：本地文件导航（file:// / 绝对路径）挂载静态预览服务的优先根目录；snapshot=true 导航落定后直接返回首帧快照。 */
+  | { op: "navigate"; url: string; workspace?: string; snapshot?: boolean }
+  /** scope=viewport 优先/仅采视口；selector 限定子树；diff=true 同页只回报相对上次快照的增量变化。 */
+  | { op: "snapshot"; scope?: "all" | "viewport"; selector?: string; diff?: boolean; includeText?: boolean }
   /**
    * Jev（TypeSafe 快速决策通路）三个原语。它们与 @eN 体系**互不相干**：
    * 元素身份用页面侧 WeakMap 分配的稳定数字 nodeId，而不是「第 N 个被收集到的
@@ -1371,7 +1382,7 @@ export type BrowserAutomationRequest =
   | { op: "jevAct"; nodeId: number; action: JevAction; text?: string }
   | { op: "jevReset" }
   | { op: "click"; ref: string }
-  | { op: "type"; ref: string; text: string; mode: "fill" | "append" }
+  | { op: "type"; ref: string; text: string; mode: "fill" | "append"; submit?: boolean }
   | { op: "press"; key: string }
   | { op: "scroll"; direction: "up" | "down"; amount: number; ref?: string }
   | { op: "eval"; expression: string; mode: "read" | "write"; workspace?: string }
@@ -1385,14 +1396,14 @@ export type BrowserAutomationRequest =
   /** ref/selector 二选一：指定后截取该元素的完整区域（clip 模式，可超出视口，无需先滚动）。 */
   | { op: "screenshot"; fullPage?: boolean; scale?: number; maxWidth?: number; format?: "png" | "jpeg"; quality?: number; ref?: string; selector?: string }
   | { op: "wait"; wait: BrowserAutomationWait }
-  | { op: "get"; what: "url" | "title" | "text"; ref?: string }
+  | { op: "get"; what: "url" | "title" | "text" | "html" | "links"; ref?: string; selector?: string }
   | { op: "tabs"; action: "list" | "new" | "switch" | "close"; tabId?: string };
 
 /** 各操作的成功载荷。 */
 export type BrowserAutomationData =
   | { kind: "attach"; tabId: string; url: string }
   /** pending=true：导航已放行但页面仍在加载（loadURL 预算内未 settle；不是失败）。 */
-  | { kind: "navigate"; url: string; title: string; pending?: boolean }
+  | { kind: "navigate"; url: string; title: string; pending?: boolean; snapshotText?: string; refCount?: number; truncated?: boolean }
   | { kind: "snapshot"; text: string; refCount: number; truncated: boolean }
   /** Jev 观察：结构化的元素表（不回传给人看的文本格式），字节更省。 */
   | { kind: "jevObserve"; page: JevObservePage }
@@ -1416,9 +1427,34 @@ export type BrowserAutomationData =
   | { kind: "get"; value: string }
   | { kind: "tabs"; tabs: BrowserTabSummary[] };
 
+/** 操作窗口内被动捕获的页面运行异常（未捕获 JS 错误或 HTTP 4xx/5xx 失败）。 */
+export interface BrowserAutomationIssue {
+  kind: "console" | "network";
+  summary: string;
+}
+
+/** 操作执行后检测到的轻量页面变化（URL 跳转或标题变更），仅在确实变化时附带。 */
+export interface BrowserAutomationPageChange {
+  fromUrl?: string;
+  toUrl?: string;
+  title?: string;
+}
+
 export type BrowserAutomationResult =
-  | { ok: true; data: BrowserAutomationData; notices?: BrowserAutomationNotice[]; dialogs?: BrowserAutomationDialogNote[] }
-  | { ok: false; error: string; dialogs?: BrowserAutomationDialogNote[] };
+  | {
+    ok: true;
+    data: BrowserAutomationData;
+    notices?: BrowserAutomationNotice[];
+    dialogs?: BrowserAutomationDialogNote[];
+    issues?: BrowserAutomationIssue[];
+    pageChange?: BrowserAutomationPageChange;
+  }
+  | {
+    ok: false;
+    error: string;
+    dialogs?: BrowserAutomationDialogNote[];
+    issues?: BrowserAutomationIssue[];
+  };
 
 /**
  * 自动化操作期间页面弹出的 JavaScript 对话框（alert/confirm/prompt/beforeunload）。
@@ -1500,18 +1536,32 @@ export interface JevObservePage {
   omitted?: number;
 }
 
-/** Jev 已决策的动作（只允许这三种 + 工具层的 WAIT/滚动，模型永不产出选择器）。 */
+/** Jev 已决策的动作（只允许这四种 + 工具层的 WAIT/滚动，模型永不产出选择器）。 */
 export type JevAction =
   | { kind: "click" }
   | { kind: "fill" }
-  | { kind: "select"; optionIndex: number };
+  | { kind: "select"; optionIndex: number }
+  | { kind: "press"; key: string };
+
+/** 后台无感浏览器会话的实时摘要（供任务流抽屉与顶栏展示「查看/接管」入口）。 */
+export interface BrowserBackgroundSessionInfo {
+  sessionKey: string;
+  tabId: string;
+  url: string;
+  title: string;
+  automating?: string;
+  /** 用户当前是否已将该后台标签拉到主窗口侧边栏前台围观/接管。 */
+  foreground: boolean;
+}
 
 /** 标签页生命周期推送：AI（或用户）创建/关闭标签页时通知渲染端同步预览面板。 */
 export type BrowserTabsEvent =
-  | { action: "created"; tabId: string; url: string }
+  | { action: "created"; tabId: string; url: string; background?: boolean }
   | { action: "closed"; tabId: string }
   /** AI 会话开始操作某个标签页：渲染端自动展开预览面板并激活该标签（用户可见）。 */
-  | { action: "automation-started"; tabId: string; reveal?: "force" | "when-hidden" };
+  | { action: "automation-started"; tabId: string; reveal?: "force" | "when-hidden" }
+  /** 活跃后台浏览器会话快照（变化时由主进程广播，渲染端据此展示「查看/接管」入口）。 */
+  | { action: "background-sessions"; sessions: BrowserBackgroundSessionInfo[] };
 
 /**
  * 离屏缩略图（design_export 回执附图，作品墙缩略图共用同一控制器）。utility 请求
@@ -1598,28 +1648,6 @@ export interface JevSettings {
  *  （session.computerMode / 会话级状态文件），本总闸关闭时任何会话都不注入。 */
 export interface ComputerSettings {
   enabled: boolean;
-}
-
-/** 设计模式总开关（全局总闸）；缺省视为启用（settings.design?.enabled !== false）。
- *  与 browser 的关键差别：browser_* 常驻激活、execute 实时判断；design_* 的工具
- *  定义较重（8 个≈1.5K tokens），仅在本会话开了设计模式时才注入活动工具集
- *  （session.designMode / 会话级状态文件），本总闸关闭时任何会话都不注入。 */
-export interface DesignSettings {
-  enabled: boolean;
-}
-
-/** 设计文档列表条目（designs/ 目录扫描结果，design.docs 推送）。 */
-export interface DesignDocSummary {
-  id: string;
-  name: string;
-  revision: number;
-  width: number;
-  height: number;
-  nodeCount: number;
-  /** Epoch ms。 */
-  modifiedAt: number;
-  /** 工作区相对路径。 */
-  relativePath: string;
 }
 
 // —— 作品（Gallery）——
@@ -2448,8 +2476,16 @@ export interface AutomationDeliverableFile {
   removed?: number;
 }
 
-/** 任务单验收状态：pending=待验收；approved=已验收归档；reworked=已打回续跑（由新一轮替代）。 */
+/** 任务单验收状态：pending=待处理/待验收/未读；approved=已归档/已读；reworked=已打回续跑（由新一轮替代）。 */
 export type AutomationReviewState = "pending" | "approved" | "reworked";
+
+/**
+ * 任务完成后的收件箱结算策略：
+ * - review：进入「待验收改动」（适合代码修改、显式派发单）
+ * - briefing：进入「最新简报」（同规则仅最新一期未读，适合日报/巡检）
+ * - silent：静默自维护（成功直接自动归档，仅失败/超时冒泡到「需处理」）
+ */
+export type AutomationCompletionPolicy = "review" | "briefing" | "silent";
 
 /**
  * 一条持久化的运行历史记录（`pidesktop-automation/runs.jsonl` 事件流，全角色共用）。
@@ -2498,8 +2534,12 @@ export interface AutomationRunRecord {
   attempt?: number;
   /** 是否因达到超时上限而被中止。 */
   timedOut?: boolean;
-  /** 看板验收状态：缺省由前端按 status 推导（skipped/delivered 默认已归档，其余默认待验收）。 */
+  /** 看板验收状态：缺省由前端按 status 与 completionPolicy 推导。 */
   reviewState?: AutomationReviewState;
+  /** 本次运行结算策略快照（任务被删后仍按原策略归类）。 */
+  completionPolicy?: AutomationCompletionPolicy;
+  /** 是否已向 Personal 总控主线/单一 IM 通道汇报过结果。 */
+  reportedToPersonal?: boolean;
   /** 最近一次验收或打回的时间戳。 */
   reviewedAt?: number;
   /** 返工轮次（打回续跑时递增，>=2 才携带）。 */
@@ -2557,6 +2597,10 @@ export interface AutomationTask {
   sessionPolicy?: "new" | "daily";
   /** cron 错过触发点策略：skip=记录跳过（默认）；catchup=4 小时内开机自动补跑一次。 */
   misfirePolicy?: "skip" | "catchup";
+  /** 完成后工作台收件箱结算策略（缺省按触发类型与改动文件智能推导）。 */
+  completionPolicy?: AutomationCompletionPolicy;
+  /** 开启 Personal 模式时，定时任务跑完是否自动向个人总控主线/单一 IM Bot 汇报结论。 */
+  reportToPersonal?: boolean;
   /** Personal Agent 派发时的回传目标：结算自动汇报主线/IM、权限审批透传单入口 Bot。 */
   replyTo?: AutomationReplyTarget;
   enabled: boolean;
@@ -2570,7 +2614,7 @@ export interface ResourceCatalog {
   mcpServers: McpServerSummary[];
   todos: Todo[];
   /** 激活助手的记忆主题摘要（面板治理视图，不经工作区过滤；正文按需读）。 */
-  memory: MemoryTopicSummary[];
+  memory: MemoryEntry[];
   /** 三档合并后的子智能体定义（项目 > 用户全局 > 内置；同 id 或同名后者覆盖前者）。 */
   subagents: SubagentDefinition[];
   /** 双作用域合并后的钩子规则（项目覆盖全局）。 */
@@ -2620,86 +2664,27 @@ export interface Todo {
 }
 
 /**
- * 长期记忆主题的摘要投影：列表、资源目录与 `memory` 推送只带这一层，
- * 不再随每次变更把全部正文（可达数十万字）发给渲染端。
- * 面板点开某个主题时经 `memory.read` 单独拉取 `MemoryTopic`。
+ * 记忆总览里的单个逻辑库（某个助手的助手库，或某个工作区的项目库）。
+ * 每个库携带完整原子条目（单条 ≤800 字）、同源冻结索引快照与健康检查结果。
  */
-export interface MemoryTopicSummary {
-  /** 稳定文件名 id（topics/<id>.md 的 stem，不随标题变化）。 */
+export interface MemoryOverviewLibrary {
+  /** 唯一标识：助手库为 `agentId`，项目库为 `project:<工作区绝对路径>`。 */
   id: string;
-  title: string;
-  /** 一句话索引行描述（存在性编码：只路由，不承载正文）。 */
-  description: string;
-  /** 绑定的工作区绝对路径；缺省为全局记忆（所有会话可见）。 */
+  name: string;
+  library: MemoryLibrary;
+  /** 助手库时为助手 id；项目库时省略。 */
+  agentId?: string;
+  /** 项目库时为工作区路径；助手库时省略。 */
   workspace?: string;
-  /** 分层（v4）：核心（常驻要点）/ 标准（按需查）/ 归档（不进索引，可检索）。缺省按 standard。 */
-  layer?: MemoryLayer;
-  /** 反直觉触发词（2–12 字，≤3 个）：进索引与检索加权。 */
-  triggers?: string[];
-  /** 要点层的字符数（0 = 未维护，读取时由正文派生）。 */
-  summaryChars?: number;
-  /** 卡片/列表展示用的要点预览（≤80 字）。 */
-  summaryPreview?: string;
-  /** 正文的字符数（不含 frontmatter），面板用来显示体积与「偏大」提示。 */
-  contentChars: number;
-  /**
-   * 正文的 FNV-1a 32 位哈希：渲染端用它判断按需拉到的正文是否过期。
-   * 派生字段，不写 frontmatter。
-   */
-  contentRevision: number;
-  /** YYYY-MM-DD；时间敏感事实还应在正文内另行标注日期。 */
-  createdAt: string;
-  updatedAt: string;
-  /**
-   * 所在的库（2026-11-09，GitHub issue #2 配套）：`project` = 工作区项目库
-   * （`<workspace>/.pidesktop/memory/`，跟项目走）；`agent` = 助手库
-   * （`<agentDir>/pidesktop-memory/<agentId>/`，跟人走）。
-   * 由 pi-runtime 附加（store 本身不知道自己在哪个库）；缺省按 agent 处理。
-   */
-  library?: MemoryLibrary;
-}
-
-/** 记忆主题所在的库（双库模型，见 MemoryTopicSummary.library）。 */
-export type MemoryLibrary = "project" | "agent";
-
-/**
- * 长期记忆主题的完整投影：摘要 + 正文。只有 `memory.read` 与 store 内部使用。
- */
-export interface MemoryTopic extends MemoryTopicSummary {
-  content: string;
-  /** 要点层（3–8 行一句话要点，单行存储）；缺省时读取由正文派生。 */
-  summary?: string;
-}
-
-/**
- * 「记忆总览」里的单个助手：记忆按助手分目录存放，总览把每个助手的
- * 主题、索引快照与健康检查一次给全，记忆中心因此能在一个页面里区分
- * 助手与归属（全局 / 工作区），而不是只看当前助手。
- */
-export interface MemoryOverviewAgent {
-  agentId: string;
-  agentName: string;
-  /** 该助手全部主题（含其他工作区绑定的，面板按归属筛选）。 */
-  topics: MemoryTopicSummary[];
-  /**
-   * 索引快照的计算口径：该助手记忆里最主要的工作区（主题数最多者）。
-   * 缺省 = 全部主题都是全局记忆，按全局口径计算。
-   */
-  workspace?: string;
-  /** 与会话注入同一函数的预算索引（含逐条放置状态，见 MemorySnapshot）。 */
+  entries: MemoryEntry[];
+  /** 与会话注入同一函数的冻结索引快照。 */
   index: MemorySnapshot;
-  /** 与记忆中心「健康」tab 同口径的健康检查。 */
+  /** 记忆库健康检查（含缺失代码锚点、零命中陈旧、重复候选与预算压力）。 */
   health: MemoryHealth;
-  /**
-   * 这一行的库归属（2026-11-09，issue #2 配套）：`project` = 工作区项目库
-   * （agentId 为虚拟 id `project:<路径>`，面板读取时传 library:"project"）；
-   * 缺省 = 助手库。
-   */
-  library?: MemoryLibrary;
 }
 
 export interface MemoryOverview {
-  agents: MemoryOverviewAgent[];
+  libraries: MemoryOverviewLibrary[];
   /** 构建时刻（epoch ms）。 */
   at: number;
 }
@@ -2941,8 +2926,6 @@ export interface RuntimeSnapshot {
   planMode?: boolean;
   /** 激活会话是否开了电脑控制模式（computer_* 工具已注入，可操作桌面窗口）。 */
   computerMode?: boolean;
-  /** 激活会话是否处于设计模式（design_* 工具已注入 + 画布工作台打开）。 */
-  designMode?: boolean;
   /** 激活会话是否开了团队模式（team_* 工具已注入）。 */
   teamMode?: boolean;
   /** 激活会话的团队成员状态（无成员时缺省）。 */
@@ -2983,8 +2966,6 @@ export interface SessionPaneSnapshot {
   planMode?: boolean;
   /** 该会话是否开了电脑控制模式（computer_* 工具注入状态）。 */
   computerMode?: boolean;
-  /** 该会话是否处于设计模式；分屏格子据此跟随显隐（画布只展激活格）。 */
-  designMode?: boolean;
   /** 该会话是否开了团队模式（team_* 工具注入状态）。 */
   teamMode?: boolean;
   /** 该会话的团队成员状态；无成员时缺省。 */
@@ -3223,11 +3204,7 @@ export type RuntimeCommand =
   | { type: "session.regenerate"; text: string; timestamp?: number; invocations?: SlashInvocation[]; attachments?: PromptAttachment[]; sessionId?: string }
   | { type: "session.compact"; instructions?: string; sessionId?: string }
   | { type: "session.planMode"; enabled: boolean; sessionId?: string }
-  /** 会话级设计模式开关：决定 design_* 工具是否进入本会话的活动工具集（前缀
-   *  缓存纪律：会话内不再变动），并联动渲染端画布。全局总闸 settings.design.enabled
-   *  关闭时工具一律不注入（本命令仍记录会话意愿，总闸恢复后即可生效）。 */
   | { type: "session.computerMode"; enabled: boolean; sessionId?: string }
-  | { type: "session.designMode"; enabled: boolean; sessionId?: string }
   /** 会话级团队模式开关：决定 team_* 九个工具是否进入本会话的活动工具集（默认关；
    *  只在 session.new 显式继承）。关掉只撤工具，不停止已创建的成员——成员状态条
    *  仍显示并提供「全部停止」。 */
@@ -3266,7 +3243,7 @@ export type RuntimeCommand =
   | { type: "agent.select"; agentId: string; openSession?: boolean }
   | { type: "agent.save"; agent: AgentProfile }
   | { type: "agent.archive"; agentId: string; archived: boolean }
-  | { type: "settings.save"; settings: Pick<DesktopSettings, "model" | "thinkingLevel" | "accessMode" | "appearance" | "browser" | "computer" | "design" | "ssh" | "jev" | "defaultWorkspace" | "shortcuts"> }
+  | { type: "settings.save"; settings: Pick<DesktopSettings, "model" | "thinkingLevel" | "accessMode" | "appearance" | "browser" | "computer" | "ssh" | "jev" | "defaultWorkspace" | "shortcuts"> }
   /**
    * 渲染端上报的界面主题快照（只在模式/壁纸/色板变化时发，JSON 去重）。主进程不
    * 读它、不落盘（`updateSettings` 的空 diff 分支直接返回），只透传给 utility 的
@@ -3313,18 +3290,54 @@ export type RuntimeCommand =
    */
   | { type: "antigravity.connection.test"; requestId: string; antigravity?: AntigravityCliSettings }
   | { type: "memory.save"; memory: MemorySettings }
-  | { type: "memory.create"; topic: string; description: string; content: string; layer?: MemoryLayer; summary?: string; triggers?: string[]; workspaceScoped?: boolean; sessionId?: string; /** 目标助手（缺省 = 当前会话的助手）。 */ agentId?: string }
-  /** 面板更新：正文/描述至少传一个；layer/summary/triggers 可单独改（缺省保留既有值）。 */
-  | { type: "memory.update"; topic: string; description?: string; content?: string; layer?: MemoryLayer; summary?: string; triggers?: string[]; agentId?: string; /** 目标库（双库模型）；缺省按标题定位，同名时项目库优先。 */ library?: MemoryLibrary }
-  | { type: "memory.delete"; topic: string; agentId?: string; /** 目标库（双库模型）；缺省按标题定位。 */ library?: MemoryLibrary }
-  /** 面板按需读取主题正文；结果经 memory.topic / memory.topic-error 推送。 */
-  | { type: "memory.read"; topicId?: string; topic?: string; agentId?: string; /** 目标库（双库模型）；缺省按标题定位，同名时项目库优先。 */ library?: MemoryLibrary }
+  | {
+      type: "memory.create";
+      kind: MemoryKind;
+      title: string;
+      body: string;
+      evidence: string;
+      rejected?: string;
+      anchors?: string[];
+      keywords?: string[];
+      pinned?: boolean;
+      library?: MemoryLibrary;
+      agentId?: string;
+      workspace?: string;
+      sessionId?: string;
+      force?: boolean;
+    }
+  | {
+      type: "memory.update";
+      id: string;
+      kind?: MemoryKind;
+      title?: string;
+      body?: string;
+      evidence?: string;
+      rejected?: string;
+      anchors?: string[];
+      keywords?: string[];
+      pinned?: boolean;
+      status?: MemoryStatus;
+      library?: MemoryLibrary;
+      agentId?: string;
+      workspace?: string;
+    }
+  | {
+      type: "memory.delete";
+      id: string;
+      permanent?: boolean;
+      library?: MemoryLibrary;
+      agentId?: string;
+      workspace?: string;
+    }
   /** 记忆中心预览「模型实际看到的索引快照」（结果经 memory.index-preview 推送）。 */
   | { type: "memory.indexPreview" }
-  /** 记忆中心「健康」页：过大的主题、无要点的核心、陈旧、重复与索引压力。 */
+  /** 记忆中心「健康」页：失效代码锚点、长期零命中、重复候选与预算压力。 */
   | { type: "memory.health" }
-  /** 记忆中心图谱：所有助手的主题 + 索引快照 + 健康（结果经 memory.overview 推送）。 */
+  /** 记忆中心总览：所有项目库与助手库的条目、索引快照与健康检查。 */
   | { type: "memory.overview" }
+  /** 导出指定库或当前可见库为可读 Markdown（结果经 memory.export-result 推送）。 */
+  | { type: "memory.export"; library?: MemoryLibrary; agentId?: string; workspace?: string }
   | { type: "subagent.save"; subagent: SubagentDefinition; sessionId?: string }
   | { type: "subagent.delete"; id: string; scope: SubagentScope; sessionId?: string }
   /** 仅改内置子智能体的执行模型（内置定义本体只读）；model 缺省 = 回到继承默认模型。 */
@@ -3398,6 +3411,8 @@ export type RuntimeCommand =
   | { type: "automation.run.transcript"; runId?: string; sessionId?: string; agentId?: string }
   /** 看板验收状态流转：通过归档（approved）或移回待验收（pending）。 */
   | { type: "automation.run.review"; runId: string; reviewState: "approved" | "pending" }
+  /** 批量流转验收/已读状态（如「一键全部归档」「全部标为已读」「全部忽略」），单次原子写盘。 */
+  | { type: "automation.run.review.batch"; runIds: string[]; reviewState: "approved" | "pending" }
   /** 看板打回续跑：在原后台会话追加修改意见继续执行新一轮，原记录标为 reworked。 */
   | { type: "automation.run.reject"; runId: string; feedback: string }
   /** 打开某条任务（或活跃后台执行队列条目）关联的会话：优先直连 live 会话，未命中再按磁盘恢复。 */
@@ -3462,24 +3477,6 @@ export type RuntimeCommand =
   | { type: "antigravity.process.start-result"; requestId: string; ok: false; error: string }
   /** main 进程转发的 Antigravity 子进程事件（stdout/stderr/exit）；handle 由 utility 分配。 */
   | { type: "antigravity.process.event"; handle: string; event: AntigravityProcessEvent }
-  // —— 设计模式（Design Studio）：画布 ↔ utility 会话的文档命令。sessionId 走
-  // resolveTargetRecord（缺省激活会话）；designDoc 绑定是会话级，画布跟随激活会话。 ——
-  /** 列出工作区设计文档（结果经 design.docs 推送）。 */
-  | { type: "design.list"; sessionId?: string }
-  /** 新建并绑定文档（同名已存在则直接打开）；结果经 design.state 推送。 */
-  | { type: "design.new"; name: string; width?: number; height?: number; sessionId?: string }
-  /** 打开并绑定文档，结果经 design.state 推送。 */
-  | { type: "design.open"; name: string; sessionId?: string }
-  /** 批量应用 ops（原子）；成功后 revision+1 并推送 design.state，失败整批拒绝。 */
-  | { type: "design.edit"; ops: DesignOp[]; sessionId?: string }
-  /** 强制保存当前文档（每次 edit 已写盘，此处为显式落盘口）。 */
-  | { type: "design.save"; sessionId?: string }
-  /** 导出 HTML 单文件到工作区（缺省 designs/exports/<名称>.html）；结果经 design.exported 推送。 */
-  | { type: "design.export"; path?: string; sessionId?: string }
-  /** 解绑当前会话的设计文档（渲染端本地同步清空画布）。 */
-  | { type: "design.close"; sessionId?: string }
-  /** 拉取当前会话的设计状态：推送 design.state（若已绑定）+ design.docs（列表）。会话激活/创建后主动调一次。 */
-  | { type: "design.query"; sessionId?: string }
   // —— 作品（Gallery）——
   /** 发布/更新作品（实体按钮与工具共用同一形状）：同「工作区+类型+入口」重复发布 = 更新；
    *  成功后推送全量 gallery.apps。人操作，不过 AI 权限门。 */
@@ -3552,17 +3549,15 @@ export type RuntimeMessage =
   | { type: "session.search-result"; requestId: string; hits: SessionSearchHit[]; scanned: number; total: number; done: boolean; error?: string }
   /** 响应 session.inspect：会话成分快照；会话不在运行中时回 error（UI 显示重新打开提示）。 */
   | { type: "session.inspect-result"; requestId: string; sessionId?: string; inspection?: ContextInspection; error?: string }
-  | { type: "memory"; memory: MemoryTopicSummary[] }
-  /** 响应 memory.read：完整主题（含正文）；agentId = 该主题所属助手（缺省时 UI 按当前助手处理）。 */
-  | { type: "memory.topic"; topic: MemoryTopic; agentId?: string }
-  /** 响应 memory.read 的失败（主题不存在等）。 */
-  | { type: "memory.topic-error"; topicId?: string; agentId?: string; /** 目标库（双库模型）。 */ library?: MemoryLibrary; message: string }
-  /** 响应 memory.indexPreview：当前工作区可见主题的预算索引（与会话注入同一函数）。 */
+  | { type: "memory"; memory: MemoryEntry[] }
+  /** 响应 memory.indexPreview：当前会话可见记忆的冻结索引快照。 */
   | { type: "memory.index-preview"; markdown: string; characters: number; budget: number }
   /** 响应 memory.health：记忆库健康检查结果。 */
   | { type: "memory.health"; health: MemoryHealth }
-  /** 响应 memory.overview：所有助手的主题、索引快照与健康。 */
+  /** 响应 memory.overview：所有项目库与助手库的原子记忆、索引快照与健康检查。 */
   | { type: "memory.overview"; overview: MemoryOverview }
+  /** 响应 memory.export：可读 Markdown 导出文本。 */
+  | { type: "memory.export-result"; markdown: string; libraryName: string }
   /** IM 通道状态变化（主进程推送；bootstrap 也带一份当前快照）。 */
   | { type: "im.status"; status: ImStatus }
   /**
@@ -3623,7 +3618,7 @@ export type RuntimeMessage =
   | { type: "automation.run.transcript-error"; key: string; message: string }
   /** utility 进程请求用系统默认浏览器打开一个 URL（OAuth 授权页）；main 进程 shell.openExternal。 */  | { type: "open-external"; url: string }
   /** utility 进程发起的浏览器自动化操作；main 完成后以 browser-automation.result 命令回传。 */
-  | { type: "browser-automation.request"; requestId: string; sessionKey: string; request: BrowserAutomationRequest }
+  | { type: "browser-automation.request"; requestId: string; sessionKey: string; request: BrowserAutomationRequest; background?: boolean }
   /** utility 进程发起的 SSH 操作（工具 execute 内 await）；main 完成后以 ssh-automation.result 回传，绕过串行命令队列。 */
   | { type: "ssh-automation.request"; requestId: string; sessionKey: string; request: SshAutomationRequest }
   /** utility 进程通知某 Pi 会话已销毁（LRU 驱逐/删除会话/移除工作区；同 id 重建不发）——main 侧释放并关闭其绑定的自动化标签页。 */
@@ -3656,15 +3651,6 @@ export type RuntimeMessage =
   /** 子代理完整记录读取失败（文件不存在等）；弹窗内展示，不走全局 toast。 */
   | { type: "subagent.transcript-error"; childSessionId: string; message: string }
   | { type: "log"; level: "info" | "warn"; message: string }
-  // —— 设计模式推送 ——
-  /** 当前会话绑定文档的全量状态（工具/命令变更后、会话激活、design.query 时推送）；
-   *  revision 单调递增，渲染端丢弃 revision ≤ 已见的推送（防回环重渲），且只采纳
-   *  激活会话的推送（sessionId 不匹配忽略）。docId 缺省（未绑定）时清空画布。 */
-  | { type: "design.state"; sessionId: string; revision: number; docId?: string; name?: string; canvas?: DesignCanvasInfo; nodes?: DesignNode[]; dirty?: boolean }
-  /** 工作区设计文档列表（design.list / 会话激活 / design.query 时推送，全量替换）。 */
-  | { type: "design.docs"; docs: DesignDocSummary[] }
-  /** 设计导出完成（design.export 命令的成功回执；失败走 error toast）。 */
-  | { type: "design.exported"; relativePath: string }
   // —— 作品（Gallery）推送 ——
   /** 作品清单全量替换（发布/删除/更新/记录运行/启动时推送）。 */
   | { type: "gallery.apps"; apps: GalleryAppModel[] }
@@ -3703,6 +3689,8 @@ export interface DesktopBootstrap {
 }
 
 export interface DesktopApi {
+  platform?: string;
+  setTitleBarOverlay?(options: { color: string; symbolColor: string; height?: number }): Promise<void>;
   bootstrap(): Promise<DesktopBootstrap>;
   chooseWorkspace(): Promise<string | undefined>;
   /** 加号「添加附件」：系统文件对话框选文件，返回导入结果（工作区外文件自动复制进目标工作区）。 */
@@ -3736,6 +3724,8 @@ export interface DesktopApi {
   statWorkspaceFile(workspace: string, relativePath: string): Promise<WorkspaceFileStat>;
   /** 作品「运行」：把入口本地文件映射成 loopback 静态服务地址（真实 http origin）。 */
   galleryFileUrl(filePath: string, workspace?: string): Promise<string>;
+  /** 内联沙箱微件的离线 Tailwind 运行时地址（loopback 强缓存）；不可用时返回 undefined。 */
+  widgetRuntimeUrl?(): Promise<string | undefined>;
   /** 作品缩略图（data URL）：存在全局 agentDir，不在工作区内，故走专用只读通道；缺失返回 undefined。 */
   galleryThumb(fileName: string): Promise<string | undefined>;
   /**

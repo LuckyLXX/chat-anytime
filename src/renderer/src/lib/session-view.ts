@@ -1,5 +1,5 @@
 import type { SessionSummary } from "../../../shared/protocol";
-import { isAutomationSessionSummary } from "../../../shared/session-origin";
+import { isAutomationSessionSummary, isPersonalSessionSummary } from "../../../shared/session-origin";
 
 /**
  * 话题侧栏的两个视图：全部（未归档）与已归档。
@@ -11,29 +11,62 @@ import { isAutomationSessionSummary } from "../../../shared/session-origin";
  */
 export type SessionView = "active" | "archived";
 
-/** 话题列表的过滤选项：自动化运行会话默认隐藏，可在侧栏开关里临时显示。 */
+/** 话题列表的过滤选项：自动化运行会话默认隐藏；Personal 会话在工作台默认隔离（单独列于 Personal 侧栏）。 */
 export interface SessionViewOptions {
   showAutomation?: boolean;
+  /**
+   * Personal 会话隔离口径：
+   * - `"exclude"`（缺省，工作台列表）：排除 Personal 会话；
+   * - `"only"`（Personal 模式独立列表）：只保留 Personal 会话；
+   * - `"include"`：两类同时保留。
+   */
+  personal?: "exclude" | "only" | "include";
+  mainSessionPath?: string;
 }
 
 function visibleInView(session: SessionSummary, view: SessionView, options: SessionViewOptions): boolean {
   if (view === "archived" ? session.archived !== true : session.archived === true) return false;
-  if (options.showAutomation !== true && isAutomationSessionSummary(session)) return false;
+  const personalScope = options.personal ?? "exclude";
+  const personal = isPersonalSessionSummary(session, options.mainSessionPath);
+  if (personalScope === "exclude" && personal) return false;
+  if (personalScope === "only" && !personal) return false;
+  if (personalScope !== "only" && options.showAutomation !== true && isAutomationSessionSummary(session)) return false;
   return true;
 }
 
-/** 当前视图下的会话（`archived` 缺省视为未归档；自动化会话默认隐藏）。 */
+/** 当前视图下的会话（`archived` 缺省视为未归档；自动化会话默认隐藏；工作台默认隔离 Personal 会话）。 */
 export function sessionsForView(sessions: readonly SessionSummary[], view: SessionView, options: SessionViewOptions = {}): SessionSummary[] {
   return sessions.filter((session) => visibleInView(session, view, options));
 }
 
-/** 归档计数与列表同口径：隐藏的自动化会话不计入「已归档 N」。 */
+/** 归档计数与列表同口径：隐藏的自动化会话与被隔离的 Personal 会话不计入工作台「已归档 N」。 */
 export function archivedSessionCount(sessions: readonly SessionSummary[], options: SessionViewOptions = {}): number {
   let count = 0;
   for (const session of sessions) {
-    if (session.archived && (options.showAutomation === true || !isAutomationSessionSummary(session))) count += 1;
+    if (visibleInView(session, "archived", options)) count += 1;
   }
   return count;
+}
+
+/**
+ * Personal 模式独立会话列表投影：只保留 Personal 会话，按视图与关键词过滤，
+ * 置顶优先、同级按最近活动时间降序。
+ */
+export function personalSessionsForView(
+  sessions: readonly SessionSummary[],
+  view: SessionView,
+  options: { query?: string; mainSessionPath?: string } = {}
+): SessionSummary[] {
+  const search = options.query?.trim().toLowerCase() ?? "";
+  return sessionsForView(sessions, view, { personal: "only", mainSessionPath: options.mainSessionPath })
+    .filter((session) => !search || session.title.toLowerCase().includes(search))
+    .slice()
+    .sort((left, right) => (Number(right.pinned ?? false) - Number(left.pinned ?? false)) || right.modifiedAt - left.modifiedAt);
+}
+
+/** Personal 模式独立列表的已归档计数。 */
+export function personalArchivedSessionCount(sessions: readonly SessionSummary[], mainSessionPath?: string): number {
+  return archivedSessionCount(sessions, { personal: "only", mainSessionPath });
 }
 
 /**

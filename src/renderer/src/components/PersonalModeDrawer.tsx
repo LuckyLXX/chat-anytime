@@ -7,6 +7,7 @@ import {
   CircleStop,
   ExternalLink,
   Folder,
+  Globe2,
   LoaderCircle,
   Radio,
   RotateCcw,
@@ -19,10 +20,12 @@ import type {
   AutomationQueuedRun,
   AutomationQueueState,
   AutomationRunRecord,
+  BrowserBackgroundSessionInfo,
   PermissionDecision,
   PermissionRequest
 } from "../../../shared/protocol";
 import { toolLabel } from "../../../shared/locale";
+import { plainTextAutomationPreview } from "../../../shared/automation";
 import { useDesktopStore } from "../store";
 
 interface PersonalModeDrawerProps {
@@ -30,6 +33,8 @@ interface PersonalModeDrawerProps {
   queue: AutomationQueueState;
   runs: AutomationRunRecord[];
   permissions: PermissionRequest[];
+  backgroundBrowsers?: BrowserBackgroundSessionInfo[];
+  onOpenBackgroundBrowser?: (tabId: string) => void;
   onOpenPersonalSettings: () => void;
   onOpenImSettings: () => void;
   onOpenActiveTask: (item: AutomationActiveRun) => void;
@@ -58,6 +63,8 @@ export function PersonalModeDrawer({
   queue,
   runs,
   permissions,
+  backgroundBrowsers = [],
+  onOpenBackgroundBrowser,
   onOpenPersonalSettings,
   onOpenImSettings,
   onOpenActiveTask,
@@ -72,6 +79,7 @@ export function PersonalModeDrawer({
 
   const recentRuns = runs.filter((run) => run.status !== "skipped").slice(0, 10);
   const dispatchPermissions = permissions.filter((item) => Boolean(item.principal.dispatch));
+  const browserBySession = new Map(backgroundBrowsers.map((entry) => [entry.sessionKey, entry]));
 
   async function resolvePermission(requestId: string, decision: PermissionDecision): Promise<void> {
     setActionError(undefined);
@@ -115,7 +123,7 @@ export function PersonalModeDrawer({
   }
 
   return (
-    <aside className="personal-drawer" aria-label="Personal Agent 后台任务流">
+    <aside className="personal-drawer" data-pane="personal-drawer" aria-label="Personal Agent 后台任务流">
       <header className="personal-drawer-head">
         <div className="personal-drawer-title">
           <Bot size={15} />
@@ -178,6 +186,7 @@ export function PersonalModeDrawer({
             <div className="personal-card-list">
               {queue.active.map((item) => {
                 const isCurrent = Boolean(item.sessionId && activeSessionId && item.sessionId === activeSessionId);
+                const bgBrowser = item.sessionId ? browserBySession.get(item.sessionId) : undefined;
                 return (
                   <div
                     key={`active-${item.taskId}`}
@@ -218,6 +227,20 @@ export function PersonalModeDrawer({
                       <span>·</span>
                       <span>{formatDuration(Date.now() - item.startedAt)}</span>
                     </div>
+                    {bgBrowser && onOpenBackgroundBrowser && (
+                      <div className="personal-task-browser-row" onClick={(event) => event.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="personal-browser-pill"
+                          title={bgBrowser.url || "后台浏览器运行中，点击一键拉到侧边栏实时围观或人工接管"}
+                          onClick={() => onOpenBackgroundBrowser(bgBrowser.tabId)}
+                        >
+                          <Globe2 size={12} />
+                          <span>{bgBrowser.automating ? `浏览器：${bgBrowser.automating}` : (bgBrowser.title || "后台浏览器运行中")}</span>
+                          <em>{bgBrowser.foreground ? "围观中" : "查看/接管"}</em>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -314,9 +337,10 @@ export function PersonalModeDrawer({
                       {run.workspace && <><span>·</span><span><Folder size={11} />{workspaceBasename(run.workspace)}</span></>}
                       {run.changedFiles && run.changedFiles.length > 0 && <><span>·</span><span>改动 {run.changedFiles.length} 文件</span></>}
                     </div>
-                    {(run.error || run.preview) && (
-                      <p className="personal-run-preview">{run.error || run.preview}</p>
-                    )}
+                    {(() => {
+                      const summary = run.error?.trim() || (run.preview ? plainTextAutomationPreview(run.preview, 140) : "");
+                      return summary ? <p className="personal-run-preview">{summary}</p> : null;
+                    })()}
                     <div className="personal-run-actions" onClick={(event) => event.stopPropagation()}>
                       <button
                         type="button"

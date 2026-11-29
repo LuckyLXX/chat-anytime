@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import {
   Bot,
   Check,
   FolderOpen,
+  ImagePlus,
   MessageSquarePlus,
   Plus,
   Radio,
+  RotateCcw,
   Route,
   Save,
   ShieldCheck,
@@ -16,6 +18,7 @@ import {
 import type {
   AccessMode,
   DesktopSettings,
+  DivBubbleMode,
   ImChannelConfig,
   ModelOption,
   PersonalDispatchRoute,
@@ -29,12 +32,14 @@ import {
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE,
+  resolvePersonalAvatar,
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
   resolvePersonalTagline
 } from "../../shared/personal";
 import { thinkingLevelLabels } from "../../shared/locale";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
+import { AgentAvatar, readAvatarFileAsDataUrl } from "./components/AgentAvatar";
 import { ModelSelect } from "./components/ModelSelect";
 import { selectableCatalogModels } from "./lib/model-list";
 import { useDesktopStore } from "./store";
@@ -58,16 +63,24 @@ interface PersonalRouteDraft {
 
 interface PersonalDraft {
   name: string;
+  avatar: string;
   tagline: string;
   agentId: string;
   systemPrompt: string;
   defaultModel: string;
   defaultThinkingLevel: string;
+  divMode: string;
   primaryChannelId: string;
   workerAccessMode: AccessMode;
   routes: PersonalRouteDraft[];
   allowedAgentIds: string[];
 }
+
+const DIV_MODE_OPTIONS: Array<{ value: DivBubbleMode; label: string }> = [
+  { value: "off", label: "关闭（纯 Markdown）" },
+  { value: "auto", label: "智能判断（按场景使用）" },
+  { value: "always", label: "始终开启（全部回复使用）" }
+];
 
 const WORKER_ACCESS_OPTIONS: Array<{ value: AccessMode; label: string; desc: string }> = [
   { value: "workspace", label: "工作区访问 + 审批回传（推荐）", desc: "工作区内编辑文件自动放行；命令、越界路径与浏览器/SSH 回传总控单一 Bot 审批" },
@@ -134,11 +147,13 @@ function draftToRoutes(routes: PersonalRouteDraft[]): PersonalDispatchRoute[] {
 function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
   return {
     name: personal?.name ?? "",
+    avatar: personal?.avatar ?? "",
     tagline: personal?.tagline ?? "",
     agentId: personal?.agentId && personal.agentId !== PERSONAL_BUILTIN_AGENT_ID ? personal.agentId : "",
     systemPrompt: personal?.systemPrompt ?? "",
     defaultModel: personal?.defaultModel ? `${personal.defaultModel.provider}/${personal.defaultModel.id}` : "",
     defaultThinkingLevel: personal?.defaultThinkingLevel ?? "",
+    divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
     routes: routesToDraft(personal?.routes),
@@ -169,15 +184,31 @@ export function PersonalSettings({
   const [savedNotice, setSavedNotice] = useState(false);
   const [resettingThread, setResettingThread] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setError(undefined);
+    try {
+      const dataUrl = await readAvatarFileAsDataUrl(file);
+      setDraft((cur) => ({ ...cur, avatar: dataUrl }));
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "上传总控头像失败");
+    }
+  }
 
   // 当主进程回推最新的 settings.personal 时刷新表单（例如在顶栏切换模式后）。
   const syncKey = JSON.stringify({
     name: personal?.name ?? "",
+    avatar: personal?.avatar ?? "",
     tagline: personal?.tagline ?? "",
     agentId: personal?.agentId ?? "",
     systemPrompt: personal?.systemPrompt ?? "",
     defaultModel: personal?.defaultModel ?? null,
     defaultThinkingLevel: personal?.defaultThinkingLevel ?? "",
+    divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
     workerAccessMode: personal?.workerAccessMode ?? "",
     routes: personal?.routes ?? [],
@@ -214,10 +245,12 @@ export function PersonalSettings({
     return {
       enabled: true,
       ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
+      ...(draft.avatar.trim() ? { avatar: draft.avatar.trim() } : {}),
       ...(draft.tagline.trim() ? { tagline: draft.tagline.trim() } : {}),
       ...(draft.systemPrompt.trim() ? { systemPrompt: draft.systemPrompt.trim() } : {}),
       ...(parsedModel ? { defaultModel: parsedModel } : {}),
       ...(draft.defaultThinkingLevel ? { defaultThinkingLevel: draft.defaultThinkingLevel as ThinkingLevel } : {}),
+      ...(draft.divMode ? { divMode: draft.divMode as DivBubbleMode } : {}),
       ...(draft.agentId.trim() ? { agentId: draft.agentId.trim() } : {}),
       ...(draft.primaryChannelId.trim() ? { primaryChannelId: draft.primaryChannelId.trim() } : {}),
       workerAccessMode: draft.workerAccessMode,
@@ -228,6 +261,7 @@ export function PersonalSettings({
   }, [draft, personal?.mainSessionPath]);
 
   const previewDisplayName = resolvePersonalDisplayName(settings.agents, previewSettings);
+  const previewAvatar = resolvePersonalAvatar(settings.agents, previewSettings);
   const previewTagline = resolvePersonalTagline(settings.agents, previewSettings);
   const previewPrimaryChannel = resolvePersonalPrimaryChannel(settings.im, previewSettings);
   const previewPrimaryStatus = previewPrimaryChannel
@@ -332,12 +366,10 @@ export function PersonalSettings({
   }
 
   return (
-    <div className="personal-settings">
+    <div className="personal-settings" data-pane="personal-settings">
       <header className="personal-settings-bar">
         <div className="personal-settings-hero">
-          <span className="personal-settings-avatar" aria-hidden="true">
-            <Bot size={18} />
-          </span>
+          <AgentAvatar name={previewDisplayName} avatar={previewAvatar} className="personal-settings-avatar" />
           <div className="personal-settings-hero-copy">
             <strong>
               <span>{previewDisplayName}</span>
@@ -383,6 +415,19 @@ export function PersonalSettings({
             <em className="agent-card-count">{draft.systemPrompt.length} 字</em>
           </div>
           <div className="agent-card-body">
+            <div className="agent-avatar-picker">
+              <AgentAvatar name={previewDisplayName} avatar={previewAvatar} className="personal-settings-avatar" />
+              <div className="agent-avatar-picker-meta">
+                <div className="agent-avatar-picker-actions">
+                  <input ref={avatarInputRef} type="file" accept="image/*" hidden onChange={(event) => void handleAvatarChange(event)} />
+                  <button type="button" className="secondary-button compact-button" onClick={() => avatarInputRef.current?.click()}><ImagePlus size={13} />{draft.avatar ? "更换头像" : "上传头像"}</button>
+                  {draft.avatar && (
+                    <button type="button" className="secondary-button compact-button" onClick={() => setDraft((cur) => ({ ...cur, avatar: "" }))}><RotateCcw size={13} />恢复默认</button>
+                  )}
+                </div>
+                <small>显示在总控聊天气泡与顶栏；未设置时继承绑定角色头像或显示名称首字</small>
+              </div>
+            </div>
             <div className="agent-field-row">
               <label className="agent-field">
                 <span>总控名称</span>
@@ -625,13 +670,25 @@ export function PersonalSettings({
           </div>
         </section>
 
-        <section className="agent-card" aria-label="模型与思考">
+        <section className="agent-card" aria-label="模型与回复格式">
           <div className="agent-card-head">
-            <strong>模型与思考</strong>
-            <small>仅作用于个人总控主线；后台助手仍各自使用自身默认模型</small>
+            <strong>模型与回复格式</strong>
+            <small>仅作用于个人总控主线；外部 IM 通道始终自动关闭 Div 气泡以保护卡片渲染</small>
           </div>
           <div className="agent-card-body">
-            <div className="agent-field-row">
+            <div className="agent-field-row three">
+              <label className="agent-field">
+                <span>Div 气泡模式</span>
+                <select
+                  value={draft.divMode}
+                  onChange={(event) => setDraft((cur) => ({ ...cur, divMode: event.target.value }))}
+                >
+                  <option value="">默认（关闭 / 继承底座）</option>
+                  {DIV_MODE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
               <label className="agent-field">
                 <span>总控默认模型</span>
                 <ModelSelect

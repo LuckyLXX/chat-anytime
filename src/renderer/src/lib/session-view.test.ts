@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../shared/protocol";
-import { archivedSessionCount, selectSessionPaths, selectedPathsInView, sessionsForView, toggleSessionSelection } from "./session-view";
+import { PERSONAL_BUILTIN_AGENT_ID } from "../../../shared/personal";
+import {
+  archivedSessionCount,
+  personalArchivedSessionCount,
+  personalSessionsForView,
+  selectSessionPaths,
+  selectedPathsInView,
+  sessionsForView,
+  toggleSessionSelection
+} from "./session-view";
 
 function session(overrides: Partial<SessionSummary> & { path: string }): SessionSummary {
   return { id: overrides.path, workspace: "C:/work", agentId: "default", title: "话题", modifiedAt: 1, messageCount: 1, ...overrides };
@@ -32,6 +41,52 @@ describe("session view projection", () => {
     expect(archivedSessionCount([])).toBe(0);
     expect(archivedSessionCount([{ ...automation, archived: true }], { showAutomation: false })).toBe(0);
     expect(archivedSessionCount([{ ...automation, archived: true }], { showAutomation: true })).toBe(1);
+  });
+
+  it("isolates personal sessions out of workbench views and projects them in dedicated personal list", () => {
+    const personalOlder = session({
+      path: "C:/pi/sessions/p1.jsonl",
+      agentId: PERSONAL_BUILTIN_AGENT_ID,
+      title: "旧的总控会话",
+      modifiedAt: 100,
+      origin: { kind: "personal" }
+    });
+    const personalPinned = session({
+      path: "C:/pi/sessions/p2.jsonl",
+      agentId: "custom-concierge",
+      title: "置顶主线",
+      modifiedAt: 50,
+      pinned: true,
+      origin: { kind: "personal" }
+    });
+    const personalNewest = session({
+      path: "C:/pi/sessions/p3.jsonl",
+      agentId: PERSONAL_BUILTIN_AGENT_ID,
+      title: "今日日程安排",
+      modifiedAt: 200
+    });
+    const personalArchived = session({
+      path: "C:/pi/sessions/p4.jsonl",
+      agentId: PERSONAL_BUILTIN_AGENT_ID,
+      title: "已归档总控",
+      modifiedAt: 150,
+      archived: true,
+      origin: { kind: "personal" }
+    });
+    const mixed = [active, archived, automation, personalOlder, personalPinned, personalNewest, personalArchived];
+
+    // 工作台视图默认完全排除 Personal 会话与 Personal 归档计数
+    expect(sessionsForView(mixed, "active").map((item) => item.path)).toEqual([active.path]);
+    expect(archivedSessionCount(mixed)).toBe(1);
+
+    // Personal 模式独立列表只列出 Personal 会话，置顶优先、同级按 modifiedAt 降序
+    expect(personalSessionsForView(mixed, "active").map((item) => item.path))
+      .toEqual([personalPinned.path, personalNewest.path, personalOlder.path]);
+    expect(personalSessionsForView(mixed, "active", { query: "日程" }).map((item) => item.path))
+      .toEqual([personalNewest.path]);
+    expect(personalSessionsForView(mixed, "archived").map((item) => item.path))
+      .toEqual([personalArchived.path]);
+    expect(personalArchivedSessionCount(mixed)).toBe(1);
   });
 });
 

@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  decodeGitOctalEscapes,
   effectivePersonalWorkerAccessMode,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
+  formatCallbackDurationSeconds,
   normalizePersonalSettings,
+  parsePersonalTaskCallbackText,
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE,
   PERSONAL_DEFAULT_WORKER_ACCESS_MODE,
+  resolvePersonalAvatar,
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
   resolvePersonalTagline
@@ -48,6 +52,7 @@ describe("shared/personal", () => {
       systemPrompt: " 先给结论再给清单 ",
       defaultModel: { provider: " openai ", id: " gpt-5 " },
       defaultThinkingLevel: "high",
+      divMode: "auto",
       agentId: "  helper-1 ",
       primaryChannelId: " feishu ",
       workerAccessMode: "workspace",
@@ -59,6 +64,7 @@ describe("shared/personal", () => {
       systemPrompt: "先给结论再给清单",
       defaultModel: { provider: "openai", id: "gpt-5" },
       defaultThinkingLevel: "high",
+      divMode: "auto",
       agentId: "helper-1",
       primaryChannelId: "feishu",
       workerAccessMode: "workspace",
@@ -69,6 +75,7 @@ describe("shared/personal", () => {
       name: "  阿福 ",
       defaultModel: { provider: "openai", id: "" },
       defaultThinkingLevel: "invalid",
+      divMode: "bogus",
       routes: [
         { id: "r1", name: " PiDesktop ", aliases: ["插件", " 插件 ", "pi"], workspace: " D:/work/PiDesktop ", agentId: "coder", accessMode: "workspace", note: " 桌面端 " },
         { id: "bad", name: "", workspace: "D:/work/missing" },
@@ -147,5 +154,59 @@ describe("shared/personal", () => {
     // Falls back to enabled custom when Feishu is disabled.
     const disabledFeishu: ImSettings = { enabled: true, channels: [{ ...FEISHU, enabled: false }, CUSTOM] };
     expect(resolvePersonalPrimaryChannel(disabledFeishu, { enabled: true })?.id).toBe("custom-ops");
+  });
+
+  it("preserves valid avatar data URLs and resolves custom > bound agent > undefined", () => {
+    const validAvatar = "data:image/png;base64,iVBORw0KGgo=";
+    const agentAvatar = "data:image/webp;base64,UklGRh4AAABXRUJQ";
+    const helper = {
+      id: "helper-1",
+      name: "黑鱼河",
+      description: "开发",
+      avatar: agentAvatar,
+      systemPrompt: "",
+      divMode: "off",
+      defaultThinkingLevel: "medium",
+      tools: { read: true, bash: true, powershell: false, edit: true, write: true, grep: true, find: true, ls: true }
+    } as AgentProfile;
+    expect(normalizePersonalSettings({ enabled: true, avatar: validAvatar })?.avatar).toBe(validAvatar);
+    expect(normalizePersonalSettings({ enabled: true, avatar: "javascript:alert(1)" })?.avatar).toBeUndefined();
+    expect(resolvePersonalAvatar([helper], { enabled: true, agentId: "helper-1" })).toBe(agentAvatar);
+    expect(resolvePersonalAvatar([helper], { enabled: true, agentId: "helper-1", avatar: validAvatar })).toBe(validAvatar);
+    expect(resolvePersonalAvatar([helper], { enabled: true })).toBeUndefined();
+  });
+
+  it("parsePersonalTaskCallbackText extracts structured capsule fields and decodes legacy git octal escapes", () => {
+    const sample = [
+      "[后台任务回报] ChatAnyTime 未提交改动提交（已完成 · 第 2 轮）",
+      "runId: 66b8fc39-d54b | taskId: 92c99029-6702 | 助手: 黑鱼河 (开发) | 工作区: PiDesktop (D:\\Utools插件\\PiDesktop) | 耗时: 965s",
+      String.raw`改动文件（20）：AGENTS.md, docs/IM/\344\270\255\346\226\207.md …`,
+      "输出摘要：提交完成：4 个本地 commit",
+      "",
+      "请向用户简洁汇报这次后台任务的结论与关键产物（如需更多细节可调用 task_result；若用户后续要求补充可直接用 task_followup）。"
+    ].join("\n");
+    const parsed = parsePersonalTaskCallbackText(sample);
+    expect(parsed).toEqual({
+      taskName: "ChatAnyTime 未提交改动提交",
+      status: "ok",
+      statusLabel: "已完成",
+      round: 2,
+      runId: "66b8fc39-d54b",
+      taskId: "92c99029-6702",
+      agentName: "黑鱼河 (开发)",
+      workspaceName: "PiDesktop",
+      workspacePath: "D:\\Utools插件\\PiDesktop",
+      durationSeconds: 965,
+      durationText: "16m05s",
+      changedFileCount: 20,
+      changedFiles: ["AGENTS.md", "docs/IM/中文.md"],
+      changedFilesTruncated: true,
+      preview: "提交完成：4 个本地 commit"
+    });
+    expect(parsePersonalTaskCallbackText("普通用户消息")).toBeUndefined();
+    expect(decodeGitOctalEscapes(String.raw`docs/\344\270\255\346\226\207.md`)).toBe("docs/中文.md");
+    expect(formatCallbackDurationSeconds(45)).toBe("45s");
+    expect(formatCallbackDurationSeconds(965)).toBe("16m05s");
+    expect(formatCallbackDurationSeconds(3720)).toBe("1h02m");
   });
 });

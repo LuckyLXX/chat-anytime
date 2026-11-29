@@ -67,7 +67,8 @@ describe("runtime-personal", () => {
       tagline: "私人管家",
       systemPrompt: "称呼我为老板",
       defaultModel: { provider: "openai", id: "gpt-5" },
-      defaultThinkingLevel: "high"
+      defaultThinkingLevel: "high",
+      divMode: "always"
     });
     expect(customized.id).toBe(PERSONAL_BUILTIN_AGENT_ID);
     expect(customized.name).toBe("阿福");
@@ -76,6 +77,15 @@ describe("runtime-personal", () => {
     expect(customized.systemPrompt).toContain("称呼我为老板");
     expect(customized.defaultModel).toEqual({ provider: "openai", id: "gpt-5" });
     expect(customized.defaultThinkingLevel).toBe("high");
+    expect(customized.divMode).toBe("always");
+
+    const overriddenCustom = resolvePersonalAgent([custom], {
+      enabled: true,
+      agentId: "jarvis",
+      divMode: "auto"
+    });
+    expect(overriddenCustom.id).toBe("jarvis");
+    expect(overriddenCustom.divMode).toBe("auto");
   });
 
   it("builds lightweight personal dispatch tools within strict prefix budget", async () => {
@@ -217,13 +227,16 @@ describe("runtime-personal", () => {
     expect(notice.title).toContain("数据库迁移");
   });
 
-  it("extracts workspace summary from package.json, memory topics, and AGENTS.md fallback", () => {
+  it("extracts workspace summary from package.json, memory topics, and AGENTS.md fallback", async () => {
     const dir = mkdtempSync(join(tmpdir(), "pidesktop-ws-summary-"));
     try {
       const appDir = join(dir, "app");
-      mkdirSync(join(appDir, ".pidesktop", "memory", "topics"), { recursive: true });
+      mkdirSync(appDir, { recursive: true });
       writeFileSync(join(appDir, "package.json"), JSON.stringify({ name: "order-svc", description: "订单聚合服务" }), "utf8");
-      writeFileSync(join(appDir, ".pidesktop", "memory", "topics", "arch.md"), "---\ntitle: 订单状态机设计\n---\nbody\n", "utf8");
+      const { createMemoryStore, workspaceMemoryDbPathFor } = await import("./memory-store.js");
+      const memStore = createMemoryStore({ dbPath: workspaceMemoryDbPathFor(appDir), library: "project", workspace: appDir });
+      memStore.save({ kind: "decision", title: "订单状态机设计", body: "状态流转不可回退。", evidence: "架构评审" });
+      memStore.close();
 
       const summary = inspectWorkspaceSummary(appDir, { bypassCache: true });
       expect(summary).toContain("order-svc — 订单聚合服务");

@@ -232,14 +232,21 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("personalDispatchGuard:");
     expect(runtime).toContain("runtimePersonal.inspectWorkspaceSummary(");
     expect(runtime).toContain("filterPersonalDispatchAgents(");
+    expect(runtime).toContain("async function allSessionScopes()");
+    expect(runtime).toContain("function isPersonalSessionTarget(");
+    expect(runtime).toContain("function syncPersonalMainSessionPointer(");
   });
 
-  it("渲染端接入个人模式切换、权威快照消费、独立配置页与后台任务流抽屉", () => {
+  it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {
     expect(store).toContain('case "personal.settings":');
     expect(store).toContain("request.principal.dispatch?.replySessionId === sessionId");
     expect(app).toContain("<PersonalModeDrawer");
     expect(app).toContain("<PersonalSettings");
+    expect(app).toContain("personalSessionsForView(");
+    expect(app).toContain("personal-session-list");
     expect(app).toContain("hideAutomationOriginBanner={!isViewingPersonalMain}");
+    expect(app).toContain("onBrowserSendToBackground={sendBrowserTabToBackground}");
+    expect(app).toContain('event.action === "background-sessions"');
     expect(app).toContain('type: "personal.save"');
     expect(app).toContain('type: "personal.focusMain"');
     expect(app).toContain('type: "automation.session.open"');

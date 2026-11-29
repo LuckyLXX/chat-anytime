@@ -1,7 +1,8 @@
-import { closeSync, openSync, readdirSync, readFileSync, readSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { peekProjectMemoryTitles } from "./memory-store.js";
 import type {
   AccessMode,
   AgentProfile,
@@ -33,7 +34,7 @@ export const PERSONAL_CONCIERGE_SYSTEM_PROMPT = [
   "- 低置信度：无法识别项目或未找到对应工作区时，先列出 `roster_list` 里的候选项目与可用助手请用户指定，严禁留空工作区、派到 `personal-home` 或派给总控自己。",
   "追踪与追加：查看某次运行完整结果与改动文件用 `task_result`；向正在运行或排队中的后台任务追加消息/纠偏，或对已完成任务补充修改，统一用 `task_followup`（传 `taskId` 或 `runId`，运行中支持 `mode=\"followUp\"` 温和追加或 `\"steer\"` 立即纠偏）；中止任务用 `task_cancel`。",
   "回执汇总：当收到 `[后台任务回报]` 时，将结果要点、改动文件或阻塞卡点简明汇报给用户。",
-  "个人记忆：当用户告知项目简称、常用工作区路径或派单偏好时，用 `memory_write` 写入个人记忆库以便下次直接路由。"
+  "个人记忆：当用户告知项目简称、常用工作区路径或派单偏好时，用 `memory_save` 写入个人记忆库以便下次直接路由。"
 ].join("\n");
 
 function mergePersonalSystemPrompt(basePrompt: string, customPrompt?: string, customName?: string): string {
@@ -57,8 +58,9 @@ export function createPersonalConciergeAgent(personal?: PersonalModeSettings): A
     id: PERSONAL_BUILTIN_AGENT_ID,
     name,
     description,
+    ...(personal?.avatar ? { avatar: personal.avatar } : {}),
     systemPrompt: mergePersonalSystemPrompt(PERSONAL_CONCIERGE_SYSTEM_PROMPT, personal?.systemPrompt, name),
-    divMode: "off",
+    divMode: personal?.divMode ?? "off",
     ...(personal?.defaultModel ? { defaultModel: personal.defaultModel } : {}),
     defaultThinkingLevel: personal?.defaultThinkingLevel ?? "medium",
     tools: {
@@ -92,20 +94,23 @@ export function resolvePersonalAgent(
     const matched = agents.find((agent) => agent.id === requested && !agent.archived);
     if (matched) {
       const customName = personal?.name?.trim();
+      const customAvatar = personal?.avatar;
       const customTagline = personal?.tagline?.trim();
       const customPrompt = personal?.systemPrompt?.trim();
-      if (!customName && !customTagline && !customPrompt && !personal?.defaultModel && !personal?.defaultThinkingLevel) {
+      if (!customName && !customAvatar && !customTagline && !customPrompt && !personal?.defaultModel && !personal?.defaultThinkingLevel && !personal?.divMode) {
         return matched;
       }
       return {
         ...matched,
         ...(customName ? { name: customName } : {}),
+        ...(customAvatar ? { avatar: customAvatar } : {}),
         ...(customTagline ? { description: customTagline } : {}),
         ...(customPrompt || customName
           ? { systemPrompt: mergePersonalSystemPrompt(matched.systemPrompt, customPrompt, customName) }
           : {}),
         ...(personal?.defaultModel ? { defaultModel: personal.defaultModel } : {}),
-        ...(personal?.defaultThinkingLevel ? { defaultThinkingLevel: personal.defaultThinkingLevel } : {})
+        ...(personal?.defaultThinkingLevel ? { defaultThinkingLevel: personal.defaultThinkingLevel } : {}),
+        ...(personal?.divMode ? { divMode: personal.divMode } : {})
       };
     }
   }
@@ -193,25 +198,7 @@ function readPackageSummary(workspacePath: string): string | undefined {
 }
 
 function readProjectMemoryTitles(workspacePath: string): string[] {
-  const topicsDir = join(workspacePath, ".pidesktop", "memory", "topics");
-  let names: string[];
-  try {
-    names = readdirSync(topicsDir).filter((name) => name.toLowerCase().endsWith(".md")).slice(0, 6);
-  } catch {
-    return [];
-  }
-  const titles: string[] = [];
-  for (const name of names) {
-    const head = readPrefixUtf8(join(topicsDir, name), 400);
-    if (!head) continue;
-    const match = head.match(/^title:\s*(.+)$/mu);
-    const title = match?.[1]?.trim().replace(/^["']|["']$/gu, "");
-    if (title) {
-      titles.push(clipText(title, 26));
-      if (titles.length >= 4) break;
-    }
-  }
-  return titles;
+  return peekProjectMemoryTitles(workspacePath, 4).map((title) => clipText(title, 26));
 }
 
 function readAgentsMdLead(workspacePath: string): string | undefined {

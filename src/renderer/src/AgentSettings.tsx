@@ -4,14 +4,17 @@ import {
   Bot,
   Check,
   Copy,
+  ImagePlus,
   Puzzle,
+  RotateCcw,
   Save,
   Search,
   Terminal,
   Wrench,
   X
 } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
+import { agentAvatarColor } from "../../shared/avatar";
 import { resourceScopeLabels, thinkingLevelLabels, toolLabel } from "../../shared/locale";
 import type {
   AgentProfile,
@@ -23,6 +26,7 @@ import type {
   ThinkingLevel
 } from "../../shared/protocol";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
+import { AgentAvatar, readAvatarFileAsDataUrl } from "./components/AgentAvatar";
 import { ModelSelect } from "./components/ModelSelect";
 
 /**
@@ -61,19 +65,6 @@ const SKILL_SCOPE_TAG: Partial<Record<ResourceCatalog["skills"][number]["scope"]
   global: "全局",
   project: "项目"
 };
-
-/** 角色头像色板：按角色 id 稳定取色，避免每次渲染变色。 */
-const AVATAR_COLORS = ["#4f46e5", "#0d9488", "#d97706", "#e11d48", "#7c3aed", "#2563eb", "#059669", "#ea580c"];
-
-function avatarColor(agentId: string): string {
-  let hash = 0;
-  for (let index = 0; index < agentId.length; index += 1) hash = (hash * 31 + agentId.charCodeAt(index)) >>> 0;
-  return AVATAR_COLORS[hash % AVATAR_COLORS.length]!;
-}
-
-function avatarText(name: string): string {
-  return name.trim().slice(0, 1) || "?";
-}
 
 /** 角色级 Skill 生效值：overlay 优先，否则跟随 Skill 自身默认。 */
 function agentSkillEnabled(agent: AgentProfile, skill: ResourceCatalog["skills"][number]): boolean {
@@ -121,6 +112,21 @@ export function AgentSettings({
 }: AgentSettingsProps): ReactNode {
   const [query, setQuery] = useState("");
   const [skillQuery, setSkillQuery] = useState("");
+  const [avatarError, setAvatarError] = useState<string>();
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>): Promise<void> {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setAvatarError(undefined);
+    try {
+      const dataUrl = await readAvatarFileAsDataUrl(file);
+      onUpdate({ avatar: dataUrl });
+    } catch (cause) {
+      setAvatarError(cause instanceof Error ? cause.message : "上传头像失败");
+    }
+  }
   const visibleAgents = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     return agents
@@ -191,7 +197,7 @@ export function AgentSettings({
                   className={agent.id === selectedAgent.id ? "agent-rail-item active" : "agent-rail-item"}
                   onClick={() => onSelect(agent.id)}
                 >
-                  <span className="agent-rail-avatar" style={{ background: avatarColor(agent.id) }}>{avatarText(agent.name)}</span>
+                  <AgentAvatar name={agent.name} avatar={agent.avatar} className="agent-rail-avatar" style={{ background: agentAvatarColor(agent.id) }} fallback="?" />
                   <span className="agent-rail-copy">
                     <strong>{agent.name}{agent.id === activeAgentId && <em className="agent-rail-live">使用中</em>}</strong>
                     <small>{agent.description || "未填写说明"}</small>
@@ -204,7 +210,7 @@ export function AgentSettings({
 
       <div className="agent-editor">
         <header className="agent-editor-bar">
-          <span className="agent-editor-avatar" style={{ background: avatarColor(selectedAgent.id) }}>{avatarText(selectedAgent.name)}</span>
+          <AgentAvatar name={selectedAgent.name} avatar={selectedAgent.avatar} className="agent-editor-avatar" style={{ background: agentAvatarColor(selectedAgent.id) }} fallback="?" />
           <span className="agent-editor-title">
             <strong>{selectedAgent.name || "未命名角色"}</strong>
             <small>{selectedAgent.description || "未填写说明"}</small>
@@ -220,6 +226,19 @@ export function AgentSettings({
           <section className="agent-card" aria-label="身份">
             <div className="agent-card-head"><strong>身份</strong><small>显示在角色列表与侧栏</small></div>
             <div className="agent-card-body">
+              <div className="agent-avatar-picker">
+                <AgentAvatar name={selectedAgent.name} avatar={selectedAgent.avatar} className="agent-editor-avatar" style={{ background: agentAvatarColor(selectedAgent.id) }} fallback="?" />
+                <div className="agent-avatar-picker-meta">
+                  <div className="agent-avatar-picker-actions">
+                    <input ref={avatarInputRef} type="file" accept="image/*" hidden onChange={(event) => void handleAvatarChange(event)} />
+                    <button type="button" className="secondary-button compact-button" onClick={() => avatarInputRef.current?.click()}><ImagePlus size={13} />{selectedAgent.avatar ? "更换头像" : "上传头像"}</button>
+                    {selectedAgent.avatar && (
+                      <button type="button" className="secondary-button compact-button" onClick={() => { setAvatarError(undefined); onUpdate({ avatar: undefined }); }}><RotateCcw size={13} />恢复默认</button>
+                    )}
+                  </div>
+                  <small>{avatarError || "显示在聊天气泡与角色列表；未设置时默认展示角色名首字"}</small>
+                </div>
+              </div>
               <div className="agent-field-row">
                 <label className="agent-field"><span>名称</span><input value={selectedAgent.name} onChange={(event) => onUpdate({ name: event.target.value })} /></label>
                 <label className="agent-field"><span>说明</span><input value={selectedAgent.description} placeholder="一句话描述这个角色的用途" onChange={(event) => onUpdate({ description: event.target.value })} /></label>

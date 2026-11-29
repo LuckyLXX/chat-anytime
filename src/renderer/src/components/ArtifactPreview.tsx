@@ -1,4 +1,4 @@
-import { AlertCircle, Brain, Check, ClipboardList, Code2, Eye, File, FileCode2, FileDiff, FileText, Globe2, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
+import { AlertCircle, Check, ClipboardList, Code2, Eye, File, FileCode2, FileDiff, FileText, Globe2, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from "react";
 import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, WorkspaceFilePreview } from "../../../shared/protocol";
 import { IMAGE_PREVIEW_LIMIT_BYTES, workspaceFilePreviewUrl } from "../../../shared/protocol";
@@ -9,7 +9,6 @@ import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewD
 import { MarkdownOutline } from "./MarkdownOutline";
 import type { PreviewSelection } from "../lib/preview-selection";
 import { PreviewSelectionPopover } from "./PreviewSelectionPopover";
-import { MemoryPreviewContent } from "./MemoryPreview";
 import type { EditorSaveStatus } from "./MarkdownEditor";
 import { CodeBlock, MarkdownPreviewContent } from "./RichContent";
 import { PreviewDeviceMenu } from "./PreviewDeviceMenu";
@@ -42,7 +41,6 @@ export type PreviewTarget =
   | { type: "file"; file: WorkspaceFilePreview; workspace?: string }
   | { type: "diff"; title: string; path?: string; patch: string }
   | { type: "plan"; title: string; content: string }
-  | { type: "memory"; topicId: string; title: string; /** 主题所属助手（缺省 = 当前会话的助手）。 */ agentId?: string }
   | { type: "loading"; title: string; path: string }
   | { type: "error"; title: string; path: string; message: string };
 
@@ -121,14 +119,12 @@ function targetMetadata(target: PreviewTarget): { title: string; path?: string; 
   if (target.type === "ssh-terminal") return { title: target.hostName, label: "SSH" };
   if (target.type === "file") return { title: target.file.name, path: target.file.relativePath, label: target.file.kind === "code" ? (target.file.language ?? "CODE").toUpperCase() : target.file.kind.toUpperCase() };
   if (target.type === "plan") return { title: target.title, label: "PLAN" };
-  if (target.type === "memory") return { title: target.title, label: "MEMORY" };
   if (target.type === "diff") return { title: target.title, path: target.path, label: "DIFF" };
   return { title: target.title, path: target.path, label: target.type === "loading" ? "LOADING" : "ERROR" };
 }
 
 function targetIcon(target: PreviewTarget): ReactNode {
   if (target.type === "diff") return <Code2 size={15} />;
-  if (target.type === "memory") return <Brain size={15} />;
   if (target.type === "browser") return <Globe2 size={15} />;
   if (target.type === "terminal") return <Terminal size={15} />;
   if (target.type === "ssh" || target.type === "ssh-terminal") return <Server size={15} />;
@@ -206,7 +202,7 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
-export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onSelectionSubmit, onSshConnect, onPublishFile }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（预览面板里的实体按钮）。 */ onPublishFile?(relativePath: string, name: string): void }): ReactNode {
+export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onPublishFile }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（预览面板里的实体按钮）。 */ onPublishFile?(relativePath: string, name: string): void }): ReactNode {
   const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   if (!active) {
     return (
@@ -239,7 +235,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const target = active.target;
   const artifact = targetArtifact(target);
   const dynamic = Boolean(artifact && isDynamicArtifact(artifact));
-  const markdownEditable = (!artifact && target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated) || target.type === "memory";
+  const markdownEditable = !artifact && target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated;
   const editing = activeEditorState?.editing !== false;
   const [paused, setPaused] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -268,7 +264,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const outlineOpen = outlineModes[activeTabId] === true;
   // 大纲按钮只对 markdown 类预览有意义（文件预览 / 计划）。
   const outlineable = !showSource && !artifact && (target.type === "plan" || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated));
-  const sourceable = Boolean(artifact) || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined) || target.type === "plan" || target.type === "memory";
+  const sourceable = Boolean(artifact) || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined) || target.type === "plan";
   const device = deviceModes[activeTabId] ?? storedPreviewDevice();
   const fit = deviceFits[activeTabId] ?? storedPreviewFit();
   const deviceable = Boolean(artifact);
@@ -461,7 +457,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
 
   const selectionSupported = (target.type === "artifact" && showSource)
     || (target.type === "file" && ["markdown", "code", "text", "html", "svg"].includes(target.file.kind))
-    || target.type === "diff" || target.type === "plan" || target.type === "memory";
+    || target.type === "diff" || target.type === "plan";
   const selectionSource = targetMetadata(target).path ?? targetMetadata(target).title;
 
   return (
@@ -481,7 +477,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         })}
         <div className="preview-tab-add-shell" ref={addMenuRef}>
           <button type="button" className="preview-tab-add" aria-label="新建预览标签" aria-haspopup="menu" aria-expanded={addMenuOpen} title="新建预览标签" onClick={() => setAddMenuOpen((open) => !open)}><Plus size={14} /></button>
-          {addMenuOpen && <div className="preview-open-menu" role="menu" aria-label="新建预览标签">
+          {addMenuOpen && <div className="preview-open-menu" data-surface="popover" role="menu" aria-label="新建预览标签">
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddReview?.(); }} disabled={!reviewAvailable}><FileDiff size={16} /><span>审阅</span></button>
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddTerminal?.(); }}><Terminal size={16} /><span>终端</span></button>
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddSsh?.(); }}><Server size={16} /><span>SSH</span></button>
@@ -525,12 +521,11 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             </div>
           </div>
         )}
-        {!showSource && target.type === "browser" && <Suspense fallback={<PreviewPaneFallback label="正在载入浏览器…" />}><BrowserPreview suspended={browserSuspended} tabId={activeTabId} focusAddress={target.focusAddress} onPickSend={onBrowserPickSend} onTextSelection={handleBrowserTextSelection} onStateChange={(state) => onBrowserStateChange?.(activeTabId, state)} /></Suspense>}
+        {!showSource && target.type === "browser" && <Suspense fallback={<PreviewPaneFallback label="正在载入浏览器…" />}><BrowserPreview suspended={browserSuspended} tabId={activeTabId} focusAddress={target.focusAddress} onPickSend={onBrowserPickSend} onTextSelection={handleBrowserTextSelection} onStateChange={(state) => onBrowserStateChange?.(activeTabId, state)} onSendToBackground={onBrowserSendToBackground} /></Suspense>}
         {target.type === "terminal" && <Suspense fallback={<PreviewPaneFallback label="正在载入终端…" />}><TerminalPanel terminalId={active.id} workspace={workspace} cwd={target.cwd} initialCommand={target.initialCommand} /></Suspense>}
         {target.type === "ssh" && <Suspense fallback={<PreviewPaneFallback label="正在载入 SSH…" />}><SshPanel onConnect={(host, initialPath) => onSshConnect?.(host, initialPath)} /></Suspense>}
         {target.type === "ssh-terminal" && <Suspense fallback={<PreviewPaneFallback label="正在载入终端…" />}><SshTerminalPanel terminalId={target.terminalId} hostId={target.hostId} hostName={target.hostName} workspace={workspace} initialPath={target.initialPath} /></Suspense>}
         {!showSource && target.type === "plan" && <MarkdownPreviewBlock content={target.content} identity={`plan-${activeTabId}`} outlineOpen={outlineOpen} artifactPrefix={`plan-${activeTabId}`} onOpenArtifact={onOpenArtifact} workspace={workspace} />}
-        {target.type === "memory" && <MemoryPreviewContent key={`${target.agentId ?? ""}:${target.topicId}`} topicId={target.topicId} agentId={target.agentId} tabId={activeTabId} showSource={showSource} editorState={activeEditorState} onEditorChange={onActiveEditorChange} onEditorSaved={onActiveEditorSaved} onEditorStatusChange={onActiveEditorStatusChange} onSaveError={onActiveEditorSaveError} onOpenArtifact={onOpenArtifact} />}
         {!showSource && !artifact && target.type === "file" && <FilePreviewContent file={target.file} tabId={activeTabId} onOpenArtifact={onOpenArtifact} workspace={target.workspace ?? workspace} editorState={activeEditorState} outlineOpen={outlineOpen} onEditorChange={onActiveEditorChange} onEditorContentChange={onActiveEditorContentChange} onEditorSaved={onActiveEditorSaved} onEditorStatusChange={onActiveEditorStatusChange} onEditorSaveError={onActiveEditorSaveError} onResolveConflict={onActiveEditorResolveConflict} />}
         {target.type === "diff" && <div className="preview-scroll preview-diff"><Suspense fallback={<PreviewPaneFallback label="正在载入差异…" />}><DiffView patch={target.patch} /></Suspense></div>}
         {selectionSupported && onSelectionSubmit && <PreviewSelectionPopover key={active.id} rootRef={selectionRootRef} source={selectionSource} enabled={selectionSupported} onSubmit={onSelectionSubmit} />}

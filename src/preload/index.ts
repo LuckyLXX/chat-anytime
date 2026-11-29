@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserElementPick, BrowserTextSelection, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent, DesktopApi, GalleryPanelOptions, GalleryServiceStartRequest, RuntimeCommand, RuntimeMessage, SshCommand, SshEventData, SshRevealEvent, TerminalCommand, TerminalEventData } from "../shared/protocol.js";
 
 const api: DesktopApi = {
+  platform: process.platform,
+  setTitleBarOverlay: (options) => ipcRenderer.invoke("desktop:set-titlebar-overlay", options),
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
   chooseWorkspace: () => ipcRenderer.invoke("desktop:choose-workspace"),
   chooseAttachments: (workspace?: string) => ipcRenderer.invoke("desktop:choose-attachments", workspace),
@@ -30,6 +32,7 @@ const api: DesktopApi = {
   workspaceDirectoryExists: (path: string) => ipcRenderer.invoke("desktop:workspace-directory-exists", path),
   statWorkspaceFile: (workspace: string, relativePath: string) => ipcRenderer.invoke("desktop:stat-workspace-file", workspace, relativePath),
   galleryFileUrl: (filePath: string, workspace?: string) => ipcRenderer.invoke("gallery:file-url", filePath, workspace),
+  widgetRuntimeUrl: () => ipcRenderer.invoke("widget:runtime-url"),
   galleryThumb: (fileName: string) => ipcRenderer.invoke("gallery:thumb", fileName),
   galleryAwaitService: (input: { url: string; timeoutMs?: number }) => ipcRenderer.invoke("gallery:await-service", input),
   galleryServiceStart: (input: GalleryServiceStartRequest) => ipcRenderer.invoke("gallery:service-start", input),

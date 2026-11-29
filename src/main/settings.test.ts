@@ -114,10 +114,10 @@ describe("desktop settings migration", () => {
   });
 
   it("keeps interface tuning and drops invalid density/radius values", () => {
-    const result = migrateSettings({ appearance: { theme: "dark", tune: { density: "compact", radius: "round" } } });
-    expect(result.settings.appearance.tune).toEqual({ density: "compact", radius: "round" });
-    expect(normalizeInterfaceTuning({ density: "huge", radius: "blob" })).toBeUndefined();
-    expect(normalizeInterfaceTuning({ density: "relaxed", radius: "blob" })).toEqual({ density: "relaxed" });
+    const result = migrateSettings({ appearance: { theme: "dark", tune: { density: "compact", radius: "round", chatStyle: "editorial" } } });
+    expect(result.settings.appearance.tune).toEqual({ density: "compact", radius: "round", chatStyle: "editorial" });
+    expect(normalizeInterfaceTuning({ density: "huge", radius: "blob", chatStyle: "classic" })).toBeUndefined();
+    expect(normalizeInterfaceTuning({ density: "relaxed", radius: "blob", chatStyle: "bubble" })).toEqual({ density: "relaxed", chatStyle: "bubble" });
     expect(normalizeInterfaceTuning(undefined)).toBeUndefined();
     expect(migrateSettings({ appearance: { theme: "system" } }).settings.appearance.tune).toBeUndefined();
   });
@@ -338,10 +338,10 @@ describe("desktop settings migration", () => {
   });
 
   it("migrates the live theme controls and custom CSS", () => {
-    const result = migrateSettings({ appearance: { theme: "dark", themePreset: "rose", customCss: ".message { outline: 1px solid red; }", showThinking: false } });
+    const result = migrateSettings({ appearance: { theme: "dark", themePreset: "default", customCss: ".message { outline: 1px solid red; }", showThinking: false } });
     expect(result.settings.appearance).toEqual({
       theme: "dark",
-      themePreset: "rose",
+      themePreset: "default",
       customCss: ".message { outline: 1px solid red; }",
       customThemes: [],
       motion: true,
@@ -355,8 +355,10 @@ describe("desktop settings migration", () => {
     expect(result.settings.appearance).toEqual({ theme: "system", themePreset: "default", customCss: "", customThemes: [], motion: true, showThinking: true, showGalleryWall: true });
   });
 
-  it("accepts the expanded reference theme presets", () => {
-    expect(migrateSettings({ appearance: { themePreset: "ocean" } }).settings.appearance.themePreset).toBe("ocean");
+  it("migrates retired built-in preset ids back to default", () => {
+    for (const legacy of ["ocean", "rose", "blue-dream"]) {
+      expect(migrateSettings({ appearance: { themePreset: legacy } }).settings.appearance.themePreset).toBe("default");
+    }
   });
 
   it("空态作品墙开关：缺省展示，显式 false 重启后仍然是 false", () => {
@@ -591,5 +593,19 @@ describe("内网 Skill 商店配置（settings.intranetStore）", () => {
     const migrated = migrateSettings({ intranetStore: { baseUrl: "http://corp.local/store/" } });
     expect(migrated.settings.intranetStore).toEqual({ baseUrl: "http://corp.local/store" });
     expect(migrateSettings({}).settings.intranetStore).toBeUndefined();
+  });
+});
+
+describe("角色头像（AgentProfile.avatar）", () => {
+  it("migrateSettings 保留合法 data URL 头像并剔除非法值", () => {
+    const valid = "data:image/png;base64,iVBORw0KGgo=";
+    const migrated = migrateSettings({
+      agents: [
+        { id: "default", name: "黑鱼河", avatar: valid },
+        { id: "bad", name: "测试", avatar: "javascript:alert(1)" }
+      ]
+    });
+    expect(migrated.settings.agents.find((agent) => agent.id === "default")?.avatar).toBe(valid);
+    expect(migrated.settings.agents.find((agent) => agent.id === "bad")?.avatar).toBeUndefined();
   });
 });

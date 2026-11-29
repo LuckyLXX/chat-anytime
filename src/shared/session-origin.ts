@@ -1,4 +1,5 @@
 import type { SessionOrigin, SessionSummary } from "./protocol.js";
+import { PERSONAL_BUILTIN_AGENT_ID } from "./personal.js";
 
 /**
  * 会话来源标记的共享口径（2026-11-02 自动化任务面板 P0；2026-11-12 扩到 IM）。
@@ -78,7 +79,24 @@ export function isImSessionSummary(session: Pick<SessionSummary, "origin">): boo
   return session.origin?.kind === "im";
 }
 
-/** 是否为 Personal Agent 单入口总控主线会话。 */
-export function isPersonalSessionSummary(session: Pick<SessionSummary, "origin">): boolean {
-  return session.origin?.kind === "personal";
+function normalizeSessionPathKey(path: string): string {
+  return path.trim().replace(/\\/gu, "/").toLowerCase();
+}
+
+/**
+ * 是否为 Personal Agent 单入口总控会话。
+ *
+ * 判定顺序：持久 origin 标记 → 内置虚拟总控角色 id → 当前配置的 mainSessionPath 兜底。
+ * 工作台列表与 Personal 模式独立列表共用此口径，保证两套会话列表彻底隔离、零漂移。
+ */
+export function isPersonalSessionSummary(
+  session: Pick<SessionSummary, "origin"> & { agentId?: string; path?: string },
+  mainSessionPath?: string
+): boolean {
+  if (session.origin?.kind === "personal") return true;
+  if (session.agentId?.toLowerCase() === PERSONAL_BUILTIN_AGENT_ID) return true;
+  if (mainSessionPath && session.path) {
+    return normalizeSessionPathKey(session.path) === normalizeSessionPathKey(mainSessionPath);
+  }
+  return false;
 }

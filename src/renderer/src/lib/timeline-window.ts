@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../../../shared/protocol";
+import { PERSONAL_TASK_CALLBACK_PREFIX } from "../../../shared/personal";
 
 /**
  * 时间线窗口化（T10，2026-09-26）。
@@ -49,6 +50,12 @@ export function messageTextLength(message: ChatMessage): number {
  * 的气泡宽度估算，刻意保守（宁可高估一点，滚动条刻度偏大比跳位好）。
  */
 export function estimateMessageHeight(message: ChatMessage): number {
+  if (message.role === "user") {
+    const firstText = message.blocks.find((block) => block.type === "text");
+    if (firstText && firstText.type === "text" && firstText.text.trimStart().startsWith(PERSONAL_TASK_CALLBACK_PREFIX)) {
+      return 48;
+    }
+  }
   const chars = messageTextLength(message);
   const lines = Math.max(1, Math.ceil(chars / 46));
   return Math.min(4000, Math.max(64, 56 + lines * 26));

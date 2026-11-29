@@ -1,5 +1,4 @@
 import { create } from "zustand";
-import { memoryCacheKey } from "./lib/memory-format";
 import { applyResumeStatePatch, applyRuntimeStatePatch, applySessionStatePatch } from "../../shared/snapshot-patch";
 import { MAX_SESSION_BASELINES, createSessionBaselineCache } from "../../shared/session-baseline-cache";
 import { DEFAULT_AUTOMATION_CONFIG } from "../../shared/automation";
@@ -12,18 +11,14 @@ import type {
   CheckpointRollbackResult,
   ContextInspection,
   CustomProviderModel,
-  DesignCanvasInfo,
-  DesignDocSummary,
-  DesignNode,
   DesktopSettings,
   GalleryApp,
   GalleryServiceRecord,
   HookEventName,
   ImStatus,
+  MemoryEntry,
   MemoryHealth,
   MemoryOverview,
-  MemoryTopic,
-  MemoryTopicSummary,
   ModelOption,
   PermissionRequest,
   ProviderOption,
@@ -224,22 +219,6 @@ export interface AutomationRunInfo {
   /** 终态推送携带的运行记录 id（失败/中止 toast 的「查看结果」直达寻址）。 */
   runId?: string;
   message?: string;
-  at: number;
-}
-
-/** 当前激活会话绑定的设计文档（design.state 推送的全量投影；画布组件据此渲染）。 */
-export interface DesignDocState {
-  docId: string;
-  name: string;
-  canvas: DesignCanvasInfo;
-  nodes: DesignNode[];
-  revision: number;
-  dirty: boolean;
-}
-
-/** 设计导出完成（design.exported 推送）；App 据此 toast。 */
-export interface DesignExportedInfo {
-  relativePath: string;
   at: number;
 }
 
@@ -626,20 +605,15 @@ interface DesktopState {
   contextInspection?: ContextInspectionState;
   /** 冷会话解析中（utility 在同步读 JSONL 前推送）；侧栏行显示 spinner。 */
   openingSession?: { path: string; sessionId?: string; at: number };
-  memory: MemoryTopicSummary[];
-  /**
-   * 记忆正文按需缓存：`<agentId>::<topicId>` → 完整主题（响应 memory.read）。
-   * 记忆按助手分库，跨助手时 topicId 可能重名，所以键必须带 agentId。
-   */
-  memoryContents: Record<string, MemoryTopic>;
-  /** 记忆正文读取失败：`<agentId>::<topicId>` → 错误文案。 */
-  memoryTopicErrors: Record<string, string>;
-  /** 记忆中心「模型实际看到的索引快照」（响应 memory.indexPreview；只在中心打开时刷新）。 */
+  memory: MemoryEntry[];
+  /** 记忆中心「模型实际看到的索引快照」（响应 memory.indexPreview）。 */
   memoryIndexPreview?: { markdown: string; characters: number; budget: number; at: number };
   /** 记忆中心「健康」页结果（响应 memory.health）。 */
   memoryHealth?: MemoryHealth;
-  /** 记忆中心图谱：所有助手的主题 + 索引快照 + 健康（响应 memory.overview）。 */
+  /** 记忆中心总览：所有项目库与助手库的原子条目、索引快照与健康（响应 memory.overview）。 */
   memoryOverview?: MemoryOverview;
+  /** 记忆中心最近一次导出 Markdown 结果（响应 memory.export-result）。 */
+  memoryExport?: { markdown: string; libraryName: string; at: number };
   /** 全部角色的自动化定时任务与派发任务列表（automation 推送/目录下发维护）。 */
   automation: AutomationTask[];
   /** 全角色自动化运行历史（automation-runs 推送全量替换）。 */
@@ -693,10 +667,6 @@ interface DesktopState {
   hookNotice?: HookNotice;
   /** 最近一次 checkpoint 回滚结果；App 监听变化弹 toast 并刷新工作区树。 */
   checkpointResult?: CheckpointResultInfo;
-  /** 当前激活会话绑定的设计文档（design.state 推送；未绑定=undefined）。 */
-  designDoc?: DesignDocState;
-  /** 工作区设计文档列表（design.docs 推送全量替换）。 */
-  designDocs: DesignDocSummary[];
   /** 作品清单（gallery.apps 推送全量替换）；全局跨工作区，启动时由 initialize 推一次。 */
   galleryApps: GalleryApp[];
   /**
@@ -723,10 +693,6 @@ interface DesktopState {
    * 载荷里的 channel 是主进程落盘后的权威配置，同步写回 settings.im。
    */
   imSave?: { requestId: string; ok: boolean; message: string; at: number };
-  /** 每文档已见推送 revision：≤ 该值的重复/乱序推送直接跳过（防回环重渲）。 */
-  seenDesignRevisions: Record<string, number>;
-  /** 最近一次设计导出结果；App 监听变化弹 toast。 */
-  designExported?: DesignExportedInfo;
   /** 最近一次作品发布结果（gallery.notice 推送）；App 监听变化弹 toast（含缩略图降级说明）。 */
   galleryNotice?: { kind: "ok" | "warn"; message: string; at: number };
   /** 用量统计（设置页「用量统计」tab，按需拉取）；undefined=尚未请求。 */
@@ -956,11 +922,10 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   sessionSearch: { query: "", loading: false, hits: [] },
   paletteSearch: { query: "", loading: false, hits: [] },
   memory: [],
-  memoryContents: {},
-  memoryTopicErrors: {},
   memoryIndexPreview: undefined,
   memoryHealth: undefined,
   memoryOverview: undefined,
+  memoryExport: undefined,
   automation: [],
   automationRuns: [],
   automationConfig: { ...DEFAULT_AUTOMATION_CONFIG },
@@ -983,7 +948,6 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   transcripts: {},
   transcriptErrors: {},
   paletteOpenTick: 0,
-  designDocs: [],
   galleryApps: [],
   galleryServices: [],
   skillStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [] },
@@ -991,7 +955,6 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   intranetSource: { saving: false },
   imStatus: undefined,
   restoredBrowserTabs: [],
-  seenDesignRevisions: {},
   usageStatsLoading: false,
   settings: emptySettings,
   customProviderKeyConfigured: false,
@@ -1078,7 +1041,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
             previous.model === incoming.model && previous.gitBranch === incoming.gitBranch &&
             previous.workspace === incoming.workspace && previous.readOnlyReason === incoming.readOnlyReason &&
             previous.agentId === incoming.agentId && previous.agentName === incoming.agentName &&
-            previous.planMode === incoming.planMode && previous.computerMode === incoming.computerMode && previous.designMode === incoming.designMode &&
+            previous.planMode === incoming.planMode && previous.computerMode === incoming.computerMode &&
             previous.teamMode === incoming.teamMode && teamSnapshotEqual(previous.team, incoming.team) &&
             previous.sessionId === incoming.sessionId && previous.sessionFile === incoming.sessionFile &&
             queuedMessagesEqual(previous.queuedMessages, incoming.queuedMessages) &&
@@ -1235,7 +1198,6 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
                 queuedMessagesEqual(previous.queuedMessages, incoming.queuedMessages) &&
                 previous.thinkingLevel === incoming.thinkingLevel && previous.planMode === incoming.planMode &&
                 previous.computerMode === incoming.computerMode &&
-                previous.designMode === incoming.designMode &&
                 previous.teamMode === incoming.teamMode &&
                 teamSnapshotEqual(previous.team, incoming.team) &&
                 previous.contextUsage === incoming.contextUsage &&
@@ -1334,40 +1296,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         });
         break;
       case "memory":
-        set((state) => {
-          const agentId = state.snapshot.agentId ?? "";
-          const prefix = `${agentId}::`;
-          const summaries = new Map(message.memory.map((topic) => [topic.id, topic]));
-          const contents = { ...state.memoryContents };
-          const errors = { ...state.memoryTopicErrors };
-          for (const [key, cached] of Object.entries(contents)) {
-            if (!key.startsWith(prefix)) continue;
-            const summary = summaries.get(key.slice(prefix.length));
-            if (!summary || summary.contentRevision !== cached.contentRevision || summary.contentChars !== cached.contentChars) {
-              delete contents[key];
-            }
-          }
-          for (const key of Object.keys(errors)) {
-            if (key.startsWith(prefix) && !summaries.has(key.slice(prefix.length))) delete errors[key];
-          }
-          return { memory: message.memory, memoryContents: contents, memoryTopicErrors: errors };
-        });
-        break;
-      case "memory.topic":
-        set((state) => {
-          const key = memoryCacheKey(message.agentId ?? state.snapshot.agentId, message.topic.id);
-          const memoryTopicErrors = { ...state.memoryTopicErrors };
-          delete memoryTopicErrors[key];
-          return {
-            memoryContents: { ...state.memoryContents, [key]: message.topic },
-            memoryTopicErrors
-          };
-        });
-        break;
-      case "memory.topic-error":
-        set((state) => ({
-          memoryTopicErrors: { ...state.memoryTopicErrors, [memoryCacheKey(message.agentId ?? state.snapshot.agentId, message.topicId ?? "")]: message.message }
-        }));
+        set({ memory: message.memory });
         break;
       case "memory.overview":
         set({ memoryOverview: message.overview });
@@ -1381,6 +1310,15 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
             markdown: message.markdown,
             characters: message.characters,
             budget: message.budget,
+            at: Date.now()
+          }
+        });
+        break;
+      case "memory.export-result":
+        set({
+          memoryExport: {
+            markdown: message.markdown,
+            libraryName: message.libraryName,
             at: Date.now()
           }
         });
@@ -1507,29 +1445,6 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           return { transcriptErrors };
         });
         break;
-      case "design.state":
-        set((state) => {
-          // 画布只跟激活会话：后台/驻留会话的 design_* 推送不顶掉当前画布。
-          if (message.sessionId !== state.snapshot.sessionId) return state;
-          if (!message.docId) return { designDoc: undefined };
-          const seen = state.seenDesignRevisions[message.docId] ?? 0;
-          if (message.revision <= seen) return state;
-          return {
-            designDoc: {
-              docId: message.docId,
-              name: message.name ?? "",
-              canvas: message.canvas ?? { width: 1440, height: 1024 },
-              nodes: message.nodes ?? [],
-              revision: message.revision,
-              dirty: message.dirty ?? false
-            },
-            seenDesignRevisions: { ...state.seenDesignRevisions, [message.docId]: message.revision }
-          };
-        });
-        break;
-      case "design.docs":
-        set({ designDocs: message.docs });
-        break;
       case "gallery.apps":
         // 全量替换（清单在主进程；渲染端只做投影）。
         set({ galleryApps: message.apps });
@@ -1597,9 +1512,6 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
             at: Date.now()
           }
         });
-        break;
-      case "design.exported":
-        set({ designExported: { relativePath: message.relativePath, at: Date.now() } });
         break;
       case "usage-stats-result":
         set({ usageStats: message.stats, usageStatsLoading: false });

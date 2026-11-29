@@ -20,7 +20,6 @@ import {
   LoaderCircle,
   MessageSquarePlus,
   MessageCircle,
-  Palette,
   LayoutGrid,
   Search,
   Server,
@@ -34,6 +33,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   Plus,
+  Radio,
   RefreshCw,
   Pencil,
   Settings,
@@ -52,11 +52,12 @@ import type {
   AccessMode,
   AutomationActiveRun,
   AutomationQueuedRun,
+  BrowserBackgroundSessionInfo,
   BrowserElementPick,
   AgentProfile,
   BuiltinToolName,
   ModelOption,
-  MemoryTopicSummary,
+  MemoryEntry,
   PersonalModeSettings,
   ProviderOption,
   DivBubbleMode,
@@ -84,10 +85,12 @@ import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
 import { PersonalSettings } from "./PersonalSettings";
 import {
   PERSONAL_BUILTIN_AGENT_ID,
+  resolvePersonalAvatar,
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
   resolvePersonalTagline
 } from "../../shared/personal";
+import { AgentAvatar } from "./components/AgentAvatar";
 import { DelegationTranscript } from "./components/DelegationTranscript";
 import { detailTitle } from "./components/QuestionPanel";
 import { compactPath, type Artifact } from "./lib/content";
@@ -103,6 +106,7 @@ import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
 import { SessionSearchResults } from "./components/SessionSearchResults";
 import { AutomationCenter, type AutomationCenterTab } from "./AutomationCenter";
+import { partitionWorkbenchRuns } from "../../shared/automation";
 import { MemoryCenter } from "./MemoryCenter";
 import { ContextCenter } from "./ContextCenter";
 import type { AutomationRunsHighlight } from "./AutomationRuns";
@@ -111,16 +115,15 @@ import type { PaletteAction } from "./lib/command-palette";
 import { APP_SHORTCUT_LABELS, matchAppShortcut } from "./lib/keyboard-shortcuts";
 import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFromKey } from "./lib/preview-split";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
-import { isAutomationSessionSummary } from "../../shared/session-origin";
+import { isAutomationSessionSummary, isPersonalSessionSummary } from "../../shared/session-origin";
 import { groupSessionsByWorkspace, workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
 import { pickTopicAgentId } from "./lib/topic-agent";
-import { archivedSessionCount, selectSessionPaths, selectedPathsInView, sessionsForView, toggleSessionSelection, type SessionSelection, type SessionView } from "./lib/session-view";
+import { archivedSessionCount, personalArchivedSessionCount, personalSessionsForView, selectSessionPaths, selectedPathsInView, sessionsForView, toggleSessionSelection, type SessionSelection, type SessionView } from "./lib/session-view";
 import { collectRunningSessions, hasRunningSession } from "./lib/running-sessions";
 import { collectRecentCompletedSessions } from "./lib/recent-completions";
 import { resolveThemeAssetUrls, activeThemeScope } from "../../shared/theme-assets";
 import { bubbleOpacityCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, themePresetCss, wallpaperOpacityCss } from "./lib/theme-presets";
 import { panePermissionRequest, paneQuestionRequest, dropPaneStates, pruneParkedPanels, useDesktopStore } from "./store";
-import { DesignStudio } from "./design/DesignStudio";
 import { ConversationPane, type PaneComposerApi, type PaneDraftStore } from "./ConversationPane";
 import { SplitLayout } from "./SplitLayout";
 import {
@@ -136,7 +139,7 @@ import {
   updateRatio,
   type SplitNode
 } from "./lib/split-layout";
-import { customCssHasWallpaper, readUiThemeContext } from "./lib/theme-runtime";
+import { cssColorToHex, customCssHasWallpaper, readUiThemeContext, resolveEffectiveChatStyle } from "./lib/theme-runtime";
 import { useOverlayLayer, useOverlayLayersOpen } from "./lib/overlay-layers";
 import { useChatOverlayRegion } from "./lib/chat-overlay-region";
 import { isSoftwareRenderer, readWebglRenderer, resolveBlurEnabled } from "./lib/graphics-tier";
@@ -175,7 +178,6 @@ function previewTargetKey(target: PreviewTarget): string {
     case "ssh-terminal": return target.terminalId;
     case "file": return target.file.relativePath;
     case "plan": return "plan";
-    case "memory": return `memory-${target.topicId}`;
     default: return `${target.type}-${target.path ?? target.title}`;
   }
 }
@@ -207,18 +209,6 @@ function readStoredPreviewSplit(): number {
   }
 }
 
-/** 设计模式下画布区占比（%），可拖分隔条调整；窄窗断点 900px 由 CSS 断行。 */
-function readStoredDesignSplit(): number {
-  try {
-    const value = Number(window.localStorage.getItem("pidesktop.design-split"));
-    return Number.isFinite(value) && value > 0 ? clampDesignSplit(value) : 62;
-  } catch {
-    return 62;
-  }
-}
-
-const DESIGN_SPLIT_MIN = 25;
-const DESIGN_SPLIT_MAX = 75;
 /**
  * 作品「继续开发」跨工作区新建话题后的注入预算。
  *
@@ -234,10 +224,6 @@ const GALLERY_DEV_INJECT_RETRY_MS = 60;
  * 用户看到「最多等 30 秒」而实际等到 60 秒，比不给数字更糟。
  */
 const GALLERY_SERVICE_WAIT_SECONDS = Math.round(GALLERY_SERVICE_WAIT_MS / 1000);
-
-function clampDesignSplit(value: number): number {
-  return Math.min(DESIGN_SPLIT_MAX, Math.max(DESIGN_SPLIT_MIN, Math.round(value * 10) / 10));
-}
 
 /** 启动时恢复上次的分屏布局（会话列表就绪后逐格激活；失效格子被修剪）。
  *  单叶布局归一化为 null（单格不该走分屏渲染分支）。 */
@@ -300,8 +286,9 @@ interface WorkspaceMenuEntry {
 }
 
 /** 顶栏工作区切换菜单：当前 + 全部最近工作区 + 有会话的工作区（按路径去重）。 */
-function WorkspaceMenu({ activeWorkspace, recentWorkspaces, sessions, onOpen, onChoose, onMenuOpenChange }: {
+function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, onOpen, onChoose, onMenuOpenChange }: {
   activeWorkspace?: string;
+  subtitle?: string;
   recentWorkspaces: readonly RecentWorkspace[];
   sessions: readonly SessionSummary[];
   onOpen(path: string): void;
@@ -358,10 +345,25 @@ function WorkspaceMenu({ activeWorkspace, recentWorkspaces, sessions, onOpen, on
   }, [activeWorkspace, recentWorkspaces, sessions]);
   const allPaths = items.map((item) => item.path);
 
+  const workspaceTitle = activeWorkspace?.split(/[\\/]/u).at(-1) ?? "选择工作区";
+
   return (
     <div className="workspace-menu-shell" ref={rootRef}>
-      <button className="workspace-top-button" data-control="workspace-open" type="button" aria-haspopup="menu" aria-expanded={open} onClick={() => toggle(!open)}>
-        <FolderOpen size={15} /><span>工作区</span><strong>{compactPath(activeWorkspace)}</strong><ChevronDown size={13} />
+      <button
+        className="workspace-title-trigger"
+        data-control="workspace-open"
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title={activeWorkspace ? `${activeWorkspace}（点击切换工作区）` : "点击打开工作区"}
+        onClick={() => toggle(!open)}
+      >
+        <Folder size={15} />
+        <span className="workspace-title-text">
+          <strong>{workspaceTitle}</strong>
+          {subtitle && <small>{subtitle}</small>}
+        </span>
+        <ChevronDown size={13} />
       </button>
       {open ? (
         <div className="workspace-switch-menu" role="menu" aria-label="切换工作区">
@@ -565,10 +567,18 @@ export function App(): ReactNode {
   const question = paneQuestionRequest(questions, paneFocusOrder);
   const settings = useDesktopStore((state) => state.settings);
   const [personalDrawerOpen, setPersonalDrawerOpen] = useState(true);
+  /** 后台无感模式正在运行的浏览器会话（主进程推送，支持一键拉到侧边栏围观/人工接管）。 */
+  const [backgroundBrowserSessions, setBackgroundBrowserSessions] = useState<BrowserBackgroundSessionInfo[]>([]);
+  const backgroundBrowserSessionsRef = useRef(backgroundBrowserSessions);
+  backgroundBrowserSessionsRef.current = backgroundBrowserSessions;
   const personalSettings = settings.personal;
   const personalModeActive = personalSettings?.enabled === true;
   const personalDisplayName = useMemo(
     () => resolvePersonalDisplayName(settings.agents, personalSettings),
+    [settings.agents, personalSettings]
+  );
+  const personalAvatar = useMemo(
+    () => resolvePersonalAvatar(settings.agents, personalSettings),
     [settings.agents, personalSettings]
   );
   const personalTagline = useMemo(
@@ -644,6 +654,8 @@ export function App(): ReactNode {
     try { return window.localStorage.getItem("pidesktop.show-automation-sessions") === "1"; } catch { return false; }
   });
   const [sidebarQuery, setSidebarQuery] = useState("");
+  const [personalSidebarQuery, setPersonalSidebarQuery] = useState("");
+  const personalSearchRef = useRef<HTMLInputElement>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   // 命令面板检索模式下用户输入的查询（CommandPalette 推上来；离开模式/关面板推空串）。
   const [paletteSessionQuery, setPaletteSessionQuery] = useState("");
@@ -654,9 +666,10 @@ export function App(): ReactNode {
   const [mountedWorkspaceGroups, setMountedWorkspaceGroups] = useState<Record<string, boolean>>({});
   // 会话全文检索：标题过滤即时生效，内容检索防抖 300ms；不足 2 字不搜（单字命中噪声太大）。
   // requestId 与查询同帧写入，晚到的旧结果由 store 丢弃。
+  const activeSidebarSearchQuery = personalModeActive ? personalSidebarQuery : sidebarQuery;
   useEffect(() => {
-    const query = sidebarQuery.trim();
-    if (sidebarTab !== "topics" || query.length < 2) {
+    const query = activeSidebarSearchQuery.trim();
+    if ((!personalModeActive && sidebarTab !== "topics") || query.length < 2) {
       if (useDesktopStore.getState().sessionSearch.query) {
         useDesktopStore.setState({ sessionSearch: { query: "", loading: false, hits: [] } });
       }
@@ -672,7 +685,7 @@ export function App(): ReactNode {
       });
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [sidebarQuery, sidebarTab, showAutomationSessions]);
+  }, [activeSidebarSearchQuery, personalModeActive, sidebarTab, showAutomationSessions]);
 
   // 注意：不在 activeAgentId 变化时清空检索结果——跨助手打开会话也会改变
   // snapshot.agentId，无条件清空会误伤正在进行的搜索。只在用户主动点助手行 /
@@ -733,6 +746,14 @@ export function App(): ReactNode {
       setMessageActionError(cause instanceof Error ? cause.message : "返回个人总控主线失败");
     });
   }
+  function createNewPersonalSession(): void {
+    setAutomationCenterOpen(false);
+    setSidebarFlyoutOpen(false);
+    setSessionView("active");
+    void window.piDesktop.send({ type: "personal.newSession" }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "新建个人总控会话失败");
+    });
+  }
   function openPersonalQueueTask(item: AutomationActiveRun | AutomationQueuedRun): void {
     void window.piDesktop.send({
       type: "automation.session.open",
@@ -770,6 +791,7 @@ export function App(): ReactNode {
   const [automationCenterTaskId, setAutomationCenterTaskId] = useState<string | undefined>(undefined);
   const [automationCenterHighlight, setAutomationCenterHighlight] = useState<AutomationRunsHighlight>();
   const [memoryCenterOpen, setMemoryCenterOpen] = useState(false);
+  const [memoryCenterEntryId, setMemoryCenterEntryId] = useState<string | undefined>(undefined);
   const [contextCenterOpen, setContextCenterOpen] = useState(false);
   /** 打开设置（侧栏按钮 / 顶栏按钮 / Ctrl+, / 命令面板都由它落地）。 */
   function openSettings(tab?: SettingsTab): void {
@@ -807,17 +829,19 @@ export function App(): ReactNode {
   function closeAutomationCenter(): void {
     setAutomationCenterOpen(false);
   }
-  /** 记忆中心：全幅卡片墙，与任务工作台/上下文中心/预览/设置互斥。 */
-  function openMemoryCenter(): void {
+  /** 记忆中心：全幅原子记忆管理台，与任务工作台/上下文中心/预览/设置互斥。 */
+  const openMemoryCenter = useCallback((entryId?: string): void => {
+    setMemoryCenterEntryId(entryId);
     setMemoryCenterOpen(true);
     setAutomationCenterOpen(false);
     setContextCenterOpen(false);
     setSettingsOpen(false);
     setPreviewOpened(false);
     setPreviewAddMenuOpen(false);
-  }
+  }, []);
   function closeMemoryCenter(): void {
     setMemoryCenterOpen(false);
+    setMemoryCenterEntryId(undefined);
   }
   /** 上下文中心：只读的会话成分页，与记忆/工作台/预览互斥（都占 work-area 覆盖层）。 */
   function openContextCenter(): void {
@@ -927,38 +951,13 @@ export function App(): ReactNode {
   // 遮挡者是预览面板里的原生 WebContentsView，让弹窗不与面板重叠即可避开；
   // 面板全屏时边界收窄也躲不开，仍由 browserSuspended 兜底。
   useChatOverlayRegion(workAreaRef);
-  // —— 设计模式（Design Studio）：画布占主体、AI 对话收窄为侧栏；与分屏/预览互斥 ——
-  //
-  // 状态源是会话（快照的 designMode）而不是本地开关：设计模式决定 design_* 工具
-  // 是否进本会话的活动工具集（≈1.5K tokens 的每请求前缀成本），所以它必须跟着会话
-  // 落盘、跟着会话恢复；画布只是它的投影——切回一个设计会话画布自动打开，切到普通
-  // 会话自动收起，重启后也会回到设计会话的画布（不再用 localStorage，否则会和会话
-  // 真实状态各说各话）。顶栏按钮与设置页总闸都发命令，由 utility 统一裁决。
-  const designMode = useDesktopStore((state) => state.snapshot.designMode === true);
   // —— 电脑控制模式：会话级开关，决定 computer_* 是否进本会话的活动工具集 ——
   //
-  // 与 designMode 同款纪律：状态源是会话快照（不是本地 state），开关跟着会话落盘
-  // 与恢复；且**默认关闭**——五个 computer_* 定义实测 ≈580 tokens/请求的前缀成本，
-  // 绝大多数会话（写代码/查资料/整理文档）不会操作桌面窗口，不该替它付这份钱。
-  // 全局总闸（设置页「通用」）关掉即任何会话都不注入。
+  // 状态源是会话快照（不是本地 state），开关跟着会话落盘与恢复；且**默认关闭**——
+  // 五个 computer_* 定义实测 ≈580 tokens/请求的前缀成本，绝大多数会话（写代码/查资料/整理文档）
+  // 不会操作桌面窗口，不该替它付这份钱。全局总闸（设置页「通用」）关掉即任何会话都不注入。
   const computerMode = useDesktopStore((state) => state.snapshot.computerMode === true);
   const teamMode = useDesktopStore((state) => state.snapshot.teamMode === true);
-  const [designSplit, setDesignSplit] = useState(readStoredDesignSplit);
-  const [designDragging, setDesignDragging] = useState(false);
-  const designDragPointerRef = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    try { window.localStorage.setItem("pidesktop.design-split", String(designSplit)); } catch { /* storage 可能不可用 */ }
-  }, [designSplit]);
-  // 设计导出完成 toast（design.exported 推送）+ 文件树刷新。
-  const designExported = useDesktopStore((state) => state.designExported);
-  const [designExportToast, setDesignExportToast] = useState<string>();
-  const lastDesignExportAtRef = useRef(0);
-  useEffect(() => {
-    if (!designExported || designExported.at === lastDesignExportAtRef.current) return;
-    lastDesignExportAtRef.current = designExported.at;
-    setDesignExportToast(`设计已导出到 ${designExported.relativePath}`);
-    setTreeRefreshSignal((value) => value + 1);
-  }, [designExported]);
   // 作品发布结果 toast（gallery.notice）：成功也提示（用户需要知道发到哪了），
   // 缩略图降级/失败走 warn 文案。
   const galleryNotice = useDesktopStore((state) => state.galleryNotice);
@@ -1021,15 +1020,6 @@ export function App(): ReactNode {
     const targetId = focusedPaneId ?? activeSessionId;
     if (!targetId) throw new Error("请先创建或打开一个会话");
     await sendPreviewSelectionToSession(window.piDesktop, targetId, message);
-  }, [focusedPaneId, activeSessionId]);
-  // 设计画布「发给 AI」：选中节点摘要写入焦点格输入框（browser-pick 同模式）。
-  const sendDesignSelection = useCallback((text: string): void => {
-    const targetId = focusedPaneId ?? activeSessionId;
-    if (!targetId) {
-      setMessageActionError("请先创建或打开一个会话，再与 AI 协作设计");
-      return;
-    }
-    composerBridge.current.get(targetId)?.insertText(text);
   }, [focusedPaneId, activeSessionId]);
   // —— 作品（Gallery）：运行分流 / 继续开发 / 发布 ——
   //
@@ -1401,14 +1391,6 @@ export function App(): ReactNode {
    * 关掉只影响空白首页那面墙——顶栏下拉的「打开作品墙」入口照旧。
    */
   const landingGallery = showGalleryWallLanding(settings.appearance) ? renderGalleryLanding : undefined;
-  // 会话激活/创建后拉取设计状态：画布跟随焦点会话（utility 推 design.state + design.docs）。
-  const designQuerySessionRef = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!ready || !activeWorkspace || !activeSessionId) return;
-    if (designQuerySessionRef.current === activeSessionId) return;
-    designQuerySessionRef.current = activeSessionId;
-    void window.piDesktop.send({ type: "design.query" }).catch(() => undefined);
-  }, [ready, activeWorkspace, activeSessionId]);
   // 文件树「添加到聊天」：附件注入焦点格附件条，随下一条消息一起发给模型。
   // 侧栏文件树能浏览**任意工作区**，所以这里不比较归属——统一交给该格的附件导入管线：
   // 来源工作区与本格相同就直接引用相对路径，不同则由主进程复制进本格的
@@ -1444,27 +1426,73 @@ export function App(): ReactNode {
     // 用户打开开关后它们照常参与。
     for (const session of sessionSummaries) {
       if (!showAutomationSessions && isAutomationSessionSummary(session)) continue;
+      if (isPersonalSessionSummary(session, personalSettings?.mainSessionPath)) continue;
       add(session.workspace);
     }
     add(activeWorkspace);
     return [...paths.values()];
-  }, [recentWorkspaces, sessionSummaries, activeWorkspace, showAutomationSessions]);
+  }, [recentWorkspaces, sessionSummaries, activeWorkspace, showAutomationSessions, personalSettings?.mainSessionPath]);
   const workspaceCount = workspacePaths.length;
   const sessionsByWorkspaceKey = useMemo(() => {
     const map = new Map<string, SessionSummary[]>();
     for (const session of sessionSummaries) {
+      if (isPersonalSessionSummary(session, personalSettings?.mainSessionPath)) continue;
       const key = workspaceKey(session.workspace.trim() || "未知工作区");
       const list = map.get(key) ?? [];
       list.push(session);
       map.set(key, list);
     }
     return map;
-  }, [sessionSummaries]);
-  const sessionViewOptions = useMemo(() => ({ showAutomation: showAutomationSessions }), [showAutomationSessions]);
+  }, [sessionSummaries, personalSettings?.mainSessionPath]);
+  const sessionViewOptions = useMemo(
+    () => ({ showAutomation: showAutomationSessions, mainSessionPath: personalSettings?.mainSessionPath }),
+    [showAutomationSessions, personalSettings?.mainSessionPath]
+  );
   const visibleSessions = useMemo(() => sessionsForView(sessionSummaries, sessionView, sessionViewOptions), [sessionSummaries, sessionView, sessionViewOptions]);
+  // Personal 模式独立会话列表（与工作台工作区/助手列表彻底隔离）。
+  const personalActiveSessions = useMemo(
+    () => personalSessionsForView(sessionSummaries, "active", { mainSessionPath: personalSettings?.mainSessionPath }),
+    [sessionSummaries, personalSettings?.mainSessionPath]
+  );
+  const personalVisibleSessions = useMemo(
+    () => personalSessionsForView(sessionSummaries, sessionView, { query: personalSidebarQuery, mainSessionPath: personalSettings?.mainSessionPath }),
+    [sessionSummaries, sessionView, personalSidebarQuery, personalSettings?.mainSessionPath]
+  );
+  const personalArchivedCount = useMemo(
+    () => personalArchivedSessionCount(sessionSummaries, personalSettings?.mainSessionPath),
+    [sessionSummaries, personalSettings?.mainSessionPath]
+  );
+  const personalRunningCount = useMemo(
+    () => personalActiveSessions.filter((item) => item.runStatus === "running").length,
+    [personalActiveSessions]
+  );
+  const personalSessionPathKeys = useMemo(
+    () => new Set(
+      sessionSummaries
+        .filter((item) => isPersonalSessionSummary(item, personalSettings?.mainSessionPath))
+        .map((item) => item.path.trim().replace(/\\/gu, "/").toLowerCase())
+    ),
+    [sessionSummaries, personalSettings?.mainSessionPath]
+  );
+  const workbenchSearchHits = useMemo(
+    () => sessionSearch.hits.filter((hit) => !personalSessionPathKeys.has(hit.path.trim().replace(/\\/gu, "/").toLowerCase())),
+    [sessionSearch.hits, personalSessionPathKeys]
+  );
+  const personalSearchHits = useMemo(
+    () => sessionSearch.hits.filter((hit) => personalSessionPathKeys.has(hit.path.trim().replace(/\\/gu, "/").toLowerCase())),
+    [sessionSearch.hits, personalSessionPathKeys]
+  );
+  const personalSearchAgentNames = useMemo<Record<string, string>>(
+    () => ({ ...agentNames, [PERSONAL_BUILTIN_AGENT_ID]: personalDisplayName }),
+    [agentNames, personalDisplayName]
+  );
   // 「运行中」分区（跨工作区）：默认露出正在后台运行的自动化/派发任务（带 ⚡ 标），
   // 让主页一眼看见谁在干活、点一下就能围观或接管；下方工作区话题列表与「已完成」仍默认隐藏历史流水。
-  const runningSessions = useMemo(() => collectRunningSessions(sessionsForView(sessionSummaries, "active", { showAutomation: true })), [sessionSummaries]);
+  const runningSessions = useMemo(
+    () => collectRunningSessions(sessionsForView(sessionSummaries, "active", { showAutomation: true }))
+      .filter((item) => !isPersonalSessionSummary(item, personalSettings?.mainSessionPath)),
+    [sessionSummaries, personalSettings?.mainSessionPath]
+  );
   const listedRunningSessions = useMemo(() => collectRunningSessions(runningSessions, sidebarQuery, agentNames), [runningSessions, sidebarQuery, agentNames]);
   const automationRunningCount = useMemo(() => {
     if (automationQueue.active.length > 0) return automationQueue.active.length;
@@ -1472,11 +1500,9 @@ export function App(): ReactNode {
   }, [automationQueue.active.length, automationRun?.status]);
   const automationAttentionCount = useMemo(() => {
     if (automationCenterOpen) return 0;
-    return automationRuns.filter((run) => {
-      if (run.reviewState === "pending") return true;
-      return !run.reviewState && (run.status === "error" || run.status === "aborted") && run.startedAt > automationSeenAttentionAt;
-    }).length;
-  }, [automationRuns, automationSeenAttentionAt, automationCenterOpen]);
+    const { attentionCount } = partitionWorkbenchRuns(automationRuns, automation);
+    return personalPendingApprovalCount + attentionCount;
+  }, [automationRuns, automation, personalPendingApprovalCount, automationCenterOpen]);
   // 「已完成」分区（跨工作区，2026-11-13）：最近 5 个回合已结束的会话。与「运行中」
   // 同一套两段式计算（先摊平、列表那份再按搜索词过滤）。已在眼前的会话（激活会话 +
   // 分屏格子）不重复占位：分区只负责把「别处刚做完的」找回来，切走后它会自动回来。
@@ -1612,10 +1638,26 @@ export function App(): ReactNode {
   // 放在上面两个主题 effect 之后——同一组件内 effect 按声明顺序执行，这里读到的才是
   // 刚写入的主题 `<style>` 生效后的计算样式。按 JSON 去重（主题不变时零命令）。
   const uiThemeKeyRef = useRef("");
+  const titleBarOverlayKeyRef = useRef("");
   useEffect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const push = (): void => {
       const context = readUiThemeContext(settings.appearance);
+      // 同步 Windows 一体化标题栏控制按钮配色（跟随深浅模式与主题底色，避免在深色或浅色下看不清）。
+      if (window.piDesktop.platform === "win32" && typeof window.piDesktop.setTitleBarOverlay === "function") {
+        const computed = getComputedStyle(document.documentElement);
+        const isDark = context.mode === "dark";
+        const hasWallpaper = context.wallpaper;
+        const color = hasWallpaper
+          ? "#00000000"
+          : cssColorToHex(computed.getPropertyValue("--surface-muted") || computed.getPropertyValue("--surface"), isDark ? "#09090b" : "#f4f4f5");
+        const symbolColor = cssColorToHex(computed.getPropertyValue("--text"), isDark ? "#f4f4f6" : "#18181b");
+        const overlayKey = `${color}|${symbolColor}`;
+        if (overlayKey !== titleBarOverlayKeyRef.current) {
+          titleBarOverlayKeyRef.current = overlayKey;
+          void window.piDesktop.setTitleBarOverlay({ color, symbolColor, height: 46 }).catch(() => undefined);
+        }
+      }
       const key = JSON.stringify(context);
       if (key === uiThemeKeyRef.current) return;
       uiThemeKeyRef.current = key;
@@ -1626,6 +1668,16 @@ export function App(): ReactNode {
     return () => media.removeEventListener("change", push);
   }, [settings.appearance.theme, settings.appearance.customCss, settings.appearance.customThemes, settings.appearance.themePreset]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    const platform = window.piDesktop.platform;
+    const chrome = platform === "win32" ? "win-overlay" : platform === "darwin" ? "mac-inset" : "native";
+    root.dataset.windowChrome = chrome;
+    return () => {
+      delete root.dataset.windowChrome;
+    };
+  }, []);
+
   // Project UI state onto the document root so custom themes can react to
   // settings/preview/chat state without observing the DOM. Attribute presence
   // means true; these names are part of the stable theme-hook contract.
@@ -1633,6 +1685,7 @@ export function App(): ReactNode {
   // permission/question 是“任一格有待决”的聚合。
   useEffect(() => {
     const root = document.documentElement;
+    const effectiveChatStyle = resolveEffectiveChatStyle(settings.appearance);
     const states: readonly [string, boolean][] = [
       ["data-ui-settings-open", settingsOpen],
       ["data-ui-workspace-open", Boolean(activeWorkspace)],
@@ -1643,7 +1696,7 @@ export function App(): ReactNode {
       ["data-ui-permission-pending", Boolean(permission)],
       ["data-ui-question-pending", Boolean(question)],
       ["data-ui-split-open", paneIds.length > 1],
-      ["data-ui-design-open", designMode],
+      ["data-ui-personal-mode", personalModeActive],
       // 多选模式（批量归档 / 恢复 / 删除）——主题可据此收起行内图标、改操作条样式。
       ["data-ui-session-multiselect", sessionMultiSelect]
     ];
@@ -1653,6 +1706,7 @@ export function App(): ReactNode {
       ["data-ui-sidebar-view", sidebarView === "topics" && sessionView === "archived" ? "archived" : sidebarView],
       ["data-ui-density", settings.appearance.tune?.density],
       ["data-ui-radius", settings.appearance.tune?.radius],
+      ["data-ui-chat-style", effectiveChatStyle],
       // 界面动效总开关：关闭时 styles.css 关停块停用全部过渡/动画，
       // Presence 同步立即卸载（不保留退场窗口）。
       ["data-ui-motion", settings.appearance.motion === false ? "off" : undefined],
@@ -1674,7 +1728,7 @@ export function App(): ReactNode {
       for (const [name] of states) root.removeAttribute(name);
       for (const [name] of valueStates) root.removeAttribute(name);
     };
-  }, [settingsOpen, activeWorkspace, isChatEmpty, isGenerating, previewOpened, previewFullscreen, permission, question, paneIds.length, sidebarView, settings.appearance.tune, settings.appearance.motion, blurEnabled, softwareRendering, designMode, sessionMultiSelect, sessionView]);
+  }, [settingsOpen, activeWorkspace, isChatEmpty, isGenerating, previewOpened, previewFullscreen, permission, question, paneIds.length, sidebarView, settings.appearance.tune, settings.appearance.motion, settings.appearance.themePreset, settings.appearance.customCss, blurEnabled, softwareRendering, personalModeActive, sessionMultiSelect, sessionView]);
 
   async function openWorkspace(): Promise<void> {
     const path = await window.piDesktop.chooseWorkspace();
@@ -1796,7 +1850,6 @@ export function App(): ReactNode {
 
   /** 侧栏右键「分屏」：自动把新会话插入到最接近方形的格子（方向由算法决定），新格成为焦点并被激活。 */
   function addSplitPane(item: SessionSummary): void {
-    if (designMode) return; // 设计模式与分屏互斥（侧栏右键入口同步置灰）
     if (!activeSessionId) return;
     if (splitTree && leafIds(splitTree).includes(item.id)) {
       focusPane(item.id);
@@ -2084,39 +2137,6 @@ export function App(): ReactNode {
     setPreviewSplit(next);
   }
 
-  // —— 设计模式分隔条：调整画布区与 AI 侧栏的宽度占比 ——
-  function updateDesignSplitFromPointer(clientX: number, clientY: number): void {
-    const bounds = workAreaRef.current?.getBoundingClientRect();
-    if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
-    const stacked = window.matchMedia("(max-width: 900px)").matches;
-    const value = stacked
-      ? ((clientY - bounds.top) / bounds.height) * 100
-      : ((clientX - bounds.left) / bounds.width) * 100;
-    setDesignSplit(clampDesignSplit(value));
-  }
-
-  function startDesignResize(event: ReactPointerEvent<HTMLDivElement>): void {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    designDragPointerRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setDesignDragging(true);
-    updateDesignSplitFromPointer(event.clientX, event.clientY);
-  }
-
-  function moveDesignResize(event: ReactPointerEvent<HTMLDivElement>): void {
-    if (designDragPointerRef.current !== event.pointerId) return;
-    updateDesignSplitFromPointer(event.clientX, event.clientY);
-  }
-
-  function endDesignResize(event: ReactPointerEvent<HTMLDivElement>): void {
-    if (designDragPointerRef.current !== event.pointerId) return;
-    updateDesignSplitFromPointer(event.clientX, event.clientY);
-    designDragPointerRef.current = undefined;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    setDesignDragging(false);
-  }
-
   // 预览面板开合：只走 setState 函数式更新，不读渲染作用域，可安全 useCallback
   // 稳定身份——下游 openArtifactPreview/openFilePreview/openPlanPreview 等
   // memo 化回调全部依赖它，不稳定会级联击穿 ConversationPane 的 memo。
@@ -2138,12 +2158,38 @@ export function App(): ReactNode {
     setPreview((current) => (current ? { ...current, activeTabId: id } : current));
   }
 
+  const sendBrowserTabToBackground = useCallback((id: string): void => {
+    // 后台自动化归属的标签：只从预览标签栏摘除，不发 close（BrowserPreview 卸载发送
+    // visible:false 后，主进程会把 WebContentsView 无缝迁回隐藏宿主继续跑）。
+    setPreview((current) => {
+      if (!current) return undefined;
+      const index = current.tabs.findIndex((tab) => tab.id === id);
+      if (index < 0) return current;
+      const tabs = current.tabs.filter((tab) => tab.id !== id);
+      if (tabs.length === 0) {
+        setPreviewOpened(false);
+        return undefined;
+      }
+      const activeTabId = current.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]!.id : current.activeTabId;
+      return { tabs, activeTabId };
+    });
+  }, []);
+
+  const openBackgroundBrowserTab = useCallback((tabId: string): void => {
+    openPreviewTarget({ type: "browser", id: tabId }, tabId);
+  }, [openPreviewTarget]);
+
   function closePreviewTab(id: string): void {
     // Real removal of a browser tab must destroy its native view; mere tab
     // switching only hides it (see BrowserPreview unmount behavior). Terminal
     // tabs are the same: closing kills the PTY, switching keeps it alive.
+    // 例外：归属活跃后台自动化会话的浏览器标签关闭预览时「放回后台宿主」，不杀后台任务。
     const closing = preview?.tabs.find((tab) => tab.id === id);
     if (closing?.target.type === "browser") {
+      if (backgroundBrowserSessionsRef.current.some((entry) => entry.tabId === id)) {
+        sendBrowserTabToBackground(id);
+        return;
+      }
       void window.piDesktop.browserPreview({ type: "close", tabId: id });
     }
     if (closing?.target.type === "terminal") {
@@ -2232,13 +2278,10 @@ export function App(): ReactNode {
     openPreviewTarget({ type: "plan", title: detailTitle(detail), content: detail });
   }, [openPreviewTarget]);
 
-  /**
-   * 记忆面板/记忆中心点击主题：预览窗口打开正文（查看/编辑/源码，保存走 memory.update）。
-   * agentId 只在跨助手浏览时给出（记忆按助手分库，缺省 = 当前会话的助手）。
-   */
-  const openMemoryTopic = useCallback((topic: MemoryTopicSummary, agentId?: string): void => {
-    openPreviewTarget({ type: "memory", topicId: topic.id, title: topic.title, ...(agentId ? { agentId } : {}) });
-  }, []);
+  /** 记忆面板点击原子记忆卡片：直接打开记忆中心并定位该条目。 */
+  const openMemoryTopic = useCallback((entry: MemoryEntry): void => {
+    openMemoryCenter(entry.id);
+  }, [openMemoryCenter]);
 
   function openTerminalPreview(): void {
     openPreviewTarget({ type: "terminal" }, `terminal-${crypto.randomUUID()}`);
@@ -2442,8 +2485,18 @@ export function App(): ReactNode {
   //     「面板被关/渲染端重载后 AI 持续操作浏览器但面板永远不再自动打开」的缺口，
   //     同时不打扰正在看其他标签的用户（不拉回）。
   useEffect(() => window.piDesktop.onBrowserTabsChanged((event) => {
-    if (event.action === "created" || event.action === "automation-started") {
-      const conditional = event.action === "automation-started" && event.reveal !== "force";
+    if (event.action === "background-sessions") {
+      setBackgroundBrowserSessions(event.sessions);
+      return;
+    }
+    if (event.action === "created") {
+      // 后台无感浏览器标签创建时不自动弹出侧边预览，避免多助手并行抢屏。
+      if (event.background) return;
+      openPreviewTarget({ type: "browser", id: event.tabId }, event.tabId);
+      return;
+    }
+    if (event.action === "automation-started") {
+      const conditional = event.reveal !== "force";
       if (!conditional || shouldRevealBrowserTab(previewOpenedRef.current, previewRef.current?.tabs.map((tab) => tab.id), event.tabId)) {
         openPreviewTarget({ type: "browser", id: event.tabId }, event.tabId);
       }
@@ -2478,7 +2531,7 @@ export function App(): ReactNode {
       ];
     }
     const inPane = splitTree ? leafIds(splitTree).includes(item.id) : false;
-    const splitDisabled = !activeSessionId || designMode || (splitTree ? countLeaves(splitTree) >= MAX_SPLIT_PANES : false);
+    const splitDisabled = !activeSessionId || (splitTree ? countLeaves(splitTree) >= MAX_SPLIT_PANES : false);
     return [
       { label: "重命名", onClick: () => { setRenameSession({ path: item.path, title: item.title }); setRenameValue(item.title); } },
       { label: item.pinned ? "取消置顶" : "置顶", onClick: () => { void window.piDesktop.send({ type: "session.pin", path: item.path, pinned: !item.pinned }); } },
@@ -2487,6 +2540,168 @@ export function App(): ReactNode {
       { label: "删除会话", danger: true, onClick: () => setDeleteSession({ paths: [item.path], title: item.title, mode: "single" }) }
     ];
   }
+
+  /** Personal 模式独立会话行的右键菜单（无分屏项，其余与工作台一致）。 */
+  function personalSessionContextItems(item: SessionSummary): ContextMenuItem[] {
+    if (sessionView === "archived") {
+      return [
+        { label: "打开（自动恢复）", onClick: () => void openSession(item.path, item.workspace, item.id, item.agentId) },
+        { label: "取消归档", onClick: () => void setSessionsArchived([item.path], false) },
+        { label: "删除会话", danger: true, onClick: () => setDeleteSession({ paths: [item.path], title: item.title, mode: "single" }) }
+      ];
+    }
+    return [
+      { label: "重命名", onClick: () => { setRenameSession({ path: item.path, title: item.title }); setRenameValue(item.title); } },
+      { label: item.pinned ? "取消置顶" : "置顶", onClick: () => { void window.piDesktop.send({ type: "session.pin", path: item.path, pinned: !item.pinned }); } },
+      { label: "归档", onClick: () => void setSessionsArchived([item.path], true) },
+      { label: "删除会话", danger: true, onClick: () => setDeleteSession({ paths: [item.path], title: item.title, mode: "single" }) }
+    ];
+  }
+
+  const personalSidebarInner = (
+    <>
+      <label className="sidebar-search">
+        <Search size={14} />
+        <input
+          ref={personalSearchRef}
+          value={personalSidebarQuery}
+          placeholder="搜索个人总控会话"
+          aria-label="搜索个人总控会话"
+          onChange={(event) => setPersonalSidebarQuery(event.target.value)}
+        />
+      </label>
+      <div className="sidebar-section-label session-view-bar">
+        <div className="session-view-switch">
+          <button
+            type="button"
+            className={sessionView === "active" ? "active" : ""}
+            aria-pressed={sessionView === "active"}
+            onClick={() => { setSessionView("active"); setPersonalSidebarQuery(""); setSelectedSessionPaths({}); }}
+          >
+            全部{personalActiveSessions.length > 0 ? <em>{personalActiveSessions.length}</em> : null}
+          </button>
+          <button
+            type="button"
+            className={sessionView === "archived" ? "active" : ""}
+            aria-pressed={sessionView === "archived"}
+            title={`已归档 ${personalArchivedCount} 个个人总控会话`}
+            onClick={() => { setSessionView("archived"); setPersonalSidebarQuery(""); setSelectedSessionPaths({}); }}
+          >
+            已归档{personalArchivedCount > 0 ? <em>{personalArchivedCount}</em> : null}
+          </button>
+        </div>
+        {sessionView === "archived" && personalArchivedCount > 0 ? (
+          <button
+            type="button"
+            className="session-view-action danger"
+            title="清空归档（删除全部已归档的个人总控会话）"
+            aria-label="清空归档"
+            onClick={() => setDeleteSession({ paths: personalVisibleSessions.map((item) => item.path), title: `全部 ${personalArchivedCount} 个已归档会话`, mode: "bulk" })}
+          >
+            <Trash2 size={13} />
+          </button>
+        ) : null}
+      </div>
+      <nav className="session-list personal-session-list" aria-label="个人总控会话列表">
+        <SessionSearchResults
+          query={sessionSearch.query}
+          hits={personalSearchHits}
+          loading={sessionSearch.loading}
+          error={sessionSearch.error}
+          scanned={sessionSearch.scanned}
+          agentNames={personalSearchAgentNames}
+          onOpen={(hit) => { setSidebarFlyoutOpen(false); openSearchHit(hit); }}
+        />
+        {personalVisibleSessions.length === 0 ? (
+          sessionSearch.loading || personalSearchHits.length > 0 ? null : (
+            <div className="session-list-empty">
+              {sessionView === "archived"
+                ? "暂无归档会话"
+                : personalSidebarQuery.trim()
+                  ? "暂无匹配会话"
+                  : "暂无会话，点击下方新建"}
+            </div>
+          )
+        ) : (
+          personalVisibleSessions.map((item) => {
+            const rowActive = item.id === activeSessionId;
+            const isMainBound = Boolean(personalSettings?.mainSessionPath && sameSessionPath(item.path, personalSettings.mainSessionPath));
+            const dateText = new Date(item.modifiedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
+            return (
+              <button
+                key={item.path}
+                type="button"
+                className={rowActive ? "active" : ""}
+                data-row-kind="session"
+                data-row-active={rowActive || undefined}
+                title={isMainBound ? `${item.title}（当前共享主线）` : item.title}
+                onClick={() => {
+                  setSidebarFlyoutOpen(false);
+                  void openSession(item.path, item.workspace, item.id, item.agentId);
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setContextMenu({ x: event.clientX, y: event.clientY, items: personalSessionContextItems(item) });
+                }}
+              >
+                {openingSession && sameSessionPath(openingSession.path, item.path)
+                  ? <LoaderCircle size={14} className="spinning" />
+                  : item.runStatus === "running"
+                    ? <i className="session-status-dot running" aria-hidden />
+                    : <MessageCircle size={14} />}
+                <span>
+                  <span className="session-item-heading">
+                    <strong>{item.title}</strong>
+                    {isMainBound ? <span className="personal-main-badge" title="当前共享主线（桌面与外部单一 Bot 共用）">主线</span> : null}
+                  </span>
+                  <small>{item.messageCount > 0 ? `${dateText} · ${item.messageCount} 条` : dateText}</small>
+                </span>
+                {(item.runStatus && item.runStatus !== "running") || item.pinned || item.archived ? (
+                  <div className="session-item-meta">
+                    {item.runStatus && item.runStatus !== "running" ? (
+                      <i className={`session-status-dot ${item.runStatus}`} title={sessionRunStatusLabels[item.runStatus]} aria-label={sessionRunStatusLabels[item.runStatus]!} />
+                    ) : null}
+                    {item.pinned ? <Pin size={11} className="session-pin-indicator" /> : null}
+                    {item.archived ? <Archive size={11} className="session-archive-indicator" /> : null}
+                  </div>
+                ) : null}
+              </button>
+            );
+          })
+        )}
+      </nav>
+      <button
+        className="new-session-button"
+        data-control="new-session"
+        type="button"
+        title={`新建个人总控会话（${APP_SHORTCUT_LABELS["new-session"]}）`}
+        onClick={createNewPersonalSession}
+      >
+        <MessageSquarePlus size={16} />
+        新建会话
+      </button>
+      <button
+        className={`automation-nav-button${automationCenterOpen ? " active" : ""}`}
+        data-control="automation-open"
+        type="button"
+        title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台（派发与定时调度）"}
+        aria-label="任务工作台"
+        aria-pressed={automationCenterOpen}
+        onClick={() => { setSidebarFlyoutOpen(false); automationCenterOpen ? closeAutomationCenter() : openAutomationCenter(); }}
+      >
+        <Zap size={15} />
+        <span>任务工作台</span>
+        {automationRunningCount > 0 ? <em className="automation-nav-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="automation-nav-badge attention">{automationAttentionCount}</em> : null}
+      </button>
+      <div className="sidebar-footer">
+        <button type="button" data-control="settings" onClick={() => { setSidebarFlyoutOpen(false); openSettings(); }}>
+          <Settings size={16} />
+          设置
+        </button>
+        <span className={`runtime-indicator${runtimeBusy ? " busy" : ""}`}><i />{runtimeStatus}</span>
+      </div>
+    </>
+  );
 
   const sidebarInner = (
     <>
@@ -2543,11 +2758,11 @@ export function App(): ReactNode {
               // 主动切助手时清空检索结果，避免旧助手命中留在新助手上方。
               if (agent.id !== activeAgentId) useDesktopStore.setState({ sessionSearch: { query: "", loading: false, hits: [] } });
               void window.piDesktop.send({ type: "agent.select", agentId: agent.id });
-            }}><span className="agent-list-icon"><Bot size={15} /></span><span><strong>{agent.name}</strong><small>{agent.description || "未填写说明"}</small></span></button>)}
+            }}><AgentAvatar name={agent.name} avatar={agent.avatar} className="agent-list-icon" /><span><strong>{agent.name}</strong><small>{agent.description || "未填写说明"}</small></span></button>)}
           </nav> : <nav className="session-list" aria-label="话题列表">
             <SessionSearchResults
               query={sessionSearch.query}
-              hits={sessionSearch.hits}
+              hits={workbenchSearchHits}
               loading={sessionSearch.loading}
               error={sessionSearch.error}
               scanned={sessionSearch.scanned}
@@ -2782,7 +2997,7 @@ export function App(): ReactNode {
     useDesktopStore.setState({ settings: next });
     void window.piDesktop.send({
       type: "settings.save",
-      settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: next.appearance, browser: next.browser, computer: next.computer, design: next.design, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts }
+      settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: next.appearance, browser: next.browser, computer: next.computer, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts }
     }).catch((error: unknown) => {
       useDesktopStore.setState({ settings });
       setMessageActionError(error instanceof Error ? error.message : "访问模式切换失败");
@@ -2809,6 +3024,7 @@ export function App(): ReactNode {
   const shortcutActionsRef = useRef({ newSession: (): void => undefined, browser: (): void => undefined, openSettings: (): void => undefined });
   shortcutActionsRef.current = {
     newSession: () => {
+      if (personalModeActive) { createNewPersonalSession(); return; }
       if (!activeWorkspace) { setMessageActionError("先打开一个工作区，再新建话题"); return; }
       void createNewSession();
     },
@@ -2853,7 +3069,7 @@ export function App(): ReactNode {
   // —— 默认视图：只放「没有更短路径」的真入口（搜索/新建/打开浏览器·终端·文件·SSH/作品墙/自动化/设置）——
   // 模型切换不再进面板（聊天框里一步就能换）；其余低频或与常驻控件重复的动作标 searchOnly。
   paletteActions.push(
-    { id: "session.new", title: "新建话题", group: "会话", keywords: "new chat session 新建会话", hint: activeWorkspace ? compactPath(activeWorkspace) : "先打开工作区", shortcut: APP_SHORTCUT_LABELS["new-session"], icon: MessageSquarePlus, disabled: !activeWorkspace, run: () => { void createNewSession(); } },
+    { id: "session.new", title: personalModeActive ? "新建个人总控会话" : "新建话题", group: "会话", keywords: "new chat session 新建会话", hint: personalModeActive ? personalDisplayName : (activeWorkspace ? compactPath(activeWorkspace) : "先打开工作区"), shortcut: APP_SHORTCUT_LABELS["new-session"], icon: MessageSquarePlus, disabled: !personalModeActive && !activeWorkspace, run: () => { if (personalModeActive) createNewPersonalSession(); else void createNewSession(); } },
     { id: "session.search", title: "搜索会话内容", group: "会话", keywords: "search find message 全文 聊天记录", hint: "标题与正文", icon: Search, enterSearch: true },
     { id: "view.browser", title: "打开浏览器", group: "打开", keywords: "browser web 网页 内置浏览器", hint: browserTabCount > 0 ? "切换到已打开的标签" : "新建标签", shortcut: APP_SHORTCUT_LABELS.browser, icon: Globe2, run: () => openBrowserTab() },
     { id: "view.terminal", title: "打开终端", group: "打开", keywords: "terminal shell 终端 命令行", hint: terminalTabCount > 0 ? "切换到已打开的终端" : "新建本机终端", icon: SquareTerminal, run: () => openTerminalTab() },
@@ -2927,7 +3143,6 @@ export function App(): ReactNode {
   }
 
   paletteActions.push(
-    { id: "mode.design", title: designMode ? "退出设计模式" : "进入设计模式", group: "模式", keywords: "design 设计 画布", searchOnly: true, disabled: !paletteTargetSession, run: () => runPaletteCommand({ type: "session.designMode", enabled: !designMode, sessionId: paletteTargetSession }) },
     { id: "mode.computer", title: computerMode ? "关闭电脑控制" : "开启电脑控制", group: "模式", keywords: "computer 桌面 控制", searchOnly: true, disabled: !paletteTargetSession, run: () => runPaletteCommand({ type: "session.computerMode", enabled: !computerMode, sessionId: paletteTargetSession }) },
     { id: "mode.team", title: teamMode ? "关闭团队模式" : "开启团队模式", group: "模式", keywords: "team 团队 成员 协作", searchOnly: true, disabled: !paletteTargetSession, run: () => runPaletteCommand({ type: "session.teamMode", enabled: !teamMode, sessionId: paletteTargetSession }) },
     { id: "mode.plan", title: planMode ? "退出计划模式" : "进入计划模式", group: "模式", keywords: "plan 计划", searchOnly: true, disabled: !paletteTargetSession, run: () => runPaletteCommand({ type: "session.planMode", enabled: !planMode, sessionId: paletteTargetSession }) },
@@ -2981,76 +3196,130 @@ export function App(): ReactNode {
     });
   }
 
-  if (!ready) return <div className="app-loading"><div className="brand-mark">CA</div><LoaderCircle className="spinning" size={22} /></div>;
+  if (!ready) return <div className="app-loading"><BrandMark size={38} /><LoaderCircle className="spinning" size={22} /></div>;
 
   return (
-    <div className={`desktop-shell${sidebarCollapsed || personalModeActive ? " sidebar-collapsed" : ""}${personalModeActive ? " personal-mode-shell" : ""}`}>
+    <div className={`desktop-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}${personalModeActive ? " personal-mode-shell" : ""}`}>
       {themeLayers.map(({ kind, name }) => (
         <div key={`${kind}-${name}`} className="theme-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
       ))}
       {personalModeActive ? (
-        <div className="sidebar-rail personal-rail" data-pane="sidebar" data-ui-sidebar-collapsed>
-          <button
-            type="button"
-            className="rail-brand personal-rail-brand"
-            title="切回工作台模式"
-            aria-label="切回工作台模式"
-            onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
-          >
-            <span className="rail-brand-mark"><Bot size={18} /></span>
-            <LayoutGrid className="rail-brand-expand" size={17} />
-          </button>
-          <div className="sidebar-rail-items">
+        sidebarCollapsed ? (
+          <div className="sidebar-rail personal-rail" data-pane="sidebar" data-ui-sidebar-collapsed>
             <button
               type="button"
-              className="rail-new-session"
-              title="开启新的个人总控主线"
-              aria-label="开启新的个人总控主线"
-              onClick={() => void window.piDesktop.send({ type: "personal.newSession" }).catch((cause: unknown) => setMessageActionError(cause instanceof Error ? cause.message : "新建个人主线失败"))}
+              className="rail-brand personal-rail-brand"
+              data-control="sidebar-expand"
+              title="展开个人总控会话列表"
+              aria-label="展开个人总控会话列表"
+              onClick={() => { if (sidebarFlyoutOpen) { setSidebarFlyoutOpen(false); } else { setSidebarCollapsed(false); } }}
             >
-              <MessageSquarePlus size={18} />
+              <span className="rail-brand-mark"><Bot size={18} /></span>
+              <PanelLeftOpen className="rail-brand-expand" size={17} />
             </button>
-            <button
-              type="button"
-              className={`rail-icon${automationCenterOpen ? " active" : ""}`}
-              data-control="automation-open"
-              title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台"}
-              aria-label="任务工作台"
-              onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}
-            >
-              <Zap size={18} />
-              {automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : null}
-            </button>
-            <button
-              type="button"
-              className="rail-icon"
-              title="个人总控配置（名称、人设、模型与单一 Bot）"
-              aria-label="个人总控配置"
-              onClick={() => openSettingsOn("personal")}
-            >
-              <SlidersHorizontal size={18} />
-            </button>
-            <button
-              type="button"
-              className="rail-icon"
-              title="消息通道（单一外部 Bot 配置）"
-              aria-label="消息通道"
-              onClick={() => openSettingsOn("im")}
-            >
-              <MessageCircle size={18} />
-            </button>
-            <button
-              type="button"
-              className="rail-icon"
-              data-control="settings"
-              title="设置"
-              aria-label="设置"
-              onClick={() => openSettings()}
-            >
-              <Settings size={18} />
-            </button>
+            <div className="sidebar-rail-items">
+              <button
+                type="button"
+                className="rail-new-session"
+                data-control="new-session"
+                title={`新建个人总控会话（${APP_SHORTCUT_LABELS["new-session"]}）`}
+                aria-label="新建个人总控会话"
+                onClick={createNewPersonalSession}
+              >
+                <MessageSquarePlus size={18} />
+              </button>
+              <button
+                type="button"
+                className={`rail-icon${sidebarFlyoutOpen ? " active" : ""}`}
+                data-control="rail-topics"
+                title={personalRunningCount > 0 ? `个人总控会话列表（${personalRunningCount} 个运行中）` : "个人总控会话列表"}
+                aria-label="个人总控会话列表"
+                onClick={() => setSidebarFlyoutOpen((open) => !open)}
+              >
+                <MessageCircle size={18} />
+                {personalRunningCount > 0 ? <span className="rail-running-badge">{personalRunningCount}</span> : null}
+              </button>
+              <button
+                type="button"
+                className="rail-icon"
+                data-control="rail-search"
+                title="搜索个人总控会话"
+                aria-label="搜索个人总控会话"
+                onClick={() => { setSidebarFlyoutOpen(true); window.setTimeout(() => personalSearchRef.current?.focus(), 30); }}
+              >
+                <Search size={18} />
+              </button>
+              <button
+                type="button"
+                className={`rail-icon${automationCenterOpen ? " active" : ""}`}
+                data-control="automation-open"
+                title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台"}
+                aria-label="任务工作台"
+                onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}
+              >
+                <Zap size={18} />
+                {automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : null}
+              </button>
+              <button
+                type="button"
+                className="rail-icon"
+                title="个人总控配置（名称、人设、模型与单一 Bot）"
+                aria-label="个人总控配置"
+                onClick={() => openSettingsOn("personal")}
+              >
+                <SlidersHorizontal size={18} />
+              </button>
+              <button
+                type="button"
+                className="rail-icon"
+                title="消息通道（单一外部 Bot 配置）"
+                aria-label="消息通道"
+                onClick={() => openSettingsOn("im")}
+              >
+                <Radio size={18} />
+              </button>
+              <button
+                type="button"
+                className="rail-icon"
+                data-control="settings"
+                title="设置"
+                aria-label="设置"
+                onClick={() => openSettings()}
+              >
+                <Settings size={18} />
+              </button>
+            </div>
+            {flyoutPresence.rendered && (
+              <ExitWrap exiting={flyoutPresence.exiting}>
+                <aside className="sidebar sidebar-flyout personal-sidebar" data-pane="sidebar">
+                  <div className="brand-row personal-brand-row">
+                    <AgentAvatar name={personalDisplayName} avatar={personalAvatar} className="personal-sidebar-avatar" />
+                    <div><strong>{personalDisplayName}</strong><span>Personal</span></div>
+                  </div>
+                  {personalSidebarInner}
+                </aside>
+              </ExitWrap>
+            )}
           </div>
-        </div>
+        ) : (
+          <aside className="sidebar personal-sidebar" data-pane="sidebar">
+            <div className="brand-row personal-brand-row">
+              <AgentAvatar name={personalDisplayName} avatar={personalAvatar} className="personal-sidebar-avatar" />
+              <div><strong>{personalDisplayName}</strong><span>Personal</span></div>
+              <button
+                type="button"
+                className="brand-collapse-button"
+                data-control="sidebar-collapse"
+                title="折叠侧边栏"
+                aria-label="折叠侧边栏"
+                onClick={() => setSidebarCollapsed(true)}
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            </div>
+            {personalSidebarInner}
+          </aside>
+        )
       ) : sidebarCollapsed ? (
         <div className="sidebar-rail" data-pane="sidebar" data-ui-sidebar-collapsed>
           <button type="button" className="rail-brand" data-control="sidebar-expand" title="展开侧边栏" aria-label="展开侧边栏" onClick={() => { if (sidebarFlyoutOpen) { setSidebarFlyoutOpen(false); } else { setSidebarCollapsed(false); } }}><span className="rail-brand-mark"><BrandMark size={20} /></span><PanelLeftOpen className="rail-brand-expand" size={18} /></button>
@@ -3075,7 +3344,7 @@ export function App(): ReactNode {
       ) : (
         <aside className="sidebar" data-pane="sidebar">
           <div className="brand-row">
-            <div className="brand-mark">CA</div>
+            <BrandMark size={26} />
             <div><strong>ChatAnyTime</strong><span>桌面端</span></div>
             <button type="button" className="brand-collapse-button" data-control="sidebar-collapse" title="折叠侧边栏" aria-label="折叠侧边栏" onClick={() => setSidebarCollapsed(true)}><PanelLeftClose size={16} /></button>
           </div>
@@ -3085,11 +3354,11 @@ export function App(): ReactNode {
 
 
       <main className="workspace-main" data-pane="workspace">
-        <header className="topbar" data-pane="topbar">
+        <header className={`topbar${personalModeActive ? " is-personal" : ""}`} data-pane="topbar">
           {personalModeActive ? (
             <>
               <div className="project-title personal-topbar-title">
-                <Bot size={18} />
+                <AgentAvatar name={personalDisplayName} avatar={personalAvatar} className="personal-topbar-avatar" />
                 <span>
                   <strong>{personalDisplayName}</strong>
                   <small>{personalTagline}</small>
@@ -3115,6 +3384,17 @@ export function App(): ReactNode {
               <div className="runtime-controls">
                 <button
                   type="button"
+                  className="topbar-command-pill compact-command-pill"
+                  data-control="command-palette-open"
+                  title={`命令面板与会话检索（${APP_SHORTCUT_LABELS.palette}）`}
+                  aria-label="打开命令面板"
+                  onClick={() => setPaletteOpen(true)}
+                >
+                  <Search size={13} />
+                  <kbd>{APP_SHORTCUT_LABELS.palette}</kbd>
+                </button>
+                <button
+                  type="button"
                   className="personal-topbar-btn"
                   title="配置个人总控名称、人设、默认模型与后台权限"
                   onClick={() => openSettingsOn("personal")}
@@ -3124,10 +3404,43 @@ export function App(): ReactNode {
                 </button>
                 <button
                   type="button"
-                  className={`personal-topbar-btn${personalDrawerOpen ? " active" : ""}`}
-                  aria-pressed={personalDrawerOpen}
-                  title={personalDrawerOpen ? "收起后台任务流抽屉" : "展开后台任务流抽屉"}
-                  onClick={() => setPersonalDrawerOpen((open) => !open)}
+                  className={`personal-topbar-btn${previewOpened ? " active" : ""}`}
+                  aria-pressed={previewOpened}
+                  title={previewOpened ? "收起右侧预览面板（后台浏览器自动退回隐藏宿主继续跑）" : backgroundBrowserSessions.length > 0 ? `展开预览面板（当前有 ${backgroundBrowserSessions.length} 个后台助手浏览器运行中）` : "展开预览面板（浏览器 / 文件 / Diff / 记忆）"}
+                  onClick={() => {
+                    if (previewOpened) {
+                      setPreviewOpened(false);
+                    } else {
+                      setAutomationCenterOpen(false);
+                      if ((!preview || preview.tabs.length === 0) && backgroundBrowserSessions.length > 0) {
+                        openBackgroundBrowserTab(backgroundBrowserSessions[0]!.tabId);
+                      } else {
+                        setPreviewOpened(true);
+                      }
+                    }
+                  }}
+                >
+                  {previewOpened ? <PanelRightClose size={15} /> : backgroundBrowserSessions.length > 0 ? <Globe2 size={15} /> : <Eye size={15} />}
+                  <span>{backgroundBrowserSessions.length > 0 ? "浏览器" : "预览"}</span>
+                  {(backgroundBrowserSessions.length > 0 || (preview?.tabs.length ?? 0) > 0) && (
+                    <span className="personal-topbar-count">
+                      {backgroundBrowserSessions.length > 0 ? backgroundBrowserSessions.length : preview!.tabs.length}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={`personal-topbar-btn${personalDrawerOpen && !previewOpened ? " active" : ""}`}
+                  aria-pressed={personalDrawerOpen && !previewOpened}
+                  title={personalDrawerOpen && !previewOpened ? "收起后台任务流抽屉" : "展开后台任务流抽屉"}
+                  onClick={() => {
+                    if (previewOpened) {
+                      setPreviewOpened(false);
+                      setPersonalDrawerOpen(true);
+                    } else {
+                      setPersonalDrawerOpen((open) => !open);
+                    }
+                  }}
                 >
                   <ListChecks size={15} />
                   <span>任务流</span>
@@ -3137,20 +3450,51 @@ export function App(): ReactNode {
                     </span>
                   )}
                 </button>
+                <span className="topbar-sep" aria-hidden="true" />
                 <button
                   type="button"
                   className="personal-topbar-btn"
                   title="切回完整多工作区与多助手工作台（不丢失当前主线与后台任务）"
                   onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
                 >
-                  <LayoutGrid size={15} />
-                  <span>切回工作台</span>
+                  <LayoutGrid size={14} />
+                  <span>工作台</span>
                 </button>
               </div>
             </>
           ) : (
             <>
-              <div className="project-title"><Folder size={17} /><span><strong>{activeWorkspace?.split(/[\\/]/u).at(-1) ?? "ChatAnyTime"}</strong><small>{activeAgentName} · {activeSessionId ? "当前话题" : "未开始话题"}</small></span>{gitBranch && <span className="git-branch-badge" title={`当前 Git 分支：${gitBranch}`}><GitBranch size={13} />{gitBranch}</span>}</div>
+              <div className="topbar-left">
+                <WorkspaceMenu
+                  activeWorkspace={activeWorkspace}
+                  subtitle={activeAgentName}
+                  recentWorkspaces={recentWorkspaces}
+                  sessions={sessionSummaries}
+                  onOpen={(path) => void window.piDesktop.send({ type: "workspace.open", path }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "打开工作区失败"))}
+                  onChoose={() => void openWorkspace()}
+                  onMenuOpenChange={setWorkspaceMenuOpen}
+                />
+                {gitBranch && (
+                  <span className="git-branch-badge" title={`当前 Git 分支：${gitBranch}`}>
+                    <GitBranch size={12} />
+                    <span>{gitBranch}</span>
+                  </span>
+                )}
+              </div>
+              <div className="topbar-center">
+                <button
+                  type="button"
+                  className="topbar-command-pill"
+                  data-control="command-palette-open"
+                  title={`命令面板与会话全文检索（${APP_SHORTCUT_LABELS.palette}）`}
+                  aria-label="打开命令面板"
+                  onClick={() => setPaletteOpen(true)}
+                >
+                  <Search size={13} />
+                  <span>搜索命令、话题…</span>
+                  <kbd>{APP_SHORTCUT_LABELS.palette}</kbd>
+                </button>
+              </div>
               <div className="runtime-controls">
                 <button
                   type="button"
@@ -3159,22 +3503,17 @@ export function App(): ReactNode {
                   title="切换至 Personal Agent 模式：对外只提供一个 Bot，后台自动分发任务给各助手去工作区完成"
                   onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: false }), enabled: true })}
                 >
-                  <Bot size={15} />
+                  <Bot size={14} />
                   <span>Personal</span>
                 </button>
-                <WorkspaceMenu
-                  activeWorkspace={activeWorkspace}
-                  recentWorkspaces={recentWorkspaces}
-                  sessions={sessionSummaries}
-                  onOpen={(path) => void window.piDesktop.send({ type: "workspace.open", path }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "打开工作区失败"))}
-                  onChoose={() => void openWorkspace()}
-                  onMenuOpenChange={setWorkspaceMenuOpen}
-                />
-                <button className={`icon-button computer-toggle${computerMode ? " active" : ""}`} data-control="computer-toggle" type="button" disabled={!activeSessionId} aria-label={computerMode ? "关闭电脑控制" : "开启电脑控制"} aria-pressed={computerMode} title={!activeSessionId ? "请先创建或打开一个话题" : computerMode ? "关闭电脑控制（本会话将撤下 computer_* 工具）" : "电脑控制（AI 可枚举/截图/点击/输入本机窗口；本会话注入 computer_* 工具，约 580 tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.computerMode", enabled: !computerMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "电脑控制切换失败"))}><Computer size={18} /></button>
-                <button className={`icon-button team-toggle${teamMode ? " active" : ""}`} data-control="team-toggle" type="button" disabled={!activeSessionId} aria-label={teamMode ? "关闭团队模式" : "开启团队模式"} aria-pressed={teamMode} title={!activeSessionId ? "请先创建或打开一个话题" : teamMode ? "关闭团队模式（本会话将撤下 team_* 工具；已创建的成员继续在后台）" : "团队模式（AI 可创建常驻成员、互发消息与共享任务板；本会话注入 team_* 工具，schema 实测 ≈1.1K tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.teamMode", enabled: !teamMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "团队模式切换失败"))}><Users size={18} /></button>
-                <button className={`icon-button design-toggle${designMode ? " active" : ""}`} data-control="design-toggle" type="button" disabled={!activeSessionId} aria-label={designMode ? "退出设计模式" : "进入设计模式"} aria-pressed={designMode} title={!activeSessionId ? "请先创建或打开一个话题" : designMode ? "退出设计模式（本会话将不再注入设计工具）" : "设计模式（AI 设计工作台；本会话注入 design_* 工具）"} onClick={() => void window.piDesktop.send({ type: "session.designMode", enabled: !designMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "设计模式切换失败"))}><Palette size={18} /></button>
-                <GalleryMenu apps={galleryApps} runningServices={galleryServices.filter(galleryServiceLive).length} onRun={(app) => void runGalleryApp(app)} onDevelop={developGalleryApp} onOpenWall={() => setGalleryWallOpen(true)} onPublish={() => openGalleryDraft()} onMenuOpenChange={setGalleryMenuOpen} />
-                <button className="icon-button preview-panel-toggle" data-control="preview-toggle" type="button" aria-label={previewOpened ? "关闭预览" : "打开预览"} title={previewOpened ? "关闭预览" : "打开预览"} onClick={() => {              // 顶部按钮始终完全关闭/打开预览面板：即使已有标签页也不会
+                <span className="topbar-sep" aria-hidden="true" />
+                <div className="topbar-tool-group" role="group" aria-label="工作区模式与作品">
+                  <button className={`icon-button computer-toggle${computerMode ? " active" : ""}`} data-control="computer-toggle" type="button" disabled={!activeSessionId} aria-label={computerMode ? "关闭电脑控制" : "开启电脑控制"} aria-pressed={computerMode} title={!activeSessionId ? "请先创建或打开一个话题" : computerMode ? "关闭电脑控制（本会话将撤下 computer_* 工具）" : "电脑控制（AI 可枚举/截图/点击/输入本机窗口；本会话注入 computer_* 工具，约 580 tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.computerMode", enabled: !computerMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "电脑控制切换失败"))}><Computer size={16} /></button>
+                  <button className={`icon-button team-toggle${teamMode ? " active" : ""}`} data-control="team-toggle" type="button" disabled={!activeSessionId} aria-label={teamMode ? "关闭团队模式" : "开启团队模式"} aria-pressed={teamMode} title={!activeSessionId ? "请先创建或打开一个话题" : teamMode ? "关闭团队模式（本会话将撤下 team_* 工具；已创建的成员继续在后台）" : "团队模式（AI 可创建常驻成员、互发消息与共享任务板；本会话注入 team_* 工具，schema 实测 ≈1.1K tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.teamMode", enabled: !teamMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "团队模式切换失败"))}><Users size={16} /></button>
+                  <GalleryMenu apps={galleryApps} runningServices={galleryServices.filter(galleryServiceLive).length} onRun={(app) => void runGalleryApp(app)} onDevelop={developGalleryApp} onOpenWall={() => setGalleryWallOpen(true)} onPublish={() => openGalleryDraft()} onMenuOpenChange={setGalleryMenuOpen} />
+                </div>
+                <span className="topbar-sep" aria-hidden="true" />
+                <button className={`icon-button preview-panel-toggle${previewOpened ? " active" : ""}`} data-control="preview-toggle" type="button" aria-label={previewOpened ? "关闭预览" : "打开预览"} aria-pressed={previewOpened} title={previewOpened ? "关闭预览" : "打开预览"} onClick={() => {              // 顶部按钮始终完全关闭/打开预览面板：即使已有标签页也不会
                   // 折叠成残留一列栏+展开按钮的中间态。
                   // 注意：这个按钮只负责面板开合，不要在这里直接开浏览器标签——
                   // 快捷打开浏览器的是 Ctrl+Shift+B 与命令面板的「打开浏览器」（2026-11-05 用户纠正）。
@@ -3184,7 +3523,7 @@ export function App(): ReactNode {
                     setAutomationCenterOpen(false);
                     setPreviewOpened(true);
                   }
-                }}>{previewOpened ? <PanelRightClose size={18} /> : <Eye size={18} />}</button>
+                }}>{previewOpened ? <PanelRightClose size={16} /> : <Eye size={16} />}</button>
               </div>
             </>
           )}
@@ -3193,18 +3532,17 @@ export function App(): ReactNode {
           <div
             ref={workAreaRef}
             data-pane="work-area"
-            className={`work-area${personalModeActive ? " personal-mode-work-area" : designMode ? " design-mode" : ` ${workAreaPreviewClasses({ open: previewOpened, tabs: Boolean(preview && preview.tabs.length > 0) })}`}${automationCenterPresence.rendered ? " automation-center-open" : ""}${memoryCenterPresence.rendered ? " memory-center-open" : ""}${contextCenterPresence.rendered ? " context-center-open" : ""}${!personalModeActive && designDragging ? " is-design-dragging" : !personalModeActive && !designMode && previewDragging ? " is-preview-dragging" : ""}`}
-            style={personalModeActive
-              ? undefined
-              : designMode
-                ? { "--design-split": `${designSplit}%` } as CSSProperties
-                : (previewVisible ? { "--preview-split": `${previewSplit}%` } as CSSProperties : undefined)}
+            className={`work-area${personalModeActive ? " personal-mode-work-area" : ` ${workAreaPreviewClasses({ open: previewOpened, tabs: Boolean(preview && preview.tabs.length > 0) })}`}${automationCenterPresence.rendered ? " automation-center-open" : ""}${memoryCenterPresence.rendered ? " memory-center-open" : ""}${contextCenterPresence.rendered ? " context-center-open" : ""}${previewDragging ? " is-preview-dragging" : ""}`}
+            style={previewVisible ? { "--preview-split": `${previewSplit}%` } as CSSProperties : undefined}
           >
           {personalModeActive ? (
-            <div className={`personal-mode-layout${personalDrawerOpen ? " drawer-open" : ""}`}>
+            <div className={`personal-mode-layout${previewVisible ? " preview-open" : personalDrawerOpen ? " drawer-open" : ""}`}>
               <div className="personal-chat-stage">
                 {!isViewingPersonalMain && (() => {
                   const isRunning = Boolean(viewingActiveQueueTask) || runtimeBusy;
+                  const workerBgBrowser = activeSessionId
+                    ? backgroundBrowserSessions.find((entry) => entry.sessionKey === activeSessionId)
+                    : undefined;
                   const runDurationSec = viewingRecentRun ? Math.max(0, Math.round(viewingRecentRun.durationMs / 1000)) : undefined;
                   const runDurationText = runDurationSec !== undefined
                     ? (runDurationSec < 60 ? `${runDurationSec}s` : `${Math.floor(runDurationSec / 60)}m${runDurationSec % 60 > 0 ? `${runDurationSec % 60}s` : ""}`)
@@ -3221,7 +3559,7 @@ export function App(): ReactNode {
                       ? { id: viewingWorkerRunNav.task.id, agentId: viewingWorkerRunNav.task.agentId }
                       : undefined;
                   return (
-                    <div className="personal-worker-banner" role="region" aria-label="后台任务对话栏">
+                    <div className="personal-worker-banner" data-pane="personal-worker-banner" role="region" aria-label="后台任务对话栏">
                       <div className="personal-worker-banner-info">
                         <button type="button" className="personal-worker-back-btn" onClick={focusPersonalMain} title={`返回「${personalDisplayName}」主线对话`}>
                           <ChevronLeft size={14} />
@@ -3239,6 +3577,23 @@ export function App(): ReactNode {
                         </span>
                       </div>
                       <div className="personal-worker-banner-actions">
+                        {workerBgBrowser && (
+                          <button
+                            type="button"
+                            className={`automation-origin-btn${workerBgBrowser.foreground && previewOpened ? "" : " primary"}`}
+                            title={workerBgBrowser.foreground && previewOpened ? "放回后台静默继续执行" : "一键拉到侧边栏围观或人工接管"}
+                            onClick={() => {
+                              if (workerBgBrowser.foreground && previewOpened) {
+                                sendBrowserTabToBackground(workerBgBrowser.tabId);
+                              } else {
+                                openBackgroundBrowserTab(workerBgBrowser.tabId);
+                              }
+                            }}
+                          >
+                            <Globe2 size={12} />
+                            <span>{workerBgBrowser.foreground && previewOpened ? "放回后台" : "查看浏览器"}</span>
+                          </button>
+                        )}
                         {(viewingWorkerRunNav.olderRun || viewingWorkerRunNav.newerRun) && (
                           <span className="automation-origin-nav">
                             <button
@@ -3302,12 +3657,25 @@ export function App(): ReactNode {
                   onRollback={mainPaneRollback}
                 />
               </div>
-              {personalDrawerOpen && (
+              {previewVisible ? (
+                <>
+                  <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />
+                  <ExitWrap exiting={previewPresence.exiting}>
+                    {preview && preview.tabs.length > 0 ? (
+                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && (activePreviewTab.target.type === "file" && activePreviewTab.target.file.kind === "markdown") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+                    ) : (
+                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
+                    )}
+                  </ExitWrap>
+                </>
+              ) : personalDrawerOpen && (
                 <PersonalModeDrawer
                   activeSessionId={activeSessionId}
                   queue={automationQueue}
                   runs={automationRuns}
                   permissions={permissions}
+                  backgroundBrowsers={backgroundBrowserSessions}
+                  onOpenBackgroundBrowser={openBackgroundBrowserTab}
                   onOpenPersonalSettings={() => openSettingsOn("personal")}
                   onOpenImSettings={() => openSettingsOn("im")}
                   onOpenActiveTask={openPersonalQueueTask}
@@ -3318,44 +3686,6 @@ export function App(): ReactNode {
                 />
               )}
             </div>
-          ) : designMode ? (
-            <>
-              <DesignStudio onSendToAi={sendDesignSelection} />
-              <div
-                className={`design-divider${designDragging ? " dragging" : ""}`}
-                role="separator"
-                aria-label="调整画布与对话宽度"
-                title="拖动调整画布与对话宽度，双击恢复"
-                tabIndex={0}
-                onPointerDown={startDesignResize}
-                onPointerMove={moveDesignResize}
-                onPointerUp={endDesignResize}
-                onLostPointerCapture={endDesignResize}
-                onDoubleClick={() => setDesignSplit(62)}
-              />
-              <div className="design-chat-pane">
-                <ConversationPane
-                  sessionId={activeSessionId}
-                  showDock
-                  focused
-                  onNewSession={defaultNewSession}
-                  registerComposerApi={registerComposerApi}
-                  draftStore={draftStore}
-                  onOpenArtifact={openArtifactPreview}
-                  onOpenFile={openFilePreview}
-                  onOpenDiff={openDiffPreview}
-                  onOpenPlanDetail={openPlanPreview}
-                  onOpenMemoryTopic={openMemoryTopic}
-                  onOpenMemoryCenter={openMemoryCenter}
-                  onOpenContextCenter={openContextCenter}
-                  onOpenAutomationWorkbench={openAutomationCenter}
-                  onOpenTranscript={setTranscriptTarget}
-                  onActionError={setActionError}
-                  onRollback={mainPaneRollback}
-                  renderLanding={landingGallery}
-                />
-              </div>
-            </>
           ) : (<>
           {/* 会话槽位：单窗口 = 一个 ConversationPane；分屏 = 布局树递归渲染，
               最大化时只渲染目标格（树保留，还原即恢复）。预览面板/终端是全局
@@ -3390,7 +3720,7 @@ export function App(): ReactNode {
           {previewVisible && preview && <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />}
 
           {previewVisible && <ExitWrap exiting={previewPresence.exiting}>{preview && preview.tabs.length > 0 ? (
-            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && ((activePreviewTab.target.type === "file" && activePreviewTab.target.file.kind === "markdown") || activePreviewTab.target.type === "memory") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : activePreviewTab?.target.type === "memory" ? "记忆主题" : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && (activePreviewTab.target.type === "file" && activePreviewTab.target.file.kind === "markdown") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
           ) : (
             <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
           )}</ExitWrap>}
@@ -3403,6 +3733,9 @@ export function App(): ReactNode {
                 settings={settings}
                 workspacePath={activeWorkspace}
                 activeAgentId={activeAgentId}
+                permissions={permissions}
+                backgroundBrowsers={backgroundBrowserSessions}
+                onOpenBackgroundBrowser={openBackgroundBrowserTab}
                 initialTab={automationCenterTab}
                 initialTaskId={automationCenterTaskId}
                 highlight={automationCenterHighlight}
@@ -3416,7 +3749,7 @@ export function App(): ReactNode {
             <ExitWrap exiting={memoryCenterPresence.exiting}>
               <MemoryCenter
                 onClose={closeMemoryCenter}
-                onOpenTopic={(topic, agentId) => { closeMemoryCenter(); openMemoryTopic(topic, agentId); }}
+                initialEntryId={memoryCenterEntryId}
               />
             </ExitWrap>
           )}
@@ -3522,22 +3855,19 @@ export function App(): ReactNode {
         </ExitWrap>
       ); })()}
       {checkpointToast && (
-        <div className="error-toast checkpoint-toast"><History size={18} /><span>{checkpointToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setCheckpointToast(undefined)}><X size={16} /></button></div>
-      )}
-      {designExportToast && (
-        <div className="error-toast checkpoint-toast"><Palette size={18} /><span>{designExportToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setDesignExportToast(undefined)}><X size={16} /></button></div>
+        <div className="error-toast checkpoint-toast" data-surface="toast"><History size={18} /><span>{checkpointToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setCheckpointToast(undefined)}><X size={16} /></button></div>
       )}
       {galleryToast && (
-        <div className="error-toast checkpoint-toast"><LayoutGrid size={18} /><span>{galleryToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setGalleryToast(undefined)}><X size={16} /></button></div>
+        <div className="error-toast checkpoint-toast" data-surface="toast"><LayoutGrid size={18} /><span>{galleryToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setGalleryToast(undefined)}><X size={16} /></button></div>
       )}
       {galleryDevToast && (
-        <div className="error-toast checkpoint-toast"><FolderOpen size={18} /><span>{galleryDevToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setGalleryDevToast(undefined)}><X size={16} /></button></div>
+        <div className="error-toast checkpoint-toast" data-surface="toast"><FolderOpen size={18} /><span>{galleryDevToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setGalleryDevToast(undefined)}><X size={16} /></button></div>
       )}
       {hookToast && (
-        <div className="error-toast checkpoint-toast"><AlertCircle size={18} /><span>{hookToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setHookToast(undefined)}><X size={16} /></button></div>
+        <div className="error-toast checkpoint-toast" data-surface="toast"><AlertCircle size={18} /><span>{hookToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setHookToast(undefined)}><X size={16} /></button></div>
       )}
       {automationToast && (
-        <div className={`error-toast checkpoint-toast${automationToast.runId ? " with-action" : ""}`}><Zap size={18} /><span>{automationToast.message}</span>{automationToast.runId && <button className="toast-action" type="button" title="打开运行记录" aria-label="查看运行结果" onClick={() => viewAutomationRun(automationToast.runId!)}>查看结果</button>}<button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setAutomationToast(undefined)}><X size={16} /></button></div>
+        <div className={`error-toast checkpoint-toast${automationToast.runId ? " with-action" : ""}`} data-surface="toast"><Zap size={18} /><span>{automationToast.message}</span>{automationToast.runId && <button className="toast-action" type="button" title="打开运行记录" aria-label="查看运行结果" onClick={() => viewAutomationRun(automationToast.runId!)}>查看结果</button>}<button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setAutomationToast(undefined)}><X size={16} /></button></div>
       )}
       {deleteWorkspacePresence.rendered && (() => { const pending = deleteWorkspacePresence.value; if (!pending) return null; return (
         <ExitWrap exiting={deleteWorkspacePresence.exiting}>
@@ -3553,8 +3883,8 @@ export function App(): ReactNode {
         </div>
         </ExitWrap>
       ); })()}
-      {error && <div className="error-toast"><AlertCircle size={18} /><span>{error}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={clearError}><X size={16} /></button></div>}
-      {messageActionError && <div className="error-toast"><AlertCircle size={18} /><span>{messageActionError}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setMessageActionError(undefined)}><X size={16} /></button></div>}
+      {error && <div className="error-toast" data-surface="toast"><AlertCircle size={18} /><span>{error}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={clearError}><X size={16} /></button></div>}
+      {messageActionError && <div className="error-toast" data-surface="toast"><AlertCircle size={18} /><span>{messageActionError}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setMessageActionError(undefined)}><X size={16} /></button></div>}
     </div>
   );
 }

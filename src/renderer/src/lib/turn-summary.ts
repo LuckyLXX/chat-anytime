@@ -1,4 +1,5 @@
 import type { ChatMessage } from "../../../shared/protocol";
+import { parsePersonalTaskCallbackText } from "../../../shared/personal";
 
 /** 兜底预览长度；调用方可通过 buildTurnSummaries 的 maxPreviewChars 覆盖。 */
 export const DEFAULT_TURN_PREVIEW_CHARS = 120;
@@ -49,7 +50,11 @@ const previewCache = new WeakMap<ChatMessage, Map<number, string>>();
 function previewOf(message: ChatMessage, maxChars: number): string {
   const cached = previewCache.get(message)?.get(maxChars);
   if (cached !== undefined) return cached;
-  const preview = truncatePreview(collectText(message.blocks), maxChars);
+  const rawText = collectText(message.blocks);
+  const taskCallback = message.role === "user" ? parsePersonalTaskCallbackText(rawText) : undefined;
+  const preview = taskCallback
+    ? truncatePreview(`回报：${taskCallback.taskName}（${taskCallback.statusLabel}）`, maxChars)
+    : truncatePreview(rawText, maxChars);
   const byLength = previewCache.get(message);
   if (byLength) byLength.set(maxChars, preview);
   else previewCache.set(message, new Map([[maxChars, preview]]));
