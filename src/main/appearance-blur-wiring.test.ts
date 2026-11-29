@@ -68,7 +68,7 @@ describe("styles.css 的关停规则", () => {
   });
 
   it("壁纸模式确实存在被它压制的 backdrop-filter（规则不是为了空目标而存在）", () => {
-    expect(cssSource).toMatch(/\[data-theme-wallpaper="true"\] \.settings-dialog,[\s\S]{0,200}?backdrop-filter: blur\(20px\)/u);
+    expect(cssSource).toMatch(/\[data-theme-wallpaper="true"\] \.settings-dialog,[\s\S]{0,200}?backdrop-filter: blur\(var\(--panel-blur-strong,\s*20px\)\)/u);
   });
 });
 

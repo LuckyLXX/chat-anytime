@@ -6,13 +6,12 @@ import type {
   CustomThemeDefinition,
   DesktopSettings,
   InterfaceTuning,
-  ThemeMode,
-  ThemePresetId
+  ThemeMode
 } from "../../shared/protocol";
 import { RichContent } from "./components/RichContent";
 import { activeThemeScope, resolveThemeAssetUrls } from "../../shared/theme-assets";
 import type { ThemeImportOutcome } from "../../shared/theme-assets";
-import { THEME_PRESETS, bubbleOpacityCss, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
+import { BUILTIN_THEMES, bubbleOpacityCss, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
 import { customCssHasWallpaper } from "./lib/theme-runtime";
 import { useDesktopStore } from "./store";
 
@@ -70,6 +69,11 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
   const [editingCustomThemeId, setEditingCustomThemeId] = useState<string | undefined>(initialCustomTheme?.id);
 
   const appearance = settings.appearance;
+  const effectiveThemeMode: ThemeMode = appearance.theme === "light"
+    ? "light"
+    : appearance.theme === "dark"
+      ? "dark"
+      : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
   const wallpaperOpacityOverride = appearance.wallpaperOpacity?.[opacityMode];
   const wallpaperOpacity = wallpaperOpacityOverride ?? themeWallpaperOpacity(appearance.customCss, opacityMode) ?? 0;
   const wallpaperOpacityPercent = Math.round(wallpaperOpacity * 100);
@@ -85,10 +89,10 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
     useDesktopStore.setState({ settings: { ...settings, appearance: { ...settings.appearance, ...patch } } });
   }
 
-  /** 更新运行时界面微调（密度/圆角）。同一次调用只更新显式传入的字段：
+  /** 更新运行时界面微调（密度/圆角/对话阅读形态）。同一次调用只更新显式传入的字段：
    *  传非空值=设为该档、传空串=清除该字段回跟随主题；未传（undefined）的字段保留现状，
    *  避免「设密度顺手清掉圆角、反之亦然」。全字段清空才置 tune=undefined。 */
-  function updateTune(patch: { density?: InterfaceTuning["density"] | ""; radius?: InterfaceTuning["radius"] | "" }): void {
+  function updateTune(patch: { density?: InterfaceTuning["density"] | ""; radius?: InterfaceTuning["radius"] | ""; chatStyle?: InterfaceTuning["chatStyle"] | "" }): void {
     const current = { ...(settings.appearance.tune ?? {}) } as InterfaceTuning;
     if (patch.density !== undefined) {
       if (patch.density) current.density = patch.density;
@@ -97,6 +101,10 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
     if (patch.radius !== undefined) {
       if (patch.radius) current.radius = patch.radius;
       else delete current.radius;
+    }
+    if (patch.chatStyle !== undefined) {
+      if (patch.chatStyle) current.chatStyle = patch.chatStyle;
+      else delete current.chatStyle;
     }
     updateAppearance({ tune: Object.keys(current).length > 0 ? current : undefined });
   }
@@ -232,33 +240,129 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
       <div className="appearance-page-body">
         <div className="appearance-columns">
           <div className="appearance-column">
-            <section className="appearance-card" aria-label="主题与预设">
-              <div className="appearance-card-head"><strong>主题与预设</strong><small>深浅模式即时生效；预设只换配色，不动你的自定义 CSS</small></div>
+            <section className="appearance-card" aria-label="默认主题">
+              <div className="appearance-card-head"><strong>默认主题</strong><small>内置默认浅色与默认黑色双主题，可跟随系统自动切换；自定义 CSS 可叠加或覆盖</small></div>
               <div className="appearance-card-body">
-                <label className="appearance-field"><span>主题模式</span><select value={appearance.theme} onChange={(event) => { const next = event.target.value as "system" | "light" | "dark"; useDesktopStore.setState({ settings: { ...settings, appearance: { ...settings.appearance, theme: next } } }); setOpacityMode(next === "light" ? "light" : next === "dark" ? "dark" : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")); }}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label>
+                <div className="appearance-field">
+                  <span>外观模式</span>
+                  <SegmentedControl
+                    ariaLabel="外观模式"
+                    value={appearance.theme}
+                    options={[
+                      { value: "system", label: "跟随系统" },
+                      { value: "light", label: "默认浅色" },
+                      { value: "dark", label: "默认黑色" }
+                    ]}
+                    onChange={(next) => {
+                      useDesktopStore.setState({ settings: { ...settings, appearance: { ...settings.appearance, theme: next, themePreset: "default" } } });
+                      setOpacityMode(next === "light" ? "light" : next === "dark" ? "dark" : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"));
+                    }}
+                  />
+                </div>
                 <div className="appearance-preset-field">
-                  <span className="appearance-field-label">主题预设</span>
-                  <div className="theme-preset-grid">
-                    {THEME_PRESETS.map((preset) => (
-                      <button type="button" key={preset.id} className={`theme-preset-card${settings.appearance.themePreset === preset.id ? " active" : ""}`} onClick={() => useDesktopStore.setState({ settings: { ...settings, appearance: { ...settings.appearance, themePreset: preset.id as ThemePresetId } } })}>
-                        <span className="theme-swatches">{preset.swatches.map((color) => <i key={color} style={{ backgroundColor: color }} />)}</span>
-                        <strong>{preset.name}</strong>
-                        <small>{preset.description}</small>
-                      </button>
-                    ))}
+                  <span className="appearance-field-label">内置双主题</span>
+                  <div className="builtin-theme-grid">
+                    {BUILTIN_THEMES.map((item) => {
+                      const active = effectiveThemeMode === item.mode;
+                      return (
+                        <button
+                          type="button"
+                          key={item.mode}
+                          className={`builtin-theme-card${active ? " active" : ""}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            useDesktopStore.setState({
+                              settings: {
+                                ...settings,
+                                appearance: { ...settings.appearance, theme: item.mode, themePreset: "default" }
+                              }
+                            });
+                            setOpacityMode(item.mode);
+                          }}
+                        >
+                          <div className="builtin-theme-mini" style={{ backgroundColor: item.preview.shell, borderColor: item.preview.border }} aria-hidden="true">
+                            <div className="builtin-theme-mini-side">
+                              <i style={{ backgroundColor: item.preview.accent }} />
+                              <i style={{ backgroundColor: item.preview.muted, opacity: 0.4 }} />
+                              <i style={{ backgroundColor: item.preview.muted, opacity: 0.25 }} />
+                            </div>
+                            <div className="builtin-theme-mini-main" style={{ backgroundColor: item.preview.surface, borderColor: item.preview.border }}>
+                              <span className="builtin-theme-mini-bubble" style={{ backgroundColor: item.preview.bubble }} />
+                              <span className="builtin-theme-mini-line" style={{ backgroundColor: item.preview.text }} />
+                              <span className="builtin-theme-mini-dot" style={{ backgroundColor: item.preview.accent }} />
+                            </div>
+                          </div>
+                          <div className="builtin-theme-meta">
+                            <div className="builtin-theme-title">
+                              <strong>
+                                {item.name}
+                                {active && (
+                                  <span className="builtin-theme-badge">
+                                    {appearance.theme === "system" ? "跟随系统" : "当前"}
+                                  </span>
+                                )}
+                              </strong>
+                              <small>{item.description}</small>
+                            </div>
+                            <span className="theme-swatches">{item.swatches.map((color) => <i key={color} style={{ backgroundColor: color }} />)}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
             </section>
 
             <section className="appearance-card" aria-label="界面微调">
-              <div className="appearance-card-head"><strong>界面微调</strong><small>不改主题，微调界面密度与圆角，切换后实时生效；默认跟随主题</small></div>
+              <div className="appearance-card-head"><strong>界面微调</strong><small>不改主题，微调阅读形态、密度与圆角，切换后实时生效；默认跟随主题</small></div>
               <div className="appearance-card-body">
-                <div className="appearance-field-row">
-                  <label className="appearance-field"><span>界面密度</span><select value={settings.appearance.tune?.density ?? ""} onChange={(event) => updateTune({ density: event.target.value as InterfaceTuning["density"] | "" })}><option value="">跟随主题</option><option value="compact">紧凑</option><option value="comfortable">舒适</option><option value="relaxed">宽松</option></select></label>
-                  <label className="appearance-field"><span>圆角</span><select value={settings.appearance.tune?.radius ?? ""} onChange={(event) => updateTune({ radius: event.target.value as InterfaceTuning["radius"] | "" })}><option value="">跟随主题</option><option value="square">方角</option><option value="small">小圆</option><option value="medium">中圆</option><option value="round">圆润</option></select></label>
-                  <label className="appearance-field"><span>模糊特效</span><select data-control="appearance-blur" value={settings.appearance.blur ?? "auto"} onChange={(event) => updateAppearance({ blur: event.target.value as AppearanceBlurMode })}><option value="auto">自动（无 GPU 加速时关闭）</option><option value="on">始终开启</option><option value="off">始终关闭</option></select></label>
+                <div className="appearance-field">
+                  <span>对话阅读形态</span>
+                  <SegmentedControl
+                    ariaLabel="对话阅读形态"
+                    control="appearance-chat-style"
+                    value={settings.appearance.tune?.chatStyle ?? ""}
+                    options={[
+                      { value: "", label: "跟随主题" },
+                      { value: "editorial", label: "无框文档流" },
+                      { value: "bubble", label: "卡片气泡" }
+                    ]}
+                    onChange={(chatStyle) => updateTune({ chatStyle })}
+                  />
                 </div>
+                <div className="appearance-field-row">
+                  <div className="appearance-field">
+                    <span>界面密度</span>
+                    <SegmentedControl
+                      ariaLabel="界面密度"
+                      value={settings.appearance.tune?.density ?? ""}
+                      options={[
+                        { value: "", label: "默认" },
+                        { value: "compact", label: "紧凑" },
+                        { value: "comfortable", label: "舒适" },
+                        { value: "relaxed", label: "宽松" }
+                      ]}
+                      onChange={(density) => updateTune({ density })}
+                    />
+                  </div>
+                  <div className="appearance-field">
+                    <span>圆角</span>
+                    <SegmentedControl
+                      ariaLabel="圆角"
+                      value={settings.appearance.tune?.radius ?? ""}
+                      options={[
+                        { value: "", label: "默认" },
+                        { value: "square", label: "方角" },
+                        { value: "small", label: "小圆" },
+                        { value: "medium", label: "中圆" },
+                        { value: "round", label: "圆润" }
+                      ]}
+                      onChange={(radius) => updateTune({ radius })}
+                    />
+                  </div>
+                </div>
+                <label className="appearance-field"><span>模糊特效</span><select data-control="appearance-blur" value={settings.appearance.blur ?? "auto"} onChange={(event) => updateAppearance({ blur: event.target.value as AppearanceBlurMode })}><option value="auto">自动（无 GPU 加速时关闭）</option><option value="on">始终开启</option><option value="off">始终关闭</option></select></label>
                 <p className="appearance-hint">模糊特效即面板背后的毛玻璃（backdrop-filter）。虚拟机、远程桌面等没有硬件加速的环境下它会让滚动明显掉帧（实测设置页 60fps → 12fps），「自动」会在检测到软件渲染时关闭。</p>
                 <label className="checkbox-setting appearance-motion-switch"><input type="checkbox" checked={settings.appearance.motion !== false} onChange={(event) => setAppearanceMotion(event.target.checked)} />界面动效（关闭后过渡与弹出动画全部停用；系统「减弱动态效果」开启时也会自动停用）</label>
               </div>
@@ -318,6 +422,45 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
 function setAppearanceMotion(enabled: boolean): void {
   const live = useDesktopStore.getState().settings;
   useDesktopStore.setState({ settings: { ...live, appearance: { ...live.appearance, motion: enabled } } });
+}
+
+interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+}
+
+function SegmentedControl<T extends string>({
+  ariaLabel,
+  control,
+  value,
+  options,
+  onChange
+}: {
+  ariaLabel: string;
+  control?: string;
+  value: T;
+  options: readonly SegmentedOption<T>[];
+  onChange(value: T): void;
+}): ReactNode {
+  return (
+    <div className="ui-segmented" role="radiogroup" aria-label={ariaLabel} {...(control ? { "data-control": control } : {})}>
+      {options.map((option) => {
+        const active = option.value === value;
+        return (
+          <button
+            key={option.value || "__default__"}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            className={`ui-segmented-btn${active ? " active" : ""}`}
+            onClick={() => onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 const DEFAULT_BUBBLE_OPACITY = 0.8;

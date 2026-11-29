@@ -42,6 +42,63 @@ const UI_THEME_TOKENS: ReadonlyArray<readonly [keyof UiThemePalette, string]> = 
 ];
 
 /**
+ * 当前对话阅读形态（与 App 外壳写入 `data-ui-chat-style` 同源）：
+ * - 用户在「外观 → 界面微调」显式选了 `editorial` / `bubble` 时优先遵从；
+ * - 缺省（跟随主题）时，内置默认主题（浅色/黑色）走去线无框的 `editorial` 阅读流；
+ *   壁纸主题或自定义 CSS 自动保留 `bubble` 卡片以确保可读性。
+ */
+export function resolveEffectiveChatStyle(
+  appearance: Pick<AppearanceSettings, "themePreset" | "customCss" | "tune">
+): "editorial" | "bubble" {
+  const explicit = appearance.tune?.chatStyle;
+  if (explicit === "editorial" || explicit === "bubble") return explicit;
+  if (customCssHasWallpaper(appearance.customCss) || appearance.customCss.trim().length > 0) {
+    return "bubble";
+  }
+  return "editorial";
+}
+
+function clampByte(n: number): number {
+  return Math.min(255, Math.max(0, Math.round(n)));
+}
+
+function toHexByte(n: number): string {
+  return clampByte(n).toString(16).padStart(2, "0");
+}
+
+/**
+ * 把浏览器计算样式返回的 `#rgb` / `#rrggbb` / `#rrggbbaa` / `rgb(...)` 归一成
+ * Windows `titleBarOverlay` 接受的 `#rrggbb`（带 alpha 时仅在完全透明时保留 `#00000000`）。
+ */
+export function cssColorToHex(value: string, fallback: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return fallback;
+  const hexMatch = /^#([\da-f]+)$/iu.exec(trimmed);
+  if (hexMatch) {
+    const digits = hexMatch[1]!;
+    if (digits.length === 3) return `#${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}`.toLowerCase();
+    if (digits.length === 6) return `#${digits.toLowerCase()}`;
+    if (digits.length === 8) return digits.endsWith("00") ? "#00000000" : `#${digits.slice(0, 6).toLowerCase()}`;
+    return fallback;
+  }
+  const rgbMatch = /^rgba?\(([^)]+)\)$/iu.exec(trimmed);
+  if (rgbMatch) {
+    const parts = rgbMatch[1]!.split(/[\s,/]+/u).filter(Boolean);
+    if (parts.length >= 3) {
+      const r = Number(parts[0]);
+      const g = Number(parts[1]);
+      const b = Number(parts[2]);
+      const a = parts.length >= 4 ? Number(parts[3]) : 1;
+      if ([r, g, b].every((v) => Number.isFinite(v))) {
+        if (Number.isFinite(a) && a <= 0) return "#00000000";
+        return `#${toHexByte(r)}${toHexByte(g)}${toHexByte(b)}`;
+      }
+    }
+  }
+  return fallback;
+}
+
+/**
  * 当前界面主题快照：明暗模式（按 `appearance.theme` + 系统 `prefers-color-scheme`
  * 解析，与 App 外壳写 `data-theme-effective` 的口径一致）、聊天区是否有壁纸
  * （与 `data-theme-wallpaper` 同一判据）、主题色板（从计算样式读实际值——自定义主题

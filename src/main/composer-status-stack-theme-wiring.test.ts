@@ -108,12 +108,20 @@ describe("主题钩子：五处镜像一次同步", () => {
     for (const name of ["KNOWN_PANES", "KNOWN_CONTROLS", "KNOWN_COMPOSER_ZONES"]) {
       expect([...checkerSet(checker, name)].some((value) => value.startsWith("workflow")), `${name} 仍含 workflow-*`).toBe(false);
     }
-    expect(retiredSet(checker, "pane").size).toBe(9);
+    expect(retiredSet(checker, "pane").size).toBe(15);
     expect(retiredSet(checker, "pane")).toContain("automation-panel");
-    expect(retiredSet(checker, "control").size).toBe(60);
+    expect(retiredSet(checker, "pane")).toContain("design");
+    expect(retiredSet(checker, "pane")).toContain("design-canvas");
+    expect(retiredSet(checker, "control").size).toBe(70);
     expect(retiredSet(checker, "control")).toContain("automation-panel-close");
     expect(retiredSet(checker, "control")).toContain("automation-panel-manage");
+    expect(retiredSet(checker, "control")).toContain("design-toggle");
+    expect(retiredSet(checker, "control")).toContain("design-export");
     expect(retiredSet(checker, "composer-zone")).toEqual(new Set(["workflow"]));
+    expect(checker).toContain('RETIRED_UI_STATES = frozenset({"data-ui-design-open"})');
+    expect([...checkerSet(checker, "KNOWN_PANES")].some((value) => value.startsWith("design"))).toBe(false);
+    expect([...checkerSet(checker, "KNOWN_CONTROLS")].some((value) => value.startsWith("design"))).toBe(false);
+    expect([...checkerSet(checker, "KNOWN_UI_STATES")].some((value) => value.includes("design"))).toBe(false);
   });
 });
 
@@ -159,6 +167,8 @@ describe("主题钩子：检查器脚本真的按契约判定", () => {
       ...head,
       '[data-pane="workflow-center"] { border-right: 2px solid var(--accent); }',
       '[data-composer-zone="workflow"] [data-control="workflow-stop"] { color: var(--danger); }',
+      '[data-pane="design"] { opacity: 0.9; }',
+      '[data-ui-design-open] [data-control="design-toggle"] { color: var(--accent); }',
       ""
     ].join("\n"));
     if (retired.error) return;
@@ -166,6 +176,9 @@ describe("主题钩子：检查器脚本真的按契约判定", () => {
     expect(retired.stdout).toContain("[警告]");
     expect(retired.stdout).toContain("已退役");
     expect(retired.stdout).toContain('data-pane="workflow-center"');
+    expect(retired.stdout).toContain('data-pane="design"');
+    expect(retired.stdout).toContain('data-control="design-toggle"');
+    expect(retired.stdout).toContain("[data-ui-design-open]");
     expect(retired.stdout).not.toContain("[错误]");
 
     const unknown = runChecker([...head, '[data-pane="workflow-typos"] { color: var(--text); }', ""].join("\n"));

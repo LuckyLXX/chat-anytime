@@ -72,7 +72,6 @@ KNOWN_PANES = frozenset({
     "task-panel", "memory-panel", "preview", "terminal", "ssh", "ssh-files",
     "question-panel", "settings-dialog", "permission-dialog",
     "landing", "turn-minimap", "markdown-outline",
-    "design", "design-toolbar", "design-tools", "design-canvas", "design-layers", "design-inspector",
     "gallery-menu", "gallery-wall", "gallery-services",
     "automation-settings", "automation-dialog", "automation-center", "memory-center",
     "composer-status-stack",
@@ -86,6 +85,9 @@ KNOWN_PANES = frozenset({
     "subagent-settings",
     "hooks-settings",
     "usage-settings",
+    "personal-drawer",
+    "personal-worker-banner",
+    "personal-settings",
 })
 KNOWN_ROLES = frozenset({"user", "assistant", "extension"})
 KNOWN_CONTROLS = frozenset({
@@ -108,8 +110,7 @@ KNOWN_CONTROLS = frozenset({
     "intranet-store-url", "intranet-store-save", "intranet-store-test", "intranet-store-change", "intranet-store-refresh",
     "im-channel-enable", "im-feishu-enabled", "im-feishu-appid", "im-feishu-secret", "im-feishu-allowfrom", "im-feishu-access", "im-feishu-workspace", "im-feishu-save", "im-feishu-test", "im-custom-add", "im-custom-enabled", "im-custom-save", "im-custom-delete",
     "im-feishu-agent", "im-custom-agent", "im-custom-token-generate", "im-custom-token-reveal", "im-custom-token-copy", "im-custom-allow-any",
-    "computer-toggle", "design-toggle", "design-send-ai", "design-export", "design-undo", "design-redo",
-    "design-tool-select", "design-tool-frame", "design-tool-rect", "design-tool-text", "design-layer-lock",
+    "computer-toggle",
     "agent-new", "agent-save", "settings-version", "jev-test", "jev-expand", "capability-switch",
     "model-provider-add",
     "model-provider-delete",
@@ -127,6 +128,7 @@ KNOWN_CONTROLS = frozenset({
     "appearance-import-theme",
     "appearance-clear-css",
     "appearance-save-theme",
+    "appearance-chat-style",
     "appearance-save",
     "subagent-add",
     "subagent-save",
@@ -138,11 +140,14 @@ KNOWN_CONTROLS = frozenset({
     "hooks-run-log",
     "hooks-template",
     "usage-agent-filter",
+    "command-palette-open",
 })
 KNOWN_ROW_KINDS = frozenset({"workspace", "session", "agent"})
 KNOWN_NODE_KINDS = frozenset({"thinking", "tool-call", "text"})
 KNOWN_NODE_STATES = frozenset({"running", "completed", "error", "aborted"})
 KNOWN_COMPOSER_ZONES = frozenset({"queue", "plan", "status-stack", "team", "attachments", "error", "input", "footer", "stats", "popup"})
+KNOWN_PARTS = frozenset({"bubble", "avatar", "actions", "timeline", "code-block"})
+KNOWN_SURFACES = frozenset({"context-menu", "toast", "popover"})
 
 # 已退役的钩子（功能下线后旧主题 CSS 里可能还在）：不判「未知」错误，而是提示为无效选择器。
 # 2026-11-23 工作流编排下线：8 个区域、58 个控件、1 个输入框分区全部退役；
@@ -152,10 +157,21 @@ RETIRED_HOOK_VALUES = {
         "workflow-center", "workflow-list", "workflow-main", "workflow-canvas",
         "workflow-inspector", "workflow-runs", "workflow-run-details", "workflow-run-strip",
         "automation-panel",
+        "design", "design-toolbar", "design-tools", "design-canvas", "design-layers", "design-inspector",
     }),
     "control": frozenset({
         "automation-panel-close",
         "automation-panel-manage",
+        "design-toggle",
+        "design-send-ai",
+        "design-export",
+        "design-undo",
+        "design-redo",
+        "design-tool-select",
+        "design-tool-frame",
+        "design-tool-rect",
+        "design-tool-text",
+        "design-layer-lock",
         "workflow-center-open",
         "workflow-center-close",
         "workflow-view-edit",
@@ -223,10 +239,11 @@ KNOWN_UI_STATES = frozenset({
     "data-ui-settings-open", "data-ui-workspace-open", "data-ui-chat-empty",
     "data-ui-generating", "data-ui-preview-open", "data-ui-preview-fullscreen",
     "data-ui-permission-pending", "data-ui-question-pending", "data-ui-attachments",
-    "data-ui-split-open", "data-ui-design-open", "data-ui-sidebar-collapsed",
+    "data-ui-split-open", "data-ui-personal-mode", "data-ui-sidebar-collapsed",
     # 话题列表多选模式（批量归档 / 恢复 / 删除），2026-09-28 新增。
     "data-ui-session-multiselect",
 })
+RETIRED_UI_STATES = frozenset({"data-ui-design-open"})
 # 带值（非布尔）的 <html> 状态钩子：存在性之外允许匹配具体取值。
 VALUE_UI_STATES = {
     # 侧栏视图：源码取值为 topics | files | archived（archived = 已归档话题屏；
@@ -234,6 +251,7 @@ VALUE_UI_STATES = {
     "data-ui-sidebar-view": frozenset({"topics", "files", "archived"}),
     "data-ui-density": frozenset({"compact", "comfortable", "relaxed"}),
     "data-ui-radius": frozenset({"square", "small", "medium", "round"}),
+    "data-ui-chat-style": frozenset({"editorial", "bubble"}),
     "data-ui-motion": frozenset({"off"}),
 }
 # 需要取值的钩子 -> 合法取值集合（与 AGENTS.md 的公开契约同步）。
@@ -243,6 +261,8 @@ VALUE_HOOK_ATTRS = {
     "pane": KNOWN_PANES,
     "role": KNOWN_ROLES,
     "control": KNOWN_CONTROLS,
+    "part": KNOWN_PARTS,
+    "surface": KNOWN_SURFACES,
     "row-kind": KNOWN_ROW_KINDS,
     "node-kind": KNOWN_NODE_KINDS,
     "node-state": KNOWN_NODE_STATES,
@@ -252,7 +272,7 @@ VALUE_HOOK_ATTRS = {
 # 存在性（布尔）钩子：出现即真，不带值匹配。
 BOOLEAN_HOOK_ATTRS = frozenset({"row-active", "row-expanded"})
 HOOK_ATTR_RE = re.compile(
-    r"\[\s*data-(pane|role|control|row-kind|row-active|row-expanded|node-kind|node-state|composer-zone|layer-kind|theme-layer|ui-[a-z-]+)"
+    r"\[\s*data-(pane|role|control|part|surface|row-kind|row-active|row-expanded|node-kind|node-state|composer-zone|layer-kind|theme-layer|ui-[a-z-]+)"
     r"(?:\s*([~^|$*]?=)\s*(?:\"([\w-]*)\"|'([\w-]*)'|([\w-]*)))?"
     r"\s*\]"
 )
@@ -468,6 +488,8 @@ def check_hooks(css: str, layer_names: set[str]) -> list[str]:
                 elif value not in allowed:
                     errors.append(f"未知的 [{attribute}] 取值 \"{value}\"；合法取值：{', '.join(sorted(allowed))}")
             else:
+                if attribute in RETIRED_UI_STATES:
+                    continue  # 退役状态只在 check_retired_hooks 里提示，不算未知
                 if attribute not in KNOWN_UI_STATES:
                     errors.append(f"未知的状态钩子 [{attribute}]；合法钩子：{', '.join(sorted(KNOWN_UI_STATES))}")
                 elif matcher:
@@ -491,6 +513,14 @@ def check_retired_hooks(css: str) -> list[str]:
     for match in HOOK_ATTR_RE.finditer(strip_comments(css)):
         kind = match.group(1)
         value = next((group for group in match.groups()[2:] if group is not None), None)
+        if kind.startswith("ui-"):
+            attribute = f"data-{kind}"
+            if attribute in RETIRED_UI_STATES and attribute not in reported:
+                reported.add(attribute)
+                warnings.append(
+                    f'[{attribute}] 是已退役的状态钩子（对应功能已下线），选择器不再命中任何元素，请移除'
+                )
+            continue
         if not value or value not in RETIRED_HOOK_VALUES.get(kind, ()):
             continue
         key = f"{kind}:{value}"
@@ -523,6 +553,12 @@ def check_pitfalls(css: str) -> list[str]:
                     "composer: 大 min-height 会让网格 minmax(32px, 1fr) 行吃满富余空间"
                     "（textarea 与工具栏之间出现空白）；输入框应保持内容驱动"
                 )
+            if re.search(r"(?:^|;)\s*(?:clip-path\s*:\s*(?!none\b)|overflow\s*:\s*hidden\b)", declarations, re.IGNORECASE):
+                warnings.append(
+                    "composer: 直接对 [data-pane=\"composer\"] 设 clip-path 或 overflow: hidden "
+                    "会裁切内部绝对定位的斜杠/模型下拉菜单（data-composer-zone=\"popup\"）；"
+                    "请改用 [data-pane=\"composer\"]::before 绘制异形外壳并保持本体 overflow: visible"
+                )
         # 区域作用域覆写 --panel-bg 而未按面声明 --panel-bg-*：新契约下该面
         # 不生效（旧契约才生效），是"面板色块错误"的经典来源。
         pane_match = re.search(r"\[data-pane=\"([a-z-]+)\"\]", selector)
@@ -550,6 +586,67 @@ def check_pitfalls(css: str) -> list[str]:
                     "子控件底色；该区域在壁纸模式下无对应面 token（question-panel / task-panel /"
                     " memory-panel 的面底色走 --surface），请确认确有把握"
                 )
+    if re.search(r"@keyframes\b", stripped, re.IGNORECASE) and "data-ui-motion" not in stripped:
+        warnings.append(
+            "动画卫生：检测到 @keyframes 但未适配 [data-ui-motion=\"off\"]；"
+            "应用的「界面动效」关闭开关只停内置类名动画，主题动画建议加上 :not([data-ui-motion=\"off\"])"
+        )
+    return warnings
+
+
+EXTRA_CONTRAST_PAIRS = (
+    ("--success", "--success-soft", 4.5, "成功徽标前景"),
+    ("--warning", "--warning-soft", 4.5, "警告徽标前景"),
+    ("--danger", "--danger-soft", 4.5, "危险徽标前景"),
+    ("--text-muted", "--surface-muted", 4.5, "次表面弱文本"),
+)
+
+
+def check_extra_contrast_warnings(variables: dict[str, dict[str, str]], partial: bool = False) -> list[str]:
+    """额外正文/徽标组合的柔和警告（不阻断旧主题通过，但帮新主题避开偏浅的状态字）。"""
+    warnings: list[str] = []
+    for mode in ("light", "dark"):
+        for foreground, background, target, label in EXTRA_CONTRAST_PAIRS:
+            if partial and not (foreground in variables[mode] and background in variables[mode]):
+                continue
+            foreground_color = resolve_color(foreground, mode, variables, background)
+            background_color = resolve_color(background, mode, variables)
+            if foreground_color is None or background_color is None:
+                continue
+            value = contrast(foreground_color, background_color)
+            if value < target:
+                warnings.append(f"{mode}: {foreground} 在 {background} 上为 {value:.2f}:1，建议 ≥ {target:.1f}:1（{label}）")
+    return warnings
+
+
+def check_wallpaper_resolution(css: str, css_path: Path, allow_missing: bool) -> list[str]:
+    """壁纸宽度过小在 1080p/2K 屏幕上会被浏览器双线性放大而发糊，给出提醒。"""
+    warnings: list[str] = []
+    if allow_missing:
+        return warnings
+    try:
+        from PIL import Image  # noqa: PLC0415
+    except ImportError:
+        return warnings
+    seen: set[str] = set()
+    for match in re.finditer(r"--chat-bg-image\s*:\s*url\(\s*(['\"]?)([^'\")]+)\1\s*\)", strip_comments(css), re.IGNORECASE):
+        reference = match.group(2).strip()
+        if not reference or reference in seen or re.match(r"(?:data:|https?:|file:|blob:|#|var\()", reference, re.IGNORECASE):
+            continue
+        seen.add(reference)
+        image_path = css_path.parent / reference
+        if not image_path.is_file():
+            continue
+        try:
+            with Image.open(image_path) as image:
+                width, height = image.size
+        except Exception:  # noqa: BLE001
+            continue
+        if width < 1600:
+            warnings.append(
+                f"{reference}: 分辨率 {width}×{height} 偏小，在 1080p/2K 窗口下 cover 放大易发糊；"
+                "建议原图或 LANCZOS 预放大至宽 ≥ 2000px"
+            )
     return warnings
 
 
@@ -616,10 +713,16 @@ def check_theme(path: Path, allow_missing_assets: bool) -> tuple[list[str], list
     errors.extend(check_layers(css))
     errors.extend(check_hooks(css, declared_layer_names(css)))
     errors.extend(check_border_image(css, path, allow_missing_assets))
-    if re.search(r"color-mix\s*\(", css, re.IGNORECASE):
+    if re.search(r"color-mix\s*\(", strip_comments(css), re.IGNORECASE):
         errors.append("主题使用了 color-mix()；请输出最终的 rgb()/rgba()/hex 值以保证内嵌 Chromium 兼容")
     errors.extend(check_assets(css, path, allow_missing_assets))
-    return errors, check_pitfalls(css) + check_retired_hooks(css)
+    warnings = (
+        check_pitfalls(css)
+        + check_retired_hooks(css)
+        + check_extra_contrast_warnings(variables, partial=structural)
+        + check_wallpaper_resolution(css, path, allow_missing_assets)
+    )
+    return errors, warnings
 
 
 def main(argv: Iterable[str] | None = None) -> int:

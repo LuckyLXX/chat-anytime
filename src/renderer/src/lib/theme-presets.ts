@@ -1,5 +1,4 @@
 import type { ThemeMode, ThemePresetId, WallpaperOpacityOverrides, BubbleOpacityOverrides, PanelOpacityOverrides } from "../../../shared/protocol";
-import blueDreamWallpaper from "../assets/blue-dream-wallpaper.png";
 
 export interface ThemePresetDefinition {
   id: ThemePresetId;
@@ -7,6 +6,22 @@ export interface ThemePresetDefinition {
   description: string;
   swatches: readonly [string, string, string];
   css: string;
+}
+
+export interface BuiltinThemeDefinition {
+  mode: ThemeMode;
+  name: string;
+  description: string;
+  swatches: readonly [string, string, string];
+  preview: {
+    shell: string;
+    surface: string;
+    border: string;
+    text: string;
+    muted: string;
+    accent: string;
+    bubble: string;
+  };
 }
 
 type ThemeVars = Record<string, string>;
@@ -34,84 +49,84 @@ const lightBase: ThemeVars = {
   "--chat-bg-repeat": "no-repeat",
   "--chat-bg-position": "center",
   "--surface": "#ffffff",
-  "--surface-muted": "#f8fafc",
-  "--surface-raised": "#f1f5f9",
+  "--surface-muted": "#f4f4f5",
+  "--surface-raised": "#f7f7f8",
   "--surface-conversation": "var(--surface)",
   "--surface-sidebar": "var(--surface-muted)",
   "--surface-sidebar-tabs": "var(--surface-raised)",
-  "--surface-sidebar-hover": "var(--surface-raised)",
+  "--surface-sidebar-hover": "#ebebee",
   "--surface-sidebar-active": "var(--accent-soft)",
-  "--surface-sidebar-badge": "var(--surface-raised)",
+  "--surface-sidebar-badge": "#ebebee",
   "--surface-input": "var(--surface)",
   "--surface-footer": "var(--surface-muted)",
   "--surface-detail": "var(--surface-muted)",
-  "--surface-button-hover": "var(--surface-raised)",
+  "--surface-button-hover": "#ebebee",
   "--preview-surface": "var(--surface)",
-  "--border": "#e2e8f0",
-  "--border-strong": "#cbd5e1",
+  "--border": "#e4e4e7",
+  "--border-strong": "#d1d1d6",
   "--border-message": "var(--border)",
   "--border-assistant": "var(--border)",
   "--blockquote-border": "var(--border-strong)",
-  "--text": "#1e293b",
-  "--text-muted": "#64748b",
+  "--text": "#18181b",
+  "--text-muted": "#63636e",
   "--text-sidebar-active": "var(--text)",
   "--text-on-accent": "#ffffff",
   "--on-accent": "var(--text-on-accent)",
-  "--text-on-user-bubble": "#ffffff",
+  "--text-on-user-bubble": "#18181b",
   "--avatar-user-text": "#ffffff",
   "--avatar-assistant-text": "#ffffff",
-  "--avatar-user": "var(--user-bubble)",
+  "--avatar-user": "var(--accent)",
   "--avatar-assistant": "var(--text)",
   "--link": "var(--blue)",
-  "--accent": "#4f46e5",
-  "--accent-hover": "#4338ca",
-  "--accent-soft": "#eef2ff",
-  "--accent-text": "var(--accent-hover)",
-  "--accent-border": "var(--accent-hover)",
-  "--focus-ring": "rgb(99 102 241 / 32%)",
-  "--selection-bg": "#c7d2fe",
-  "--selection-text": "#1e1b4b",
+  "--accent": "#2563eb",
+  "--accent-hover": "#1d4ed8",
+  "--accent-soft": "#eff6ff",
+  "--accent-text": "#1d4ed8",
+  "--accent-border": "#bfdbfe",
+  "--focus-ring": "rgb(37 99 235 / 24%)",
+  "--selection-bg": "#dbeafe",
+  "--selection-text": "#1e3a8a",
   "--success": "#059669",
-  "--success-soft": "#d1fae5",
-  "--success-border": "#34d399",
+  "--success-soft": "#ecfdf5",
+  "--success-border": "#6ee7b7",
   "--completed-border": "#34d399",
   "--danger": "#dc2626",
-  "--danger-soft": "#fee2e2",
+  "--danger-soft": "#fef2f2",
   "--danger-border": "#fca5a5",
-  "--danger-text": "#b42318",
+  "--danger-text": "#b91c1c",
   "--warning": "#d97706",
-  "--warning-soft": "#fef3c7",
+  "--warning-soft": "#fffbeb",
   "--blue": "#2563eb",
-  "--user-bubble": "#2563eb",
-  "--user-bubble-border": "#1d4ed8",
+  "--user-bubble": "#f1f3f5",
+  "--user-bubble-border": "#e2e6ea",
   "--ai-bubble": "var(--surface)",
   "--tool-bubble-bg": "var(--accent-soft)",
   "--tool-bubble-border": "var(--border)",
-  "--code-surface": "#0b1220",
-  "--code-text": "#e5e7eb",
+  "--code-surface": "#16181d",
+  "--code-text": "#e6e8ee",
   "--inline-code-surface": "var(--accent-soft)",
   "--inline-code-text": "var(--accent-hover)",
-  "--syntax-keyword": "#c026d3",
-  "--syntax-string": "#047857",
+  "--syntax-keyword": "#7c3aed",
+  "--syntax-string": "#0f766e",
   "--syntax-number": "#b45309",
   "--syntax-comment": "#64748b",
   "--syntax-title": "#2563eb",
-  "--syntax-meta": "#fb7185",
+  "--syntax-meta": "#e11d48",
   "--blockquote-surface": "var(--accent-soft)",
   "--diff-add-text": "#166534",
-  "--diff-remove-text": "#b42318",
+  "--diff-remove-text": "#b91c1c",
   "--diff-hunk-text": "#1d4ed8",
   "--diff-meta-text": "#4338ca",
-  "--user-action-border": "rgb(255 255 255 / 42%)",
-  "--user-action-surface": "rgb(255 255 255 / 16%)",
+  "--user-action-border": "rgb(24 24 27 / 14%)",
+  "--user-action-surface": "rgb(24 24 27 / 5%)",
   "--panel-bg": "rgb(255 255 255 / 92%)",
-  "--shadow-sm": "0 1px 2px rgb(15 23 42 / 6%)",
-  "--shadow-md": "0 5px 18px rgb(15 23 42 / 8%)",
-  "--shadow-lg": "0 22px 70px rgb(15 23 42 / 18%)",
+  "--shadow-sm": "0 1px 2px rgb(15 23 42 / 4%), 0 1px 1px rgb(15 23 42 / 3%)",
+  "--shadow-md": "0 4px 16px rgb(15 23 42 / 6%), 0 1px 3px rgb(15 23 42 / 4%)",
+  "--shadow-lg": "0 20px 56px rgb(15 23 42 / 14%), 0 4px 14px rgb(15 23 42 / 6%)",
   "--scrollbar-track": "var(--surface-muted)",
-  "--scrollbar-thumb": "rgb(99 102 241 / 38%)",
-  "--scrollbar-thumb-hover": "rgb(99 102 241 / 60%)",
-  "--overlay": "rgb(15 23 42 / 42%)"
+  "--scrollbar-thumb": "rgb(24 24 27 / 18%)",
+  "--scrollbar-thumb-hover": "rgb(24 24 27 / 34%)",
+  "--overlay": "rgb(24 24 27 / 42%)"
 };
 
 const darkBase: ThemeVars = {
@@ -120,68 +135,68 @@ const darkBase: ThemeVars = {
   "--chat-bg-size": "cover",
   "--chat-bg-repeat": "no-repeat",
   "--chat-bg-position": "center",
-  "--surface": "#172033",
-  "--surface-muted": "#0b1220",
-  "--surface-raised": "#1e293b",
+  "--surface": "#111114",
+  "--surface-muted": "#09090b",
+  "--surface-raised": "#19191e",
   "--surface-conversation": "var(--surface)",
   "--surface-sidebar": "var(--surface-muted)",
   "--surface-sidebar-tabs": "var(--surface-raised)",
-  "--surface-sidebar-hover": "var(--surface-raised)",
+  "--surface-sidebar-hover": "#23232a",
   "--surface-sidebar-active": "var(--accent-soft)",
-  "--surface-sidebar-badge": "var(--surface-raised)",
+  "--surface-sidebar-badge": "#19191e",
   "--surface-input": "var(--surface)",
   "--surface-footer": "var(--surface-muted)",
   "--surface-detail": "var(--surface-muted)",
-  "--surface-button-hover": "var(--surface-raised)",
+  "--surface-button-hover": "#23232a",
   "--preview-surface": "var(--surface)",
-  "--border": "#334155",
-  "--border-strong": "#475569",
+  "--border": "#23232a",
+  "--border-strong": "#32323c",
   "--border-message": "var(--border)",
   "--border-assistant": "var(--border)",
   "--blockquote-border": "var(--border-strong)",
-  "--text": "#eef2ff",
-  "--text-muted": "#a6b1c5",
+  "--text": "#f4f4f6",
+  "--text-muted": "#8e8e9a",
   "--text-sidebar-active": "var(--text)",
   "--text-on-accent": "#ffffff",
   "--on-accent": "var(--text-on-accent)",
   "--text-on-user-bubble": "#ffffff",
   "--avatar-user-text": "#ffffff",
-  "--avatar-assistant-text": "var(--surface)",
-  "--avatar-user": "var(--user-bubble)",
+  "--avatar-assistant-text": "#111114",
+  "--avatar-user": "var(--accent)",
   "--avatar-assistant": "var(--text)",
   "--link": "var(--blue)",
-  "--accent": "#4f46e5",
-  "--accent-hover": "#5b5bd6",
-  "--accent-soft": "#25254b",
-  "--accent-text": "#c4b5fd",
-  "--accent-border": "var(--accent-hover)",
-  "--focus-ring": "rgb(129 140 248 / 38%)",
-  "--selection-bg": "#3730a3",
+  "--accent": "#3b82f6",
+  "--accent-hover": "#60a5fa",
+  "--accent-soft": "#17253d",
+  "--accent-text": "#93c5fd",
+  "--accent-border": "#284577",
+  "--focus-ring": "rgb(96 165 250 / 32%)",
+  "--selection-bg": "#1d4ed8",
   "--selection-text": "#ffffff",
   "--success": "#34d399",
-  "--success-soft": "#123c32",
-  "--success-border": "#34d399",
+  "--success-soft": "#0f2e24",
+  "--success-border": "#10b981",
   "--completed-border": "#34d399",
   "--danger": "#fb7185",
-  "--danger-soft": "#4a1d2b",
-  "--danger-border": "#fb7185",
+  "--danger-soft": "#3b1522",
+  "--danger-border": "#e11d48",
   "--danger-text": "#fda4af",
   "--warning": "#fbbf24",
-  "--warning-soft": "#4a3510",
+  "--warning-soft": "#36260b",
   "--blue": "#93c5fd",
-  "--user-bubble": "#2563eb",
-  "--user-bubble-border": "#60a5fa",
+  "--user-bubble": "#1e1f26",
+  "--user-bubble-border": "#2e303a",
   "--ai-bubble": "var(--surface)",
   "--tool-bubble-bg": "var(--accent-soft)",
   "--tool-bubble-border": "var(--border)",
-  "--code-surface": "#0b1220",
-  "--code-text": "#e5e7eb",
-  "--inline-code-surface": "var(--accent-soft)",
-  "--inline-code-text": "#c4b5fd",
+  "--code-surface": "#09090b",
+  "--code-text": "#ececf0",
+  "--inline-code-surface": "#1b2436",
+  "--inline-code-text": "#93c5fd",
   "--syntax-keyword": "#c4b5fd",
   "--syntax-string": "#86efac",
   "--syntax-number": "#fbbf24",
-  "--syntax-comment": "#94a3b8",
+  "--syntax-comment": "#71717a",
   "--syntax-title": "#93c5fd",
   "--syntax-meta": "#fb7185",
   "--blockquote-surface": "var(--accent-soft)",
@@ -189,115 +204,57 @@ const darkBase: ThemeVars = {
   "--diff-remove-text": "#fda4af",
   "--diff-hunk-text": "#93c5fd",
   "--diff-meta-text": "#c4b5fd",
-  "--user-action-border": "rgb(255 255 255 / 42%)",
-  "--user-action-surface": "rgb(255 255 255 / 16%)",
-  "--panel-bg": "rgb(23 32 51 / 94%)",
-  "--shadow-sm": "0 1px 2px rgb(0 0 0 / 20%)",
-  "--shadow-md": "0 8px 24px rgb(0 0 0 / 24%)",
-  "--shadow-lg": "0 22px 70px rgb(0 0 0 / 45%)",
+  "--user-action-border": "rgb(255 255 255 / 20%)",
+  "--user-action-surface": "rgb(255 255 255 / 8%)",
+  "--panel-bg": "rgb(17 17 20 / 94%)",
+  "--shadow-sm": "0 1px 2px rgb(0 0 0 / 40%)",
+  "--shadow-md": "0 8px 28px rgb(0 0 0 / 48%)",
+  "--shadow-lg": "0 24px 72px rgb(0 0 0 / 68%)",
   "--scrollbar-track": "var(--surface-muted)",
-  "--scrollbar-thumb": "rgb(129 140 248 / 42%)",
-  "--scrollbar-thumb-hover": "rgb(129 140 248 / 68%)",
-  "--overlay": "rgb(0 0 0 / 58%)"
+  "--scrollbar-thumb": "rgb(244 244 246 / 18%)",
+  "--scrollbar-thumb-hover": "rgb(244 244 246 / 34%)",
+  "--overlay": "rgb(0 0 0 / 64%)"
 };
 
 function declarations(vars: ThemeVars): string {
   return Object.entries(vars).map(([name, value]) => `  ${name}: ${value};`).join("\n");
 }
 
-function presetCss(id: Exclude<ThemePresetId, "default">, darkOverrides: ThemeVars, lightOverrides: ThemeVars): string {
-  const selector = `:root[data-theme-preset="${id}"]`;
-  return `
-${selector} {
-${declarations({ ...lightBase, ...lightOverrides })}
-}
-
-${selector}[data-theme="dark"] {
-${declarations({ ...darkBase, ...darkOverrides })}
-}
-
-@media (prefers-color-scheme: dark) {
-  ${selector}[data-theme="system"] {
-${declarations({ ...darkBase, ...darkOverrides })}
+export const BUILTIN_THEMES: readonly BuiltinThemeDefinition[] = [
+  {
+    mode: "light",
+    name: "默认浅色",
+    description: "素白浮岛 · 清晰克制",
+    swatches: ["#f4f4f5", "#ffffff", "#2563eb"],
+    preview: {
+      shell: "#f4f4f5",
+      surface: "#ffffff",
+      border: "#e4e4e7",
+      text: "#18181b",
+      muted: "#63636e",
+      accent: "#2563eb",
+      bubble: "#f1f3f5"
+    }
+  },
+  {
+    mode: "dark",
+    name: "默认黑色",
+    description: "曜石深黑 · 沉浸护眼",
+    swatches: ["#09090b", "#111114", "#3b82f6"],
+    preview: {
+      shell: "#09090b",
+      surface: "#111114",
+      border: "#23232a",
+      text: "#f4f4f6",
+      muted: "#8e8e9a",
+      accent: "#3b82f6",
+      bubble: "#1e1f26"
+    }
   }
-}
-`;
-}
+];
 
 const presetDefinitions: ThemePresetDefinition[] = [
-  { id: "default", name: "标准", description: "中性工作台", swatches: ["#f8fafc", "#e2e8f0", "#6366f1"], css: "" },
-  {
-    id: "ocean", name: "海洋", description: "冷静的蓝色工作台", swatches: ["#0c1929", "#1a3f5e", "#0ea5e9"],
-    css: presetCss("ocean", {
-      "--surface": "#0c1929", "--surface-muted": "#132f4c", "--surface-raised": "#1a3f5e", "--border": "#1e3a5f", "--border-strong": "#2a4d72", "--accent": "#0ea5e9", "--accent-hover": "#38bdf8", "--accent-soft": "#163b58", "--blue": "#7dd3fc", "--user-bubble": "#0369a1", "--text-on-accent": "#082f49", "--on-accent": "#082f49", "--panel-bg": "rgb(19 47 76 / 94%)"
-    }, {
-      "--surface": "#f0f7ff", "--surface-muted": "#e0efff", "--surface-raised": "#dbeafe", "--border": "#bfdbfe", "--border-strong": "#93c5fd", "--accent": "#0284c7", "--accent-hover": "#0369a1", "--accent-soft": "#dbeafe", "--blue": "#0369a1", "--user-bubble": "#0369a1", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff", "--panel-bg": "rgb(224 239 255 / 92%)"
-    })
-  },
-  {
-    id: "emerald", name: "翡翠", description: "清晰的绿色工作台", swatches: ["#0a1f1a", "#143d30", "#10b981"],
-    css: presetCss("emerald", {
-      "--surface": "#0a1f1a", "--surface-muted": "#0f2e24", "--surface-raised": "#143d30", "--border": "#1a3d30", "--border-strong": "#265a48", "--accent": "#10b981", "--accent-hover": "#34d399", "--accent-soft": "#123d30", "--blue": "#7dd3fc", "--user-bubble": "#047857", "--text-on-accent": "#052e16", "--on-accent": "#052e16", "--panel-bg": "rgb(15 46 36 / 94%)"
-    }, {
-      "--surface": "#f0fdf4", "--surface-muted": "#dcfce7", "--surface-raised": "#bbf7d0", "--border": "#86efac", "--border-strong": "#4ade80", "--accent": "#059669", "--accent-hover": "#047857", "--accent-soft": "#dcfce7", "--blue": "#1769aa", "--user-bubble": "#047857", "--text-on-accent": "#022c22", "--on-accent": "#022c22", "--panel-bg": "rgb(220 252 231 / 92%)"
-    })
-  },
-  {
-    id: "indigo", name: "靛蓝", description: "深色编辑台", swatches: ["#111827", "#273449", "#818cf8"],
-    css: presetCss("indigo", {
-      "--surface": "#111827", "--surface-muted": "#0b1220", "--surface-raised": "#1b2638", "--border": "#334155", "--border-strong": "#475569", "--accent": "#818cf8", "--accent-hover": "#a5b4fc", "--accent-soft": "#25254b", "--user-bubble": "#4f46e5", "--text-on-accent": "#1e1b4b", "--on-accent": "#1e1b4b"
-    }, {
-      "--surface": "#f5f7ff", "--surface-muted": "#eef2ff", "--surface-raised": "#e0e7ff", "--border": "#c7d2fe", "--border-strong": "#a5b4fc", "--accent": "#4f46e5", "--accent-hover": "#4338ca", "--accent-soft": "#e0e7ff", "--user-bubble": "#4f46e5", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff"
-    })
-  },
-  {
-    id: "forest", name: "松林", description: "低饱和绿色", swatches: ["#f2f7f3", "#d8e8dc", "#16794b"],
-    css: presetCss("forest", {
-      "--surface": "#17251b", "--surface-muted": "#102017", "--surface-raised": "#213326", "--border": "#34513d", "--border-strong": "#4d7057", "--accent": "#55b77a", "--accent-hover": "#7bd39a", "--accent-soft": "#21452e", "--blue": "#93c5fd", "--user-bubble": "#16794b", "--text-on-accent": "#052e16", "--on-accent": "#052e16", "--panel-bg": "rgb(23 37 27 / 94%)"
-    }, {
-      "--surface": "#f7fbf8", "--surface-muted": "#eef6f0", "--surface-raised": "#ffffff", "--border": "#c9ddce", "--border-strong": "#9fbea8", "--accent": "#16794b", "--accent-hover": "#0f623b", "--accent-soft": "#e1f0e5", "--blue": "#2a668f", "--user-bubble": "#16794b", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff", "--panel-bg": "rgb(247 251 248 / 92%)"
-    })
-  },
-  {
-    id: "rose", name: "赤陶", description: "暖色高对比", swatches: ["#fffaf8", "#f1d9d1", "#b4534b"],
-    css: presetCss("rose", {
-      "--surface": "#2b1d1e", "--surface-muted": "#1c1315", "--surface-raised": "#3b2828", "--border": "#61413e", "--border-strong": "#855852", "--accent": "#f08b7d", "--accent-hover": "#ffb0a3", "--accent-soft": "#522c2d", "--blue": "#93c5fd", "--user-bubble": "#b4534b", "--text-on-accent": "#451a03", "--on-accent": "#451a03", "--panel-bg": "rgb(43 29 30 / 94%)"
-    }, {
-      "--surface": "#fffaf8", "--surface-muted": "#f9f0ed", "--surface-raised": "#ffffff", "--border": "#ead3cc", "--border-strong": "#d5aaa0", "--accent": "#b4534b", "--accent-hover": "#963f3a", "--accent-soft": "#f7e5e0", "--danger": "#b42318", "--blue": "#31658a", "--user-bubble": "#b4534b", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff", "--panel-bg": "rgb(255 250 248 / 92%)"
-    })
-  },
-  {
-    id: "amber", name: "琥珀", description: "温暖的高亮工作台", swatches: ["#1a150a", "#3d3220", "#f59e0b"],
-    css: presetCss("amber", {
-      "--surface": "#211b0e", "--surface-muted": "#171208", "--surface-raised": "#3d3220", "--border": "#5f4b2a", "--border-strong": "#806538", "--accent": "#f59e0b", "--accent-hover": "#fbbf24", "--accent-soft": "#4b3717", "--blue": "#93c5fd", "--user-bubble": "#b45309", "--text-on-accent": "#422006", "--on-accent": "#422006", "--panel-bg": "rgb(61 50 32 / 94%)"
-    }, {
-      "--surface": "#fffbeb", "--surface-muted": "#fef3c7", "--surface-raised": "#fde68a", "--border": "#fcd34d", "--border-strong": "#fbbf24", "--accent": "#d97706", "--accent-hover": "#b45309", "--accent-soft": "#fef3c7", "--blue": "#1d4ed8", "--user-bubble": "#b45309", "--text-on-accent": "#422006", "--on-accent": "#422006", "--panel-bg": "rgb(254 243 199 / 92%)"
-    })
-  },
-  {
-    id: "violet", name: "紫罗兰", description: "沉浸式紫色工作台", swatches: ["#13091f", "#2a1850", "#8b5cf6"],
-    css: presetCss("violet", {
-      "--surface": "#1b1028", "--surface-muted": "#100719", "--surface-raised": "#2a1850", "--border": "#46316e", "--border-strong": "#62469a", "--accent": "#a78bfa", "--accent-hover": "#c4b5fd", "--accent-soft": "#392269", "--blue": "#93c5fd", "--user-bubble": "#7c3aed", "--text-on-accent": "#1e1b4b", "--on-accent": "#1e1b4b", "--panel-bg": "rgb(42 24 80 / 94%)"
-    }, {
-      "--surface": "#f5f3ff", "--surface-muted": "#ede9fe", "--surface-raised": "#ddd6fe", "--border": "#c4b5fd", "--border-strong": "#a78bfa", "--accent": "#7c3aed", "--accent-hover": "#6d28d9", "--accent-soft": "#ede9fe", "--blue": "#2563eb", "--user-bubble": "#7c3aed", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff", "--panel-bg": "rgb(237 233 254 / 92%)"
-    })
-  },
-  {
-    id: "carbon", name: "碳灰", description: "克制的中性深色", swatches: ["#18181b", "#3f3f46", "#3b82f6"],
-    css: presetCss("carbon", {
-      "--surface": "#18181b", "--surface-muted": "#101012", "--surface-raised": "#27272a", "--border": "#3f3f46", "--border-strong": "#52525b", "--accent": "#60a5fa", "--accent-hover": "#93c5fd", "--accent-soft": "#1e3a5f", "--blue": "#93c5fd", "--user-bubble": "#2563eb", "--text-on-accent": "#172033", "--on-accent": "#172033", "--panel-bg": "rgb(39 39 42 / 94%)"
-    }, {
-      "--surface": "#fafafa", "--surface-muted": "#f4f4f5", "--surface-raised": "#e4e4e7", "--border": "#d4d4d8", "--border-strong": "#a1a1aa", "--accent": "#2563eb", "--accent-hover": "#1d4ed8", "--accent-soft": "#dbeafe", "--blue": "#1d4ed8", "--user-bubble": "#2563eb", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff", "--panel-bg": "rgb(250 250 250 / 92%)"
-    })
-  },
-  {
-    id: "blue-dream", name: "蓝色梦境", description: "手绘动画感的蓝色海岸", swatches: ["#102a43", "#2f6690", "#78c6e8"],
-    css: presetCss("blue-dream", {
-      "--chat-bg-image": `url("${blueDreamWallpaper}")`, "--chat-bg-opacity": "0.32", "--surface": "#102a43", "--surface-muted": "#0b1f33", "--surface-raised": "#193b59", "--surface-conversation": "rgb(16 42 67 / 78%)", "--surface-sidebar": "#0d263f", "--surface-sidebar-tabs": "#193b59", "--surface-sidebar-hover": "#214b6c", "--surface-sidebar-active": "#255b7d", "--border": "#2c5b7d", "--border-strong": "#467fa3", "--accent": "#78c6e8", "--accent-hover": "#a6def4", "--accent-soft": "#1b4965", "--accent-text": "#bfeafa", "--blue": "#90d7f1", "--user-bubble": "#176b91", "--user-bubble-border": "#5eb4d5", "--text-on-accent": "#082f49", "--on-accent": "#082f49", "--panel-bg": "rgb(13 38 63 / 94%)"
-    }, {
-      "--chat-bg-image": `url("${blueDreamWallpaper}")`, "--chat-bg-opacity": "0.24", "--surface": "#f4fbff", "--surface-muted": "#e5f4fb", "--surface-raised": "#d4edf7", "--surface-conversation": "rgb(244 251 255 / 76%)", "--surface-sidebar": "#e5f4fb", "--surface-sidebar-tabs": "#d4edf7", "--surface-sidebar-hover": "#c5e5f2", "--surface-sidebar-active": "#b7deed", "--border": "#b2d8e8", "--border-strong": "#83bdd4", "--accent": "#147da6", "--accent-hover": "#0d6285", "--accent-soft": "#d8eff8", "--accent-text": "#075579", "--blue": "#126a91", "--user-bubble": "#147da6", "--user-bubble-border": "#0d6285", "--text-on-accent": "#ffffff", "--on-accent": "#ffffff", "--panel-bg": "rgb(244 251 255 / 92%)"
-    })
-  }
+  { id: "default", name: "默认", description: "素白浅色与曜石黑双主题", swatches: ["#f4f4f5", "#ffffff", "#09090b"], css: "" }
 ];
 
 export const THEME_PRESETS: readonly ThemePresetDefinition[] = presetDefinitions;

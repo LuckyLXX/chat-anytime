@@ -23,9 +23,6 @@
 侧栏折叠：整栏装饰只在展开态生效（折叠态命中 48px 窄条）
 html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] { /* 整栏装饰 */ }
 
-设计模式工作台
-[data-ui-design-open] [data-pane="design-canvas"] { background: var(--panel-bg-preview, var(--panel-bg)); }
-
 界面微调：可让主题尺寸跟随用户密度档位
 [data-pane="sidebar"] [data-row-kind="session"] { border-radius: var(--ui-control-radius, 6px); }
 */

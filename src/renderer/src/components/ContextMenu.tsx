@@ -26,6 +26,7 @@ export function ContextMenu({ x, y, items, onClose }: ContextMenuProps): ReactNo
     <div className="context-menu-overlay" onClick={onClose} onContextMenu={(event) => { event.preventDefault(); onClose(); }}>
       <div
         className="context-menu"
+        data-surface="context-menu"
         style={{ left: Math.min(x, window.innerWidth - 180), top: Math.min(y, window.innerHeight - items.length * 34 - 12) }}
         role="menu"
         onClick={(event) => event.stopPropagation()}

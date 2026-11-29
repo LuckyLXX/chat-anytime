@@ -1,0 +1,700 @@
+/* Theme Name: 星汐绘卷 Hoshishio */
+/*
+ * 星汐绘卷（Hoshishio）—— 文字沉浸于二次元画境的明暗双模式美学主题。
+ *
+ *   暗色 = 星海观景台（wallpaper-dark.webp）：
+ *          左侧与中央 65% 是静谧通透的午夜靛蓝星海与银河微光，
+ *          银蓝长发少女与温暖的琥珀提灯锚定于右侧栏杆——
+ *          助手正文卸去厚重方框，直接浮于星夜之上，右侧提灯随时间缓缓呼吸；
+ *
+ *   亮色 = 晴空云海（wallpaper-light.webp）：
+ *          左侧与中央 65% 是如宣纸般柔和明亮的夏日晴空与丁达尔光束，
+ *          白裙少女、蓝紫绣球花与玻璃风铃锚定于右侧露台——
+ *          深靛墨字轻盈融入晴空，斜洒光束与风铃虹光随微风缓缓律动。
+ *
+ * 沉浸式排版与可读性设计：
+ *   · 左中向柔光护眼帷幕（--pi-layer-reading-veil）：仅轻柔抚平左中阅读带，
+ *     右侧 35% 的少女、提灯、绣球与风铃 100% 通透保留；
+ *   · 无框流光正文：壁纸态下助手消息去掉实体四边框，仅以一条星光/天青竖向细丝
+ *     锚定阅读动线，配极轻文字光晕保证在星点与云絮之上依然字字清晰；
+ *   · 轻透琉璃界面：侧栏 / 顶栏 / 输入岛采用低阻隔磨砂琉璃（46%–68%），
+ *     让天空与星海的色彩透过毛玻璃漫入整个工作台；
+ *   · 全部 84 项语义 token 双模式全覆盖，严格遵守无障碍对比度与契约钩子，
+ *     全部输出最终色值、无内嵌 base64、完整适配分屏与侧栏折叠及动效开关。
+ */
+
+/* ============================================================
+ * 一、暗色 —— 星海观景台（Starlight Observatory）
+ * ============================================================ */
+:root[data-theme-effective="dark"] {
+  --chat-bg-image: url("wallpaper-dark.webp");
+  --chat-bg-opacity: 1;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: right center;
+
+  /* —— 表面：午夜靛蓝与星海深渊 —— */
+  --surface: #0b152c;
+  --surface-muted: #071022;
+  --surface-raised: #132242;
+  --surface-conversation: #0a142a;
+  --surface-sidebar: #081024;
+  --surface-sidebar-tabs: #0f1c38;
+  --surface-sidebar-hover: #17284d;
+  --surface-sidebar-active: #1d3563;
+  --surface-sidebar-badge: #1b3059;
+  --surface-input: #0e1a36;
+  --surface-footer: #081226;
+  --surface-detail: #0a152e;
+  --surface-button-hover: #192c54;
+  --preview-surface: #0c1730;
+  --blockquote-surface: #122140;
+  --panel-bg: rgb(10 19 40 / 74%);
+  --bubble-alpha: 74%;
+
+  /* —— 分面琉璃底色：让星海夜色透过毛玻璃轻柔漫入 —— */
+  --panel-bg-sidebar: rgb(7 14 31 / 62%);
+  --panel-bg-topbar: rgb(7 14 31 / 46%);
+  --panel-bg-composer: rgb(11 21 46 / 68%);
+  --panel-bg-dialog: rgb(10 19 40 / 91%);
+  --panel-bg-preview: rgb(9 18 38 / 86%);
+  --panel-blur: 14px;
+  --panel-blur-strong: 18px;
+  --panel-saturate: 125%;
+
+  /* —— 文本：月光瓷白与星尘银蓝 —— */
+  --text: #eef4ff;
+  --text-muted: #9eb3d6;
+  --text-sidebar-active: #d9eeff;
+  --text-on-accent: #07182c;
+  --on-accent: #07182c;
+  --text-on-user-bubble: #f5f9ff;
+  --avatar-user-text: #f5f9ff;
+  --avatar-assistant-text: #091a30;
+  --link: #86d2ff;
+
+  /* —— 边框：星光发丝线 —— */
+  --border: #20355e;
+  --border-strong: #324f85;
+  --border-message: #1c3157;
+  --border-assistant: #1c3157;
+  --blockquote-border: #6abef5;
+  --user-bubble-border: #6ebcf5;
+  --accent-border: #4b8ec7;
+
+  /* —— 强调：冰蓝花瓣与星轨青光 —— */
+  --accent: #76ccff;
+  --accent-hover: #96daff;
+  --accent-soft: #142a4d;
+  --accent-text: #98dcff;
+  --focus-ring: rgb(118 204 255 / 36%);
+  --selection-bg: #264d88;
+  --selection-text: #f5faff;
+
+  /* —— 状态 —— */
+  --success: #6ee0b8;
+  --success-soft: #0f3630;
+  --success-border: #55cca3;
+  --completed-border: #55cca3;
+  --warning: #f9c874;
+  --warning-soft: #3d2e14;
+  --danger: #ff94ad;
+  --danger-soft: #401b2c;
+  --danger-border: #f07b97;
+  --danger-text: #ffb8c8;
+
+  /* —— 气泡与头像 —— */
+  --blue: #7ecbff;
+  --user-bubble: #224f94;
+  --ai-bubble: #0e1c3a;
+  --avatar-user: #295da8;
+  --avatar-assistant: #7ccdff;
+  --tool-bubble-bg: #122345;
+  --tool-bubble-border: #233c6b;
+
+  /* —— 代码：深海星夜代码面 —— */
+  --code-surface: #060e1f;
+  --code-text: #e2eeff;
+  --inline-code-surface: #15294c;
+  --inline-code-text: #9cdbff;
+  --syntax-keyword: #c8b6ff;
+  --syntax-string: #88e6c1;
+  --syntax-number: #ffd185;
+  --syntax-comment: #8da2c6;
+  --syntax-title: #82d1ff;
+  --syntax-meta: #ff9ec4;
+
+  /* —— Diff —— */
+  --diff-add-text: #8ce8be;
+  --diff-remove-text: #ffb6c7;
+  --diff-hunk-text: #9ddcff;
+  --diff-meta-text: #c9bdf8;
+
+  /* —— 交互与阴影 —— */
+  --user-action-border: rgb(222 241 255 / 38%);
+  --user-action-surface: rgb(222 241 255 / 14%);
+  --overlay: rgb(3 8 20 / 58%);
+  --shadow-sm: 0 2px 6px rgb(2 6 18 / 28%);
+  --shadow-md: 0 10px 30px rgb(2 7 20 / 38%);
+  --shadow-lg: 0 24px 72px rgb(1 5 16 / 58%);
+  --scrollbar-track: #071022;
+  --scrollbar-thumb: rgb(118 204 255 / 32%);
+  --scrollbar-thumb-hover: rgb(118 204 255 / 58%);
+
+  /* —— 主题自用辅助变量（沉浸排版与光晕）—— */
+  --hs-thread: rgb(126 208 255 / 44%);
+  --hs-lantern: rgb(249 194 106 / 52%);
+  --hs-glass-edge: rgb(176 220 255 / 18%);
+  --hs-glass-top: rgb(214 238 255 / 16%);
+  --hs-text-halo: 0 1px 12px rgb(4 9 22 / 86%), 0 1px 2px rgb(3 7 18 / 92%);
+  --hs-muted-halo: 0 1px 8px rgb(4 9 22 / 84%);
+
+  /* —— 视口装饰层：左中轻柔护眼帷幕（右侧人物 100% 通透）+ 碎星微闪 —— */
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(6 12 28 / 38%) 0%, rgb(7 14 32 / 22%) 46%, rgb(7 14 32 / 4%) 70%, transparent 100%);
+  --pi-layer-starlight:
+    radial-gradient(2px 2px at 14% 18%, rgb(214 238 255 / 78%), transparent 100%),
+    radial-gradient(2.5px 2.5px at 31% 11%, rgb(172 222 255 / 72%), transparent 100%),
+    radial-gradient(2px 2px at 44% 25%, rgb(232 244 255 / 68%), transparent 100%),
+    radial-gradient(2px 2px at 22% 39%, rgb(186 224 255 / 56%), transparent 100%),
+    radial-gradient(2.5px 2.5px at 56% 14%, rgb(206 232 255 / 74%), transparent 100%),
+    radial-gradient(2px 2px at 67% 31%, rgb(255 216 146 / 68%), transparent 100%),
+    radial-gradient(2px 2px at 84% 22%, rgb(182 232 255 / 70%), transparent 100%);
+
+  /* —— 覆盖层：锚定在提灯处的暖琥珀微光呼吸 + 极轻四角电影暗角 —— */
+  --pi-overlay-lantern:
+    radial-gradient(22% 20% at 63% 68%, rgb(255 194 102 / 18%), rgb(255 168 74 / 6%) 46%, transparent 74%);
+  --pi-overlay-vignette:
+    radial-gradient(128% 96% at 54% 48%, transparent 66%, rgb(2 7 18 / 18%) 100%);
+}
+
+/* ============================================================
+ * 二、亮色 —— 晴空云海（Cerulean Cloudscape）
+ * ============================================================ */
+:root[data-theme-effective="light"] {
+  --chat-bg-image: url("wallpaper-light.webp");
+  --chat-bg-opacity: 1;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: right center;
+
+  /* —— 表面：冰瓷云白与晴空淡蓝 —— */
+  --surface: #f4f9ff;
+  --surface-muted: #e8f2fc;
+  --surface-raised: #ffffff;
+  --surface-conversation: #f7fbff;
+  --surface-sidebar: #eaf3fd;
+  --surface-sidebar-tabs: #dfecfa;
+  --surface-sidebar-hover: #d8e8fa;
+  --surface-sidebar-active: #cde2fa;
+  --surface-sidebar-badge: #d4e5f8;
+  --surface-input: #ffffff;
+  --surface-footer: #edf5fe;
+  --surface-detail: #eef6fe;
+  --surface-button-hover: #dcebfa;
+  --preview-surface: #fafdff;
+  --blockquote-surface: #e8f3fe;
+  --panel-bg: rgb(246 251 255 / 76%);
+  --bubble-alpha: 76%;
+
+  /* —— 分面琉璃底色：让晴空光线与云海色彩透过毛玻璃轻柔流动 —— */
+  --panel-bg-sidebar: rgb(240 248 255 / 58%);
+  --panel-bg-topbar: rgb(246 251 255 / 44%);
+  --panel-bg-composer: rgb(255 255 255 / 68%);
+  --panel-bg-dialog: rgb(248 252 255 / 92%);
+  --panel-bg-preview: rgb(247 251 255 / 88%);
+  --panel-blur: 14px;
+  --panel-blur-strong: 18px;
+  --panel-saturate: 118%;
+
+  /* —— 文本：晴空深靛墨色 —— */
+  --text: #13243f;
+  --text-muted: #455c7d;
+  --text-sidebar-active: #16488a;
+  --text-on-accent: #ffffff;
+  --on-accent: #ffffff;
+  --text-on-user-bubble: #ffffff;
+  --avatar-user-text: #ffffff;
+  --avatar-assistant-text: #ffffff;
+  --link: #1959a8;
+
+  /* —— 边框：晴空晶线 —— */
+  --border: #ccdff2;
+  --border-strong: #a7c6e4;
+  --border-message: #d4e5f6;
+  --border-assistant: #d4e5f6;
+  --blockquote-border: #5593d6;
+  --user-bubble-border: #1e5aa3;
+  --accent-border: #8ab8e8;
+
+  /* —— 强调：少女发带的天青蓝 —— */
+  --accent: #2264b5;
+  --accent-hover: #195199;
+  --accent-soft: #dfeeff;
+  --accent-text: #19529c;
+  --focus-ring: rgb(34 100 181 / 30%);
+  --selection-bg: #c2dffc;
+  --selection-text: #0f2442;
+
+  /* —— 状态（深调压稳，在 soft 底色上全部 ≥ 5:1）—— */
+  --success: #146f53;
+  --success-soft: #d9f3e9;
+  --success-border: #6cc9a4;
+  --completed-border: #6cc9a4;
+  --warning: #8c590a;
+  --warning-soft: #fcf0d4;
+  --danger: #b52a46;
+  --danger-soft: #fce2e8;
+  --danger-border: #eba3b2;
+  --danger-text: #9a2039;
+
+  /* —— 气泡与头像 —— */
+  --blue: #2264b5;
+  --user-bubble: #2363b2;
+  --ai-bubble: #ffffff;
+  --avatar-user: #2363b2;
+  --avatar-assistant: #4a68b8;
+  --tool-bubble-bg: #e7f2fe;
+  --tool-bubble-border: #cde0f5;
+
+  /* —— 代码：深海青墨代码面（亮色天空里格外利落）—— */
+  --code-surface: #112038;
+  --code-text: #e8f2ff;
+  --inline-code-surface: #e1effe;
+  --inline-code-text: #184e94;
+  --syntax-keyword: #cfb9ff;
+  --syntax-string: #8be6bf;
+  --syntax-number: #ffd180;
+  --syntax-comment: #95abc9;
+  --syntax-title: #86d2ff;
+  --syntax-meta: #ffa3c2;
+
+  /* —— Diff —— */
+  --diff-add-text: #146649;
+  --diff-remove-text: #9a2039;
+  --diff-hunk-text: #19529c;
+  --diff-meta-text: #3a529c;
+
+  /* —— 交互与阴影 —— */
+  --user-action-border: rgb(255 255 255 / 48%);
+  --user-action-surface: rgb(255 255 255 / 18%);
+  --overlay: rgb(18 38 68 / 34%);
+  --shadow-sm: 0 2px 6px rgb(24 58 104 / 7%);
+  --shadow-md: 0 10px 28px rgb(24 58 104 / 11%);
+  --shadow-lg: 0 24px 68px rgb(24 58 104 / 18%);
+  --scrollbar-track: #eaf3fd;
+  --scrollbar-thumb: rgb(34 100 181 / 30%);
+  --scrollbar-thumb-hover: rgb(34 100 181 / 54%);
+
+  /* —— 主题自用辅助变量 —— */
+  --hs-thread: rgb(34 100 181 / 38%);
+  --hs-lantern: rgb(106 130 218 / 42%);
+  --hs-glass-edge: rgb(34 100 181 / 16%);
+  --hs-glass-top: rgb(255 255 255 / 72%);
+  --hs-text-halo: 0 1px 10px rgb(255 255 255 / 92%), 0 0 2px rgb(244 250 255 / 96%);
+  --hs-muted-halo: 0 1px 8px rgb(255 255 255 / 90%);
+
+  /* —— 视口装饰层：左中晴空宣纸轻纱（右侧人物与绣球 100% 澄澈）+ 丁达尔斜光 —— */
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(246 251 255 / 44%) 0%, rgb(248 252 255 / 26%) 46%, rgb(248 252 255 / 4%) 70%, transparent 100%);
+  --pi-layer-sunbeams:
+    linear-gradient(124deg, transparent 36%, rgb(255 253 242 / 36%) 41%, transparent 46%) 0 0 / 135% 100% no-repeat,
+    linear-gradient(124deg, transparent 54%, rgb(255 250 236 / 26%) 58%, transparent 63%) 0 0 / 150% 100% no-repeat;
+
+  /* —— 覆盖层：右上玻璃风铃处的细微日光虹晕 —— */
+  --pi-overlay-chime:
+    radial-gradient(16% 18% at 89% 21%, rgb(255 255 255 / 26%), rgb(164 218 255 / 12%) 42%, transparent 72%);
+}
+
+/* ============================================================
+ * 三、通用优雅尺度与字体质感
+ * ============================================================ */
+:root {
+  --ui-container-radius: 14px;
+  --ui-control-radius: 9px;
+  --radius-composer: 20px;
+  --radius-bubble-user: 18px 18px 5px 18px;
+  --radius-bubble-ai: 2px 14px 14px 2px;
+  --radius-code-block: 12px;
+}
+
+/* ============================================================
+ * 四、核心美学：文字沉浸于背景之中（无框流光正文 + 琉璃用户气泡）
+ * ============================================================ */
+/* 壁纸态隐去轮次间的硬横线，让对话像诗页般自然漂浮在星海与晴空里 */
+[data-theme-wallpaper="true"] [data-role="assistant"],
+[data-theme-wallpaper="true"] [data-role="user"] {
+  border-top-color: transparent;
+}
+
+/* 暗色壁纸态：助手正文卸去实体方框，化作左端轻雾、右端融入星海的无边界诗页 */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"] {
+  background: linear-gradient(92deg, rgb(7 14 32 / 24%) 0%, rgb(8 16 36 / 10%) 58%, rgb(8 16 36 / 0%) 100%);
+  border: 0;
+  border-left: 2px solid var(--hs-thread);
+  border-radius: var(--radius-bubble-ai);
+  box-shadow: none;
+  padding: 10px 18px 10px 16px;
+  text-shadow: var(--hs-text-halo);
+}
+
+/* 亮色壁纸态：助手正文卸去实体方框，化作轻柔晴空雾纱、右端无缝融入云海 */
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"] {
+  background: linear-gradient(92deg, rgb(248 252 255 / 32%) 0%, rgb(248 252 255 / 14%) 58%, rgb(248 252 255 / 0%) 100%);
+  border: 0;
+  border-left: 2px solid var(--hs-thread);
+  border-radius: var(--radius-bubble-ai);
+  box-shadow: none;
+  padding: 10px 18px 10px 16px;
+  text-shadow: var(--hs-text-halo);
+}
+
+/* 无框阅读流（editorial）下彻底隐去底雾，文字纯然浮于天空与星海 */
+html[data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"] {
+  background: transparent;
+  border-left: 0;
+  padding: 4px 0;
+}
+
+/* 头像框：温润星光圆徽 */
+[data-role="assistant"] [data-part="avatar"],
+[data-role="user"] [data-part="avatar"] {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--hs-glass-edge), var(--shadow-sm);
+}
+
+/* 次要元信息、思考节点与时间戳在壁纸上保留微光护眼可读性 */
+[data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="thinking"],
+[data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="tool-call"],
+[data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="text"],
+[data-theme-wallpaper="true"] [data-pane="timeline"] [data-role="assistant"] {
+  text-shadow: var(--hs-muted-halo);
+}
+
+/* 代码块与内联代码：在沉浸式正文里以半透晶卡托起，既透出画境又保证语法利落 */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="code-block"] {
+  background: rgb(6 14 31 / 78%);
+  border: 1px solid rgb(132 198 255 / 20%);
+  border-radius: var(--radius-code-block);
+  box-shadow: inset 0 1px 0 rgb(194 230 255 / 12%), 0 8px 24px rgb(2 6 18 / 32%);
+  text-shadow: none;
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="code-block"] {
+  background: rgb(16 32 58 / 88%);
+  border: 1px solid rgb(116 172 232 / 28%);
+  border-radius: var(--radius-code-block);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%), 0 8px 22px rgb(18 42 78 / 18%);
+  text-shadow: none;
+}
+
+[data-theme-wallpaper="true"] [data-role="assistant"] blockquote {
+  border-left: 2px solid var(--accent);
+  border-radius: 0 10px 10px 0;
+}
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] blockquote {
+  background: rgb(14 28 58 / 46%);
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-role="assistant"] blockquote {
+  background: rgb(232 244 255 / 62%);
+}
+
+/* 用户消息：清透琉璃宝石胶囊（有别于沉浸式助手正文，一眼可辨却毫不厚重） */
+[data-role="user"] [data-part="bubble"],
+[data-theme-wallpaper="true"] [data-role="user"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-user);
+  padding: 10px 16px;
+}
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="user"] [data-part="bubble"] {
+  background: linear-gradient(135deg, rgb(39 84 158 / 74%) 0%, rgb(25 56 112 / 68%) 100%);
+  border: 1px solid rgb(138 206 255 / 34%);
+  box-shadow: inset 0 1px 0 rgb(206 238 255 / 30%), 0 8px 22px rgb(3 10 26 / 32%);
+  text-shadow: 0 1px 3px rgb(4 12 28 / 45%);
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-role="user"] [data-part="bubble"] {
+  background: linear-gradient(135deg, rgb(34 100 181 / 84%) 0%, rgb(54 114 198 / 78%) 100%);
+  border: 1px solid rgb(255 255 255 / 42%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), 0 8px 22px rgb(24 68 134 / 18%);
+  text-shadow: 0 1px 2px rgb(12 38 78 / 22%);
+}
+
+/* 浮层（右键菜单 / 下拉弹层 / Toast）：与主界面统一的星汐琉璃材质 */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(10 20 42 / 86%);
+  border-color: rgb(142 204 255 / 26%);
+  box-shadow: inset 0 1px 0 rgb(210 236 255 / 16%), var(--shadow-md);
+  backdrop-filter: blur(16px) saturate(125%);
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(248 252 255 / 88%);
+  border-color: rgb(34 100 181 / 22%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%), var(--shadow-md);
+  backdrop-filter: blur(16px) saturate(118%);
+}
+
+/* ============================================================
+ * 五、轻透琉璃界面壳层（侧栏 / 顶栏 / 折叠窄条）
+ * ============================================================ */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
+  border-right: 1px solid var(--hs-glass-edge);
+  box-shadow: inset -1px 0 0 var(--hs-glass-top);
+}
+[data-ui-sidebar-collapsed] [data-pane="sidebar"] {
+  width: var(--layout-sidebar-collapsed-width);
+  border-right: 1px solid var(--hs-glass-edge);
+}
+[data-theme-wallpaper="true"] [data-pane="topbar"] {
+  border-bottom: 1px solid var(--hs-glass-edge);
+}
+
+/* 侧栏行：柔和胶囊与星光细框 */
+[data-pane="sidebar"] [data-row-kind="session"],
+[data-pane="sidebar"] [data-row-kind="workspace"],
+[data-pane="sidebar"] [data-row-kind="agent"] {
+  border-radius: var(--ui-control-radius, 9px);
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
+}
+[data-pane="sidebar"] [data-row-kind="session"][data-row-active] {
+  box-shadow: inset 0 0 0 1px var(--accent-border), inset 3px 0 0 var(--accent);
+}
+
+/* 新建话题按钮：星汐琉璃微光 */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] [data-control="new-session"] {
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 var(--hs-glass-top);
+  transition: transform 0.12s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] [data-control="new-session"]:hover:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--hs-glass-top), 0 4px 14px var(--focus-ring);
+}
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] [data-control="new-session"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+/* ============================================================
+ * 六、悬浮输入岛（星汐琉璃胶囊 + 成对宝石发送/停止按钮）
+ * ============================================================ */
+[data-pane="composer"] {
+  border: 1px solid var(--hs-glass-edge);
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 var(--hs-glass-top), var(--shadow-md);
+  transition: border-color 0.2s ease, box-shadow 0.22s ease;
+}
+[data-pane="composer"]:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 var(--hs-glass-top), var(--shadow-md), 0 0 0 1px var(--focus-ring);
+}
+[data-pane="composer"] textarea {
+  caret-color: var(--accent);
+}
+[data-pane="composer"] textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* 发送 / 停止按钮成对重设计（同一占位，状态平滑互换） */
+[data-pane="composer"] [data-control="send"],
+[data-pane="composer"] [data-control="stop"] {
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: linear-gradient(145deg, var(--accent-hover) 0%, var(--accent) 100%);
+  color: var(--text-on-accent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 36%), 0 4px 14px var(--focus-ring);
+  transition: transform 0.1s ease, box-shadow 0.18s ease, filter 0.18s ease;
+}
+[data-pane="composer"] [data-control="send"]:hover:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 42%), 0 6px 18px var(--focus-ring);
+}
+[data-pane="composer"] [data-control="send"]:active:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 5px rgb(0 0 0 / 24%);
+}
+[data-pane="composer"] [data-control="send"]:focus-visible,
+[data-pane="composer"] [data-control="stop"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring), inset 0 1px 0 rgb(255 255 255 / 36%);
+}
+[data-pane="composer"] [data-control="send"]:disabled,
+[data-pane="composer"] [data-control="stop"]:disabled {
+  opacity: 0.45;
+  transform: none;
+  box-shadow: none;
+}
+
+/* 会话性能行：在星海/晴空上同样有轻柔护眼可读性 */
+[data-theme-wallpaper="true"] [data-composer-zone="stats"] {
+  text-shadow: var(--hs-muted-halo);
+}
+
+/* ============================================================
+ * 七、状态反应与分屏层次
+ * ============================================================ */
+/* 生成中：焦点格输入岛亮起星轨边框，并有一道流光沿底缘滑过 */
+[data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--hs-glass-top), var(--shadow-md), 0 0 18px 1px var(--focus-ring);
+}
+[data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
+  content: "";
+  position: absolute;
+  right: 26px;
+  bottom: 0;
+  left: 26px;
+  height: 2px;
+  border-radius: 999px;
+  background-image: linear-gradient(90deg, transparent, var(--accent) 44%, var(--hs-lantern) 60%, transparent);
+  background-repeat: no-repeat;
+  background-size: 28% 100%;
+  pointer-events: none;
+}
+
+/* 提问面板与权限对话框：琉璃边框与柔和聚焦光晕 */
+[data-ui-question-pending] [data-pane="question-panel"] {
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-lg), 0 0 0 1px var(--focus-ring);
+}
+[data-pane="settings-dialog"],
+[data-pane="permission-dialog"] {
+  border: 1px solid var(--hs-glass-edge);
+  box-shadow: inset 0 1px 0 var(--hs-glass-top), var(--shadow-lg);
+}
+
+/* 分屏：非焦点格静默收敛，焦点格保持星汐光泽 */
+[data-ui-split-open] [data-pane="conversation"]:not([data-pane-active]) [data-pane="composer"] {
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 亮色丁达尔光束层几何加宽，保证平移时边缘不露缝 */
+:root[data-theme-effective="light"] [data-theme-layer="sunbeams"] {
+  left: -14%;
+  right: -14%;
+}
+
+/* 关闭界面动效时隐藏纯动效流光线 */
+html[data-ui-motion="off"][data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
+  display: none;
+}
+
+/* ============================================================
+ * 八、克制的氛围动效（严守 prefers-reduced-motion 与 data-ui-motion="off"）
+ * ============================================================ */
+@media (prefers-reduced-motion: no-preference) {
+  /* 暗色：星光轻柔眨眼 + 提灯暖光缓缓呼吸 */
+  :root[data-theme-effective="dark"]:not([data-ui-motion="off"]) [data-theme-layer="starlight"] {
+    animation: hs-twinkle 7.5s ease-in-out infinite;
+  }
+  :root[data-theme-effective="dark"]:not([data-ui-motion="off"]) [data-theme-layer="lantern"] {
+    transform-origin: 63% 68%;
+    animation: hs-lantern-breathe 5.6s ease-in-out infinite;
+  }
+
+  /* 亮色：丁达尔日光缓慢漂移 + 风铃虹光轻闪 */
+  :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="sunbeams"] {
+    animation: hs-sunbeam-drift 18s ease-in-out infinite alternate;
+  }
+  :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="chime"] {
+    transform-origin: 89% 21%;
+    animation: hs-chime-shimmer 6.4s ease-in-out infinite;
+  }
+
+  /* 生成中：流星光带滑过焦点格输入岛 + 停止钮微搏 */
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
+    animation: hs-meteor-stream 3s linear infinite;
+  }
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"] [data-control="stop"] {
+    animation: hs-stop-pulse 1.9s ease-in-out infinite;
+  }
+
+  /* 权限待审批：顶栏底缘暖金提示脉搏 */
+  html[data-ui-permission-pending]:not([data-ui-motion="off"]) [data-pane="topbar"] {
+    animation: hs-permission-alert 2.6s ease-in-out infinite;
+  }
+}
+
+@keyframes hs-twinkle {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.98;
+  }
+}
+
+@keyframes hs-lantern-breathe {
+  0%,
+  100% {
+    opacity: 0.48;
+    transform: scale(0.97);
+  }
+  38% {
+    opacity: 0.96;
+    transform: scale(1.04);
+  }
+  66% {
+    opacity: 0.72;
+    transform: scale(1.01);
+  }
+}
+
+@keyframes hs-sunbeam-drift {
+  from {
+    transform: translateX(-6%);
+    opacity: 0.72;
+  }
+  to {
+    transform: translateX(6%);
+    opacity: 1;
+  }
+}
+
+@keyframes hs-chime-shimmer {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes hs-meteor-stream {
+  from {
+    background-position: -28% 0;
+  }
+  to {
+    background-position: 128% 0;
+  }
+}
+
+@keyframes hs-stop-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 36%), 0 0 0 0 var(--focus-ring);
+  }
+  50% {
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 36%), 0 0 0 5px var(--focus-ring);
+  }
+}
+
+@keyframes hs-permission-alert {
+  0%,
+  100% {
+    border-bottom-color: var(--hs-glass-edge);
+  }
+  50% {
+    border-bottom-color: var(--warning);
+  }
+}

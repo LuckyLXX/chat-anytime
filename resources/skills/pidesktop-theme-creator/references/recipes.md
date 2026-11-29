@@ -8,10 +8,10 @@
 
 | 层级 | 写法 | 保障 |
 | --- | --- | --- |
-| ① 契约控件 | `[data-pane="composer"] [data-control="send"]` | 公开 API，跨版本安全 |
+| ① 契约控件与部件/浮层 | `[data-pane="composer"] [data-control="send"]`、`[data-role="assistant"] [data-part="bubble"]`、`[data-surface="context-menu"]` | 公开 API，跨版本安全 |
 | ② 区域内元素选择器 | `[data-pane="sidebar"] button`、`[data-pane="settings-dialog"] select` | 钩子有契约，元素选择器天然安全 |
 | ③ 区域内类名 | `[data-pane="composer"] .composer-select-menu button` | 事实稳定，无契约——应用升级后需复查 |
-| 契约之外 | 右键菜单、错误 toast、重命名/移除小对话框、内嵌编辑器（vditor 工具栏、Mermaid）、沙箱 HTML artifact | 仅 token 颜色或不可改——不要把主题的识别度建立在这层 |
+| 契约之外 | 重命名/移除小对话框、内嵌编辑器（vditor 工具栏、Mermaid）、沙箱 HTML artifact | 仅 token 颜色或不可改——不要把主题的识别度建立在这层 |
 
 ## 立体按钮
 
@@ -39,22 +39,23 @@
 
 ## 异形容器
 
-`clip-path` 把输入卡（或任意区域）切成任意多边形。边框不会跟着切角走，所以用一个略放大的同形伪元素垫在后面画边：
+`clip-path` 把输入卡（或任意区域）切成任意多边形。**关键防坑**：不要直接对 `[data-pane="composer"]` 本体设 `clip-path`（会裁切内部绝对定位的斜杠/模型下拉菜单 `data-composer-zone="popup"`），而是把异形底板画在 `::before` 伪元素上，本体保持 `overflow: visible`：
 
 ```css
 [data-pane="composer"] {
-  border: none; border-radius: 0;
-  clip-path: polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px);
+  border: none; border-radius: 0; background: transparent; overflow: visible;
 }
 [data-pane="composer"]::before {
-  content: ""; position: absolute; inset: 0; z-index: -1;
-  background: var(--accent);
+  content: ""; position: absolute; inset: 0; z-index: 0; pointer-events: none;
+  background: var(--panel-bg-composer);
+  box-shadow: inset 0 0 0 1px var(--accent);
   clip-path: polygon(18px 0, 100% 0, 100% calc(100% - 18px), calc(100% - 18px) 100%, 0 100%, 0 18px);
-  transform: scale(1.012);
 }
+[data-pane="composer"] [data-composer-zone="input"],
+[data-pane="composer"] [data-composer-zone="footer"] { position: relative; z-index: 1; }
 ```
 
-输入卡本身就是绝对定位，直接可用；其他区域需补 `position: relative`。文字内边距避开切角。文本域本身也可异形：`[data-pane="composer"] textarea`。
+气泡框（`[data-part="bubble"]`）本身不承载越界下拉菜单，且已自带 `position: relative`，可以直接用 `clip-path` 或 `::before`/`::after` 挂角饰。文本域本身也可异形：`[data-pane="composer"] textarea`。
 
 ## 霓虹描边
 
@@ -134,7 +135,7 @@
 [data-ui-chat-empty] [data-pane="sidebar"]::after { content: "STANDBY"; opacity: .4; }
 ```
 
-值得反应的状态：`data-ui-generating`（生成中）、`data-ui-chat-empty`、`data-ui-settings-open`、`data-ui-preview-open`、`data-ui-workspace-open`、`data-ui-permission-pending`、`data-ui-split-open`、`data-ui-design-open`、`data-ui-sidebar-collapsed`。
+值得反应的状态：`data-ui-generating`（生成中）、`data-ui-chat-empty`、`data-ui-settings-open`、`data-ui-preview-open`、`data-ui-workspace-open`、`data-ui-permission-pending`、`data-ui-split-open`、`data-ui-sidebar-collapsed`。
 
 ## 实战配方（含真实样张）
 
@@ -287,31 +288,6 @@ html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"]::before { /* 角饰 
 可以用 `[data-ui-split-open]` 只在分屏时显示额外装饰。`--composer-space` /
 `--composer-height` 是每格独立的（写在各自的 conversation 区域上），
 高度类装饰请引用它们而不是写死像素。
-
-## 设计模式工作台
-
-`data-ui-design-open` 时常规会话布局被画布工作台（`[data-pane="design"]`）替换，
-内部四区分别是 `design-toolbar` / `design-layers` / `design-canvas` /
-`design-inspector`，画布上方还有浮动工具胶囊 `design-tools`
-（按钮 `[data-control="design-tool-*"]`，`aria-pressed` 标激活）：
-
-```css
-[data-ui-design-open] [data-pane="design-canvas"] {
-  background:
-    radial-gradient(circle at 50% 0%, rgb(56 189 248 / 8%), transparent 60%),
-    var(--panel-bg-preview, var(--panel-bg));
-}
-[data-ui-design-open] [data-pane="design-tools"] {
-  border-radius: 999px; border: 1px solid var(--accent-border);
-  box-shadow: var(--shadow-lg);
-}
-[data-ui-design-open] [data-pane="design-tools"] [aria-pressed="true"] {
-  color: var(--text-on-accent); background: var(--accent);
-}
-```
-
-画布的点阵、参考线、选择框由 `--border` / `--accent` 派生（不在契约内的类名），
-换这两个 token 就能整体换调，不另写规则也可以。
 
 ## 界面微调对齐
 

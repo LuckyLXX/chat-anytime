@@ -159,6 +159,7 @@ export function ModelMenu({
     <div
       className={["composer-select-menu", "model-select-menu", openProvider ? "model-menu-open" : "", openProvider && placement === "compact" ? "model-menu-compact" : ""].filter(Boolean).join(" ")}
       data-composer-zone="popup"
+      data-surface="popover"
       role="menu"
       aria-label="模型快捷切换"
       ref={(element) => { popoverRef.current = element; rootRef?.(element); }}

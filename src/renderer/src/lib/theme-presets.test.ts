@@ -1,20 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { THEME_PRESETS, bubbleOpacityCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, scopeCustomThemeCssForPreview, themePresetCss, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./theme-presets";
+import { BUILTIN_THEMES, THEME_PRESETS, bubbleOpacityCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, scopeCustomThemeCssForPreview, themePresetCss, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./theme-presets";
 
 describe("theme presets", () => {
-  it("contains the reference palette families", () => {
-    expect(THEME_PRESETS.map((preset) => preset.id)).toEqual([
-      "default", "ocean", "emerald", "indigo", "forest", "rose", "amber", "violet", "carbon", "blue-dream"
-    ]);
-  });
-
-  it("emits light and dark selectors so mode changes stay live", () => {
-    const css = themePresetCss("ocean");
-    expect(css).toContain(':root[data-theme-preset="ocean"] {');
-    expect(css).toContain(':root[data-theme-preset="ocean"][data-theme="dark"]');
-    expect(css).toContain(':root[data-theme-preset="ocean"][data-theme="system"]');
-    expect(css).toContain("--accent: #0284c7");
-    expect(css).toContain("--accent: #0ea5e9");
+  it("keeps only the unified default preset backed by built-in light and dark themes", () => {
+    expect(THEME_PRESETS.map((preset) => preset.id)).toEqual(["default"]);
+    expect(BUILTIN_THEMES.map((theme) => theme.mode)).toEqual(["light", "dark"]);
+    expect(themePresetCss("default")).toBe("");
   });
 
   it("lets custom root rules override preset selectors", () => {
@@ -23,26 +14,23 @@ describe("theme presets", () => {
   });
 
   it("emits independent light and dark variables for nested previews", () => {
-    const css = themePreviewCss("ocean");
+    const css = themePreviewCss("default");
     expect(css).toContain('.theme-preview-scope[data-theme-effective="light"]');
     expect(css).toContain('.theme-preview-scope[data-theme-effective="dark"]');
-    expect(css).toContain('.theme-preview-scope[data-theme-preset="ocean"][data-theme="dark"]');
-    expect(css).toContain("--accent: #0ea5e9");
-    expect(css).toContain("--accent: #0284c7");
-    expect(css).not.toContain(':root[data-theme-preset="ocean"]');
+    expect(css).toContain("--surface: #ffffff;");
+    expect(css).toContain("--surface-muted: #f4f4f5;");
+    expect(css).toContain("--accent: #2563eb;");
+    expect(css).toContain("--surface: #111114;");
+    expect(css).toContain("--surface-muted: #09090b;");
+    expect(css).toContain("--accent: #3b82f6;");
   });
 
   it("includes explicit foreground and status tokens for dark surfaces", () => {
     const css = themePreviewCss("default");
     expect(css).toContain("--text-on-user-bubble: #ffffff;");
     expect(css).toContain("--inline-code-text: var(--accent-hover);");
-    expect(css).toContain("--danger-soft: #4a1d2b;");
+    expect(css).toContain("--danger-soft: #3b1522;");
     expect(css).toContain("--diff-remove-text: #fda4af;");
-  });
-
-  it("chooses readable button foregrounds for bright preset accents", () => {
-    expect(themePresetCss("emerald")).toContain("--text-on-accent: #052e16;");
-    expect(themePresetCss("amber")).toContain("--text-on-accent: #422006;");
   });
 
   it("reads generic and mode-specific wallpaper opacity values", () => {

@@ -33,9 +33,7 @@
 
 类名属于实现细节，可能随版本变化；以下属性是稳定契约，结构化主题请只依赖它们：
 
-**区域钩子 `data-pane`**：`sidebar` `topbar` `workspace` `work-area` `conversation` `timeline` `composer` `composer-status-stack` `task-panel` `memory-panel` `preview` `terminal` `ssh` `ssh-files` `question-panel` `settings-dialog` `permission-dialog` `landing` `turn-minimap` `markdown-outline` `design` `design-toolbar` `design-tools` `design-canvas` `design-layers` `design-inspector` `gallery-menu` `gallery-wall` `gallery-services` `automation-settings` `automation-dialog` `automation-center` `memory-center` `context-center` `agent-settings` `general-settings` `model-settings` `resource-settings` `skill-store` `intranet-skill-store` `im-channel-settings` `appearance-settings` `subagent-settings` `hooks-settings` `usage-settings`
-
-> `design` 是设计模式（Design Studio，顶栏调色板按钮进入）的工作台外壳——顶栏工具栏 + 左侧图层树（`design-layers`）+ 中部无限画布（`design-canvas`）+ 右侧属性检查器（`design-inspector`）。工作台底色走 `--panel-bg-preview`（缺省 `--panel-bg`）与既有表面 token，跟随主题；画布点阵/参考线/选择框用 `--border`/`--accent` 派生，主题可用 `[data-pane="design"]` 后代选择器重设计。 `design-tools` 是画布顶部居中的浮动绘图工具胶囊（选择/画板/矩形/文本），激活按钮带 `aria-pressed="true"`。
+**区域钩子 `data-pane`**：`sidebar` `topbar` `workspace` `work-area` `conversation` `timeline` `composer` `composer-status-stack` `task-panel` `memory-panel` `preview` `terminal` `ssh` `ssh-files` `question-panel` `settings-dialog` `permission-dialog` `landing` `turn-minimap` `markdown-outline` `gallery-menu` `gallery-wall` `gallery-services` `automation-settings` `automation-dialog` `automation-center` `memory-center` `context-center` `agent-settings` `general-settings` `model-settings` `resource-settings` `skill-store` `intranet-skill-store` `im-channel-settings` `appearance-settings` `subagent-settings` `hooks-settings` `usage-settings` `personal-drawer` `personal-worker-banner` `personal-settings`
 
 > `landing` 是空态构图（未打开工作区 / 未开始对话时的居中提示块，含图标与主按钮），主题可据其做"着陆页"式重设计。
 
@@ -61,7 +59,7 @@
 
 > `agent-settings` 是设置页「Agent 角色」tab（2026-09-22 重设计）——两栏：左栏角色列表（`.agent-rail`，含搜索框与「使用中」徽标 `.agent-rail-live`）与右栏编辑器（`.agent-editor`，顶部固定操作条 `.agent-editor-bar` + 可滚动分区卡片 `.agent-card`：身份 / 人格与系统提示词 / 对话行为 / 技能 / 扩展能力 / 内建工具权限）。结构钩子由 `renderer/src/AgentSettings.tsx` 提供，契约测试在 `AgentSettings.test.tsx`；**主题注意**：该页整体用了 `.agent-settings` 前缀的 (0,2,x) 特异性类名——因为 `.settings-dialog label/input/select`（(0,1,1)）会命中本页所有 label 与输入框，覆盖时必须同样带 `.agent-settings` 或更高特异性，否则会被打回「38px 输入框 + 15px 18px 外边距」并弄坏开关/勾选行尺寸。设置弹窗宽度自 2026-09-23 起十一个 tab 统一 `.settings-center.settings-wide`（1080px），切 tab 不再变宽（窄视口回落 `calc(100vw - 48px)`）。相关控件钩子：`data-control="agent-new"`（新建角色）、`agent-save`（保存角色）。
 
-> `general-settings` 是设置页「通用」tab（2026-09-23 重排）——六张分区卡片（`.general-card`，与角色页 `.agent-card` 同构）：对话与权限 / 视觉识别（图片兜底）/ 默认工作区 / 能力总闸 / Jev 快速决策 / 界面；「取消 / 保存通用设置」固定在弹窗底部（`.general-settings-footer`），滚动收进 `.general-settings-body`。能力总闸是整行开关（`.general-switch-row`，`data-control="capability-switch"` + `data-capability="browser|ssh|computer|design"` 区分）；Jev 卡默认收起，头部一行 = 展开钮（`data-control="jev-expand"`，带 `aria-expanded`）+ 标题 + 「实验性」与状态徽标（`.general-jev-badge`，取值 `experimental`/`ok`/`warn`/`busy`/`off`）+ 右侧启用开关；展开后的字段、测试连接（`data-control="jev-test"`）与结果行（类名 `.jev-test-result`，卡片上的徽标/开关是 `.general-jev-*`；该结果行还带 `data-role="jev-test-result"`，但 `data-role` 的契约值只有 `user`/`assistant`/`extension` 三种消息角色，主题不要选它）都在 `.general-card-body` 里。结构钩子由 `renderer/src/GeneralSettings.tsx` 提供，契约测试在 `GeneralSettings.test.tsx`。**主题注意**：与 `agent-settings` 同一条特异性纪律——覆盖本页 label/input/开关样式必须带 `.general-settings` 前缀，否则会被 `.settings-dialog` 的 (0,1,1) 全局规则压回；设置弹窗在本页也走 `.settings-center.settings-wide`（1080px）。
+> `general-settings` 是设置页「通用」tab（2026-09-23 重排）——六张分区卡片（`.general-card`，与角色页 `.agent-card` 同构）：对话与权限 / 视觉识别（图片兜底）/ 默认工作区 / 能力总闸 / Jev 快速决策 / 界面；「取消 / 保存通用设置」固定在弹窗底部（`.general-settings-footer`），滚动收进 `.general-settings-body`。能力总闸是整行开关（`.general-switch-row`，`data-control="capability-switch"` + `data-capability="browser|ssh|computer"` 区分）；Jev 卡默认收起，头部一行 = 展开钮（`data-control="jev-expand"`，带 `aria-expanded`）+ 标题 + 「实验性」与状态徽标（`.general-jev-badge`，取值 `experimental`/`ok`/`warn`/`busy`/`off`）+ 右侧启用开关；展开后的字段、测试连接（`data-control="jev-test"`）与结果行（类名 `.jev-test-result`，卡片上的徽标/开关是 `.general-jev-*`；该结果行还带 `data-role="jev-test-result"`，但 `data-role` 的契约值只有 `user`/`assistant`/`extension` 三种消息角色，主题不要选它）都在 `.general-card-body` 里。结构钩子由 `renderer/src/GeneralSettings.tsx` 提供，契约测试在 `GeneralSettings.test.tsx`。**主题注意**：与 `agent-settings` 同一条特异性纪律——覆盖本页 label/input/开关样式必须带 `.general-settings` 前缀，否则会被 `.settings-dialog` 的 (0,1,1) 全局规则压回；设置弹窗在本页也走 `.settings-center.settings-wide`（1080px）。
 
 > `model-settings` 是设置页「模型服务」tab（2026-09-23 重设计）——两栏：左服务商栏（`.model-rail`，按**自定义服务商 / 内置服务**分组、顶部带搜索框，行内「已配置」徽标，草稿服务带「未保存」，底部「+ 新增服务」）+ 右配置区（`.model-editor`：头部一行服务商信息 + 可滚动正文的两张分区卡片 `.model-card`：服务商信息 / 可用模型 + 固定底栏 `.model-settings-footer`）。**视觉识别（图片兜底）已移到「通用」页**（它是全局项，不属于任何单个服务商）。侧栏宽度 `var()`-free（216px 固定），预览区不参与。**主题注意**：与角色页同一条特异性纪律——覆盖本页 label / input / 行内开关样式必须带 `.model-settings` 前缀（(0,2,x)），否则会被 `.settings-dialog label/input/select/footer` 的 (0,1,1) 全局规则压回（38px 输入框、15px 18px 外边距）。设置弹窗在本页也走 `.settings-center.settings-wide`（1080px）。
 
@@ -117,13 +115,7 @@
 | 打开工作区（顶栏 + 空态主按钮）             | `workspace-open`                                 |
 | 预览面板开关（顶栏）                        | `preview-toggle`                                 |
 | 预览大纲开关（预览工具条）                  | `preview-outline-toggle`                         |
-| 设计模式开关（顶栏，aria-pressed 标记开启态） | `design-toggle`                                 |
 | 电脑控制开关（顶栏，aria-pressed 标记开启态） | `computer-toggle`                              |
-| 设计画布「发给 AI」（工具栏）                | `design-send-ai`                                 |
-| 设计画布「导出 HTML」（工具栏）              | `design-export`                                  |
-| 设计画布撤销/重做（工具栏）                 | `design-undo` / `design-redo`                    |
-| 设计绘图工具（画布浮动工具栏，aria-pressed 标记激活） | `design-tool-select` / `design-tool-frame` / `design-tool-rect` / `design-tool-text` |
-| 图层树锁定开关（行悬停出现，aria-pressed 标记锁定） | `design-layer-lock`                              |
 | 作品下拉开关（顶栏，aria-expanded + 数量角标） | `gallery-toggle`                                 |
 | 作品：运行 / 继续开发 / 打开作品墙 / 登记新作品 / 打开所在文件夹 / 移除 / 面板数据（数据… 与清空） | `gallery-run` / `gallery-develop` / `gallery-open-wall` / `gallery-publish` / `gallery-reveal` / `gallery-remove` / `gallery-data` / `gallery-data-clear` |
 | 作品墙「运行中的服务」看板：打开页面 / 日志 / 重启 / 停止（已结束的记录为「重起 / 移出」） | `gallery-service-open` / `gallery-service-log` / `gallery-service-restart` / `gallery-service-stop` |
@@ -133,7 +125,8 @@
 | 模型服务页：新增服务 / 删除服务 / 保存 / 拉取模型 | `model-provider-add` / `model-provider-delete` / `model-save` / `model-refresh` |
 | 模型行：手动添加 / 思考等级 / 思考等级面板开关 | `model-add` / `model-thinking-levels` / `model-thinking-panel` |
 | 技能与工具页：重载资源 / 添加 MCP / 保存 MCP / 添加命令 / 保存命令 | `resource-reload` / `mcp-add` / `mcp-save` / `command-add` / `command-save` |
-| 外观页：导入 CSS / 导入主题目录 / 清空 / 保存当前主题 / 保存外观设置 | `appearance-import-css` / `appearance-import-theme` / `appearance-clear-css` / `appearance-save-theme` / `appearance-save` |
+| 外观页：导入 CSS / 导入主题目录 / 清空 / 保存当前主题 / 对话阅读形态 / 保存外观设置 | `appearance-import-css` / `appearance-import-theme` / `appearance-clear-css` / `appearance-save-theme` / `appearance-chat-style` / `appearance-save` |
+| 顶栏：打开命令面板 | `command-palette-open` |
 | 子智能体页：新建 / 保存 / 内置定义允许浏览器自动化 | `subagent-add` / `subagent-save` / `subagent-browser-tools` |
 | 钩子页：总闸 / 新建 / 保存 / 项目规则信任 / 最近运行记录 / 模板 | `hooks-enable` / `hooks-add` / `hooks-save` / `hooks-trust` / `hooks-run-log` / `hooks-template` |
 | 用量统计页：助手范围筛选 | `usage-agent-filter` |
@@ -175,17 +168,25 @@
 
 > `popup` 是绝对定位浮层：主题**不得修改其 `position`**（改成 `relative` 会落入网格隐式行并把排布打乱）；给浮层加层级请只改 `z-index`。
 
+**设计模式退役（2026-11-28 迁移说明）**：独立的「设计模式（Design Studio）」已下线，下列钩子不再命中任何元素——`scripts/check_theme.py` 会把它们提示为「已退役的钩子」（警告，不阻断通过）。退役区域 `data-pane`：`design` `design-toolbar` `design-tools` `design-canvas` `design-layers` `design-inspector`；退役控件 `data-control`：`design-toggle` `design-send-ai` `design-export` `design-undo` `design-redo` `design-tool-select` `design-tool-frame` `design-tool-rect` `design-tool-text` `design-layer-lock`；退役状态 `data-ui-design-open`。
+
 **自动化右侧抽屉退役（2026-11-26 迁移说明）**：独立的右侧 `automation-panel` 抽屉已收敛进全页任务工作台 `automation-center`，退役区域 `data-pane="automation-panel"` 与退役控件 `data-control="automation-panel-close"`、`data-control="automation-panel-manage"` 由 `scripts/check_theme.py` 提示为已退役警告（不阻断通过）。
 
 **工作流编排退役（2026-11-23 迁移说明）**：独立的「工作流中心」已下线，下列钩子不再命中任何元素，旧主题里的对应选择器请直接删除——`scripts/check_theme.py` 会把它们提示为「已退役的钩子」（警告，不阻断通过），而真正未知的钩子仍严格报错。退役区域 `data-pane`：`workflow-center` `workflow-list` `workflow-main` `workflow-canvas` `workflow-inspector` `workflow-runs` `workflow-run-details` `workflow-run-strip`；退役输入框分区 `data-composer-zone="workflow"`；退役控件 `data-control`：`workflow-center-open` `workflow-center-close` `workflow-view-edit` `workflow-view-runs` `workflow-refresh` `workflow-open` `workflow-create` `workflow-create-blank` `workflow-copy` `workflow-name` `workflow-save` `workflow-delete` `workflow-delete-confirm` `workflow-delete-cancel` `workflow-dirty-save` `workflow-dirty-discard` `workflow-dirty-cancel` `workflow-run` `workflow-run-start` `workflow-run-cancel` `workflow-run-input` `workflow-run-open` `workflow-run-details` `workflow-run-dismiss` `workflow-run-close` `workflow-run-stop` `workflow-run-execution` `workflow-run-content-artifact` `workflow-run-content-transcript` `workflow-runs-refresh` `workflow-runs-more` `workflow-stop` `workflow-pending-locate` `workflow-node-add` `workflow-layout-auto` `workflow-view-fit` `workflow-zoom-out` `workflow-zoom-in` `workflow-zoom-reset` `workflow-inspector-toggle` `workflow-connect` `workflow-edge-delete` `workflow-node-delete` `workflow-node-kind` `workflow-node-source` `workflow-node-subagent` `workflow-node-thinking` `workflow-node-tools-inherit` `workflow-node-tool` `workflow-node-access` `workflow-node-execution` `workflow-node-artifact-load` `workflow-node-run-details` `workflow-rework-toggle` `workflow-rework-entry` `workflow-rework-gate` `workflow-rework-attempts` `workflow-inspector-workflow-tab`；命令面板动作 `view.workflow`。`composer-status-stack` 与 `data-composer-zone="team"` 仍在契约内（计划 / 团队状态条继续共用该容器）。
 
-**覆盖层级**：① 契约控件（上表，跨版本安全）；② 钩子区域内用元素选择器统改（`[data-pane="sidebar"] button`、`[data-pane="settings-dialog"] select`，同样安全）；③ 区域内类名命中（事实稳定、无契约）。右键菜单、错误提示 toast、重命名小对话框和内嵌编辑器（Markdown 工具栏、Mermaid）在契约之外，只受颜色 token 影响。立体按钮、clip-path 异形容器、霓虹描边、扫描线等创意技法的可复制配方见内置 skill `pidesktop-theme-creator` 的 `references/recipes.md`。
+**消息部件钩子 `data-part`（消息与代码块内部）**：`bubble`（消息正文框，已内置 `position: relative`，可直接挂 `::before` / `::after` 角花、印章、描边）、`avatar`（消息头像框）、`actions`（复制/编辑/重试操作胶囊条）、`timeline`（思考与工具折叠盒）、`code-block`（围栏代码块外壳）。搭配 `[data-role="user|assistant|extension"] [data-part="..."]` 即可完全零裸类名地重设计消息框与头像框。
+
+**浮层表面钩子 `data-surface`**：`context-menu`（右键菜单）、`toast`（状态/错误提示条）、`popover`（输入框斜杠/模型/思考/访问模式/上下文明细/预览新建下拉浮层）。用于消除个性化主题下浮层「跳戏」的问题。
+
+**面板材质与分面圆角公开量**：`--panel-blur`（默认 `16px`，侧栏/顶栏/输入卡毛玻璃模糊半径）、`--panel-blur-strong`（默认 `20px`，对话框与预览面板模糊半径）、`--panel-saturate`（默认 `120%`），设 `0px` 即可切为纸质/像素哑光质感；`--radius-composer`、`--radius-bubble-user`、`--radius-bubble-ai`、`--radius-code-block` 默认回落到 `--ui-container-radius`，主题覆写后即使开启【界面微调】圆角档位也能保留非对称气泡小角与独立容器轮廓。
+
+**覆盖层级**：① 契约控件与部件/浮层钩子（上表，跨版本安全）；② 钩子区域内用元素选择器统改（`[data-pane="sidebar"] button`、`[data-pane="settings-dialog"] select`，同样安全）；③ 区域内类名命中（事实稳定、无契约）。重命名小对话框与内嵌编辑器（Markdown 工具栏、Mermaid）在契约之外，只受颜色 token 影响。立体按钮、异形容器、6 套风格原型库与轻量内联 SVG 纹饰见内置 skill `pidesktop-theme-creator` 的 `references/recipes.md` 与 `references/style-archetypes.md`。
 
 > ⚠️ 不要对钩子区域写 `[data-pane="x"] > * { position: relative; z-index: n }` 这类"全体抬升"规则：会把区域内绝对定位的浮层（附件预览条、错误条、菜单）改为流内元素。只抬 `data-composer-zone` 排布分区与明确的流内子项。
 
 **特异性（覆盖规则能否生效）**：应用壁纸模式的基础规则写成 `[data-theme-wallpaper="true"] .sidebar` 等（(0,2,0) 特异性，两个属性/类选择器）。主题用等特异性选择器（`[data-theme-wallpaper="true"] [data-pane="sidebar"]`）即可凭"后注入"胜出，不需要 `html` 前缀。区域自身的非壁纸规则（如 `[data-pane="sidebar"]`）与应用的 `.sidebar`（(0,1,0)）同特异性、靠后注入胜出。自定义 CSS 注入顺序在应用样式之后。
 
-**UI 状态（`<html>` 属性，存在即真；带值状态例外）**：`data-ui-settings-open` `data-ui-workspace-open` `data-ui-chat-empty` `data-ui-generating` `data-ui-preview-open` `data-ui-preview-fullscreen`（预览面板全屏覆盖整个窗口，侧栏/顶栏被盖住）` `data-ui-permission-pending` `data-ui-question-pending` `data-ui-attachments`（输入框有附件）`data-ui-split-open`（分屏模式，会话区同时展示 ≥2 个格子）`data-ui-design-open`（设计模式，画布工作台替换常规会话布局，与分屏/预览互斥）`data-ui-session-multiselect`（话题列表多选模式：批量归档 / 恢复 / 删除）`data-ui-sidebar-collapsed`（侧栏折叠为图标窄条，存在即真）。带值状态：`data-ui-sidebar-view="topics|files|archived"`（侧栏视图；`archived` = 已归档话题屏，`agents` 是侧栏分页 `sidebarTab`，不是本属性）、`data-ui-density="compact|comfortable|relaxed"` 与 `data-ui-radius="square|small|medium|round"`（运行时界面微调层，由设置【外观 → 界面微调】写入；对应 `--ui-density-scale` / `--ui-control-radius` / `--ui-container-radius`，默认值=当前视觉，主题可覆盖 token 或忽略属性）、`data-ui-motion="off"`（用户在外观设置关闭「界面动效」时存在；基础样式会停用全部过渡与弹出动画，主题无需响应，但不应依赖动效传达信息）。
+**UI 状态（`<html>` 属性，存在即真；带值状态例外）**：`data-ui-settings-open` `data-ui-workspace-open` `data-ui-chat-empty` `data-ui-generating` `data-ui-preview-open` `data-ui-preview-fullscreen`（预览面板全屏覆盖整个窗口，侧栏/顶栏被盖住）` `data-ui-permission-pending` `data-ui-question-pending` `data-ui-attachments`（输入框有附件）`data-ui-split-open`（分屏模式，会话区同时展示 ≥2 个格子）`data-ui-session-multiselect`（话题列表多选模式：批量归档 / 恢复 / 删除）`data-ui-personal-mode`（Personal 单入口总控模式：右侧任务流抽屉 `personal-drawer`、后台任务横幅 `personal-worker-banner`、总控设置页 `personal-settings`）`data-ui-sidebar-collapsed`（侧栏折叠为图标窄条，存在即真）。带值状态：`data-ui-sidebar-view="topics|files|archived"`（侧栏视图；`archived` = 已归档话题屏，`agents` 是侧栏分页 `sidebarTab`，不是本属性）、`data-ui-density="compact|comfortable|relaxed"`、`data-ui-radius="square|small|medium|round"` 与 `data-ui-chat-style="editorial|bubble"`（运行时界面微调层，由设置【外观 → 界面微调】写入；对应 `--ui-density-scale` / `--ui-control-radius` / `--ui-container-radius` 及无框文档流/卡片气泡切换，默认值=当前视觉，主题可覆盖 token 或忽略属性）、`data-ui-motion="off"`（用户在外观设置关闭「界面动效」时存在；基础样式会停用全部过渡与弹出动画，主题无需响应，但不应依赖动效传达信息）。
 
 **分屏（多实例区域，v2.1 迁移说明）**：会话区支持分屏后，`conversation` / `timeline` / `composer` / `question-panel` 区域钩子**同一页面可出现多次**（每个格子一套完整实例）。属性选择器（`[data-pane="composer"]` 等）本就按元素生效，多实例无需改动；但 `[data-ui-generating] [data-pane="composer"]` 这类“根状态 × 区域”的组合在分屏下作用于**所有格子**，而 `data-ui-generating` / `data-ui-chat-empty` / `data-ui-attachments` 的语义是**焦点格**（激活会话）的状态——只想命中焦点格时请叠加 `[data-pane-active]`（焦点格的 conversation 区域携带该属性，存在即真）：
 
