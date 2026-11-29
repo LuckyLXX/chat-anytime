@@ -24,7 +24,7 @@
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { JEV_DEFAULT_MAX_STEPS, JEV_MAX_STEPS_LIMIT, type BrowserAutomationRequest, type BrowserAutomationResult, type JevObservePage, type JevSettings } from "../shared/protocol.js";
-import { buildActionSpace, buildJevRequest, resolveDecision, validateChoice, type JevHistoryEntry, type JevOperation } from "./jev-action-space.js";
+import { buildActionSpace, buildJevRequest, lowConfidenceRiskReason, resolveDecision, validateChoice, type JevHistoryEntry, type JevOperation } from "./jev-action-space.js";
 import { askJev, buildJevProbe, detectSensitivePage, JEV_PROBE_EXPECTED, JEV_PROBE_QUESTION, type JevAnswerBundle, type JevFetch } from "./jev-client.js";
 import { TEXT_VALUE } from "./jev-questions.js";
 
@@ -233,10 +233,50 @@ export async function runJevLoop(
       continue;
     }
 
+    if (decision.pressKey !== undefined) {
+      const applied = ok(await deps.request({ op: "jevAct", nodeId: 0, action: { kind: "press", key: decision.pressKey } }));
+      const detail = applied.data.kind === "jevAct" ? applied.data.description : `已按键：${decision.pressKey}`;
+      const stepRecord: JevStep = {
+        index: step,
+        operation: "PRESS_ENTER",
+        label: "—",
+        confidence: decision.confidence,
+        detail,
+        pageChanged: null,
+        latencyMs: answer.latencyMs,
+        elapsedMs: elapsed()
+      };
+      history.push({ action: `按键 ${decision.pressKey}`, kind: "press", page_changed: null });
+      const after = await observeSettled();
+      if ("failure" in after) {
+        record(stepRecord);
+        reason = `已按键 ${decision.pressKey}，但之后无法读取页面：${after.failure}。`;
+        return finish("blocked");
+      }
+      stepRecord.pageChanged = pageChangedBetween(page, after.page);
+      history[history.length - 1]!.page_changed = stepRecord.pageChanged;
+      record(stepRecord);
+      const recent = steps.slice(-JEV_STALL_LIMIT);
+      if (recent.length === JEV_STALL_LIMIT && recent.every((item) => item.pageChanged === false)) {
+        reason = `连续 ${JEV_STALL_LIMIT} 次操作页面都没有变化，判定无法继续推进。`;
+        return finish("blocked");
+      }
+      page = after.page;
+      if (jev.autoPilot === false) return finish("manual");
+      continue;
+    }
+
+    const riskyReason = lowConfidenceRiskReason(decision);
+    if (riskyReason) {
+      reason = riskyReason;
+      record({ index: step, operation: decision.operation, label: decision.target?.label ?? "—", confidence: decision.confidence, detail: riskyReason, pageChanged: null, latencyMs: answer.latencyMs, elapsedMs: elapsed() });
+      return finish("blocked");
+    }
+
     const target = decision.target!;
     let text: string | undefined;
     if (decision.operation === "TYPE_TEXT") {
-      // 文本生成前后各复核一次 URL：生成耗时可能跨到页面已导航，这时不该硬塞。
+      // 文本生成前后复核实时 URL：生成耗时可能跨到页面已导航，这时绝不硬塞。
       const before = page.url;
       const generated = await deps.writeFieldText({
         goal,
@@ -249,7 +289,9 @@ export async function runJevLoop(
         reason = `无法为字段「${target.label}」推断出值（文本助手返回空）。请把该值写进目标后重试。`;
         return finish("blocked");
       }
-      if (page.url !== before) {
+      const liveUrlResp = await deps.request({ op: "get", what: "url" }).catch(() => undefined);
+      const liveUrl = liveUrlResp?.ok && liveUrlResp.data.kind === "get" ? liveUrlResp.data.value : undefined;
+      if (liveUrl && before && liveUrl !== before) {
         reason = "生成字段值期间页面已变化，已放弃该次输入（不硬塞）。";
         return finish("blocked");
       }

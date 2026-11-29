@@ -55,10 +55,10 @@ describe("Jev 工具的激活与注册（源码回归网）", () => {
     expect(source).toMatch(/\.\.\.galleryTools, \.\.\.jevTools[,)\]]/u);
   });
 
-  it("三项总闸翻转都会重算活动集（settings.save 与 jev.save 两条路径）", () => {
-    // settings.save 路径
+  it("两项总闸翻转都会重算活动集（settings.save 与 jev.save 两条路径）", () => {
+    // settings.save 路径（设计模式已下线，只剩电脑控制与 Jev 两项总闸）
     expect(source).toContain("const jevSwitchChanged = (settings.jev?.enabled === true) !== (command.settings.jev?.enabled === true);");
-    expect(source).toContain("if (designSwitchChanged || computerSwitchChanged || jevSwitchChanged) reconcileActiveTools(activeRuntime);");
+    expect(source).toContain("if (computerSwitchChanged || jevSwitchChanged) reconcileActiveTools(activeRuntime);");
     // jev.save 路径（设置页的「保存 Jev 设置」按钮走这条）
     expect(source).toContain("if (switchChanged) for (const record of liveSessions.values()) reconcileActiveTools(record);");
   });
@@ -67,7 +67,7 @@ describe("Jev 工具的激活与注册（源码回归网）", () => {
     const start = source.indexOf("const jevTools = runtimeJev.buildJevTools({");
     expect(start).toBeGreaterThan(-1);
     const block = source.slice(start, source.indexOf("\n  });", start));
-    expect(block).toContain('request: (op) => requestBrowserAutomation(recordSessionId, op)');
+    expect(block).toContain('request: (op) => requestBrowserAutomation(recordSessionId, op, Boolean(options.unattended))');
     // 密钥只从内存镜像读（credentials.json 经 initialize 下发），绝不进 settings。
     expect(block).toContain("apiKeys[JEV_CREDENTIAL_ID]");
   });

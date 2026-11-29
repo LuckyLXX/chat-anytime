@@ -15,7 +15,7 @@ import type { JevAction, JevObserveItem, JevObservePage } from "../shared/protoc
 import { NEXT_ACTION, TARGET } from "./jev-questions.js";
 
 /** 受支持的操作。CLICK/TYPE_TEXT/SELECT 需要目标，其余是页面级控制。 */
-export type JevOperation = "CLICK" | "TYPE_TEXT" | "SELECT" | "SCROLL_UP" | "SCROLL_DOWN" | "WAIT" | "DONE" | "BLOCKED";
+export type JevOperation = "CLICK" | "TYPE_TEXT" | "SELECT" | "PRESS_ENTER" | "SCROLL_UP" | "SCROLL_DOWN" | "WAIT" | "DONE" | "BLOCKED";
 
 /** 一个已绑定到具体元素的目标。 */
 export interface JevTargetInfo {
@@ -68,6 +68,7 @@ const OPERATION_LABELS: Record<string, string> = {
   CLICK: "点击一个元素、按钮、菜单项、自动补全建议或日历日期。",
   TYPE_TEXT: "在可编辑字段里输入或替换文本（值由一个小模型按目标生成）。",
   SELECT: "选择一个已观察到的下拉选项。",
+  PRESS_ENTER: "按回车键提交当前已填写的搜索框或表单（无显式提交按钮时优先使用）。",
   WAIT: "等待页面更新（仅在所需控件缺失/禁用，或提交后的结果仍在加载时使用）。",
   DONE: "所有要求都已有可见证据地满足。",
   BLOCKED: "没有任何受支持的操作能继续推进。"
@@ -134,6 +135,9 @@ export function buildActionSpace(page: JevObservePage): JevActionSpace {
 
   const operations: Record<string, string> = {};
   for (const key of Object.keys(targets)) operations[key] = OPERATION_LABELS[key]!;
+  if (targets.TYPE_TEXT && Object.keys(targets.TYPE_TEXT).length > 0) {
+    operations.PRESS_ENTER = OPERATION_LABELS.PRESS_ENTER!;
+  }
   operations.WAIT = OPERATION_LABELS.WAIT!;
   operations.DONE = OPERATION_LABELS.DONE!;
   operations.BLOCKED = OPERATION_LABELS.BLOCKED!;
@@ -264,10 +268,29 @@ export interface JevDecision {
   terminal?: "DONE" | "BLOCKED";
   scroll?: number;
   wait?: boolean;
+  /** 页面级按键（当前用于 PRESS_ENTER）。 */
+  pressKey?: string;
   confidence: number;
   probabilities: Record<string, number>;
   operationProbabilities: Record<string, number>;
   targetProbabilities: Record<string, number>;
+}
+
+/** 极低置信度下触发「暂停交回」的高风险不可逆动作特征词。 */
+const RISKY_ACTION_PATTERN = /(删除|移除|清空|注销|销毁|取消订单|退订|解绑|永久|delete|remove|destroy|clear all|deactivate|unsubscribe|cancel order)/iu;
+export const JEV_LOW_CONFIDENCE_RISK_THRESHOLD = 0.4;
+
+/**
+ * 低置信度高风险操作保护：仅当操作置信度过低（< 0.4）且目标涉及删除/清空/注销等
+ * 不可逆动作时返回拦截原因，交给主模型/用户复核；正常高置信度操作不受影响。
+ */
+export function lowConfidenceRiskReason(decision: JevDecision, threshold = JEV_LOW_CONFIDENCE_RISK_THRESHOLD): string | undefined {
+  if (!decision.target) return undefined;
+  const targetProb = decision.probabilities[String(decision.target.nodeId)] ?? decision.confidence;
+  const effectiveConfidence = Math.min(decision.confidence, targetProb);
+  if (effectiveConfidence >= threshold) return undefined;
+  if (!RISKY_ACTION_PATTERN.test(decision.target.label)) return undefined;
+  return `置信度过低（${Math.round(effectiveConfidence * 100)}%）且目标「${decision.target.label}」涉及高风险操作，已暂停并交回主模型确认。`;
 }
 
 /**
@@ -300,6 +323,7 @@ export function resolveDecision(answers: unknown, space: JevActionSpace): JevDec
       targetProbabilities: answer.probabilities
     };
   }
+  if (operation === "PRESS_ENTER") return { ...base, pressKey: "Enter" };
   if (operation === "SCROLL_UP" || operation === "SCROLL_DOWN") {
     return { ...base, scroll: operation === "SCROLL_DOWN" ? 1 : -1 };
   }
