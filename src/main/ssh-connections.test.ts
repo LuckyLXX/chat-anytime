@@ -256,7 +256,7 @@ afterEach(() => {
   for (const dir of testDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function createHarness(options: { seedHost?: boolean; autoTrust?: boolean; manualFlush?: boolean } = {}): Harness {
+function createHarness(options: { seedHost?: boolean; autoTrust?: boolean; aiPassword?: boolean; manualFlush?: boolean } = {}): Harness {
   const dir = mkdtempSync(join(tmpdir(), "pidesktop-ssh-conn-"));
   testDirs.push(dir);
   const published: SshEventData[] = [];
@@ -289,6 +289,8 @@ function createHarness(options: { seedHost?: boolean; autoTrust?: boolean; manua
     knownHosts,
     // 首连自动信任开关按需注入（缺省关闭）：与设置项同一条判据路径。
     ...(options.autoTrust ? { autoTrustFingerprint: () => true } : {}),
+    // AI 输密码开关同理（缺省关闭）：主进程的第二道门禁。
+    ...(options.aiPassword ? { allowAiPassword: () => true } : {}),
     notifyHostsChanged: () => { hostChanges.push(Date.now()); },
     publish: (terminalId, event) => published.push(event),
     reveal: (event) => reveals.push(event),
@@ -993,6 +995,92 @@ describe("SshConnectionManager.handleAutomation (AI channel)", () => {
     const after = await harness.manager.handleAutomation("session-1", { op: "hosts" });
     if (!after.ok || after.data.kind !== "hosts") throw new Error("unexpected");
     expect(after.data.hosts).toHaveLength(0);
+  });
+
+  // AI 带密码 = 替用户在密码卡输入（settings.ssh.allowAiPassword）：不弹卡直接握手。
+  it("connects with an AI-supplied password without opening the password card", async () => {
+    const harness = createHarness({ seedHost: false, autoTrust: true, aiPassword: true });
+    await harness.manager.handleAutomation("session-1", { op: "host-save", draft: { name: "staging", host: "10.0.0.9", username: "deploy", port: 2222 } });
+    const pending = harness.manager.handleAutomation("session-1", { op: "connect", host: "staging", password: "s3cret" });
+    await sleep(5);
+    expect(harness.published.filter((event) => event.type === "password-required")).toHaveLength(0);
+    expect(harness.clients).toHaveLength(1);
+    expect(harness.clients[0]!.connectOptions?.password).toBe("s3cret");
+    harness.clients[0]!.emitReady();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    // 没要求记住：不落库
+    const hosts = harness.manager.handle({ type: "hosts" });
+    expect(hosts.kind === "hosts" ? hosts.hosts[0]!.hasPassword : true).toBe(false);
+    harness.manager.disposeAll();
+  });
+
+  // 主进程的第二道门禁：utility 的设置快照可能滞后，或将来出现新调用方。
+  it("refuses an AI-supplied password when the switch is off", async () => {
+    const harness = createHarness({ seedHost: false });
+    await harness.manager.handleAutomation("session-1", { op: "host-save", draft: { name: "staging", host: "10.0.0.9", username: "deploy" } });
+    const result = await harness.manager.handleAutomation("session-1", { op: "connect", host: "staging", password: "s3cret" });
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("unexpected");
+    expect(result.error).toContain("allowAiPassword");
+    expect(harness.clients).toHaveLength(0);
+    harness.manager.disposeAll();
+  });
+
+  // 密码被拒：AI 的请求必须**快速失败**（能去告诉用户密码不对），而不是默默等满
+  // 90 秒输入预算；同时密码卡要留着，用户可以手动改。
+  it("fails fast when the AI password is rejected, keeping the card open for the user", async () => {
+    const harness = createHarness({ seedHost: false, autoTrust: true, aiPassword: true });
+    await harness.manager.handleAutomation("session-1", { op: "host-save", draft: { name: "staging", host: "10.0.0.9", username: "deploy" } });
+    const startedAt = Date.now();
+    const pending = harness.manager.handleAutomation("session-1", { op: "connect", host: "staging", password: "wrong" });
+    await sleep(5);
+    harness.clients[0]!.emit("error", new Error("All configured authentication methods failed"));
+    const result = await pending;
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("unexpected");
+    expect(result.error).toContain("AI 提供的密码被服务器拒绝");
+    expect(result.error).toContain("密码卡");
+    const prompt = harness.published.find((event) => event.type === "password-required") as { terminalId: string } | undefined;
+    expect(prompt).toBeDefined();
+    // 卡片还活着（能被用户提交），没被这次失败一并 kill 掉
+    expect(harness.manager.handle({ type: "kill", terminalId: prompt!.terminalId }).kind).toBe("void");
+    harness.manager.disposeAll();
+  });
+
+  it("stores the AI password after the handshake when it asks to remember", async () => {
+    const harness = createHarness({ seedHost: false, autoTrust: true, aiPassword: true });
+    await harness.manager.handleAutomation("session-1", { op: "host-save", draft: { name: "staging", host: "10.0.0.9", username: "deploy" } });
+    const changesBefore = harness.hostChanges.length;
+    const pending = harness.manager.handleAutomation("session-1", { op: "connect", host: "staging", password: "s3cret", rememberPassword: true });
+    await sleep(5);
+    harness.clients[0]!.emitReady();
+    await expect(pending).resolves.toMatchObject({ ok: true });
+    const hosts = harness.manager.handle({ type: "hosts" });
+    if (hosts.kind !== "hosts") throw new Error("unexpected");
+    expect(hosts.hosts[0]!.hasPassword).toBe(true);
+    // 落库只发生在握手成功之后，且只发一次面板失效信号
+    expect(harness.hostChanges).toHaveLength(changesBefore + 1);
+    harness.manager.disposeAll();
+  });
+
+  // 卡片已挂着、AI 这会儿才把密码拿来：当作一次卡片提交（复用同一终端，不堆标签）。
+  it("submits an AI password into an already pending password card", async () => {
+    const harness = createHarness({ seedHost: false, autoTrust: true, aiPassword: true });
+    await harness.manager.handleAutomation("session-1", { op: "host-save", draft: { name: "staging", host: "10.0.0.9", username: "deploy" } });
+    const waiting = harness.manager.handleAutomation("session-1", { op: "connect", host: "staging" });
+    await sleep(10);
+    const prompt = harness.published.find((event) => event.type === "password-required") as { terminalId: string } | undefined;
+    expect(prompt).toBeDefined();
+    const withPassword = harness.manager.handleAutomation("session-1", { op: "connect", host: "staging", password: "s3cret" });
+    await sleep(5);
+    expect(harness.clients).toHaveLength(1);
+    expect(harness.clients[0]!.connectOptions?.password).toBe("s3cret");
+    harness.clients[0]!.emitReady();
+    await expect(withPassword).resolves.toMatchObject({ ok: true });
+    // 原来那个「等卡」请求也跟着完成：同一终端、同一条连接
+    await expect(waiting).resolves.toMatchObject({ ok: true });
+    harness.manager.disposeAll();
   });
 
   it("ends a waiting ssh_connect when the user cancels the password card", async () => {

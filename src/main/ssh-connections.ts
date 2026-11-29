@@ -140,6 +140,12 @@ export interface SshConnectionsDeps {
    */
   autoTrustFingerprint?: () => boolean;
   /**
+   * 实时读取 settings.ssh.allowAiPassword（缺省 false）：AI 操作通道的 connect
+   * 带密码时的**第二道门禁**（工具层已拦一次）。主进程这道用磁盘设置现读，
+   * utility 侧快照滞后时也不会放行。
+   */
+  allowAiPassword?: () => boolean;
+  /**
    * 主机/分组清单已被 AI 改动（失效信号，不带数据）：主进程转发给渲染端，
    * 已打开的 SSH 面板据此重新拉 hosts。AI 配置变更与连接成功后的密码落库均调用；
    * 面板自身的增删改已经会 refresh，无需重复通知。
@@ -188,6 +194,11 @@ interface ConnectionRecord {
   trustedFingerprint?: string;
   /** 指纹与已记录不一致（hostVerifier 已拒绝）：error 事件用明确文案。 */
   fingerprintMismatch?: string;
+  /**
+   * 本次握手的密码来自 AI（它有请求正在等结果）：认证被拒时把原因记进
+   * aiPasswordRejections，让 ssh_connect 快速失败，而不是默默耗光 90s 输入预算。
+   */
+  failFastOnAuthRejection?: boolean;
   pendingExec?: PendingExec;
   /** SFTP 通道与传输服务：首次文件操作时懒建（不用文件功能的连接零开销）。 */
   sftp?: SshSftpTransferService;
@@ -502,6 +513,14 @@ export class SshConnectionManager {
   }>();
   /** 等待用户输入的请求（terminalId → 事件）：重挂载/重发 connect 时重放，kill 时清理。 */
   private readonly pendingPasswords = new Map<string, Extract<SshEventData, { type: "password-required" }>>();
+  /**
+   * AI 提供的密码被服务器拒绝（terminalId → ssh2 原始文案）。
+   *
+   * 只对「这次 connect 带的密码来自 AI 且 AI 正在等结果」生效：命中后 waitForConnected
+   * 快速失败（回执带原因，不静默等 90 秒输入预算），但**不杀连接**——密码卡留给用户在
+   * 界面上手动输入。密码卡/人工连接的路径不写这张表。
+   */
+  private readonly aiPasswordRejections = new Map<string, string>();
   private execSequence = 0;
   private readonly schedule: (callback: () => void) => () => void;
   private readonly scheduleImmediate: (callback: () => void) => () => void;
@@ -595,7 +614,8 @@ export class SshConnectionManager {
     cols: number,
     rows: number,
     trustFingerprint: boolean,
-    supplied: { password?: string; rememberPassword?: boolean } = {}
+    supplied: { password?: string; rememberPassword?: boolean } = {},
+    options: { failFastOnAuthRejection?: boolean } = {}
   ): SshCommandResult {
     const existing = this.connections.get(terminalId);
     if (existing && existing.status !== "closed") {
@@ -613,13 +633,15 @@ export class SshConnectionManager {
       return { kind: "connect" };
     }
     const password = this.resolvePassword(stored, supplied);
+    // 新一轮尝试：清掉上一轮的「AI 密码被拒」标记，不然新的等待会被旧错误立刻打断。
+    this.aiPasswordRejections.delete(terminalId);
     if (password === undefined) {
       this.publishPasswordRequired(terminalId, identityOf(stored), "missing");
       return { kind: "connect" };
     }
 
     this.pendingPasswords.delete(terminalId);
-    this.beginConnection(terminalId, stored, cols, rows, trustFingerprint, password);
+    this.beginConnection(terminalId, stored, cols, rows, trustFingerprint, password, options);
     return { kind: "connect" };
   }
 
@@ -682,7 +704,15 @@ export class SshConnectionManager {
   }
 
   /** 真正的握手与 shell 开启（密码已定；不含「要密码」那条分支）。 */
-  private beginConnection(terminalId: string, stored: StoredSshHost, cols: number, rows: number, trustFingerprint: boolean, password: string): void {
+  private beginConnection(
+    terminalId: string,
+    stored: StoredSshHost,
+    cols: number,
+    rows: number,
+    trustFingerprint: boolean,
+    password: string,
+    options: { failFastOnAuthRejection?: boolean } = {}
+  ): void {
     const hostId = stored.id;
     const known = this.deps.knownHosts.get(stored.host, stored.port);
     // 重连同 id（信任后重发 / 重新连接）：清掉旧探测记录，避免陈旧指纹误判。
@@ -699,6 +729,7 @@ export class SshConnectionManager {
       scrollback: "",
       pending: "",
       echoFilter: createMarkerEchoFilter(),
+      ...(options.failFastOnAuthRejection ? { failFastOnAuthRejection: true } : {}),
       disposeListeners: () => {}
     };
     this.connections.set(terminalId, record);
@@ -727,6 +758,9 @@ export class SshConnectionManager {
         // 用户该看到的是密码卡（卡上自带失败原因）；记录静默销毁。
         this.sessionPasswords.delete(record.hostId);
         this.abortPendingExec(record);
+        // AI 那边有请求在等：「认证被拒」是它要的结果（它可以去告诉用户密码不对），
+        // 记下原因让 waitForConnected 快速失败；密码卡仍然发出去，用户可以手动改。
+        if (record.failFastOnAuthRejection) this.aiPasswordRejections.set(terminalId, message);
         const identity = { id: record.hostId, name: record.hostName, host: record.host, port: record.port, username: record.username };
         this.disposeRecord(terminalId);
         this.publishPasswordRequired(terminalId, identity, "auth-failed", message);
@@ -1241,6 +1275,18 @@ export class SshConnectionManager {
         }
         case "connect": {
           const stored = this.findHost(request.host);
+          // AI 带密码 = 替用户在密码卡输入：工具层已拦一道，这里按磁盘设置再拦一道
+          //（utility 的设置镜像可能滞后，未来新调用方也不能绕过）。空串当作没给
+          //（与 resolvePassword 同口径）。
+          const providedPassword = typeof request.password === "string" && request.password.length > 0 ? request.password : undefined;
+          const aiPassword = providedPassword !== undefined;
+          if (aiPassword && this.deps.allowAiPassword?.() !== true) {
+            throw new Error("AI 输入 SSH 密码已停用（settings.ssh.allowAiPassword），请在设置中开启后再试");
+          }
+          const supplied = {
+            ...(providedPassword !== undefined ? { password: providedPassword } : {}),
+            ...(providedPassword !== undefined && request.rememberPassword === true ? { rememberPassword: true } : {})
+          };
           const existing = [...this.connections.values()].find((record) => record.hostId === stored.id && record.status !== "closed");
           // 同一主机已经有一张「等用户输密码」的卡（可能是用户刚刚点开的，也可能是上一次
           // ssh_connect 留下的）：复用它，不再开第二张卡、不堆 tab。
@@ -1248,15 +1294,18 @@ export class SshConnectionManager {
           let terminalId: string;
           if (existing || pending) {
             terminalId = (existing ?? pending!).terminalId;
+            // 卡片还挂着、AI 这会儿给了密码：重发一次 connect 把它当作卡片提交，
+            // 否则只会在旧卡上干等（用户填的和 AI 给的就不是同一个凭据了）。
+            if (aiPassword) this.connect(terminalId, stored.id, 80, 24, false, supplied, { failFastOnAuthRejection: true });
           } else {
             terminalId = `ssh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-            this.connect(terminalId, stored.id, 80, 24, false);
+            this.connect(terminalId, stored.id, 80, 24, false, supplied, { failFastOnAuthRejection: aiPassword });
           }
           // reveal 必须在等待**之前**：没有密码时密码卡就是正事（用户不看到它，这个请求
           // 只能超时）；认证被拒时 record 已被销毁，密码卡也得有活着的标签在听。
           this.deps.reveal({ terminalId, hostId: stored.id, hostName: stored.name });
           // 同一个请求等下去：用户输入密码（或取消 / 关标签 / 超时）后这里才返回。
-          await this.waitForConnected(terminalId);
+          await this.waitForConnected(terminalId, { failFastOnAuthRejection: aiPassword });
           this.sessionBindings.set(sessionKey, terminalId);
           const record = this.connections.get(terminalId);
           if (!record) throw new Error("连接已失效，请重试 ssh_connect");
@@ -1485,12 +1534,16 @@ export class SshConnectionManager {
    *（输入 90s、整个调用 110s，都小于 utility 侧的 120s watchdog）。用户取消、关闭
    * 标签（kill 清掉 pendingPasswords）或超时都会让这次 ssh_connect 如实报错，而不是
    * 让模型的回合无限挂起。
+   *
+   * `failFastOnAuthRejection`：本次密码是 AI 提供的——被服务器拒了就直接把原因
+   * 交回工具层（卡片留给用户），不把模型挂在输入预算上。
    */
-  private waitForConnected(terminalId: string, timeoutMs = CONNECT_TIMEOUT_MS + 5_000): Promise<void> {
+  private waitForConnected(terminalId: string, options: { failFastOnAuthRejection?: boolean } = {}): Promise<void> {
     return new Promise((resolve, reject) => {
       const record = this.connections.get(terminalId);
       if (!record && !this.pendingPasswords.has(terminalId)) return reject(new Error("连接已取消或失效"));
       if (record && record.status === "connected") return resolve();
+      const timeoutMs = CONNECT_TIMEOUT_MS + 5_000;
       const cleanup = (): void => {
         clearTimeout(timer);
         clearInterval(poll);
@@ -1513,6 +1566,15 @@ export class SshConnectionManager {
           return;
         }
         if (this.pendingPasswords.has(terminalId)) {
+          // AI 提供的密码被拒：不等用户输入，直接把这个原因交回给 ssh_connect——
+          // 模型应当告诉用户「密码不对」，而不是自己干挂到输入预算耗尽。
+          const rejection = options.failFastOnAuthRejection ? this.aiPasswordRejections.get(terminalId) : undefined;
+          if (rejection) {
+            cleanup();
+            this.aiPasswordRejections.delete(terminalId);
+            reject(new Error(`AI 提供的密码被服务器拒绝（${rejection}）。密码卡已在界面打开，用户可手动输入；若密码已变更，请用新密码重新 ssh_connect。`));
+            return;
+          }
           // 还停在密码卡上：不提「记录不存在」的报错，只在超过输入预算时收摊。
           passwordSeen = true;
           if (Date.now() - started > 90_000) {
@@ -1720,6 +1782,7 @@ export class SshConnectionManager {
   }
 
   kill(terminalId: string): void {
+    this.aiPasswordRejections.delete(terminalId);
     // 还在等用户输密码：清掉询问请求（它同时是「等待中」的标记），并告知界面已取消。
     if (this.pendingPasswords.delete(terminalId)) {
       this.deps.publish(terminalId, { type: "status", terminalId, status: "closed", detail: "已取消输入密码" });
@@ -1740,6 +1803,7 @@ export class SshConnectionManager {
     for (const terminalId of [...this.connections.keys()]) this.kill(terminalId);
     for (const terminalId of [...this.pendingPasswords.keys()]) this.kill(terminalId);
     this.sessionPasswords.clear();
+    this.aiPasswordRejections.clear();
   }
 }
 

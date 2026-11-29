@@ -387,16 +387,20 @@ export function normalizeCheckpoint(value: unknown): CheckpointSettings | undefi
 }
 
 /**
- * SSH 能力总闸（含 AI 工具）与首连指纹策略：缺省 = 启用 + 不自动信任。
+ * SSH 能力总闸（含 AI 工具）与首连指纹策略：缺省 = 启用 + 不自动信任 + 不允许 AI 输密码。
  *
- * 本函数是这两个字段的**唯一读入口**（migrateSettings 消费）：漏读
- * autoTrustFingerprint 等于「保存后重启即丢」，而且下一次任何设置写入会把
- * 它从磁盘一并抹掉（同 pinnedSessionPaths 的纪律）。
+ * 本函数是这三个字段的**唯一读入口**（migrateSettings 消费）：漏读
+ * autoTrustFingerprint / allowAiPassword 等于「保存后重启即丢」，而且下一次任何设置
+ * 写入会把它从磁盘一并抹掉（同 pinnedSessionPaths 的纪律）。
  */
 export function normalizeSsh(value: unknown): SshSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
   const raw = value as Record<string, unknown>;
-  return { enabled: raw.enabled !== false, autoTrustFingerprint: raw.autoTrustFingerprint === true };
+  return {
+    enabled: raw.enabled !== false,
+    autoTrustFingerprint: raw.autoTrustFingerprint === true,
+    allowAiPassword: raw.allowAiPassword === true
+  };
 }
 
 /**

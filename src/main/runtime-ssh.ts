@@ -15,6 +15,10 @@
 // settings.ssh.enabled is read live per call (memory-style: tools stay
 // registered either way, no session rebuild). The switch gates AI usage
 // only — a human opening terminals in the SSH panel is never blocked.
+// Password: the only opening for an AI-supplied password is ssh_connect's
+// `password` parameter, gated twice (tool层 + main process) by
+// settings.ssh.allowAiPassword (default off). Host-save/import never carry
+// a password under any setting.
 
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -35,9 +39,23 @@ export interface SshToolDeps {
   downloadDir?: () => string;
   /** 绝对路径 → 工作区相对路径（POSIX）。注入 workspaceRelativeAttachment，越界抛错。 */
   relativeDownloadPath?: (absolutePath: string) => string;
+  /**
+   * 是否允许 AI 在 ssh_connect 里直接提供密码（settings.ssh.allowAiPassword，
+   * 缺省关闭）。实时读取：工具常驻注册，开关只影响参数门禁，不重建会话。
+   * 不注入（测试/旧装配）= 当作关闭。
+   */
+  allowPassword?: () => boolean;
 }
 
 const DISABLED_TEXT = "AI 的 SSH 远程操作已在设置中停用（settings.ssh.enabled），请在设置中开启后再试。";
+
+/**
+ * 开关关闭时传了 password 的口径：明确报错并指向开关位置。
+ *
+ * 刻意不“静默忽略密码、照旧弹卡”：模型以为自己在认证、实际在等用户，
+ * 回合就只能干挂到 90 秒输入预算耗尽，而用户不知道为什么 AI 不动。
+ */
+const AI_PASSWORD_DISABLED_TEXT = "AI 输入 SSH 密码已停用（设置 → 通用 → 能力总闸 → SSH 远程操作 →「允许 AI 输入密码」）。不传 password 重新 ssh_connect：没有可用密码时会打开密码卡让用户输入；或请用户开启该开关后再试。";
 
 /**
  * 上传/下载的外层看门狗。主进程侧的判据是「空闲超时（默认 60 秒无字节进展）+
@@ -256,10 +274,12 @@ export function buildSshTools(deps: SshToolDeps): ToolDefinition[] {
     defineTool({
       name: "ssh_connect",
       label: "SSH 连接主机",
-      description: "连接一台已配置的 SSH 主机（本会话后续 ssh_exec/ssh_write/ssh_read 都作用于此连接）。已有该主机的活跃连接时直接复用（用户窗口里能看到你的操作）。首次连接一台新主机会因服务器指纹未知而失败，回执里带指纹——用 ssh_trust_fingerprint 信任后重试即可。主机没有可用密码时会**打开它的终端并弹出密码输入框**：用户输入（可勾选记住密码）后这次 ssh_connect 会继续完成连接（最多等用户 90 秒）；用户取消或超时则本次调用报错。",
+      description: "连接一台已配置的 SSH 主机（本会话后续 ssh_exec/ssh_write/ssh_read 都作用于此连接）。已有该主机的活跃连接时直接复用（用户窗口里能看到你的操作）。首次连接一台新主机会因服务器指纹未知而失败，回执里带指纹——用 ssh_trust_fingerprint 信任后重试即可。主机没有可用密码时会**打开它的终端并弹出密码输入框**：用户输入（可勾选记住密码）后这次 ssh_connect 会继续完成连接（最多等用户 90 秒）；用户取消或超时则本次调用报错。设置里开了「允许 AI 输入密码」时可直接传 password，见参数说明。",
       promptSnippet: "ssh_connect: 连接 SSH 主机",
       parameters: Type.Object({
-        host: Type.String({ description: "主机名称（或留空列出可选主机）" })
+        host: Type.String({ description: "主机名称（或留空列出可选主机）" }),
+        password: Type.Optional(Type.String({ description: "登录密码：仅在设置开启「允许 AI 输入密码」时可用（关闭时传了会报错）。等同替用户在密码卡输入；会随工具参数留在会话记录里。" })),
+        rememberPassword: Type.Optional(Type.Boolean({ description: "与 password 一起用：握手成功后把密码加密保存到主机配置（等同用户勾选「记住密码」）" }))
       }),
       execute: async (_id, params) => {
         const host = typeof params?.host === "string" ? params.host.trim() : "";
@@ -268,12 +288,27 @@ export function buildSshTools(deps: SshToolDeps): ToolDefinition[] {
           if (list.data.kind !== "hosts") throw new Error("hosts 操作返回了意外结果");
           return { content: [{ type: "text" as const, text: formatHosts(list.data) }], details: {} };
         }
-        const result = await run(deps, { op: "connect", host });
+        // 密码门禁在工具层（有开关时）与主进程各一道：关闭时传密码必须立刻报错，
+        // 否则模型会把「等用户输密码」误当成「正在用我给的密码连接」。空字符串当
+        // 作没给（与主进程 resolvePassword 同口径）。
+        const password = typeof params?.password === "string" ? params.password : "";
+        const remember = params?.rememberPassword === true;
+        if (password.length > 0 && deps.allowPassword?.() !== true) throw new Error(AI_PASSWORD_DISABLED_TEXT);
+        if (remember && password.length === 0) throw new Error("rememberPassword 需要与 password 一起使用（没有密码就无从保存）");
+        const result = await run(deps, {
+          op: "connect",
+          host,
+          ...(password.length > 0 ? { password } : {}),
+          ...(password.length > 0 && remember ? { rememberPassword: true } : {})
+        });
         if (result.data.kind !== "connect") throw new Error("connect 操作返回了意外结果");
         const conn = result.data.connection;
         const text = [
           `已连接 ${conn.hostName}（${conn.username}@${conn.host}），终端标签 ${conn.terminalId} 已在用户界面打开——你执行的命令会实时回显在该窗口。`,
-          "常用节奏：ssh_exec 执行命令（输出带退出码）；长任务建议 `nohup ... > /tmp/x.log 2>&1 &` 后用 ssh_read 轮询；交互提示（密码确认/y-n）用 ssh_write 应答。"
+          "常用节奏：ssh_exec 执行命令（输出带退出码）；长任务建议 `nohup ... > /tmp/x.log 2>&1 &` 后用 ssh_read 轮询；交互提示（密码确认/y-n）用 ssh_write 应答。",
+          ...(password.length > 0
+            ? [`本次用你提供的密码完成认证${remember ? "，并已按你的要求记住密码（握手成功后写入主机配置）" : ""}。密码已随工具参数留在会话记录里，回复中不要复述它。`]
+            : [])
         ].join("\n");
         return { content: [{ type: "text" as const, text }], details: {} };
       }

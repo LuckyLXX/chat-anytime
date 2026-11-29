@@ -148,9 +148,9 @@ describe("通用页结构契约", () => {
   it("四个能力总闸各是一行开关（图标 + 名称 + 可见说明），且缺省启用语义与运行时一致", () => {
     render();
     const rows = [...container.querySelectorAll(".general-switch-row")];
-    // 3 个能力总闸（SSH 那行后面紧跟它的子开关）+「展示思考过程」+「空态展示作品墙」
-    // +「全局快捷键」共 7 行。
-    expect(rows).toHaveLength(7);
+    // 3 个能力总闸（SSH 那行后面紧跟它的两个子开关）+「展示思考过程」+「空态展示作品墙」
+    // +「全局快捷键」共 8 行。
+    expect(rows).toHaveLength(8);
     const capRows = rows.filter((row) => row.querySelector("[data-control=\"capability-switch\"]"));
     const caps = capRows.map((row) => ({
       control: row.querySelector("[data-control=\"capability-switch\"]")?.getAttribute("data-capability"),
@@ -173,8 +173,11 @@ describe("通用页结构契约", () => {
     const next = rows[sshIndex + 1];
     expect(next?.querySelector("[data-control=\"ssh-auto-trust\"]"), "SSH 行的下一行不是子开关").not.toBeNull();
     expect(next?.className).toContain("general-subswitch");
-    // 其余行都不带子开关类，避免出现两个缩进行
-    expect(rows.filter((row) => row.className.includes("general-subswitch"))).toHaveLength(1);
+    // 两个子开关连续排序（先指纹、后 AI 输密码），其余行都不带子开关类
+    const subswitches = rows.filter((row) => row.className.includes("general-subswitch"));
+    expect(subswitches).toHaveLength(2);
+    expect(subswitches.map((row) => row.querySelector("[data-control]")?.getAttribute("data-control")))
+      .toEqual(["ssh-auto-trust", "ssh-ai-password"]);
   });
 
   // 首连自动信任子开关：只改一个键。两条用例一起钉住「不抹总闸」与「不被总闸抹」
@@ -189,11 +192,23 @@ describe("通用页结构契约", () => {
     expect(useDesktopStore.getState().settings.ssh).toEqual({ enabled: false, autoTrustFingerprint: true });
   });
 
-  it("切换 SSH 总闸不会抹掉子开关", async () => {
-    render({ settings: { ...structuredClone(settings), ssh: { enabled: false, autoTrustFingerprint: true } } });
+  // 「允许 AI 输入密码」：缺省关；只改自己的键，总闸与另一个子开关都不动。
+  it("SSH 子开关「允许 AI 输入密码」缺省关，打开后只改 allowAiPassword", async () => {
+    render({ settings: { ...structuredClone(settings), ssh: { enabled: true, autoTrustFingerprint: true } } });
+    const row = container.querySelector("[data-control=\"ssh-ai-password\"]")?.closest(".general-switch-row") as HTMLElement;
+    const input = row.querySelector("input") as HTMLInputElement;
+    expect(input.checked).toBe(false);
+    // 代价必须写在开关旁边（密码会留在会话记录里），否则等于默认开启的隐患
+    expect(row.querySelector("small")?.textContent ?? "").toContain("会话记录");
+    await act(async () => { input.click(); });
+    expect(useDesktopStore.getState().settings.ssh).toEqual({ enabled: true, autoTrustFingerprint: true, allowAiPassword: true });
+  });
+
+  it("切换 SSH 总闸不会抹掉两个子开关", async () => {
+    render({ settings: { ...structuredClone(settings), ssh: { enabled: false, autoTrustFingerprint: true, allowAiPassword: true } } });
     const master = container.querySelector("[data-capability=\"ssh\"]") as HTMLInputElement;
     await act(async () => { master.click(); });
-    expect(useDesktopStore.getState().settings.ssh).toEqual({ enabled: true, autoTrustFingerprint: true });
+    expect(useDesktopStore.getState().settings.ssh).toEqual({ enabled: true, autoTrustFingerprint: true, allowAiPassword: true });
   });
 
   it("「界面」卡的空态作品墙开关：缺省显示为开，关掉后写进 appearance 并随「保存通用设置」提交", async () => {

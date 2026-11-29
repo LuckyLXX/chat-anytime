@@ -35,11 +35,35 @@ export interface ToolAuditEntry {
   args?: string;
 }
 
+/**
+ * 参数里这些键的值一律不进审计日志。
+ *
+ * 起因：AI 可在 ssh_connect 里直接传密码（settings.ssh.allowAiPassword）——模型必须
+ * 拿到密码才能传，所以会话 JSONL 里挡不住；但审计是另一个**纯旁路**的落盘位置，
+ * 它只需要「调了什么工具」，不需要凭据本身。MCP / 自定义工具的参数里也常有 token，
+ * 同一个口子一并关。
+ */
+const SECRET_ARG_KEY = /^(password|passwd|passphrase|secret|token|api_?key)$/i;
+const SECRET_PLACEHOLDER = "<已隐藏>";
+
+/** 只递归进普通对象/数组（Buffer、Date 这类按原值交给 JSON.stringify）。 */
+function redactAuditSecrets(value: unknown, depth = 0): unknown {
+  if (depth > 6 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => redactAuditSecrets(item, depth + 1));
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+  const redacted: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    redacted[key] = SECRET_ARG_KEY.test(key) ? SECRET_PLACEHOLDER : redactAuditSecrets(item, depth + 1);
+  }
+  return redacted;
+}
+
 /** Serialize tool arguments for the audit log; never throws. */
 export function serializeAuditArgs(args: unknown, maxLength: number = AUDIT_ARGS_MAX_LENGTH): string {
   let text: string;
   try {
-    text = JSON.stringify(args ?? {}) ?? "<unserializable>";
+    text = JSON.stringify(redactAuditSecrets(args ?? {})) ?? "<unserializable>";
   } catch {
     return "<unserializable>";
   }

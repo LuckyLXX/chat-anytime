@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SshAutomationRequest, SshAutomationResult } from "../shared/protocol.js";
 import { buildSshTools, dataFromLiteral, TRANSFER_OUTER_TIMEOUT_MS } from "./runtime-ssh.js";
 
-function createHarness(options: { enabled?: boolean; result?: SshAutomationResult } = {}) {
+function createHarness(options: { enabled?: boolean; allowPassword?: boolean; result?: SshAutomationResult } = {}) {
   const requests: Array<{ request: SshAutomationRequest; timeoutMs: number | undefined }> = [];
   const tools = buildSshTools({
     request: async (request, timeoutMs) => {
@@ -10,6 +10,8 @@ function createHarness(options: { enabled?: boolean; result?: SshAutomationResul
       return options.result ?? { ok: true, data: { kind: "write", written: 1 } };
     },
     enabled: () => options.enabled !== false,
+    // 缺省不注入 = 当作关闭（与真装配相反的方向，所以专门注入一个 true 的夹具）。
+    ...(options.allowPassword === true ? { allowPassword: () => true } : {}),
     resolveUploadFile: (relativePath) => {
       if (relativePath.startsWith("/") || relativePath.includes("..")) throw new Error(`上传文件必须位于当前工作区内：${relativePath}`);
       return `/ws/${relativePath}`;
@@ -53,6 +55,47 @@ describe("buildSshTools", () => {
     for (const tool of tools) {
       await expect(tool.execute("id", payloads[tool.name] as never, undefined, undefined, undefined as never)).rejects.toThrow("已在设置中停用");
     }
+  });
+
+  it("connects by host name and keeps the request unchanged when no password is given", async () => {
+    const { tools, requests } = createHarness({ result: { ok: true, data: { kind: "connect", connection: { terminalId: "ssh-1", hostId: "h1", hostName: "prod", host: "10.0.0.8", username: "root" } } } });
+    const tool = toolByName(tools, "ssh_connect");
+    const result = await tool.execute("id", { host: " prod " }, undefined, undefined, undefined as never);
+    // 没给密码：请求形状与历史一致（不多带空字段——主进程按 undefined 走密码卡路径）。
+    expect(requests).toEqual([{ request: { op: "connect", host: "prod" }, timeoutMs: undefined }]);
+    expect(JSON.stringify(result)).toContain("已连接 prod");
+  });
+
+  // AI 输密码的门禁：开关关闭（缺省）时**必须立刻报错并指向设置**，不能静默降级成
+  // 「弹卡等用户」——那样模型会以为自己正在用给定密码连接，实际上只是干挂 90 秒。
+  it("rejects an AI-supplied password while the switch is off, before any RPC", async () => {
+    const { tools, requests } = createHarness();
+    const tool = toolByName(tools, "ssh_connect");
+    await expect(tool.execute("id", { host: "prod", password: "s3cret" }, undefined, undefined, undefined as never))
+      .rejects.toThrow(/允许 AI 输入密码/u);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("forwards the password and remember flag once the switch is on, without echoing it", async () => {
+    const { tools, requests } = createHarness({
+      allowPassword: true,
+      result: { ok: true, data: { kind: "connect", connection: { terminalId: "ssh-1", hostId: "h1", hostName: "prod", host: "10.0.0.8", username: "root" } } }
+    });
+    const tool = toolByName(tools, "ssh_connect");
+    const result = await tool.execute("id", { host: "prod", password: "s3cret", rememberPassword: true }, undefined, undefined, undefined as never);
+    expect(requests).toEqual([{ request: { op: "connect", host: "prod", password: "s3cret", rememberPassword: true }, timeoutMs: undefined }]);
+    const text = JSON.stringify(result);
+    // 回执不能把密码再写一遍（它已经在工具参数里了，再复述只是多一份泄漏面）。
+    expect(text).not.toContain("s3cret");
+    expect(text).toContain("记住密码");
+  });
+
+  it("refuses rememberPassword without a password", async () => {
+    const { tools, requests } = createHarness({ allowPassword: true });
+    const tool = toolByName(tools, "ssh_connect");
+    await expect(tool.execute("id", { host: "prod", rememberPassword: true }, undefined, undefined, undefined as never))
+      .rejects.toThrow("需要与 password 一起使用");
+    expect(requests).toHaveLength(0);
   });
 
   it("rejects empty exec commands before any RPC", async () => {

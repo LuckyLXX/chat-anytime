@@ -552,22 +552,25 @@ describe("browser settings: 人工下载偏好（默认目录 / 每次询问）"
   });
 });
 
-describe("normalizeSsh（SSH 总闸 + 首连自动信任）", () => {
-  // normalizeSsh 是这两个字段的**唯一读入口**（migrateSettings 消费）：漏读
-  // autoTrustFingerprint 就是「保存后重启即丢」，而且下一次任意设置写入会把它
-  // 从磁盘一并抹掉——所以两种取值都要钉死。
-  it("keeps both fields and defaults to enabled + no auto-trust", () => {
-    expect(normalizeSsh({ enabled: false, autoTrustFingerprint: true })).toEqual({ enabled: false, autoTrustFingerprint: true });
-    expect(normalizeSsh({})).toEqual({ enabled: true, autoTrustFingerprint: false });
-    expect(normalizeSsh({ autoTrustFingerprint: true })).toEqual({ enabled: true, autoTrustFingerprint: true });
+describe("normalizeSsh（SSH 总闸 + 首连自动信任 + AI 输密码）", () => {
+  // normalizeSsh 是这三个字段的**唯一读入口**（migrateSettings 消费）：漏读
+  // autoTrustFingerprint / allowAiPassword 就是「保存后重启即丢」，而且下一次任意设置
+  // 写入会把它从磁盘一并抹掉——所以两种取值都要钉死。
+  it("keeps all fields and defaults to enabled + no auto-trust + no AI password", () => {
+    expect(normalizeSsh({ enabled: false, autoTrustFingerprint: true })).toEqual({ enabled: false, autoTrustFingerprint: true, allowAiPassword: false });
+    expect(normalizeSsh({})).toEqual({ enabled: true, autoTrustFingerprint: false, allowAiPassword: false });
+    expect(normalizeSsh({ autoTrustFingerprint: true })).toEqual({ enabled: true, autoTrustFingerprint: true, allowAiPassword: false });
+    // 独立字段：指纹自动信任不影响「允许 AI 输密码」的缺省关闭（反之亦然）。
+    expect(normalizeSsh({ allowAiPassword: true })).toEqual({ enabled: true, autoTrustFingerprint: false, allowAiPassword: true });
     // 非布尔真值不当成 true（设置页只可能写布尔，但磁盘可能被人手改坏）。
-    expect(normalizeSsh({ autoTrustFingerprint: "yes" })).toEqual({ enabled: true, autoTrustFingerprint: false });
+    expect(normalizeSsh({ autoTrustFingerprint: "yes", allowAiPassword: 1 })).toEqual({ enabled: true, autoTrustFingerprint: false, allowAiPassword: false });
     expect(normalizeSsh(undefined)).toBeUndefined();
     expect(normalizeSsh("junk")).toBeUndefined();
   });
 
-  it("reads the flag back through migrateSettings", () => {
-    expect(migrateSettings({ ssh: { autoTrustFingerprint: true } }).settings.ssh).toEqual({ enabled: true, autoTrustFingerprint: true });
+  it("reads the flags back through migrateSettings", () => {
+    expect(migrateSettings({ ssh: { autoTrustFingerprint: true } }).settings.ssh).toEqual({ enabled: true, autoTrustFingerprint: true, allowAiPassword: false });
+    expect(migrateSettings({ ssh: { allowAiPassword: true } }).settings.ssh).toEqual({ enabled: true, autoTrustFingerprint: false, allowAiPassword: true });
     expect(migrateSettings({}).settings.ssh).toBeUndefined();
   });
 });

@@ -242,6 +242,8 @@ function ensureSshManager(): SshConnectionManager {
     // 首连自动信任：实时读内存设置（与 settings.ssh.enabled 同样的 live 语义，
     // 设置页保存后立刻生效，不需要重连/重启）。settingsCache 未就绪时视为关闭。
     autoTrustFingerprint: () => loadSettings().ssh?.autoTrustFingerprint === true,
+    // AI 输密码的口子（缺省关）：与上一条同样的 live 语义，磁盘设置现读。
+    allowAiPassword: () => loadSettings().ssh?.allowAiPassword === true,
     publish: (terminalId, event: SshEventData) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`ssh:data:${terminalId}`, event);
     },

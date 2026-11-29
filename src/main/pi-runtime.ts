@@ -6247,6 +6247,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const sshTools = runtimeSsh.buildSshTools({
     request: (request, timeoutMs) => requestSshAutomation(recordSessionId, request, timeoutMs),
     enabled: () => settings?.ssh?.enabled !== false,
+    // AI 输密码的口子（缺省关）：实时读，与 enabled 同一口径（不重建会话）。
+    allowPassword: () => settings?.ssh?.allowAiPassword === true,
     // AI 上传本地文件锁在工作区内（与 browser_upload 同口径）；下载落到本记录
     // 工作区的 .pidesktop/downloads/（与浏览器下载同一落点，便于模型统一 ls 找产物）。
     // 走 recordWorkspace 而非全局 workspace：parked 背景会话仍写自己的目录。

@@ -1909,7 +1909,11 @@ export interface SshRevealEvent {
 /** AI 侧 SSH 操作（utility → main RPC，与 browser-automation 同旁路语义）。 */
 export type SshAutomationRequest =
   | { op: "hosts" }
-  | { op: "connect"; host: string }
+  // 密码只在设置开了 settings.ssh.allowAiPassword 时才允许带（utility 侧门禁 + 主进程
+  // 二次校验）：带了就等于「AI 替用户在密码卡输入」，主进程按密码卡同一条优先级
+  // （本次传入 > 本次运行缓存 > 落库）使用；rememberPassword 让主进程在握手成功后
+  // 加密落库。认证被拒时该请求**快速失败**（不静默等 90 秒输入预算），密码卡留给用户。
+  | { op: "connect"; host: string; password?: string; rememberPassword?: boolean }
   | { op: "exec"; command: string; timeoutMs?: number }
   | { op: "write"; data: string }
   | { op: "read"; tailChars?: number }
@@ -1923,7 +1927,8 @@ export type SshAutomationRequest =
   // fingerprint 可选：传了就必须与 pending 一致，用于防 AI 手抄出错。
   | { op: "trust-host"; host: string; fingerprint?: string }
   // host-save **不带密码**：新主机建好后连接时由用户在密码卡输入（避免明文密码
-  // 进入 AI 会话记录）。groupName 按名称解析，**不存在会自动创建**（2026-10-14
+  // 进入 AI 会话记录）。allowAiPassword 只放开 connect 这一个入口，host-save /
+  // host-import 在任何设置下都不接受密码。groupName 按名称解析，**不存在会自动创建**（2026-10-14
   // 批量导入落地时放开了原来的「未知分组报错」）；target 给定时是「编辑既有主机」
   // （名称或 id，由主进程 findHost 解析），缺省 = 新建。
   | { op: "host-save"; draft: { name: string; host: string; username: string; port?: number; groupName?: string }; target?: string }
@@ -1981,6 +1986,15 @@ export interface SshSettings {
    * 仍然拒绝连接（防中间人）。`normalizeSsh` 是唯一读入口，漏读即「保存后重启即丢」。
    */
   autoTrustFingerprint?: boolean;
+  /**
+   * 允许 AI 直接提供 SSH 密码（缺省 false）：开启后 `ssh_connect` 可带 password /
+   * rememberPassword，等于替用户在密码卡里输入；关闭时带了 password 直接报错。
+   *
+   * 默认关闭的理由：密码会随工具参数留在会话记录里（模型必须拿到它才能传），
+   * 而「AI 永不写密码」是 2026-10-14 拍板的产品口径。这是用户可自行开启的口子，
+   * 与 autoTrustFingerprint 一样由 `normalizeSsh` 唯一读入。
+   */
+  allowAiPassword?: boolean;
 }
 
 /**

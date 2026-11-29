@@ -42,6 +42,21 @@ describe("tool-audit helpers", () => {
     expect(long).toContain("<截断 ");
   });
 
+  // 审计是**纯旁路**的落盘位置：它只需要「调了什么工具」。AI 可在 ssh_connect 里
+  // 带密码（settings.ssh.allowAiPassword）后，参数里的凭据一律不入盘。
+  it("hides secret-looking argument values (ssh password, MCP tokens)", () => {
+    const serialized = serializeAuditArgs({ host: "prod", password: "s3cret", rememberPassword: true });
+    expect(serialized).toBe('{"host":"prod","password":"<已隐藏>","rememberPassword":true}');
+    // 嵌套参数（MCP / codemode 调用）同样脱敏；无关键原样保留
+    expect(serializeAuditArgs({ server: "exa", headers: { Authorization: "Bearer abc", apiKey: "k-1" }, query: "x" }))
+      .toBe('{"server":"exa","headers":{"Authorization":"Bearer abc","apiKey":"<已隐藏>"},"query":"x"}');
+    // 大小写/下划线变体按同一规则
+    expect(serializeAuditArgs({ PASSWD: "p", api_key: "k", passphrase: "pp", token: "t" }))
+      .toBe('{"PASSWD":"<已隐藏>","api_key":"<已隐藏>","passphrase":"<已隐藏>","token":"<已隐藏>"}');
+    // 普通对象以外的值（Date / Buffer）不改写形状
+    expect(serializeAuditArgs({ at: new Date(0) })).toBe('{"at":"1970-01-01T00:00:00.000Z"}');
+  });
+
   it("formats entries as single JSON lines", () => {
     const entry: ToolAuditEntry = { ts: "2026-08-16T00:00:00.000Z", sessionId: "s1", toolCallId: "t1", toolName: "bash", isError: false, durationMs: 12, args: "{}" };
     const line = formatAuditEntry(entry);

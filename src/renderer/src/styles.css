@@ -2205,6 +2205,10 @@ html[data-ui-motion="off"] .general-settings .general-switch, html[data-ui-motio
    再从那里横着接到子项图标左缘（padding-left 8px）前 4px。改缩进或图标尺寸要同步改这三个数。 */
 .general-settings .general-switch-row.general-subswitch::before { content: ""; position: absolute; left: -13px; top: -9px; bottom: 50%; width: 1px; background: var(--border); }
 .general-settings .general-switch-row.general-subswitch::after { content: ""; position: absolute; left: -13px; top: 50%; width: 17px; height: 1px; background: var(--border); }
+/* 连续两个子开关（SSH：自动信任指纹 + 允许 AI 输入密码）：第二行的竖线必须从
+   上一行的**中线**接下去（上一行 34px 中线 = 17px + 行间 9px = 26px），否则会浮在
+   上一行底部、看着像断开的独立折角。 */
+.general-settings .general-switch-row.general-subswitch + .general-switch-row.general-subswitch::before { top: -26px; }
 
 /* Jev 折叠卡：头部一行 = 展开钜 + 标题 + 状态徽标 + 右侧启用开关；
    收起时不渲染 body（实验性能力不占首屏）。 */

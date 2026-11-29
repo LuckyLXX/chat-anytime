@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, Computer, FolderOpen, Globe, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
+import { Bot, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import type { AccessMode, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
@@ -150,6 +150,17 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
    */
   function toggleAutoTrustFingerprint(enabled: boolean): void {
     patchSettings({ ssh: { ...settings.ssh, autoTrustFingerprint: enabled } });
+  }
+
+  /**
+   * SSH 子开关：允许 AI 输入密码（缺省 false）。
+   *
+   * 只动这一个键。开启后 `ssh_connect` 可带 password / rememberPassword（等同替用户
+   * 在密码卡里输入）；关闭时 AI 传了密码会直接报错，而不是静默等用户。代价必须说清楚：
+   * 密码会随工具参数留在会话记录里——模型得先拿到它才能传。
+   */
+  function toggleAllowAiPassword(enabled: boolean): void {
+    patchSettings({ ssh: { ...settings.ssh, allowAiPassword: enabled } });
   }
 
   async function saveJev(): Promise<void> {
@@ -338,6 +349,15 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
                     <span className="general-switch-icon"><ShieldCheck size={13} /></span>
                     <span className="general-switch-copy"><strong>首次连接自动信任指纹</strong><small>新主机直接记录指纹、不弹确认卡（含 AI 连接）；指纹变化仍拒绝</small></span>
                     <input type="checkbox" className="general-switch" data-control="ssh-auto-trust" checked={settings.ssh?.autoTrustFingerprint === true} onChange={(event) => toggleAutoTrustFingerprint(event.target.checked)} />
+                  </label>
+                )}
+                {/* 「允许 AI 输入密码」缺省关：密码会随工具参数留在会话记录里，所以文案必须把
+                    代价说在开关旁边（关着时 AI 传密码直接报错，不会静默降级成弹卡）。 */}
+                {key === "ssh" && (
+                  <label className="general-switch-row general-subswitch" title="开启后 AI 调用 ssh_connect 可直接带密码连接（等于替你在密码卡里输入），并可要求「记住密码」（加密保存在本机主机配置）；密码会随工具参数留在会话记录里。默认关闭：关闭时 AI 传密码会直接报错。">
+                    <span className="general-switch-icon"><KeyRound size={13} /></span>
+                    <span className="general-switch-copy"><strong>允许 AI 输入密码</strong><small>ssh_connect 可直接带密码（等同替你填密码卡）；密码会留在会话记录里</small></span>
+                    <input type="checkbox" className="general-switch" data-control="ssh-ai-password" checked={settings.ssh?.allowAiPassword === true} onChange={(event) => toggleAllowAiPassword(event.target.checked)} />
                   </label>
                 )}
               </Fragment>
