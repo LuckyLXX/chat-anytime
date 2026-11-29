@@ -51,19 +51,19 @@ describe("toolNamesFor 的 gallery 激活策略（源码回归网）", () => {
     expect(line!).not.toContain("shouldActivate");
   });
 
-  it("对照：design 仍然是条件分支（防止有人把两者统一成无条件）", () => {
-    const line = body.split("\n").find((candidate) => candidate.includes("record.designTools.map"));
+  it("对照：computer 仍然是条件分支（防止有人把两者统一成无条件）", () => {
+    const line = body.split("\n").find((candidate) => candidate.includes("record.computerTools.map"));
     expect(line).toBeDefined();
     // 条件三元的两半分别带 `?` / `:` 前缀；无条件展开则是裸 `...record.x`。
     expect(line!.trim().startsWith("?")).toBe(true);
-    expect(body).toContain("shouldActivateDesignTools");
+    expect(body).toContain("shouldActivateComputerTools");
   });
 
-  it("gallery 与 design 都在注册集里（注册 ≠ 激活：注册是激活的前提）", () => {
+  it("gallery 与 computer 都在注册集里（注册 ≠ 激活：注册是激活的前提）", () => {
     const buildStart = source.indexOf("function buildRecordTools(");
     expect(buildStart).toBeGreaterThan(-1);
     const buildBody = source.slice(buildStart, source.indexOf("\n}", buildStart));
     expect(buildBody).toContain("...record.galleryTools");
-    expect(buildBody).toContain("...record.designTools");
+    expect(buildBody).toContain("...record.computerTools");
   });
 });

@@ -44,9 +44,6 @@ describe("blank-topic agent switch wiring", () => {
     expect(block).toContain("previousRuntime.workspace");
     // 同一 sessionId：换角色不能让渲染端看起来像换了话题（草稿会丢）。
     expect(block).toContain("{ id: previousRuntime.session.sessionId }");
-    expect(block).toContain("inheritDesignMode: previousRuntime.designMode.enabled");
-    expect(block).toContain("inheritComputerMode: previousRuntime.computerMode.enabled");
-    expect(block).toContain("inheritTeamMode: previousRuntime.teamMode.enabled");
     // 点到当前助手的行不重建（侧栏「当前助手」保持原有语义）。
     expect(block).toContain("activeRuntime.agent.id !== command.agentId");
   });

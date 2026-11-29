@@ -25,14 +25,14 @@ const generalSource = read("../renderer/src/GeneralSettings.tsx");
 const stylesSource = read("../renderer/src/styles.css");
 
 describe("空态作品墙开关的接线", () => {
-  it("判定只此一处，两个渲染点共用同一个值", () => {
+  it("判定只此一处，全部渲染点共用同一个值", () => {
     // 先钉「判定只有一处」：如果将来在别处另写一份 `showGalleryWall !== false`，
     // 缺省口径就有了第二个副本，改一处忘另一处即静默不一致。
     expect([...appSource.matchAll(/showGalleryWallLanding\(/gu)]).toHaveLength(1);
     expect(appSource).toContain("const landingGallery = showGalleryWallLanding(settings.appearance) ? renderGalleryLanding : undefined;");
-    // 注入点恰好两处，且都用被开关判过的那个值（漏一处 = 分屏下开关失效）。
-    expect([...appSource.matchAll(/renderLanding=/gu)]).toHaveLength(2);
-    expect([...appSource.matchAll(/renderLanding=\{landingGallery\}/gu)]).toHaveLength(2);
+    // 设计模式下线后工作台仅剩单窗口 ConversationPane 一处注入点，且必须用被开关判过的那个值。
+    expect([...appSource.matchAll(/renderLanding=/gu)]).toHaveLength(1);
+    expect([...appSource.matchAll(/renderLanding=\{landingGallery\}/gu)]).toHaveLength(1);
   });
 
   it("关掉后仍有默认空态可退（ConversationPane 的兜底分支未被删）", () => {

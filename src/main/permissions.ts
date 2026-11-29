@@ -20,11 +20,6 @@ export function toolRisk(
   if (pathLeavesWorkspace(workspace, toolPath(args))) return "outside-workspace";
   if (toolName === "bash" || toolName === "powershell" || toolName === "mcp" || toolName.startsWith("mcp_") || toolName.startsWith("server_")) return "command";
   if (toolName === "edit" || toolName === "write") return "write";
-  // 设计模式：改 workspace 内的 .design.json 文档 / 写导出 HTML，与 write 同风险
-  //（workspace 模式自动放行，read-only 拒绝）；design_list/guides/open/read/create 免门。
-  // design_set_guide 虽只写 guide 一个字段，也是一次真实落盘（推进 revision），
-  // 与 design_update 同门——否则 read-only 模式下能绕过 write 门改文档。
-  if (toolName === "design_update" || toolName === "design_export" || toolName === "design_set_guide") return "write";
   // 作品发布：把成果登记到全局作品清单（写 agentDir）并可能渲缩略图；与 write 同
   // 风险轴（workspace 模式自动放行，read-only 拒绝）。args.path 是入口路径，因此
   // 上面的 pathLeavesWorkspace 也能把「发布工作区外的文件」拦成 outside-workspace。

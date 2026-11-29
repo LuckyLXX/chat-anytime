@@ -129,7 +129,6 @@ export function activeFieldsPatch(previous: RuntimeSnapshot, next: RuntimeSnapsh
   if (!sameSpeedStats(previous.speedStats, next.speedStats)) fields.speedStats = next.speedStats;
   if (previous.planMode !== next.planMode) fields.planMode = next.planMode;
   if (previous.computerMode !== next.computerMode) fields.computerMode = next.computerMode;
-  if (previous.designMode !== next.designMode) fields.designMode = next.designMode;
   if (previous.teamMode !== next.teamMode) fields.teamMode = next.teamMode;
   if (previous.team !== next.team) fields.team = next.team;
   // 列表/进程数组变化频率低（refreshSessions / 进程发现），只在引用或内容变化时附带。
@@ -156,7 +155,6 @@ export function paneFieldsPatch(previous: SessionPaneSnapshot, next: SessionPane
   if (!sameSpeedStats(previous.speedStats, next.speedStats)) fields.speedStats = next.speedStats;
   if (previous.planMode !== next.planMode) fields.planMode = next.planMode;
   if (previous.computerMode !== next.computerMode) fields.computerMode = next.computerMode;
-  if (previous.designMode !== next.designMode) fields.designMode = next.designMode;
   if (previous.teamMode !== next.teamMode) fields.teamMode = next.teamMode;
   if (previous.team !== next.team) fields.team = next.team;
   return fields;
