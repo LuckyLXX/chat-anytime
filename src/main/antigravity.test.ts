@@ -209,11 +209,19 @@ describe("antigravity ACP client & permission policy", () => {
     expect(isPathInsideWorkspace(insidePath, ws)).toBe(true);
     expect(isPathInsideWorkspace(outsidePath, ws)).toBe(false);
 
-    // read-only 回合：放行 read，拒绝 execute/edit
+    // read-only 回合：放行工作区内外纯只读（read/search），拒绝 execute/edit
     expect(decideAntigravityServerRequest({
       id: "1",
       method: "session/request_permission",
       params: { toolCall: { toolCallId: "t1", name: "read_file", kind: "read", args: { Path: insidePath } }, options }
+    }, { access: "read-only", workspace: ws })).toEqual({
+      kind: "result",
+      result: { outcome: { outcome: "selected", optionId: "allow" } }
+    });
+    expect(decideAntigravityServerRequest({
+      id: "1b",
+      method: "session/request_permission",
+      params: { toolCall: { toolCallId: "t1b", name: "read_file", kind: "read", args: { Path: outsidePath } }, options }
     }, { access: "read-only", workspace: ws })).toEqual({
       kind: "result",
       result: { outcome: { outcome: "selected", optionId: "allow" } }
@@ -226,7 +234,7 @@ describe("antigravity ACP client & permission policy", () => {
       kind: "result",
       result: { outcome: { outcome: "selected", optionId: "deny" } }
     });
-    // workspace-write 回合：放行工作区内 edit，但拦截越界路径
+    // workspace-write 回合：放行工作区内 edit 与工作区外只读，但严格拦截越界写入/命令
     expect(decideAntigravityServerRequest({
       id: "3",
       method: "session/request_permission",
@@ -236,9 +244,25 @@ describe("antigravity ACP client & permission policy", () => {
       result: { outcome: { outcome: "selected", optionId: "allow" } }
     });
     expect(decideAntigravityServerRequest({
+      id: "3b",
+      method: "session/request_permission",
+      params: { toolCall: { toolCallId: "t3b", name: "read_file", kind: "read", args: { Path: outsidePath } }, options }
+    }, { access: "workspace-write", workspace: ws })).toEqual({
+      kind: "result",
+      result: { outcome: { outcome: "selected", optionId: "allow" } }
+    });
+    expect(decideAntigravityServerRequest({
       id: "4",
       method: "session/request_permission",
       params: { toolCall: { toolCallId: "t4", name: "edit_file", kind: "edit", args: { Path: outsidePath } }, options }
+    }, { access: "workspace-write", workspace: ws })).toEqual({
+      kind: "result",
+      result: { outcome: { outcome: "selected", optionId: "deny" } }
+    });
+    expect(decideAntigravityServerRequest({
+      id: "5",
+      method: "session/request_permission",
+      params: { toolCall: { toolCallId: "t5", name: "run_command", kind: "execute", args: { Cwd: outsidePath } }, options }
     }, { access: "workspace-write", workspace: ws })).toEqual({
       kind: "result",
       result: { outcome: { outcome: "selected", optionId: "deny" } }
@@ -352,6 +376,80 @@ describe("antigravity team child, probe, and single delegation", () => {
     expect(result.content[0]).toEqual({ type: "text", text: "审查通过，无问题。" });
     expect((result.details as { backend?: string }).backend).toBe("antigravity");
     expect(updates.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reports denied permission details and writes trace when agy acp ends empty after workspace-outside denial", async () => {
+    const dir = await makeTempDir("delegation-denied");
+    const fakeExe = process.platform === "win32" ? "C:\\Users\\me\\AppData\\Local\\agy\\bin\\agy.exe" : "/usr/local/bin/agy";
+    const outsidePath = process.platform === "win32" ? "D:\\_outside_probe\\CHANGELOG.md" : "/outside_probe/CHANGELOG.md";
+    const subagentDef: SubagentDefinition = {
+      id: "sub-agy",
+      name: "general-purpose",
+      description: "用 agy 复核",
+      systemPrompt: "Review carefully.",
+      tools: "inherit",
+      scope: "global",
+      backend: "antigravity"
+    };
+    let capturedError = "";
+    try {
+      await runAntigravityDelegation({
+        goal: "读取工作区外文件",
+        role: "research",
+        subagentDef,
+        workspace: dir,
+        agentDir: dir,
+        agentId: "default",
+        readConfig: () => ({ enabled: true, access: "workspace-write", executable: fakeExe }),
+        readAccessMode: () => "full",
+        searchDeps: { fileExists: () => true, isFile: () => true },
+        startProcess: async () => createFakeHandle((req, emit) => {
+          if (req.method === "initialize") {
+            emit({ kind: "stdout", text: `${JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: 1, agentInfo: { name: "Antigravity ACP Server", version: "1.5.17" } } })}\n` });
+          } else if (req.method === "session/new") {
+            emit({ kind: "stdout", text: `${JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { sessionId: "d-deny", models: { currentModelId: "gemini-4-neon-high", availableModels: [] }, modes: { currentModeId: "default", availableModes: [] } } })}\n` });
+          } else if (req.method === "session/set_mode" || req.method === "session/close") {
+            emit({ kind: "stdout", text: `${JSON.stringify({ jsonrpc: "2.0", id: req.id, result: {} })}\n` });
+          } else if (req.method === "session/prompt") {
+            emit({ kind: "stdout", text: `${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "d-deny", update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "edit_file", kind: "edit", title: "Edit outside" } } })}\n` });
+            // 服务端发起越界写入权限请求 → 收到客户端 deny 后立即空返 end_turn（复现真机 agy acp 行为）
+            emit({
+              kind: "stdout",
+              text: `${JSON.stringify({
+                jsonrpc: "2.0",
+                id: "perm-1",
+                method: "session/request_permission",
+                params: {
+                  sessionId: "d-deny",
+                  toolCall: { toolCallId: "t1", name: "edit_file", kind: "edit", args: { Path: outsidePath } },
+                  options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }]
+                }
+              })}\n`
+            });
+            // 暂存 prompt 请求 id，等客户端回写 perm-1 的 deny 后再收尾
+            (globalThis as Record<string, unknown>).__agyPendingPromptId = req.id;
+          } else if (req.id === "perm-1") {
+            const promptId = (globalThis as Record<string, unknown>).__agyPendingPromptId;
+            delete (globalThis as Record<string, unknown>).__agyPendingPromptId;
+            emit({ kind: "stdout", text: `${JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "d-deny", update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "failed" } } })}\n` });
+            emit({ kind: "stdout", text: `${JSON.stringify({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn", usage: { totalTokens: 1000 } } })}\n` });
+          }
+        }).handle
+      });
+    } catch (error) {
+      capturedError = error instanceof Error ? error.message : String(error);
+    }
+    expect(capturedError).toContain("权限门拦截");
+    expect(capturedError).toContain("edit_file");
+    expect(capturedError).toContain(outsidePath);
+    expect(capturedError).toContain("执行了 1 个步骤后");
+    // 验证委派记录 JSONL 已落盘结构化诊断轨迹（含 steps 与 deniedPermissions）与人类可读错误正文
+    const fileMatch = capturedError.match(/完整记录：(.+)$/u);
+    expect(fileMatch?.[1]).toBeTruthy();
+    const raw = readFileSync(fileMatch![1]!, "utf8");
+    expect(raw).toContain("pidesktop.antigravity.trace");
+    expect(raw).toContain("outside-workspace");
+    expect(raw).toContain("权限门拦截");
   });
 
   it("probes Antigravity connection without running any prompt", async () => {

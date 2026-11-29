@@ -24,6 +24,7 @@ import {
   buildAntigravityAcpArgs,
   decideAntigravityServerRequest,
   resolveAntigravityTurnPolicy,
+  type AntigravityPermissionDenial,
   type AntigravityTurnAccess
 } from "./antigravity-policy.js";
 import type { AntigravityProcessHandle } from "./antigravity-process-client.js";
@@ -438,7 +439,8 @@ export class AntigravityTeamBackend implements TeamAntigravityBackend {
         }, (serverRequest) => decideAntigravityServerRequest(serverRequest, {
           access: getActiveAccess(),
           workspace: request.workspace,
-          ...(this.options.searchDeps?.platform ? { platform: this.options.searchDeps.platform } : {})
+          ...(this.options.searchDeps?.platform ? { platform: this.options.searchDeps.platform } : {}),
+          onDeny: (denial) => this.options.log?.("warn", `Antigravity 成员「${request.memberName}」权限被拒：${denial.summary}`)
         }));
         handle.onEvent((event) => {
           if (event.kind === "stdout") client.pushStdout(event.text);
@@ -566,6 +568,7 @@ export async function runAntigravityDelegation(input: AntigravityDelegationInput
   let activeSessionId: string | undefined;
   let finalText = "";
   let totalTokens = 0;
+  const deniedPermissions: AntigravityPermissionDenial[] = [];
 
   const client = new AntigravityAcpClient({
     write: (frame) => handle.write(frame),
@@ -574,7 +577,8 @@ export async function runAntigravityDelegation(input: AntigravityDelegationInput
   }, (serverRequest) => decideAntigravityServerRequest(serverRequest, {
     access: resolution.access,
     workspace: input.workspace,
-    ...(input.searchDeps?.platform ? { platform: input.searchDeps.platform } : {})
+    ...(input.searchDeps?.platform ? { platform: input.searchDeps.platform } : {}),
+    onDeny: (denial) => { deniedPermissions.push(denial); }
   }));
   handle.onEvent((event) => {
     if (event.kind === "stdout") client.pushStdout(event.text);
@@ -675,9 +679,34 @@ export async function runAntigravityDelegation(input: AntigravityDelegationInput
     const progress = tracker.snapshot();
     progress.model = { provider: "antigravity", id: effectiveModel };
     const trimmed = finalText.trim();
+    const stderrTail = client.stderr.trim() || undefined;
+    try {
+      sessionManager.appendCustomEntry("pidesktop.antigravity.trace", {
+        stopReason: result.stopReason,
+        access: resolution.access,
+        steps: progress.steps,
+        deniedPermissions,
+        ...(stderrTail ? { stderrTail } : {})
+      });
+    } catch {
+      // 诊断轨迹写入失败不影响主流程
+    }
+    const emptyFailureMessage = !trimmed
+      ? buildAntigravityEmptyOutputError({
+        subagentName: input.subagentDef.name,
+        stepCount: progress.steps.length,
+        childSessionFile: progress.childSessionFile,
+        workspace: input.workspace,
+        deniedPermissions
+      })
+      : undefined;
     sessionManager.appendMessage({
       role: "assistant",
-      content: trimmed ? [{ type: "text", text: trimmed }] : [],
+      content: trimmed
+        ? [{ type: "text", text: trimmed }]
+        : emptyFailureMessage
+          ? [{ type: "text", text: emptyFailureMessage }]
+          : [],
       api: "antigravity-acp",
       provider: "antigravity",
       model: effectiveModel,
@@ -690,10 +719,11 @@ export async function runAntigravityDelegation(input: AntigravityDelegationInput
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
       },
       stopReason: trimmed ? "stop" : "error",
+      ...(emptyFailureMessage ? { errorMessage: emptyFailureMessage } : {}),
       timestamp: Date.now()
     } as never);
     if (!trimmed) {
-      throw new Error(buildEmptyDelegationOutputError(input.subagentDef.name, progress.steps.length, progress.childSessionFile));
+      throw new Error(emptyFailureMessage!);
     }
     return {
       content: [{ type: "text", text: trimmed }],
@@ -716,6 +746,32 @@ export async function runAntigravityDelegation(input: AntigravityDelegationInput
     client.close("委派结束");
     handle.stop("委派结束");
   }
+}
+
+/**
+ * Antigravity CLI（`agy acp`）在收到权限拒绝（`deny`）后会直接以 `stopReason: "end_turn"` + 空正文结束整轮。
+ * 当本轮确实发生过权限门拒绝时，把具体被拒的工具与路径直接拼进错误消息，避免只露出笼统的「空输出」。
+ */
+function buildAntigravityEmptyOutputError(input: {
+  subagentName: string;
+  stepCount: number;
+  childSessionFile: string;
+  workspace: string;
+  deniedPermissions: readonly AntigravityPermissionDenial[];
+}): string {
+  if (input.deniedPermissions.length === 0) {
+    return buildEmptyDelegationOutputError(input.subagentName, input.stepCount, input.childSessionFile);
+  }
+  const uniqueSummaries = [...new Set(input.deniedPermissions.map((item) => item.summary))];
+  const summaryText = uniqueSummaries.slice(0, 3).join("；") + (uniqueSummaries.length > 3 ? ` 等 ${uniqueSummaries.length} 项` : "");
+  const hasOutside = input.deniedPermissions.some((item) => item.reason === "outside-workspace");
+  const hasReadOnly = input.deniedPermissions.some((item) => item.reason === "read-only");
+  const hints: string[] = [];
+  if (hasOutside) hints.push(`写入或执行操作仅限当前工作区（${input.workspace}）内`);
+  if (hasReadOnly) hints.push("只读委派下请避免触发写文件或执行命令操作");
+  const stepText = input.stepCount > 0 ? `执行了 ${input.stepCount} 个步骤后` : "";
+  const hintSuffix = hints.length > 0 ? `；${hints.join("，")}` : "";
+  return `Antigravity 子代理「${input.subagentName}」${stepText}因权限门拦截而提前结束（未返回文本）：${summaryText}。Antigravity CLI 在收到权限拒绝后会直接中止当前回合${hintSuffix}。完整记录：${input.childSessionFile}`;
 }
 
 export { antigravitySessionBindingPath };

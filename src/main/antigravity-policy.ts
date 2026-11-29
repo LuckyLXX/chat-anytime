@@ -6,9 +6,12 @@
  *    （关闭内置默认插件/扩展），**绝不**传入 `--dangerously-skip-permissions`。
  * 2. 逐轮权限裁决：`read-only` 上限恒只读；Lead/父会话 `read-only` 恒只读；`ask` 模式下
  *    工作区可写必须先过一轮 PiDesktop 权限卡确认（一张卡只覆盖一轮）；`workspace`/`full` 直接放行。
- * 3. ACP 模式固定 `"default"`：确保所有文件修改与终端命令都通过 `session/request_permission`
- *    回调到 PiDesktop 守门——只读回合拒绝一切写/执行/未知操作；可写回合校验路径不越界出
- *    当前工作区（越界即拒）。任何非权限类的未知服务端请求一律回 JSON-RPC 错误（绝不 fail open）。
+ * 3. ACP 模式固定 `"default"`：确保所有敏感工具调用都通过 `session/request_permission`
+ *    回调到 PiDesktop 守门——明确只读工具（`read`/`search`/`think` 且无写/执行/MCP 特征）
+ *    允许工作区内外读取（与 Codex `readOnly`/`workspaceWrite` 的「工作区内可写、工作区外可读」
+ *    口径一致）；写/编辑/删除/命令执行/未知操作在 `read-only` 回合一律拒绝，在 `workspace-write`
+ *    回合严格校验路径不越界出当前工作区（越界即拒）。任何非权限类的未知服务端请求一律回
+ *    JSON-RPC 错误（绝不 fail open）。
  */
 
 import { isAbsolute, relative, resolve } from "node:path";
@@ -161,18 +164,40 @@ function allowPermission(options: ReadonlyArray<{ optionId: string; kind?: strin
   return { kind: "result", result: { outcome: { outcome: "selected", optionId: allowId } } };
 }
 
+export interface AntigravityPermissionDenial {
+  reason: "outside-workspace" | "read-only" | "unsupported-method" | "invalid-params" | "no-allow-once";
+  toolName?: string;
+  toolKind?: string;
+  paths?: string[];
+  summary: string;
+}
+
+function formatDeniedPaths(paths: readonly string[]): string {
+  const shown = paths.slice(0, 3).join("、");
+  return paths.length > 3 ? `${shown} 等 ${paths.length} 个` : shown;
+}
+
 /**
  * 裁决 Antigravity ACP 的服务端请求（绝不悬挂、绝不 fail open）：
  * - 非 `session/request_permission` → JSON-RPC `-32000` 错误；
- * - 越界路径（绝对路径指向 workspace 之外）→ 一律拒绝；
- * - `read-only` 回合 → 只放行明确的只读类（`read`/`search`/`think` 且工具名无写/执行特征），其余一律拒绝；
- * - `workspace-write` 回合（已过本轮确认或 Lead `workspace`/`full`）→ 未越界时放行 `allow_once`。
+ * - 明确只读类（`read`/`search`/`think` 且工具名无写/执行/MCP 特征）→ 允许工作区内外读取（`allow_once`）；
+ * - 非只读类在 `read-only` 回合 → 一律拒绝；
+ * - 非只读类在 `workspace-write` 回合 → 绝对路径越出 workspace 一律拒绝，未越界时放行 `allow_once`。
  */
 export function decideAntigravityServerRequest(
   request: AcpServerRequest,
-  context: { access: AntigravityTurnAccess; workspace: string; platform?: NodeJS.Platform }
+  context: {
+    access: AntigravityTurnAccess;
+    workspace: string;
+    platform?: NodeJS.Platform;
+    onDeny?: (denial: AntigravityPermissionDenial) => void;
+  }
 ): AcpServerRequestDecision {
   if (request.method !== "session/request_permission") {
+    context.onDeny?.({
+      reason: "unsupported-method",
+      summary: `不支持的服务端请求 ${request.method}`
+    });
     return {
       kind: "error",
       code: -32000,
@@ -181,19 +206,53 @@ export function decideAntigravityServerRequest(
   }
   const parsed = readAcpPermissionRequest(request.params);
   if (!parsed) {
+    context.onDeny?.({
+      reason: "invalid-params",
+      summary: "权限请求载荷不合法"
+    });
     return { kind: "result", result: { outcome: { outcome: "cancelled" } } };
   }
+  const toolName = parsed.toolCall.name?.trim() || undefined;
+  const toolKind = parsed.toolCall.kind?.trim() || undefined;
+  const toolLabelText = toolName || toolKind || "工具";
+  const kind = (toolKind ?? "").toLowerCase();
+  const name = toolName ?? "";
+  const isExplicitReadOnly = READ_ONLY_KINDS.has(kind) && !MUTATING_TOOL_PATTERN.test(name);
   const paths = extractToolCallPaths(parsed.toolCall);
-  for (const candidate of paths) {
-    if (!isPathInsideWorkspace(candidate, context.workspace, context.platform)) {
+
+  if (!isExplicitReadOnly) {
+    if (context.access === "read-only") {
+      context.onDeny?.({
+        reason: "read-only",
+        ...(toolName ? { toolName } : {}),
+        ...(toolKind ? { toolKind } : {}),
+        ...(paths.length > 0 ? { paths } : {}),
+        summary: `只读模式拒绝执行 ${toolLabelText}${parsed.toolCall.title ? `（${parsed.toolCall.title}）` : ""}`
+      });
+      return rejectPermission(parsed.options);
+    }
+    const outsidePaths = [...new Set(paths.filter((candidate) => !isPathInsideWorkspace(candidate, context.workspace, context.platform)))];
+    if (outsidePaths.length > 0) {
+      context.onDeny?.({
+        reason: "outside-workspace",
+        ...(toolName ? { toolName } : {}),
+        ...(toolKind ? { toolKind } : {}),
+        paths: outsidePaths,
+        summary: `${toolLabelText} 请求写入或操作工作区外路径（${formatDeniedPaths(outsidePaths)}）`
+      });
       return rejectPermission(parsed.options);
     }
   }
-  if (context.access === "read-only") {
-    const kind = (parsed.toolCall.kind ?? "").toLowerCase();
-    const name = parsed.toolCall.name ?? "";
-    const isExplicitReadOnly = READ_ONLY_KINDS.has(kind) && !MUTATING_TOOL_PATTERN.test(name);
-    return isExplicitReadOnly ? allowPermission(parsed.options) : rejectPermission(parsed.options);
+
+  const allowId = pickOptionId(parsed.options, ["allow_once"]);
+  if (!allowId) {
+    context.onDeny?.({
+      reason: "no-allow-once",
+      ...(toolName ? { toolName } : {}),
+      ...(toolKind ? { toolKind } : {}),
+      summary: `${toolLabelText} 缺少单次放行（allow_once）选项`
+    });
+    return rejectPermission(parsed.options);
   }
   return allowPermission(parsed.options);
 }
