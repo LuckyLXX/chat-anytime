@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, Computer, FolderOpen, Globe, Keyboard, LayoutGrid, Palette, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
+import { Bot, ChevronDown, Computer, FolderOpen, Globe, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
 import { Fragment, useState, type FormEvent, type ReactNode } from "react";
 import type { AccessMode, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
@@ -43,10 +43,10 @@ const ACCESS_MODE_OPTIONS: readonly { value: AccessMode; label: string }[] = [
 
 /**
  * 能力总闸行配置：说明必须可见（旧版藏在 hover title 里）。
- * `key` 同时是 DesktopSettings 上那个总闸字段名（browser / ssh / computer / design），
+ * `key` 同时是 DesktopSettings 上那个总闸字段名（browser / ssh / computer），
  * 也是 data-control 的后缀（`capability-<key>`），主题与测试都按它定位。
  */
-type CapabilityKey = "browser" | "ssh" | "computer" | "design";
+type CapabilityKey = "browser" | "ssh" | "computer";
 
 const CAPABILITY_SWITCHES: Array<{
   key: CapabilityKey;
@@ -56,8 +56,7 @@ const CAPABILITY_SWITCHES: Array<{
 }> = [
   { key: "browser", title: "浏览器自动化", hint: "browser_* 工具：AI 可导航、截图与操作内置浏览器页面", icon: Globe },
   { key: "ssh", title: "SSH 远程操作", hint: "ssh_* 工具；只管 AI，不拦你自己在 SSH 面板建立的连接", icon: Terminal },
-  { key: "computer", title: "电脑控制", hint: "computer_* 桌面窗口工具；还须在会话顶栏开启才注入", icon: Computer },
-  { key: "design", title: "设计模式", hint: "design_* 工具仅在开了设计模式的会话里注入", icon: Palette }
+  { key: "computer", title: "电脑控制", hint: "computer_* 桌面窗口工具；还须在会话顶栏开启才注入", icon: Computer }
 ];
 
 /**
@@ -256,7 +255,7 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
   function onSubmit(event: FormEvent): void {
     event.preventDefault();
     const nextSettings = structuredClone(settings);
-    void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, design: nextSettings.design, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
+    void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
     // 通知父级「已保存」：父级负责 markSettingsSaved（刷新取消回滚基线）并关闭弹窗。
     onSaved(nextSettings);
   }

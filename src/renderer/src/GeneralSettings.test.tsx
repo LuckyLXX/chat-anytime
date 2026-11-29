@@ -148,18 +148,18 @@ describe("通用页结构契约", () => {
   it("四个能力总闸各是一行开关（图标 + 名称 + 可见说明），且缺省启用语义与运行时一致", () => {
     render();
     const rows = [...container.querySelectorAll(".general-switch-row")];
-    // 4 个能力总闸（SSH 那行后面紧跟它的子开关）+「展示思考过程」+「空态展示作品墙」
-    // +「全局快捷键」共 8 行。
-    expect(rows).toHaveLength(8);
+    // 3 个能力总闸（SSH 那行后面紧跟它的子开关）+「展示思考过程」+「空态展示作品墙」
+    // +「全局快捷键」共 7 行。
+    expect(rows).toHaveLength(7);
     const capRows = rows.filter((row) => row.querySelector("[data-control=\"capability-switch\"]"));
     const caps = capRows.map((row) => ({
       control: row.querySelector("[data-control=\"capability-switch\"]")?.getAttribute("data-capability"),
       checked: (row.querySelector("input") as HTMLInputElement).checked,
       hint: row.querySelector("small")?.textContent
     }));
-    expect(caps.map((cap) => cap.control)).toEqual(["browser", "ssh", "computer", "design"]);
+    expect(caps.map((cap) => cap.control)).toEqual(["browser", "ssh", "computer"]);
     // settings.ssh.enabled === false → 关；其余缺省/显式开。说明文字必须可见。
-    expect(caps.map((cap) => cap.checked)).toEqual([true, false, true, true]);
+    expect(caps.map((cap) => cap.checked)).toEqual([true, false, true]);
     expect(caps.every((cap) => (cap.hint ?? "").length > 5)).toBe(true);
   });
 
@@ -306,7 +306,7 @@ describe("保存与取消", () => {
     const payload = handlers.sends.find((command) => command.type === "settings.save") as { settings: Record<string, unknown> } | undefined;
     expect(payload).toBeDefined();
     expect(Object.keys(payload!.settings).sort()).toEqual([
-      "accessMode", "appearance", "browser", "computer", "defaultWorkspace", "design", "jev", "model", "shortcuts", "ssh", "thinkingLevel"
+      "accessMode", "appearance", "browser", "computer", "defaultWorkspace", "jev", "model", "shortcuts", "ssh", "thinkingLevel"
     ]);
     expect(handlers.saved).toHaveLength(1);
   });
