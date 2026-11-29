@@ -667,6 +667,25 @@ export interface FileAttachment {
 
 export type PromptAttachment = ImageAttachment | FileAttachment;
 
+/**
+ * 本机文件 → 聊天附件的一次导入请求（加号对话框、拖拽、Ctrl+V 粘贴、文件树「添加到聊天」共用）。
+ * 附件不挑来源：工作区外的文件由主进程复制进目标工作区的 `.pidesktop/attachments/`。
+ */
+export interface AttachmentImportRequest {
+  /** 目标会话工作区（外部文件复制到这里；图片内联不依赖它）。 */
+  workspace?: string;
+  /** 本机绝对路径（拖拽 / 粘贴 / 剪贴板带路径的文件）。 */
+  paths?: string[];
+  /** 工作区相对文件（侧栏文件树「添加到聊天」）；来源工作区可以和目标工作区不同。 */
+  workspaceFiles?: Array<{ workspace: string; relativePath: string }>;
+}
+
+/** 导入结果：成功项照常返回，失败原因按条聚合（一个坏文件不拖垮整批）。 */
+export interface AttachmentImportOutcome {
+  attachments: PromptAttachment[];
+  errors: string[];
+}
+
 export type MessageBlock =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
@@ -3686,7 +3705,12 @@ export interface DesktopBootstrap {
 export interface DesktopApi {
   bootstrap(): Promise<DesktopBootstrap>;
   chooseWorkspace(): Promise<string | undefined>;
-  chooseAttachments(workspace?: string): Promise<PromptAttachment[]>;
+  /** 加号「添加附件」：系统文件对话框选文件，返回导入结果（工作区外文件自动复制进目标工作区）。 */
+  chooseAttachments(workspace?: string): Promise<AttachmentImportOutcome>;
+  /** 拖拽 / 粘贴等已知本机路径的附件导入（与对话框同一条管线）。 */
+  importAttachments(request: AttachmentImportRequest): Promise<AttachmentImportOutcome>;
+  /** 渲染端 File（拖拽 / 剪贴板）取真实磁盘路径；剪贴板位图等无路径内容返回 undefined。 */
+  getPathForFile(file: File): string | undefined;
   /** 人工 SFTP 上传：系统文件对话框选文件，返回绝对路径（可含工作区外）。 */
   chooseSshUploadFiles(workspace?: string): Promise<string[]>;
   /** 位图-only 剪贴板的兜底：无图片时返回 undefined（浏览器演示环境同样返回 undefined）。 */

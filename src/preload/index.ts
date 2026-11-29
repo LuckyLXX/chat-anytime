@@ -1,10 +1,20 @@
-import { contextBridge, ipcRenderer } from "electron";
-import type { BrowserElementPick, BrowserTextSelection, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent, DesktopApi, GalleryPanelOptions, GalleryServiceStartRequest, RuntimeCommand, RuntimeMessage, SshCommand, SshEventData, SshRevealEvent, TerminalCommand, TerminalEventData } from "../shared/protocol.js";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserElementPick, BrowserTextSelection, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent, DesktopApi, GalleryPanelOptions, GalleryServiceStartRequest, RuntimeCommand, RuntimeMessage, SshCommand, SshEventData, SshRevealEvent, TerminalCommand, TerminalEventData } from "../shared/protocol.js";
 
 const api: DesktopApi = {
   bootstrap: () => ipcRenderer.invoke("desktop:bootstrap"),
   chooseWorkspace: () => ipcRenderer.invoke("desktop:choose-workspace"),
   chooseAttachments: (workspace?: string) => ipcRenderer.invoke("desktop:choose-attachments", workspace),
+  importAttachments: (request: AttachmentImportRequest) => ipcRenderer.invoke("desktop:import-attachments", request) as Promise<AttachmentImportOutcome>,
+  // 拖拽 / 剪贴板的 File 取真实磁盘路径（Electron 32 起 File.path 已移除，必须走 webUtils）。
+  // 剪贴板位图（截图 / 复制图片）没有磁盘路径，返回空串。
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) ?? "";
+    } catch {
+      return "";
+    }
+  },
   chooseSshUploadFiles: (workspace?: string) => ipcRenderer.invoke("desktop:choose-ssh-upload-files", workspace),
   readClipboardImage: () => ipcRenderer.invoke("desktop:read-clipboard-image"),
   choosePreviewFile: () => ipcRenderer.invoke("desktop:choose-preview-file"),

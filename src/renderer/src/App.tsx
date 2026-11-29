@@ -1409,21 +1409,16 @@ export function App(): ReactNode {
     designQuerySessionRef.current = activeSessionId;
     void window.piDesktop.send({ type: "design.query" }).catch(() => undefined);
   }, [ready, activeWorkspace, activeSessionId]);
-  // 文件树「添加到聊天」：工作区文件作为附件注入焦点格附件条——随下一条消息一起
-  // 发给模型（运行时按相对路径读取并生成引用块；体积/存在性校验走 statWorkspaceFile）。
+  // 文件树「添加到聊天」：附件注入焦点格附件条，随下一条消息一起发给模型。
+  // 侧栏文件树能浏览**任意工作区**，所以这里不比较归属——统一交给该格的附件导入管线：
+  // 来源工作区与本格相同就直接引用相对路径，不同则由主进程复制进本格的
+  // `.pidesktop/attachments/`（体积/存在性校验也在主进程一次做完）。
   const addFileToChat = useCallback(async (relativePath: string, workspace: string): Promise<void> => {
     const targetId = focusedPaneId ?? activeSessionId;
     if (!targetId) { setMessageActionError("请先创建或打开一个会话"); return; }
-    let stat;
-    try {
-      stat = await window.piDesktop.statWorkspaceFile(workspace, relativePath);
-    } catch (error) {
-      setMessageActionError(error instanceof Error ? error.message : "读取文件信息失败");
-      return;
-    }
     const api = composerBridge.current.get(targetId);
     if (!api) { setMessageActionError("请先创建或打开一个会话"); return; }
-    api.addAttachments([{ kind: "file", name: stat.name, path: stat.relativePath, relativePath: stat.relativePath, size: stat.size }]);
+    api.addWorkspaceFiles([{ workspace, relativePath }]);
   }, [focusedPaneId, activeSessionId]);
   // 浏览器标签页状态回流：用页面标题/加载态更新预览标签的元数据。
   const handleBrowserStateChange = useCallback((tabId: string, state: import("../../shared/protocol").BrowserPreviewState): void => {

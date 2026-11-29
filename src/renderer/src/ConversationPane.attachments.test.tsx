@@ -1,0 +1,206 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import type { ReactElement } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AttachmentImportRequest, AttachmentImportOutcome, RuntimeSnapshot } from "../../shared/protocol";
+import { ConversationPane, type PaneComposerApi } from "./ConversationPane";
+import { useDesktopStore } from "./store";
+
+/**
+ * 附件不挑来源（2026-11-30 用户报告）：输入框加号 / 拖拽 / Ctrl+V 上传附件时，
+ * 从别目录、别工作区选的文件被「不是本工作区的附件」拦掉。约定是——有磁盘路径的文件
+ * 一律交给主进程导入（工作区外的复制进目标工作区），渲染端不再按归属拦截。
+ *
+ * 这里钉三件事：① 拖拽外部路径走 importAttachments 且参数带绝对路径 + 当前工作区；
+ * ② 粘贴同一口径；③ 侧栏文件树「添加到聊天」（来源工作区可不同）走 workspaceFiles。
+ */
+
+const noop = (): void => undefined;
+
+function snapshot(overrides: Partial<RuntimeSnapshot> = {}): RuntimeSnapshot {
+  return {
+    agentId: "default",
+    agentName: "默认助手",
+    thinkingLevel: "medium",
+    busy: false,
+    status: "",
+    sessionId: "session-a",
+    workspace: "D:/w",
+    messages: [],
+    executions: [],
+    queuedMessages: [],
+    backgroundProcesses: [],
+    sessions: [],
+    recentWorkspaces: [],
+    ...overrides
+  };
+}
+
+const importedAttachment: AttachmentImportOutcome = {
+  attachments: [{ kind: "file", name: "外部文件.txt", path: ".pidesktop/attachments/0123456789abcdef-外部文件.txt", relativePath: ".pidesktop/attachments/0123456789abcdef-外部文件.txt", size: 5 }],
+  errors: []
+};
+
+let container: HTMLDivElement;
+let importAttachments: ReturnType<typeof vi.fn>;
+let pathsByFileName: Record<string, string>;
+
+beforeEach(() => {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = globalThis as unknown as { ResizeObserver?: unknown; IntersectionObserver?: unknown; window: unknown };
+  host.ResizeObserver ??= class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  };
+  host.IntersectionObserver ??= class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+    takeRecords(): [] {
+      return [];
+    }
+  };
+  host.window ??= host;
+  // getPathForFile 只对「真磁盘文件」返回路径，剪贴板位图返回空串——与 webUtils 行为一致。
+  pathsByFileName = { "外部文件.txt": "D:/另一个目录/外部文件.txt" };
+  importAttachments = vi.fn(async (request: AttachmentImportRequest): Promise<AttachmentImportOutcome> => {
+    expect(request.paths ?? request.workspaceFiles).toBeTruthy();
+    return importedAttachment;
+  });
+  (host as { piDesktop?: unknown }).piDesktop = {
+    send: async () => undefined,
+    searchWorkspaceFiles: async () => ({ entries: [] }),
+    onRuntimeMessage: () => () => undefined,
+    getPathForFile: (file: File) => pathsByFileName[file.name] ?? "",
+    importAttachments
+  };
+  useDesktopStore.setState({
+    ready: true,
+    snapshot: snapshot(),
+    paneStates: {},
+    parkedPanels: {},
+    error: undefined,
+    commandError: undefined
+  });
+});
+
+afterEach(() => {
+  container.remove();
+});
+
+function pane(sessionId: string, capture?: (api: PaneComposerApi) => void): ReactElement {
+  return (
+    <ConversationPane
+      sessionId={sessionId}
+      focused
+      onNewSession={noop}
+      onOpenArtifact={noop}
+      onOpenFile={noop}
+      onOpenDiff={noop}
+      onOpenPlanDetail={noop}
+      onOpenMemoryTopic={noop}
+      onActionError={noop}
+      registerComposerApi={(api) => {
+        if (api && capture) capture(api);
+      }}
+    />
+  );
+}
+
+function render(capture?: (api: PaneComposerApi) => void, sessionId = "session-a"): { root: ReturnType<typeof createRoot> } {
+  const root = createRoot(container);
+  act(() => {
+    root.render(pane(sessionId, capture));
+  });
+  return { root };
+}
+
+function attachmentChips(): string {
+  return Array.from(container.querySelectorAll(".attachment-chip")).map((chip) => chip.textContent ?? "").join("|");
+}
+
+function attachmentError(): string {
+  return container.querySelector(".attachment-error")?.textContent ?? "";
+}
+
+describe("附件来源不受工作区限制", () => {
+  it("拖拽别的目录里的文件：走统一导入，不再提示「不在当前工作区内」", async () => {
+    const { root } = render();
+    const file = new File(["hello"], "外部文件.txt", { type: "text/plain" });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [file] } });
+
+    await act(async () => {
+      container.querySelector("form")?.dispatchEvent(drop);
+      await Promise.resolve();
+    });
+
+    expect(importAttachments).toHaveBeenCalledWith({ workspace: "D:/w", paths: ["D:/另一个目录/外部文件.txt"] });
+    expect(attachmentChips()).toContain("外部文件.txt");
+    expect(attachmentError()).not.toContain("工作区");
+    act(() => root.unmount());
+  });
+
+  it("Ctrl+V 粘贴磁盘文件：同一口径导进来；没有路径的剪贴板位图仍内联为图片", async () => {
+    const { root } = render();
+    const textarea = container.querySelector("textarea");
+    if (!textarea) throw new Error("找不到输入框");
+    const diskFile = new File(["hello"], "外部文件.txt", { type: "text/plain" });
+    const bitmap = new File([new Uint8Array([1, 2, 3])], "image.png", { type: "image/png" });
+    const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    Object.defineProperty(paste, "clipboardData", { value: { files: [diskFile, bitmap], items: [], getData: () => "" } });
+
+    await act(async () => {
+      textarea.dispatchEvent(paste);
+      // FileReader 是宏任务：等它读完剪贴板位图，导入才收尾。
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    expect(importAttachments).toHaveBeenCalledWith({ workspace: "D:/w", paths: ["D:/另一个目录/外部文件.txt"] });
+    expect(attachmentChips()).toContain("外部文件.txt");
+    // 剪贴板位图没有磁盘路径：走 FileReader 内联，不丢。
+    expect(attachmentChips()).toContain("image.png");
+    act(() => root.unmount());
+  });
+
+  it("侧栏文件树「添加到聊天」：来源工作区可以不是本格工作区", async () => {
+    let captured: PaneComposerApi | undefined;
+    const { root } = render((api) => {
+      captured = api;
+    });
+    if (!captured) throw new Error("没有拿到输入框 API");
+
+    await act(async () => {
+      captured!.addWorkspaceFiles([{ workspace: "D:/别的工作区", relativePath: "notes.md" }]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(importAttachments).toHaveBeenCalledWith({ workspace: "D:/w", workspaceFiles: [{ workspace: "D:/别的工作区", relativePath: "notes.md" }] });
+    expect(attachmentChips()).toContain("外部文件.txt");
+    act(() => root.unmount());
+  });
+
+  it("切会话清空附件：上一格的文件附件不会跟到别的工作区会话里被运行时判越界", async () => {
+    const { root } = render();
+    const file = new File(["hello"], "外部文件.txt", { type: "text/plain" });
+    const drop = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, "dataTransfer", { value: { files: [file] } });
+    await act(async () => {
+      container.querySelector("form")?.dispatchEvent(drop);
+      await Promise.resolve();
+    });
+    expect(attachmentChips()).toContain("外部文件.txt");
+
+    act(() => {
+      useDesktopStore.setState({ snapshot: snapshot({ sessionId: "session-b", workspace: "D:/另一个工作区" }), paneStates: {}, parkedPanels: {} });
+      root.render(pane("session-b"));
+    });
+
+    expect(attachmentChips()).toBe("");
+    act(() => root.unmount());
+  });
+});

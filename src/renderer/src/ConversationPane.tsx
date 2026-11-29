@@ -42,6 +42,7 @@ import {
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import type {
   AccessMode,
+  AttachmentImportOutcome,
   ChatMessage,
   DelegationProgress,
   DelegationStep,
@@ -163,6 +164,11 @@ export interface PaneComposerApi {
   insertText(text: string): void;
   /** 追加附件（去重 + 5 个上限），供文件树「添加到聊天」等 App 层入口使用。 */
   addAttachments(attachments: PromptAttachment[]): void;
+  /**
+   * 跨工作区附件：侧栏文件树能浏览任意工作区的文件，来源工作区可以不是本格会话的工作区。
+   * 由本格按自己的 `data.workspace` 走主进程导入（工作区外的复制进来），App 层不用关心归属。
+   */
+  addWorkspaceFiles(files: Array<{ workspace: string; relativePath: string }>): void;
 }
 
 /** 会话级草稿存取（App 层 Map 持有，格子 remount 后恢复）。 */
@@ -1009,7 +1015,6 @@ export const ConversationPane = memo(function ConversationPane({
   // @ 选中的文件引用：与 skill chip 同样的气泡交互，发送时拼回 @路径。
   const [mentionedFiles, setMentionedFiles] = useState<WorkspaceFileSearchEntry[]>([]);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const accessModeMenuRef = useRef<HTMLDivElement>(null);
   const contextUsageRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLFormElement>(null);
@@ -1654,7 +1659,9 @@ export const ConversationPane = memo(function ConversationPane({
     return () => window.clearTimeout(timer);
   }, [pendingReveal, sessionId]);
 
-  // 会话切换：草稿属于会话（存/取互逆）；Skill 选择与编辑态复位（沿用单窗口语义）。
+  // 会话切换：草稿属于会话（存/取互逆）；Skill 选择、编辑态与附件复位（沿用单窗口语义）。
+  // 附件必须跟着会话一起清：文件附件是**相对工作区的路径**，上一格的附件跟到下一格
+  // （尤其跨工作区切换）就会被运行时判成越界（「附件必须位于当前工作区内」）。
   // 独立 ref：滚动 effect（useLayoutEffect 先执行）也写 previousSessionIdRef，
   // 共用会让这里的“已切换”判断永远命中而跳过草稿存取。
   useEffect(() => {
@@ -1666,6 +1673,10 @@ export const ConversationPane = memo(function ConversationPane({
     setInvocations([]);
     setSlash(undefined);
     setEditingMessageTimestamp(undefined);
+    attachmentsRef.current = [];
+    setAttachments([]);
+    setAttachmentError(undefined);
+    setPreviewingAttachment(null);
   }, [sessionId, draftStore]);
 
   // 卸载时保存草稿。
@@ -1704,6 +1715,20 @@ export const ConversationPane = memo(function ConversationPane({
       addAttachments: (incoming) => {
         mergeIncomingAttachments(incoming);
         focus();
+      },
+      addWorkspaceFiles: (files) => {
+        void (async () => {
+          try {
+            const outcome = await window.piDesktop.importAttachments({
+              ...(latestDataRef.current.workspace ? { workspace: latestDataRef.current.workspace } : {}),
+              workspaceFiles: files
+            });
+            mergeIncomingAttachments(outcome.attachments, outcome.errors.join("；"));
+          } catch (error) {
+            setAttachmentError(error instanceof Error ? error.message : "附件导入失败");
+          }
+          focus();
+        })();
       }
     };
     registerComposerApi(api, sessionId);
@@ -1947,7 +1972,8 @@ export const ConversationPane = memo(function ConversationPane({
   }, [onActionError]);
 
   // 附件合并：去重（文件按相对路径、图片按名称+体积）+ 5 个上限，超出或重复时提示。
-  function mergeIncomingAttachments(incoming: PromptAttachment[]): void {
+  // warning 是导入阶段按条聚合的失败原因（一个坏文件不拖垮整批）。
+  function mergeIncomingAttachments(incoming: PromptAttachment[], warning?: string): void {
     const current = attachmentsRef.current;
     const seen = new Set(current.map(attachmentKey));
     const accepted = incoming.filter((item) => {
@@ -1956,48 +1982,82 @@ export const ConversationPane = memo(function ConversationPane({
       seen.add(key);
       return true;
     }).slice(0, Math.max(0, 5 - current.length));
-    if (accepted.length < incoming.length) setAttachmentError("已跳过重复附件或超出 5 个附件上限");
-    setAttachments([...current, ...accepted]);
+    const skipped = accepted.length < incoming.length ? "已跳过重复附件或超出 5 个附件上限" : undefined;
+    const notes = [warning?.trim(), skipped].filter((note): note is string => Boolean(note));
+    if (notes.length) setAttachmentError(notes.join("；"));
+    // ref 与 state 同步落地：连续两次导入（拖一批再拖一批）时第二次的“当前”不能是旧值。
+    const next = [...current, ...accepted];
+    attachmentsRef.current = next;
+    setAttachments(next);
   }
 
   async function addAttachments(): Promise<void> {
-    let selected: PromptAttachment[];
+    let outcome: AttachmentImportOutcome;
     try {
-      selected = await window.piDesktop.chooseAttachments(data.workspace);
+      outcome = await window.piDesktop.chooseAttachments(data.workspace);
     } catch (error) {
       setAttachmentError(error instanceof Error ? error.message : "读取附件失败");
       return;
     }
-    mergeIncomingAttachments(selected);
+    mergeIncomingAttachments(outcome.attachments, outcome.errors.join("；"));
+  }
+
+  /**
+   * 本地文件 → 附件（拖拽 / Ctrl+V / 侧栏文件树共用）。
+   *
+   * 附件不挑来源：拖进来的文件可能在别的目录、甚至是另一个工作区——有磁盘路径就一律交给
+   * 主进程导入（工作区外的复制进 `.pidesktop/attachments`），不再在渲染端按「必须在本工作区」
+   * 拦截。只有**没有磁盘路径**的文件（剪贴板位图：截图 / 网页复制图片）才在本地内联成图片附件。
+   */
+  async function localFilesToAttachments(files: FileList | File[]): Promise<{ attachments: PromptAttachment[]; errors: string[] }> {
+    const attachmentsFromLocal: PromptAttachment[] = [];
+    const errors: string[] = [];
+    const paths: string[] = [];
+    for (const file of Array.from(files)) {
+      let path = "";
+      try {
+        path = window.piDesktop.getPathForFile?.(file)?.trim() ?? "";
+      } catch {
+        path = "";
+      }
+      if (path) {
+        paths.push(path);
+        continue;
+      }
+      const mimeType = ["image/png", "image/jpeg", "image/webp", "image/gif"].find((item) => item === file.type);
+      if (!mimeType) {
+        errors.push(`${file.name || "剪贴板内容"} 没有可读取的文件路径`);
+        continue;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        errors.push(`${file.name || "剪贴板图片"} 超过 20 MB 限制`);
+        continue;
+      }
+      const data = await new Promise<string>((resolve) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? "");
+        reader.readAsDataURL(file);
+      });
+      attachmentsFromLocal.push({ kind: "image", name: file.name || "剪贴板图片.png", mimeType, size: file.size, data });
+    }
+    if (paths.length === 0) return { attachments: attachmentsFromLocal, errors };
+    try {
+      const outcome = await window.piDesktop.importAttachments({ ...(data.workspace ? { workspace: data.workspace } : {}), paths });
+      return { attachments: [...outcome.attachments, ...attachmentsFromLocal], errors: [...errors, ...outcome.errors] };
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : "附件导入失败");
+      return { attachments: attachmentsFromLocal, errors };
+    }
   }
 
   async function addLocalFiles(files: FileList | File[]): Promise<void> {
-    const remaining = Math.max(0, 5 - attachments.length);
-    const accepted: PromptAttachment[] = [];
-    for (const file of Array.from(files).slice(0, remaining)) {
-      if (file.size > 20 * 1024 * 1024) { setAttachmentError(`${file.name} 超过 20 MB 限制`); continue; }
-      const isImage = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type);
-      if (isImage) {
-        const data = await new Promise<string>((resolve) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",", 2)[1] ?? ""); reader.readAsDataURL(file); });
-        accepted.push({ kind: "image", name: file.name, mimeType: file.type, size: file.size, data });
-      } else if ((file as File & { path?: string }).path) {
-        const path = (file as File & { path: string }).path;
-        if (data.workspace) {
-          const root = data.workspace.replace(/[\\/]+$/u, "").replaceAll("\\", "/");
-          const candidate = path.replaceAll("\\", "/");
-          if (!(candidate.toLowerCase().startsWith(`${root.toLowerCase()}/`) && candidate !== root)) { setAttachmentError(`${file.name} 不在当前工作区内`); continue; }
-          const relativePath = candidate.slice(root.length + 1);
-          if (!relativePath) { setAttachmentError(`${file.name} 不在当前工作区内`); continue; }
-          accepted.push({ kind: "file", name: file.name, path: relativePath, relativePath, size: file.size });
-          continue;
-        }
-        setAttachmentError(`${file.name} 不是可读取的工作区文件`);
-      } else setAttachmentError(`${file.name} 不是可读取的工作区文件`);
+    const remaining = Math.max(0, 5 - attachmentsRef.current.length);
+    if (remaining === 0) {
+      setAttachmentError("已跳过重复附件或超出 5 个附件上限");
+      return;
     }
-    const keys = new Set(attachments.map((item) => item.kind === "file" ? item.relativePath : `${item.name}:${item.size}`));
-    const unique = accepted.filter((item) => { const key = item.kind === "file" ? item.relativePath : `${item.name}:${item.size}`; if (keys.has(key)) return false; keys.add(key); return true; });
-    if (unique.length < accepted.length) setAttachmentError("已跳过重复附件");
-    setAttachments((current) => [...current, ...unique]);
+    const { attachments: imported, errors } = await localFilesToAttachments(Array.from(files).slice(0, remaining));
+    mergeIncomingAttachments(imported, errors.join("；"));
   }
 
   function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
@@ -2491,7 +2551,6 @@ export const ConversationPane = memo(function ConversationPane({
         )}
         {attachments.length > 0 && <div className="attachment-list" data-composer-zone="attachments">{attachments.map((attachment, index) => <span className="attachment-chip" key={`${attachment.name}-${index}`}>{attachment.kind === "image" ? <button type="button" className="attachment-chip-preview" title="点击放大预览" aria-label={`放大预览 ${attachment.name}`} onClick={() => setPreviewingAttachment(attachment)}><img src={cachedImageSrc(attachment, attachment.mimeType, attachment.data)} alt="" /></button> : <FileDiff size={12} />}<span>{attachment.name}</span>{attachment.kind === "image" && !modelAcceptsImages && visionFallbackAvailable && <small className="attachment-chip-note" title="当前模型不支持图片，将自动调用视觉模型识别">视觉识别</small>}<button type="button" title="移除附件" aria-label={`移除 ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={12} /></button></span>)}</div>}
         {(readOnlyReason || attachmentError) && <div className="attachment-error" data-composer-zone="error" role="alert">{readOnlyReason && <span title={readOnlyReason}>{readOnlyReason}</span>}{attachmentError && <span>{attachmentError}</span>}{attachmentError && <button type="button" title="关闭提示" aria-label="关闭附件提示" onClick={() => setAttachmentError(undefined)}><X size={12} /></button>}</div>}
-        <input ref={fileInputRef} type="file" hidden multiple accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,.json,.js,.ts,.tsx,.jsx,.py,.go,.rs,.java,.css,.html" onChange={(event) => { void addLocalFiles(event.target.files ?? []); event.currentTarget.value = ""; }} />
         {slashOpen && (
           <div className="slash-menu" role="listbox" aria-label="斜杠指令" data-composer-zone="popup" ref={slashMenuRef}>
             {slashGroups.map((group) => (

@@ -799,7 +799,10 @@ export function createDemoApi(): DesktopApi {
     async chooseWorkspace(): Promise<string> {
       return demoSnapshot.workspace ?? "D:\\Projects\\chat-anytime-demo";
     },
-    async chooseAttachments(): Promise<import("../../shared/protocol").PromptAttachment[]> { return []; },
+    async chooseAttachments(): Promise<import("../../shared/protocol").AttachmentImportOutcome> { return { attachments: [], errors: [] }; },
+    async importAttachments(): Promise<import("../../shared/protocol").AttachmentImportOutcome> { return { attachments: [], errors: [] }; },
+    // 浏览器演示环境没有本机文件系统：拖拽/粘贴的文件一律走内联图片分支或直接忽略。
+    getPathForFile(): string { return ""; },
     async readClipboardImage(): Promise<{ data: string } | undefined> { return undefined; },
     async choosePreviewFile(): Promise<import("../../shared/protocol").WorkspaceFilePreview> {
       return { relativePath: "README.md", name: "README.md", kind: "markdown", language: "markdown", size: 70, content: "# Pi Desktop\n\n- Electron 主进程\n- Pi 工具进程\n- React 渲染进程\n" };

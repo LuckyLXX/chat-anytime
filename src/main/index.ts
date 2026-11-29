@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
@@ -14,8 +14,8 @@ import { manualDownloadPrefs } from "./browser-manual-download.js";
 import { mergeSavedAppearance, settingsForRenderer } from "./appearance-assets.js";
 import { createSettingsPersistence, diffSettings, readSettingsFile, settingsPath as settingsFilePath, type SettingsPersistence } from "./settings-store.js";
 import { pruneSessionPaths, setArchivedSessionPaths, togglePinnedSessionPath } from "./session-scope.js";
-import { importExternalAttachment, workspaceRelativeAttachment } from "./attachments.js";
-import type { BrowserDownloadPrefs, BrowserPreviewCommand, BrowserPreviewState, DesktopBootstrap, DesktopSettings, GalleryServiceProbe, ImChannelKind, PromptAttachment, ResourceCatalog, RuntimeCommand, RuntimeMessage, RuntimeSnapshot, SshCommand, SshCommandResult, SshEventData, SshTriageCommand, SshRevealEvent, TerminalCommand, TerminalEventData, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
+import { collectPromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
+import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserDownloadPrefs, BrowserPreviewCommand, BrowserPreviewState, DesktopBootstrap, DesktopSettings, GalleryServiceProbe, ImChannelKind, ResourceCatalog, RuntimeCommand, RuntimeMessage, RuntimeSnapshot, SshCommand, SshCommandResult, SshEventData, SshTriageCommand, SshRevealEvent, TerminalCommand, TerminalEventData, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
 import { PREVIEW_FILE_SCHEME, isPanelWorkHost, parseWorkspaceFilePreviewUrl } from "../shared/protocol.js";
 import { createMainSnapshotCache } from "./snapshot-baselines.js";
 import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
@@ -295,8 +295,6 @@ function writeJson(path: string, value: unknown): void {
 function readJson(path: string): unknown {
   try { return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined; } catch { return undefined; }
 }
-const imageMimeByExtension: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
-
 // 工作区文件走自定义协议 pidesktop-file:// 由主进程流式读取：PDF 在 iframe 内
 // 交给 Chromium 内置查看器，栅格图片供聊天气泡 <img> 引用工作区相对路径
 // （渲染端 origin 不是工作区，相对路径没有基准，必须经协议映射）。
@@ -368,34 +366,6 @@ function registerPreviewFileProtocol(): void {
   });
 }
 
-async function readAttachmentSelection(paths: string[], workspace?: string): Promise<PromptAttachment[]> {
-  const root = workspace ? resolve(workspace) : undefined;
-  const rootReal = root ? await realpath(root) : undefined;
-  const result: PromptAttachment[] = [];
-  for (const path of paths) {
-    const info = await stat(path);
-    if (!info.isFile()) throw new Error(`附件不是普通文件：${path}`);
-    if (info.size > 20 * 1024 * 1024) throw new Error(`附件超过 20 MB 限制：${path}`);
-    const name = path.split(/[\\/]/u).at(-1) ?? path;
-    const mimeType = imageMimeByExtension[extname(name).toLowerCase()];
-    if (mimeType) {
-      const data = (await readFile(path)).toString("base64");
-      result.push({ kind: "image", name, mimeType, size: info.size, data });
-      continue;
-    }
-    if (!root || !rootReal) throw new Error(`请先打开工作区，再添加项目文件：${name}`);
-    const candidate = resolve(path);
-    const candidateReal = await realpath(candidate);
-    let relativePath: string;
-    try {
-      relativePath = workspaceRelativeAttachment(rootReal, candidateReal);
-    } catch {
-      relativePath = await importExternalAttachment(rootReal, candidateReal);
-    }
-    result.push({ kind: "file", name, path: relativePath, relativePath, size: info.size });
-  }
-  return result;
-}
 function loadCredentials(): Record<string, string> {
   const raw = readJson(credentialsPath());
   if (!raw || typeof raw !== "object" || !safeStorage.isEncryptionAvailable()) return {};
@@ -1619,7 +1589,23 @@ function registerIpc(): void {
     }
     return readWorkspaceFilePreview(rootReal, relativePath);
   });
-  ipcMain.handle("desktop:choose-attachments", async (_event, workspace?: string): Promise<PromptAttachment[]> => { const result = mainWindow ? await dialog.showOpenDialog(mainWindow, { title: "添加附件", properties: ["openFile", "multiSelections"], filters: [{ name: "图片和项目文件", extensions: ["png", "jpg", "jpeg", "webp", "gif", "*" ] }] }) : await dialog.showOpenDialog({ properties: ["openFile", "multiSelections"] }); return result.canceled ? [] : readAttachmentSelection(result.filePaths, workspace); });
+  // 附件导入（加号对话框 / 拖拽 / 粘贴 / 文件树「添加到聊天」同一条管线）：
+  // 附件不挑来源——别的目录、别的工作区的文件都能带进来。工作区外文件会被复制进
+  // 目标工作区的 `.pidesktop/attachments/`（哈希命名，重复导入幂等），所以不放开
+  // 「AI 可读工作区外文件」那道门。逐条失败不拖垮整批：成功项照常返回，失败原因聚合。
+  ipcMain.handle("desktop:choose-attachments", async (_event, workspace?: string): Promise<AttachmentImportOutcome> => {
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, { title: "添加附件", properties: ["openFile", "multiSelections"], filters: [{ name: "图片和项目文件", extensions: ["png", "jpg", "jpeg", "webp", "gif", "*"] }] }) : await dialog.showOpenDialog({ properties: ["openFile", "multiSelections"] });
+    if (result.canceled || result.filePaths.length === 0) return { attachments: [], errors: [] };
+    return collectPromptAttachments({ paths: result.filePaths, ...(typeof workspace === "string" && workspace.trim() ? { workspace } : {}) });
+  });
+  ipcMain.handle("desktop:import-attachments", async (_event, request: AttachmentImportRequest | undefined): Promise<AttachmentImportOutcome> => {
+    if (!request || typeof request !== "object") return { attachments: [], errors: ["附件导入参数无效"] };
+    const paths = Array.isArray(request.paths) ? request.paths.filter((item): item is string => typeof item === "string") : [];
+    const workspaceFiles = Array.isArray(request.workspaceFiles)
+      ? request.workspaceFiles.filter((item): item is { workspace: string; relativePath: string } => Boolean(item) && typeof item.workspace === "string" && typeof item.relativePath === "string")
+      : [];
+    return collectPromptAttachments({ paths, workspaceFiles, ...(typeof request.workspace === "string" && request.workspace.trim() ? { workspace: request.workspace } : {}) });
+  });
   // 人工 SFTP 上传：**不限制在工作区内**——用户上传的文件通常来自桌面/下载目录，
   // 卡在工作区里没法用（与 AI 侧必须锁工作区的不对称是有意的：AI 是不可信调用方）。
   // 只回路径不读内容，读取交给主进程的传输服务流式处理。
