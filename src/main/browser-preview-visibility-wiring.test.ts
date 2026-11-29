@@ -43,6 +43,9 @@ describe("preview view visibility wiring", () => {
   it("休眠与新建标签都以「不可见」起步（可见只能由渲染端声明）", () => {
     const hibernate = preview.slice(preview.indexOf("hibernateTab(tabId: string): boolean {"), preview.indexOf("isHibernated("));
     expect(hibernate).toContain("wrapper.visible = false");
-    expect(preview).toContain("const wrapper: BrowserTabView = { visible: false, state: emptyBrowserState()");
+    // createTab 的 wrapper 起始态：前台标签默认不可见，后台无感标签另挂隐藏宿主
+    // （`hostedIn: "background"`），但同样不以「可见」起步。
+    const create = preview.slice(preview.indexOf("const wrapper: BrowserTabView = {"), preview.indexOf("this.tabs.set(tabId, wrapper)"));
+    expect(create).toMatch(/const wrapper: BrowserTabView = \{\s*\n\s*visible: false,/u);
   });
 });

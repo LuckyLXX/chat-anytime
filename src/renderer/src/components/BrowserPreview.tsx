@@ -39,7 +39,7 @@ interface ViewportRect {
   height: number;
 }
 
-export function BrowserPreview({ suspended = false, tabId = "default", focusAddress, onPickSend, onTextSelection, onStateChange }: { suspended?: boolean; tabId?: string; /** 一次性聚焦地址栏的令牌（「打开浏览器」命令/快捷键新建标签时传入）；同一令牌只消费一次。 */ focusAddress?: number; onPickSend?: (pick: BrowserElementPick, note: string) => void; onTextSelection?: (selection: BrowserTextSelection) => Promise<void>; onStateChange?: (state: BrowserPreviewState) => void }): ReactNode {
+export function BrowserPreview({ suspended = false, tabId = "default", focusAddress, onPickSend, onTextSelection, onStateChange, onSendToBackground }: { suspended?: boolean; tabId?: string; /** 一次性聚焦地址栏的令牌（「打开浏览器」命令/快捷键新建标签时传入）；同一令牌只消费一次。 */ focusAddress?: number; onPickSend?: (pick: BrowserElementPick, note: string) => void; onTextSelection?: (selection: BrowserTextSelection) => Promise<void>; onStateChange?: (state: BrowserPreviewState) => void; onSendToBackground?: (tabId: string) => void }): ReactNode {
   const viewportRef = useRef<HTMLDivElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
   const handledFocusTokenRef = useRef<number | undefined>(undefined);
@@ -352,8 +352,19 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     <div className="browser-preview">
       {/* 横幅统一收进一个容器：grid 的行定义只需认容器，多条横幅（AI 操作中 /
           选择元素 / 下载提示 / 下载决策）同时存在也不会把工具栏挤到隐式行上。 */}
-      {(state.automating !== undefined || pickMode || notice !== undefined || pending !== undefined) && (
+      {(state.automating !== undefined || state.backgroundOwned || pickMode || notice !== undefined || pending !== undefined) && (
         <div className="browser-preview-banners">
+      {state.backgroundOwned && (
+        <div className="browser-background-banner" role="status">
+          <Globe2 size={13} />
+          <span>后台助手浏览器（实时围观 / 可手动扫码或操作，放回后台不中断任务）</span>
+          {onSendToBackground && (
+            <button type="button" className="browser-background-return" onClick={() => onSendToBackground(tabId)}>
+              放回后台
+            </button>
+          )}
+        </div>
+      )}
       {state.automating && (
         <div className="browser-automating-banner" role="status" aria-live="polite">
           <LoaderCircle className="spinning" size={14} />

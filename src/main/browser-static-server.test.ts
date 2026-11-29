@@ -78,6 +78,30 @@ describe("BrowserStaticServer", () => {
     }
   });
 
+  it("serves registered immutable assets with strong cache and CORS headers", async () => {
+    const root = await workspace();
+    const assetPath = join(root, "tailwind-mock.js");
+    await writeFile(assetPath, "console.log('tw');");
+    const server = new BrowserStaticServer();
+    try {
+      const url = await server.urlForImmutableAsset("tailwind.js", assetPath);
+      expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/a\/[0-9a-f]{16}\/tailwind\.js$/u);
+      const res = await fetch(url);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toContain("immutable");
+      expect(res.headers.get("access-control-allow-origin")).toBe("*");
+      expect(await res.text()).toBe("console.log('tw');");
+
+      const unknown = await fetch(url.replace("tailwind.js", "other.js"));
+      expect(unknown.status).toBe(404);
+      const token = /\/a\/([0-9a-f]{16})\//u.exec(url)![1]!;
+      const badToken = await fetch(url.replace(token, "0".repeat(16)));
+      expect(badToken.status).toBe(404);
+    } finally {
+      server.dispose();
+    }
+  });
+
   it("rejects path escapes (.. and other-drive absolute paths)", async () => {
     const root = await workspace();
     const server = new BrowserStaticServer();

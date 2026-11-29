@@ -24,8 +24,10 @@ describe("tab hibernation wiring contract", () => {
     expect(block).not.toContain("this.tabs.delete(tabId)");
   });
 
-  it("三条不可休眠的硬约束都在：正在渲染 / 没有可恢复地址 / 还有待决策的人工下载", () => {
+  it("不可休眠的硬约束都在：后台托管 / 正在渲染 / 没有可恢复地址 / 还有待决策的人工下载", () => {
     const block = preview.slice(preview.indexOf("hibernateTab(tabId: string): boolean {"), preview.indexOf("private touchTab("));
+    // 后台无感标签的视图挂在隐藏宿主里，休眠 = 拆掉它正在跑的页面，必须直接排除。
+    expect(block).toContain('if (wrapper.hostedIn === "background") return false');
     expect(block).toContain("if (wrapper.visible && wrapper.bounds) return false");
     expect(block).toContain('if (!url || url === "about:blank") return false');
     expect(block).toContain("if (record.tabId === tabId) return false");
@@ -45,9 +47,9 @@ describe("tab hibernation wiring contract", () => {
   });
 
   it("复活挂在「该标签要显示」与「AI 显式要它」两个入口上", () => {
-    expect(preview).toContain("if (command.visible) this.reviveTabIfHibernated(tabId, { navigate: true })");
-    const ensure = preview.slice(preview.indexOf("ensureTab(tabId: string): BrowserTabView {"));
-    expect(ensure.slice(0, 400)).toContain("this.reviveTabIfHibernated(tabId, { navigate: false })");
+    expect(preview).toContain("this.reviveTabIfHibernated(tabId, { navigate: true })");
+    const ensure = preview.slice(preview.indexOf("ensureTab(tabId: string, options?: { background?: boolean }): BrowserTabView {"));
+    expect(ensure.slice(0, 700)).toContain("this.reviveTabIfHibernated(tabId, { navigate: false })");
   });
 
   it("任何针对标签的命令都刷新活动时间（休眠策略的 LRU 依据）", () => {

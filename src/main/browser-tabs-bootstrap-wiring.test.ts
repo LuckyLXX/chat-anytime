@@ -19,9 +19,11 @@ describe("browser tabs bootstrap wiring contract", () => {
   const store = read("../renderer/src/store.ts");
   const app = read("../renderer/src/App.tsx");
 
-  it("主进程 bootstrap 回传主进程存活的浏览器标签清单", () => {
+  it("主进程 bootstrap 回传前台浏览器标签清单（后台无感标签不恢复成面板标签）", () => {
     const block = mainIndex.slice(mainIndex.indexOf('ipcMain.handle("desktop:bootstrap"'), mainIndex.indexOf('ipcMain.handle("appearance:theme-import"'));
-    expect(block).toContain("browserTabs: browserPreviewController?.tabIds() ?? []");
+    // 后台无感标签由隐藏宿主托管、不属于预览面板的标签列表：只回传前台标签，
+    // 否则渲染端会把用户看不见的页面恢复成面板标签。
+    expect(block).toContain("browserTabs: browserPreviewController?.foregroundTabIds() ?? []");
   });
 
   it("store 水合 restoredBrowserTabs（bootstrap.browserTabs 缺省为空数组）", () => {

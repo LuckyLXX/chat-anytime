@@ -2237,3 +2237,100 @@ describe("automation-started reveal levels", () => {
     expect(events).toEqual([{ tabId: "default", reveal: "force" }]);
   });
 });
+
+describe("background browser automation mode", () => {
+  const controllers: BrowserAutomationController[] = [];
+  afterEach(() => {
+    for (const controller of controllers) controller.dispose();
+    controllers.length = 0;
+  });
+
+  function makeBackgroundCapablePreview(initialTabs: string[]) {
+    const base = makeFakePreview(initialTabs);
+    const backgroundHosted = new Set<string>();
+    const backgroundOwned = new Set<string>();
+    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const fakeContents = {
+      isDestroyed: () => false,
+      debugger: {
+        isAttached: () => true,
+        attach: () => undefined,
+        sendCommand: async (method: string, params?: Record<string, unknown>) => {
+          cdpCalls.push({ method, params });
+          if (method === "Page.captureScreenshot") return { data: Buffer.from("png-bytes").toString("base64") };
+          if (method === "Runtime.evaluate") return { result: { value: { width: 1280, height: 800 } } };
+          return {};
+        }
+      }
+    };
+    const origEnsureTab = base.ensureTab.bind(base);
+    (base as unknown as Record<string, unknown>).ensureTab = (id: string, options?: { background?: boolean }) => {
+      origEnsureTab(id);
+      if (options?.background) {
+        backgroundHosted.add(id);
+        backgroundOwned.add(id);
+      }
+    };
+    (base as unknown as Record<string, unknown>).isTabBackgroundHosted = (id: string) => backgroundHosted.has(id);
+    (base as unknown as Record<string, unknown>).isTabBackgroundOwned = (id: string) => backgroundOwned.has(id);
+    (base as unknown as Record<string, unknown>).isTabRendered = (id: string) => backgroundHosted.has(id) || base.rendered.has(id);
+    (base as unknown as Record<string, unknown>).isWindowRenderable = () => false;
+    (base as unknown as Record<string, unknown>).webContentsFor = () => fakeContents as unknown as WebContents;
+    return { preview: base, backgroundHosted, backgroundOwned, cdpCalls };
+  }
+
+  it("isolates concurrent background sessions onto dedicated hidden tabs with zero foreground reveal and parallel CDP screenshots", async () => {
+    const { preview, backgroundHosted, cdpCalls } = makeBackgroundCapablePreview(["default"]);
+    const reveals: Array<{ tabId: string; reveal?: string }> = [];
+    const snapshots: Array<Array<{ sessionKey: string; tabId: string; foreground: boolean }>> = [];
+    const controller = new BrowserAutomationController(
+      preview,
+      (tabId, reveal) => reveals.push({ tabId, reveal }),
+      undefined,
+      (sessions) => snapshots.push(sessions.map((s) => ({ sessionKey: s.sessionKey, tabId: s.tabId, foreground: s.foreground })))
+    );
+    controllers.push(controller);
+
+    const [r1, r2] = await Promise.all([
+      controller.handle("worker-a", { op: "navigate", url: "https://example.com/a" }, { background: true }),
+      controller.handle("worker-b", { op: "navigate", url: "https://example.com/b" }, { background: true })
+    ]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    // Neither worker touched foreground "default" tab and each got a distinct background tab.
+    expect(backgroundHosted.size).toBe(2);
+    expect(backgroundHosted.has("default")).toBe(false);
+    // Zero screen hijacking!
+    expect(reveals).toEqual([]);
+    expect(snapshots.at(-1)?.length).toBe(2);
+    expect(snapshots.at(-1)?.every((s) => s.foreground === false)).toBe(true);
+
+    // Parallel CDP screenshots succeed directly even while main window is hidden/minimized.
+    const [shot1, shot2] = await Promise.all([
+      controller.handle("worker-a", { op: "screenshot", fullPage: true }),
+      controller.handle("worker-b", { op: "screenshot" })
+    ]);
+    expect(shot1.ok).toBe(true);
+    expect(shot2.ok).toBe(true);
+    expect(reveals).toEqual([]);
+    expect(cdpCalls.filter((c) => c.method === "Page.captureScreenshot").length).toBe(2);
+
+    // Releasing sessions cleans up both dedicated background tabs and updates snapshot.
+    controller.releaseSession("worker-a");
+    controller.releaseSession("worker-b");
+    expect(snapshots.at(-1)).toEqual([]);
+    expect(preview.closed.length).toBe(2);
+  });
+
+  it("prevents two concurrent foreground sessions from colliding on the same foreground tab", async () => {
+    const preview = makeFakePreview(["default"]);
+    const controller = new BrowserAutomationController(preview);
+    controllers.push(controller);
+    const a = await controller.handle("fg-1", { op: "attach" });
+    const b = await controller.handle("fg-2", { op: "attach" });
+    expect(a.ok && a.data.kind === "attach" ? a.data.tabId : "").toBe("default");
+    const tabB = b.ok && b.data.kind === "attach" ? b.data.tabId : "";
+    expect(tabB).not.toBe("default");
+    expect(tabB.startsWith("pi-browser-")).toBe(true);
+  });
+});

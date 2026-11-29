@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { shell, WebContentsView, type BrowserWindow, type Rectangle, type Session } from "electron";
+import { BrowserWindow, shell, WebContentsView, type Rectangle, type Session } from "electron";
 import type { BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
 import { MAX_TAB_DOWNLOADS, sanitizeDownloadName } from "./browser-downloads.js";
 import { moveDownloadedFile, uniqueDownloadName } from "./browser-manual-download.js";
@@ -10,6 +10,9 @@ import { parseBrowserTextSelection, parseElementPickMessage } from "./browser-pr
 import { normalizeBrowserUrl } from "./browser-preview-url.js";
 
 const DEFAULT_TAB_ID = "default";
+
+/** 后台无感浏览器标签的默认虚拟视口尺寸（隐藏宿主 Window 内并行渲染/CDP 截图使用）。 */
+const BACKGROUND_VIEWPORT_BOUNDS: Rectangle = { x: 0, y: 0, width: 1280, height: 800 };
 
 /** 未知标签矩形暂存的条数上限（见 `BrowserPreviewController.pendingBounds`）。 */
 const PENDING_BOUNDS_LIMIT = 64;
@@ -162,6 +165,10 @@ interface BrowserTabView {
   lastActiveAt: number;
   bounds?: Rectangle;
   visible: boolean;
+  /** 归属后台自动化模式：渲染端隐藏/卸载时无缝迁回隐藏宿主继续跑与出帧。 */
+  background?: boolean;
+  /** native 视图当前挂载在主窗口还是隐藏后台宿主中。 */
+  hostedIn: "main" | "background";
   state: BrowserPreviewState;
   /**
    * 只装过「建标签时预置的空白文档」，尚未发生任何真实导航。为 true 时文档类事件
@@ -190,6 +197,8 @@ interface BrowserTabView {
 
 export class BrowserPreviewController {
   private readonly tabs = new Map<string, BrowserTabView>();
+  /** 隐藏后台宿主窗口（按需懒建）：托放后台无感浏览器的 WebContentsView，供多助手并行渲染与 CDP 截图。 */
+  private backgroundHost?: BrowserWindow;
   /** 最近一次被置为可见的标签页（用户切到该标签 / AI 首次操作自动绑定的前台标签）。 */
   private lastActivatedTabId = DEFAULT_TAB_ID;
   /** AI operations that just finished: short window where CDP click pick messages may still arrive. */
@@ -244,6 +253,27 @@ export class BrowserPreviewController {
     return Array.from(this.tabs.keys());
   }
 
+  /**
+   * 仅返回应出现在主窗口预览面板中的标签页 id（排除静默托管在隐藏后台宿主的标签），
+   * 供 bootstrap 恢复预览标签栏时使用，避免整页刷新后把后台任务标签意外弹到前台。
+   */
+  foregroundTabIds(): string[] {
+    return [...this.tabs.entries()]
+      .filter(([, wrapper]) => wrapper.hostedIn !== "background")
+      .map(([tabId]) => tabId);
+  }
+
+  /** 标签页是否正静默托管在隐藏后台宿主中（独立视口 1280×800，可直接 CDP 出帧）。 */
+  isTabBackgroundHosted(tabId: string): boolean {
+    const tab = this.tabs.get(tabId);
+    return Boolean(tab && tab.hostedIn === "background" && tab.view && !tab.view.webContents.isDestroyed());
+  }
+
+  /** 标签页是否归属后台自动化模式（无论当前在后台宿主还是被用户临时拉到前台围观）。 */
+  isTabBackgroundOwned(tabId: string): boolean {
+    return this.tabs.get(tabId)?.background === true;
+  }
+
   /** 供浏览器自动化复用标签页的 WebContents；不存在时返回 undefined。 */
   webContentsFor(tabId: string): Electron.WebContents | undefined {
     const contents = this.tabs.get(tabId)?.view?.webContents;
@@ -275,11 +305,13 @@ export class BrowserPreviewController {
   }
 
   /**
-   * 标签页的 native 视图当前是否真的在渲染（可见 + 已拿到布局矩形）。
+   * 标签页的 native 视图当前是否真的在渲染（主窗口可见+有矩形，或在隐藏后台宿主中挂载）。
    * 截图（Page.captureScreenshot fromSurface）只对在渲染的表面有产出；
-   * 隐藏视图（面板关闭/其他标签前台/弹窗挂起）不出帧，截图会悬挂。
+   * 隐藏在主窗口下的视图不出帧，而隐藏后台宿主内的 WebContentsView（配合
+   * backgroundThrottling:false 与关闭原生遮挡检测）可直接并行 CDP 出帧。
    */
   isTabRendered(tabId: string): boolean {
+    if (this.isTabBackgroundHosted(tabId)) return true;
     const tab = this.tabs.get(tabId);
     return Boolean(tab && tab.visible && tab.bounds);
   }
@@ -289,20 +321,32 @@ export class BrowserPreviewController {
     return !this.window.isDestroyed() && this.window.isVisible() && !this.window.isMinimized();
   }
 
-  /** 取或创建标签页（自动化开新标签用；创建时广播 created 事件）。 */
-  ensureTab(tabId: string): BrowserTabView {
+  /** 取或创建标签页（自动化开新标签用；background=true 时挂进隐藏后台宿主，不主动抢屏）。 */
+  ensureTab(tabId: string, options?: { background?: boolean }): BrowserTabView {
     const existed = this.tabs.has(tabId);
-    const tab = this.getOrCreate(tabId);
+    const background = options?.background === true;
+    const tab = existed ? this.tabs.get(tabId)! : this.createTab(tabId, { background });
+    if (background && !tab.background) {
+      tab.background = true;
+      tab.state = { ...tab.state, backgroundOwned: true };
+    }
     // AI 显式要这个标签（automation attach）时同样复活：它不能操作一个没有视图的标签。
     // 恢复导航挂起，由 ensurePageReady 统一 await（否则 snapshot 可能落在半加载页面上）。
     this.reviveTabIfHibernated(tabId, { navigate: false });
-    if (!existed) this.onTabLifecycle?.({ action: "created", tabId, url: "" });
+    if (!existed) {
+      this.onTabLifecycle?.({ action: "created", tabId, url: "", ...(background ? { background: true } : {}) });
+    }
     return tab;
   }
 
-  /** 最近前台标签页 id；无标签时返回默认 id。 */
+  /** 最近前台标签页 id（跳过静默托管在后台宿主的标签）；无前台标签时返回默认 id。 */
   foregroundTab(): string {
-    return this.tabs.has(this.lastActivatedTabId) ? this.lastActivatedTabId : DEFAULT_TAB_ID;
+    const last = this.tabs.get(this.lastActivatedTabId);
+    if (last && last.hostedIn !== "background" && !last.background) return this.lastActivatedTabId;
+    for (const [id, wrapper] of this.tabs) {
+      if (wrapper.hostedIn !== "background" && !wrapper.background) return id;
+    }
+    return DEFAULT_TAB_ID;
   }
 
   /** 标记/清除某标签页上的 AI 操作指示（渲染端横幅）。 */
@@ -354,10 +398,19 @@ export class BrowserPreviewController {
           wrapper.bounds = pending;
         }
         wrapper.visible = command.visible;
-        if (command.visible) this.lastActivatedTabId = tabId;
-        // 用户切回这个标签 = 重新激活：休眠的在这里复活（唯一的「该标签要显示」信号，
-        // 因为预览面板只给当前激活标签挂载 BrowserPreview）。
-        if (command.visible) this.reviveTabIfHibernated(tabId, { navigate: true });
+        if (command.visible) {
+          this.lastActivatedTabId = tabId;
+          // 用户切回这个标签 = 重新激活：休眠的在这里复活（唯一的「该标签要显示」信号，
+          // 因为预览面板只给当前激活标签挂载 BrowserPreview）。
+          this.reviveTabIfHibernated(tabId, { navigate: true });
+          // 后台无感标签被用户一键拉到前台围观/接管：零刷新无缝迁回主窗口！
+          if (wrapper.hostedIn === "background" && wrapper.view) {
+            this.mountViewInMain(tabId, wrapper);
+          }
+        } else if (wrapper.background && wrapper.view && wrapper.hostedIn === "main") {
+          // 后台无感标签从前台预览隐藏/关闭：零刷新无缝迁回隐藏后台宿主继续跑！
+          this.mountViewInBackground(tabId, wrapper);
+        }
         this.layoutTab(tabId);
         break;
       }
@@ -470,9 +523,13 @@ export class BrowserPreviewController {
    * automation-started）时会走同一条 `visible:true` 通路点亮。
    */
   hideAllViews(): void {
-    for (const wrapper of this.tabs.values()) {
+    for (const [tabId, wrapper] of this.tabs) {
       wrapper.visible = false;
-      wrapper.view?.setVisible(false);
+      if (wrapper.background && wrapper.view) {
+        if (wrapper.hostedIn === "main") this.mountViewInBackground(tabId, wrapper);
+      } else {
+        wrapper.view?.setVisible(false);
+      }
     }
   }
 
@@ -480,6 +537,60 @@ export class BrowserPreviewController {
     for (const tabId of Array.from(this.tabs.keys())) {
       this.disposeTab(tabId);
     }
+    if (this.backgroundHost && !this.backgroundHost.isDestroyed()) {
+      this.backgroundHost.destroy();
+    }
+    this.backgroundHost = undefined;
+  }
+
+  private ensureBackgroundHost(): BrowserWindow {
+    if (this.backgroundHost && !this.backgroundHost.isDestroyed()) return this.backgroundHost;
+    this.backgroundHost = new BrowserWindow({
+      show: false,
+      width: BACKGROUND_VIEWPORT_BOUNDS.width,
+      height: BACKGROUND_VIEWPORT_BOUNDS.height,
+      useContentSize: true,
+      skipTaskbar: true,
+      focusable: false,
+      webPreferences: { backgroundThrottling: false }
+    });
+    return this.backgroundHost;
+  }
+
+  private detachView(wrapper: BrowserTabView): void {
+    const view = wrapper.view;
+    if (!view) return;
+    if (wrapper.hostedIn === "background") {
+      if (this.backgroundHost && !this.backgroundHost.isDestroyed()) {
+        try { this.backgroundHost.contentView.removeChildView(view); } catch { /* already detached */ }
+      }
+    } else if (!this.window.isDestroyed()) {
+      try { this.window.contentView.removeChildView(view); } catch { /* already detached */ }
+    }
+  }
+
+  private mountViewInBackground(tabId: string, wrapper: BrowserTabView): void {
+    const view = wrapper.view;
+    if (!view) return;
+    if (wrapper.hostedIn !== "background") {
+      this.detachView(wrapper);
+      this.ensureBackgroundHost().contentView.addChildView(view);
+      wrapper.hostedIn = "background";
+    }
+    view.setBounds(BACKGROUND_VIEWPORT_BOUNDS);
+    view.setVisible(true);
+    this.updateState(tabId, { backgroundOwned: true, background: true });
+  }
+
+  private mountViewInMain(tabId: string, wrapper: BrowserTabView): void {
+    const view = wrapper.view;
+    if (!view || this.window.isDestroyed()) return;
+    if (wrapper.hostedIn !== "main") {
+      this.detachView(wrapper);
+      this.window.contentView.addChildView(view);
+      wrapper.hostedIn = "main";
+    }
+    this.updateState(tabId, { ...(wrapper.background ? { backgroundOwned: true, background: false } : {}) });
   }
 
   /**
@@ -501,12 +612,20 @@ export class BrowserPreviewController {
     return tab;
   }
 
-  private createTab(tabId: string): BrowserTabView {
-    // 默认**不可见**：视图的上屏判据是 `visible && bounds`，而 bounds 是渲染端首帧
-    // 就会送来的量测值——旧默认 true 让「主进程自己建的标签」只靠一条 bounds 就能
-    // 浮到窗口最上层（2026-09-28 原生视图残留事故的放大器）。渲染端挂载 BrowserPreview
-    // 后必然发一条可见声明，正常路径不会因此少显示任何东西。
-    const wrapper: BrowserTabView = { visible: false, state: emptyBrowserState(), lastActiveAt: Date.now() };
+  private createTab(tabId: string, options?: { background?: boolean }): BrowserTabView {
+    const background = options?.background === true;
+    // 默认**不可见**（前台标签的上屏判据是 `visible && bounds`）；后台无感标签则挂在
+    // 隐藏后台宿主窗口内，独立 1280×800 视口并行渲染与 CDP 截图，不触碰主窗口画面。
+    const wrapper: BrowserTabView = {
+      visible: false,
+      ...(background ? { background: true } : {}),
+      hostedIn: background ? "background" : "main",
+      state: {
+        ...emptyBrowserState(),
+        ...(background ? { backgroundOwned: true, background: true } : {})
+      },
+      lastActiveAt: Date.now()
+    };
     this.tabs.set(tabId, wrapper);
     this.createViewFor(tabId, wrapper);
     return wrapper;
@@ -524,13 +643,20 @@ export class BrowserPreviewController {
         sandbox: true,
         webSecurity: true,
         allowRunningInsecureContent: false,
+        ...(wrapper.background ? { backgroundThrottling: false } : {}),
         partition: "persist:pidesktop-browser",
         // 手动元素选择桥：hover 高亮 + 点击捕获，结果经 ipc-message 回传。
         preload: join(__dirname, "../preload/browser-pick.cjs")
       }
     });
     view.setBackgroundColor("#ffffff");
-    this.window.contentView.addChildView(view);
+    if (wrapper.hostedIn === "background") {
+      this.ensureBackgroundHost().contentView.addChildView(view);
+      view.setBounds(BACKGROUND_VIEWPORT_BOUNDS);
+      view.setVisible(true);
+    } else {
+      this.window.contentView.addChildView(view);
+    }
 
     wrapper.view = view;
     wrapper.hibernated = false;
@@ -982,7 +1108,7 @@ export class BrowserPreviewController {
     const view = tab.view;
     if (view) {
       view.setVisible(false);
-      if (!this.window.isDestroyed()) this.window.contentView.removeChildView(view);
+      this.detachView(tab);
       if (!view.webContents.isDestroyed()) view.webContents.close();
     }
     this.publish(emptyBrowserState(), tabId);
@@ -1001,6 +1127,7 @@ export class BrowserPreviewController {
   hibernateTab(tabId: string): boolean {
     const wrapper = this.tabs.get(tabId);
     if (!wrapper || wrapper.hibernated || !wrapper.view) return false;
+    if (wrapper.hostedIn === "background") return false;
     if (wrapper.visible && wrapper.bounds) return false;
     const url = wrapper.state.url;
     if (!url || url === "about:blank") return false;
@@ -1013,7 +1140,7 @@ export class BrowserPreviewController {
     }
     const { view } = wrapper;
     view.setVisible(false);
-    if (!this.window.isDestroyed()) this.window.contentView.removeChildView(view);
+    this.detachView(wrapper);
     if (!view.webContents.isDestroyed()) view.webContents.close();
     wrapper.view = undefined;
     wrapper.hibernated = true;
@@ -1078,6 +1205,11 @@ export class BrowserPreviewController {
   private layoutTab(tabId: string): void {
     const wrapper = this.tabs.get(tabId);
     if (!wrapper?.view) return; // 休眠标签没有视图可布局
+    if (wrapper.hostedIn === "background") {
+      wrapper.view.setBounds(BACKGROUND_VIEWPORT_BOUNDS);
+      wrapper.view.setVisible(true);
+      return;
+    }
     if (wrapper.bounds) wrapper.view.setBounds(wrapper.bounds);
     wrapper.view.setVisible(wrapper.visible && Boolean(wrapper.bounds));
   }

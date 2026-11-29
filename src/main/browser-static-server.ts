@@ -57,6 +57,8 @@ export class BrowserStaticServer {
   private readonly roots = new Map<number, string>();
   /** lowercased root → mount index (stable within the app run). */
   private readonly rootIndex = new Map<string, number>();
+  /** 白名单只读运行资产（如本地 Tailwind 浏览器运行时）：精确键名映射，永不拼接路径。 */
+  private readonly immutableAssets = new Map<string, string>();
   private startError: string | undefined;
   private starting: Promise<void> | undefined;
 /**
@@ -87,6 +89,22 @@ export class BrowserStaticServer {
     const rel = relative(root, file).split(sep).join("/");
     const encoded = rel.split("/").map(encodeURIComponent).join("/");
     return `http://127.0.0.1:${this.port}/w/${this.token}/${index}${encoded.startsWith("/") ? encoded : `/${encoded}`}`;
+  }
+
+  /**
+   * 托管单个内置只读资产（例如离线 Tailwind 运行时），返回带强缓存与 CORS 头的
+   * loopback URL。沙箱 iframe（null origin）经它加载可共享 Chromium 字节码缓存，
+   * 避免把几百 KB 脚本重复内联进每个 srcDoc。
+   */
+  async urlForImmutableAsset(name: string, filePath: string): Promise<string> {
+    const safeName = name.trim();
+    if (!safeName || !/^[a-zA-Z0-9._-]+$/u.test(safeName)) {
+      throw new Error(`无效的内置资产名：${name}`);
+    }
+    this.immutableAssets.set(safeName, resolve(filePath));
+    await this.ensureRunning();
+    if (!this.server || !this.port) throw new Error(`本地静态预览服务不可用：${this.startError ?? "启动失败"}`);
+    return `http://127.0.0.1:${this.port}/a/${this.token}/${encodeURIComponent(safeName)}`;
   }
 
   /** 虚拟端点：GET 读状态、POST 跑白名单动作，其余方法 405。 */
@@ -136,6 +154,7 @@ export class BrowserStaticServer {
     this.starting = undefined;
     this.roots.clear();
     this.rootIndex.clear();
+    this.immutableAssets.clear();
     if (server) server.close();
   }
 
@@ -182,6 +201,33 @@ export class BrowserStaticServer {
   private async handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     try {
       const url = new URL(request.url ?? "/", "http://127.0.0.1");
+      const assetMatch = /^\/a\/([0-9a-f]{16})\/([^/]+)$/u.exec(url.pathname);
+      if (assetMatch) {
+        if (assetMatch[1] !== this.token) {
+          respond(response, 404, "本地资产地址无效");
+          return;
+        }
+        const assetName = decodeURIComponent(assetMatch[2] ?? "");
+        const assetFile = this.immutableAssets.get(assetName);
+        if (!assetFile) {
+          respond(response, 404, "本地资产不存在");
+          return;
+        }
+        const body = await readFile(assetFile).catch(() => undefined);
+        if (!body) {
+          respond(response, 404, "本地资产不可读");
+          return;
+        }
+        const type = staticMimeType(assetFile) ?? "application/octet-stream";
+        response.writeHead(200, {
+          "Content-Type": type,
+          "Cache-Control": "public, max-age=31536000, immutable",
+          "Access-Control-Allow-Origin": "*",
+          "X-Content-Type-Options": "nosniff"
+        });
+        response.end(request.method === "HEAD" ? undefined : body);
+        return;
+      }
       const match = /^\/w\/([0-9a-f]{16})\/(\d+)(\/.*)?$/u.exec(url.pathname);
       if (!match || match[1] !== this.token) {
         respond(response, 404, "本地预览地址无效");

@@ -31,7 +31,7 @@ export function isSeedPhase(seeded: boolean | undefined, currentUrl: string): bo
  */
 export function needsPageDocument(request: { op: string; what?: string }): boolean {
   if (request.op === "tabs" || request.op === "attach") return false;
-  // get 的 url/title 读的是主进程侧标签属性；只有 what=text 才走页面求值。
-  if (request.op === "get") return request.what === "text";
+  // get 的 url/title 读的是主进程侧标签属性；text/html/links 均走页面求值。
+  if (request.op === "get") return request.what !== "url" && request.what !== "title";
   return true;
 }

@@ -46,16 +46,17 @@ Cookie 跨重启持久（与用户手动浏览共用同一浏览器分区）。
 
 | 想做什么 | 用什么 |
 |---|---|
-| 打开页面 / 本地 HTML 文件 | `browser_navigate` |
-| 看页面结构、拿 `@eN` 引用 | `browser_snapshot` |
-| 点击 | `browser_click` |
-| 输入文字 | `browser_type`（`mode: fill` / `append`） |
-| 按键（Enter 提交、Escape 关弹窗） | `browser_press` |
-| 下拉选择 | `browser_select` |
+| 打开页面 / 本地 HTML 文件 | `browser_navigate`（传 `snapshot: true` 可一步拿首帧快照） |
+| 看页面结构、拿 `@eN` 引用 | `browser_snapshot`（支持 `scope: "viewport"`、`selector`、`diff: true`） |
+| 点击 | `browser_click`（内置 5 点防遮挡采样；跳转/异常附在回执尾部） |
+| 输入文字 | `browser_type`（`mode: fill` / `append`，`submit: true` 可直接回车提交） |
+| 按键 / 组合键 | `browser_press`（支持 Enter、Escape、Control+a、Shift+Enter 等） |
+| 下拉选择 | `browser_select`（支持传 option value 或唯一显示文本） |
+| 滚动页面或内部列表 | `browser_scroll`（自动适配主文档与 SPA 内部主滚动容器） |
 | 上传工作区文件 | `browser_upload` |
-| 等元素/URL/固定时长 | `browser_wait` |
-| 读 URL/标题/文本 | `browser_get` |
-| 页面内执行 JS（抓数据、调联动） | `browser_eval`（`read` 只读、`write` 需授权） |
-| 截图（屏幕所见） | `browser_screenshot` / `browser_screenshot_full` |
+| 等加载/元素/文本/静默 | `browser_wait`（`load` / `selector` / `hidden` / `text` / `url` / `networkIdle` / `time`） |
+| 读 URL/标题/文本/HTML/链接 | `browser_get`（支持 `ref` / `selector` 限定范围） |
+| 页面内执行 JS（抓数据、调联动） | `browser_eval`（`read` 内置只读守卫放行常见 DOM 查询、`write` 需授权） |
+| 截图（屏幕所见/整页/元素） | `browser_screenshot`（支持 `fullPage`、`format: "jpeg"`、`maxWidth`） / `browser_screenshot_full` |
 | 保存页面图片原图 | `browser_save_image` |
 | 切换/新建/关闭标签页 | `browser_tabs` |
