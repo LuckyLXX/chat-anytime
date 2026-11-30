@@ -16,8 +16,23 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => {
   const views: FakeView[] = [];
+  const bgHosts: FakeBrowserWindow[] = [];
   const addChildView = vi.fn();
   const removeChildView = vi.fn();
+  const bgAddChildView = vi.fn();
+  const bgRemoveChildView = vi.fn();
+
+  class FakeBrowserWindow {
+    destroyed = false;
+    contentView = { addChildView: bgAddChildView, removeChildView: bgRemoveChildView };
+    setIgnoreMouseEvents = vi.fn();
+    showInactive = vi.fn();
+    destroy = vi.fn(() => { this.destroyed = true; });
+    isDestroyed = (): boolean => this.destroyed;
+    constructor(public readonly options: Record<string, unknown>) {
+      bgHosts.push(this);
+    }
+  }
 
   class FakeWebContents {
     destroyed = false;
@@ -57,7 +72,7 @@ const hoisted = vi.hoisted(() => {
     setVisible(next: boolean): void { this.visible = next; this.setVisibleLog.push(next); }
   }
 
-  return { views, addChildView, removeChildView, FakeView, FakeWebContents };
+  return { views, bgHosts, addChildView, removeChildView, bgAddChildView, bgRemoveChildView, FakeView, FakeWebContents, FakeBrowserWindow };
 });
 
 type FakeWebContents = InstanceType<typeof hoisted.FakeWebContents>;
@@ -71,6 +86,7 @@ type FakeView = { webContents: FakeWebContents } & {
 };
 
 vi.mock("electron", () => ({
+  BrowserWindow: hoisted.FakeBrowserWindow,
   WebContentsView: hoisted.FakeView,
   shell: { openExternal: vi.fn(async () => undefined) }
 }));
@@ -95,8 +111,11 @@ function landOnPage(view: FakeView, url = "https://example.com/page"): void {
 
 beforeEach(() => {
   hoisted.views.length = 0;
+  hoisted.bgHosts.length = 0;
   hoisted.addChildView.mockClear();
   hoisted.removeChildView.mockClear();
+  hoisted.bgAddChildView.mockClear();
+  hoisted.bgRemoveChildView.mockClear();
 });
 
 describe("preview tab visibility contract", () => {
@@ -217,6 +236,67 @@ describe("preview tab visibility contract", () => {
     expect(view.visible).toBe(false);
     expect(view.webContents.destroyed).toBe(true);
     expect(hoisted.removeChildView).toHaveBeenCalledWith(view);
+    controller.dispose();
+  });
+
+  it("后台宿主使用屏外零透明 showInactive 窗口且穿透鼠标事件（保证 CDP 视口/元素截图出帧）", async () => {
+    const controller = makeController();
+    controller.ensureTab("bg-tab", { background: true });
+    expect(hoisted.bgHosts).toHaveLength(1);
+    const host = hoisted.bgHosts[0]!;
+    expect(host.options).toMatchObject({
+      show: false,
+      x: -32_000,
+      y: -32_000,
+      width: 1280,
+      height: 800,
+      frame: false,
+      opacity: 0,
+      hasShadow: false,
+      skipTaskbar: true,
+      focusable: false
+    });
+    expect(host.setIgnoreMouseEvents).toHaveBeenCalledWith(true);
+    expect(host.showInactive).toHaveBeenCalledTimes(1);
+    expect(hoisted.bgAddChildView).toHaveBeenCalledWith(hoisted.views[0]);
+    expect(controller.isTabBackgroundHosted("bg-tab")).toBe(true);
+
+    // 拉到前台围观后再放回后台：无损迁移且复用同一个后台宿主
+    await controller.handle({ type: "bounds", tabId: "bg-tab", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "bg-tab", visible: true });
+    expect(hoisted.bgRemoveChildView).toHaveBeenCalledWith(hoisted.views[0]);
+    expect(hoisted.addChildView).toHaveBeenCalledWith(hoisted.views[0]);
+    expect(controller.isTabBackgroundHosted("bg-tab")).toBe(false);
+
+    await controller.handle({ type: "visible", tabId: "bg-tab", visible: false });
+    expect(hoisted.bgHosts).toHaveLength(1);
+    expect(controller.isTabBackgroundHosted("bg-tab")).toBe(true);
+    controller.dispose();
+    expect(host.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it("导航期间发生 render-process-gone 崩溃时，失败诊断保留崩溃原因而非只报 ERR_FAILED", async () => {
+    const controller = makeController();
+    controller.ensureTab("crash-tab", { background: true });
+    const view = hoisted.views[0]!;
+    await controller.ensurePageReady("crash-tab");
+
+    view.webContents.loadURL.mockImplementationOnce(async () => {
+      view.webContents.emit("render-process-gone", {}, { reason: "crashed" });
+      throw new Error("ERR_FAILED (-2) loading 'https://example.com/'");
+    });
+
+    const state = await controller.handle({ type: "navigate", tabId: "crash-tab", url: "https://example.com/" });
+    expect(state.loading).toBe(false);
+    expect(state.error).toContain("页面渲染进程已停止（crashed）");
+    expect(state.error).toContain("ERR_FAILED (-2)");
+
+    // 下一次恢复正常导航后，旧崩溃原因被清掉，不污染后续报错
+    view.webContents.loadURL.mockImplementationOnce(async () => {
+      throw new Error("ERR_CONNECTION_REFUSED (-102) loading 'http://127.0.0.1:5199/'");
+    });
+    const nextState = await controller.handle({ type: "navigate", tabId: "crash-tab", url: "http://127.0.0.1:5199/" });
+    expect(nextState.error).toBe("ERR_CONNECTION_REFUSED (-102) loading 'http://127.0.0.1:5199/'");
     controller.dispose();
   });
 });

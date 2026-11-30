@@ -193,6 +193,8 @@ interface BrowserTabView {
    * 渲染端由 BrowserPreview 在挂载/切回时消费一次（见该组件的 initialUrl effect）。
    */
   meta?: { initialUrl?: string; galleryId?: string };
+  /** 本轮导航期间发生的渲染进程崩溃原因（避免随后 loadURL 的通用 ERR_FAILED 把真因覆盖掉）。 */
+  lastCrashReason?: string;
 }
 
 export class BrowserPreviewController {
@@ -545,16 +547,33 @@ export class BrowserPreviewController {
 
   private ensureBackgroundHost(): BrowserWindow {
     if (this.backgroundHost && !this.backgroundHost.isDestroyed()) return this.backgroundHost;
-    this.backgroundHost = new BrowserWindow({
+    // 后台宿主必须在合成器里保持活跃表面：真机实测（Electron 43.2.0 / Windows）
+    // 纯 `show: false` 窗口没有可见 frame sink，导致 CDP 视口截图与元素 clip 截图
+    // 挂死超时；改用屏外零透明 `showInactive()` + 穿透鼠标事件 + 不进任务栏/不抢焦点，
+    // 视口/整页/元素截图均可在 ~60-100ms 内稳定出帧，且对用户完全无感。
+    const host = new BrowserWindow({
       show: false,
+      x: -32_000,
+      y: -32_000,
       width: BACKGROUND_VIEWPORT_BOUNDS.width,
       height: BACKGROUND_VIEWPORT_BOUNDS.height,
       useContentSize: true,
+      frame: false,
+      opacity: 0,
+      hasShadow: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
       skipTaskbar: true,
       focusable: false,
       webPreferences: { backgroundThrottling: false }
     });
-    return this.backgroundHost;
+    host.setIgnoreMouseEvents?.(true);
+    host.showInactive?.();
+    this.backgroundHost = host;
+    return host;
   }
 
   private detachView(wrapper: BrowserTabView): void {
@@ -722,7 +741,12 @@ export class BrowserPreviewController {
       this.refreshState(tabId, { loading: false });
       this.scheduleContentMeasure(tabId, 250);
     });
-    contents.on("did-navigate", (_event, url) => { if (this.isSeedPhase(tabId)) return; this.refreshState(tabId, { url, error: undefined }); });
+    contents.on("did-navigate", (_event, url) => {
+      if (this.isSeedPhase(tabId)) return;
+      const current = this.tabs.get(tabId);
+      if (current) current.lastCrashReason = undefined;
+      this.refreshState(tabId, { url, error: undefined });
+    });
     contents.on("did-navigate-in-page", (_event, url) => { if (this.isSeedPhase(tabId)) return; this.refreshState(tabId, { url, error: undefined }); });
     contents.on("page-title-updated", (event, title) => {
       event.preventDefault();
@@ -734,6 +758,8 @@ export class BrowserPreviewController {
       this.refreshState(tabId, { loading: false, url: validatedURL, error: errorDescription });
     });
     contents.on("render-process-gone", (_event, details) => {
+      const current = this.tabs.get(tabId);
+      if (current) current.lastCrashReason = details.reason;
       this.updateState(tabId, { loading: false, error: `页面渲染进程已停止：${details.reason}` });
     });
     this.layoutTab(tabId);
@@ -1009,6 +1035,7 @@ export class BrowserPreviewController {
     await this.ensurePageReady(tabId);
     // 真实导航开始：预置空白阶段结束，文档事件自此正常写进 state。
     wrapper.seeded = false;
+    wrapper.lastCrashReason = undefined;
     // 新页面内容未知：先清掉旧量测，等 did-stop-loading 后重测。
     wrapper.measuredContent = undefined;
     this.updateState(tabId, { attached: true, url, title: "", loading: true, error: undefined, contentWidth: undefined, contentHeight: undefined });
@@ -1032,7 +1059,11 @@ export class BrowserPreviewController {
       loading: !contents.isDestroyed() && contents.isLoading()
     });
     if (outcome === "failed") {
-      this.refreshState(tabId, { loading: false, url, error: error ?? "网页加载失败" });
+      const detail = error ?? "网页加载失败";
+      const reportedError = wrapper.lastCrashReason
+        ? `页面渲染进程已停止（${wrapper.lastCrashReason}）：${detail}`
+        : detail;
+      this.refreshState(tabId, { loading: false, url, error: reportedError });
       return;
     }
     // done / still-loading 都以真实状态收尾（still-loading 时 loading 保持 true，
