@@ -7,6 +7,7 @@ import {
   formatCallbackDurationSeconds,
   normalizePersonalSettings,
   parsePersonalTaskCallbackText,
+  personalChannelEnabled,
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE,
@@ -154,6 +155,32 @@ describe("shared/personal", () => {
     // Falls back to enabled custom when Feishu is disabled.
     const disabledFeishu: ImSettings = { enabled: true, channels: [{ ...FEISHU, enabled: false }, CUSTOM] };
     expect(resolvePersonalPrimaryChannel(disabledFeishu, { enabled: true })?.id).toBe("custom-ops");
+  });
+
+  it("个人总控可显式关闭对外通道：关闭态落盘、关闭后不选主通道、重新启用恢复上次值", () => {
+    const im: ImSettings = { enabled: true, channels: [CUSTOM, FEISHU] };
+    // 只有显式 false 才落字段；true / 缺省都不写（旧配置行为不变）。
+    expect(normalizePersonalSettings({ enabled: true, channelEnabled: false })).toEqual({ enabled: true, channelEnabled: false });
+    expect(normalizePersonalSettings({ enabled: true, channelEnabled: true })).toEqual({ enabled: true });
+    // 只关了通道也算一份有效配置：工作台模式下先关掉，重启后仍然是关的。
+    expect(normalizePersonalSettings({ enabled: false, channelEnabled: false })).toEqual({ enabled: false, channelEnabled: false });
+
+    // 关闭后不选主通道：自动兜底失效，也不会因为「没有通道」而报错。
+    const closed = normalizePersonalSettings({ enabled: true, channelEnabled: false, primaryChannelId: "custom-ops" });
+    expect(personalChannelEnabled(closed)).toBe(false);
+    expect(resolvePersonalPrimaryChannel(im, closed)).toBeUndefined();
+    expect(resolvePersonalPrimaryChannel({ enabled: true, channels: [] }, closed)).toBeUndefined();
+
+    // 从关闭切回启用：上次选的主通道原样还在。
+    const reopened = normalizePersonalSettings({ ...closed, channelEnabled: true });
+    expect(reopened?.channelEnabled).toBeUndefined();
+    expect(reopened?.primaryChannelId).toBe("custom-ops");
+    expect(personalChannelEnabled(reopened)).toBe(true);
+    expect(resolvePersonalPrimaryChannel(im, reopened)?.id).toBe("custom-ops");
+
+    // 旧配置（完全没这个字段）= 启用。
+    expect(personalChannelEnabled(undefined)).toBe(true);
+    expect(personalChannelEnabled({ enabled: true })).toBe(true);
   });
 
   it("preserves valid avatar data URLs and resolves custom > bound agent > undefined", () => {

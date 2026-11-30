@@ -29,6 +29,7 @@ import type {
 import {
   effectivePersonalWorkerAccessMode,
   normalizePersonalWorkspaceKey,
+  personalChannelEnabled,
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE,
@@ -71,6 +72,8 @@ interface PersonalDraft {
   defaultThinkingLevel: string;
   divMode: string;
   primaryChannelId: string;
+  /** 是否启用对外单一 IM 通道（缺省 true；false = 仅桌面端运行）。 */
+  channelEnabled: boolean;
   workerAccessMode: AccessMode;
   routes: PersonalRouteDraft[];
   allowedAgentIds: string[];
@@ -155,6 +158,7 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     defaultThinkingLevel: personal?.defaultThinkingLevel ?? "",
     divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
+    channelEnabled: personalChannelEnabled(personal),
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
     routes: routesToDraft(personal?.routes),
     allowedAgentIds: [...(personal?.allowedAgentIds ?? [])]
@@ -210,6 +214,7 @@ export function PersonalSettings({
     defaultThinkingLevel: personal?.defaultThinkingLevel ?? "",
     divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
+    channelEnabled: personalChannelEnabled(personal),
     workerAccessMode: personal?.workerAccessMode ?? "",
     routes: personal?.routes ?? [],
     allowedAgentIds: personal?.allowedAgentIds ?? []
@@ -253,6 +258,8 @@ export function PersonalSettings({
       ...(draft.divMode ? { divMode: draft.divMode as DivBubbleMode } : {}),
       ...(draft.agentId.trim() ? { agentId: draft.agentId.trim() } : {}),
       ...(draft.primaryChannelId.trim() ? { primaryChannelId: draft.primaryChannelId.trim() } : {}),
+      // 关闭态才落字段；开启态不写（缺省即启用，旧配置行为不变）。
+      ...(draft.channelEnabled ? {} : { channelEnabled: false }),
       workerAccessMode: draft.workerAccessMode,
       ...(normalizedRoutes.length > 0 ? { routes: normalizedRoutes } : {}),
       ...(draft.allowedAgentIds.length > 0 ? { allowedAgentIds: draft.allowedAgentIds } : {}),
@@ -718,7 +725,7 @@ export function PersonalSettings({
         <section className="agent-card" aria-label="对外单一 Bot 入口">
           <div className="agent-card-head">
             <strong>对外单一 Bot 入口</strong>
-            <small>进入个人总控模式后，对外只保留这一个 IM Bot，其余通道自动挂起且不丢失配置</small>
+            <small>进入个人总控模式后，对外只保留这一个 IM Bot，其余通道自动挂起且不丢失配置（也可整体关闭，仅桌面端运行）</small>
             <span className="agent-card-actions">
               <button type="button" className="secondary-button compact-button" onClick={onOpenImSettings}>
                 <Radio size={13} />
@@ -727,10 +734,24 @@ export function PersonalSettings({
             </span>
           </div>
           <div className="agent-card-body">
+            {/* 开关在最上面：关掉后不再要求选主通道，也不会因此报错。 */}
+            <label className="personal-channel-switch">
+              <input
+                type="checkbox"
+                checked={draft.channelEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, channelEnabled: event.target.checked }))}
+              />
+              <span>
+                <strong>{draft.channelEnabled ? "已启用对外通道（手机 / 飞书对话）" : "通道已关闭 · 个人总控仅在桌面端运行"}</strong>
+                <small>关闭后不建立任何 IM 连接，也不要求配置通道；「消息通道」里的原有配置原样保留，重新开启后仍沿用上次选择的主通道。</small>
+              </span>
+            </label>
+
             <label className="agent-field">
               <span>主入口通道</span>
               <select
                 value={draft.primaryChannelId}
+                disabled={!draft.channelEnabled}
                 onChange={(event) => setDraft((cur) => ({ ...cur, primaryChannelId: event.target.value }))}
               >
                 <option value="">自动选取已启用的主通道（飞书优先）</option>
@@ -742,22 +763,26 @@ export function PersonalSettings({
               </select>
             </label>
 
-            <div className="personal-settings-im-preview">
-              <span className={`personal-bot-dot${imMasterEnabled && previewPrimaryStatus?.state === "connected" ? " online" : ""}`} />
+            <div className={`personal-settings-im-preview${draft.channelEnabled ? "" : " is-off"}`}>
+              <span className={`personal-bot-dot${draft.channelEnabled && imMasterEnabled && previewPrimaryStatus?.state === "connected" ? " online" : ""}`} />
               <div className="personal-settings-im-copy">
                 <strong>
-                  {previewPrimaryChannel
-                    ? `${channelLabel(previewPrimaryChannel)}${previewPrimaryStatus?.botName ? ` · ${previewPrimaryStatus.botName}` : ""}`
-                    : "尚未配置外部 IM 通道"}
+                  {!draft.channelEnabled
+                    ? "通道已关闭 · 仅桌面端运行"
+                    : previewPrimaryChannel
+                      ? `${channelLabel(previewPrimaryChannel)}${previewPrimaryStatus?.botName ? ` · ${previewPrimaryStatus.botName}` : ""}`
+                      : "尚未配置外部 IM 通道（可选）"}
                 </strong>
                 <small>
-                  {previewPrimaryChannel
-                    ? !imMasterEnabled
-                      ? "IM 总开关当前关闭，个人总控仅在桌面端运行；如需手机/飞书对话请在「消息通道」打开总开关。"
-                      : suspendedChannels.length > 0
-                        ? `启用总控模式时，其余 ${suspendedChannels.length} 条已启用通道（${suspendedChannels.map(channelLabel).join("、")}）将自动挂起，切回工作台后原样恢复。`
-                        : "该通道已与桌面个人总控共享同一条主线会话。"
-                    : "当前仅桌面端运行。点击右上角「管理消息通道」即可接入飞书或自定义 Bot。"}
+                  {!draft.channelEnabled
+                    ? "总控页面（顶栏、作品墙、后台任务派发）不受影响；重新勾选上方开关后再保存，即恢复对外 Bot。"
+                    : previewPrimaryChannel
+                      ? !imMasterEnabled
+                        ? "IM 总开关当前关闭，个人总控仅在桌面端运行；如需手机/飞书对话请在「消息通道」打开总开关。"
+                        : suspendedChannels.length > 0
+                          ? `启用总控模式时，其余 ${suspendedChannels.length} 条已启用通道（${suspendedChannels.map(channelLabel).join("、")}）将自动挂起，切回工作台后原样恢复。`
+                          : "该通道已与桌面个人总控共享同一条主线会话。"
+                      : "当前仅桌面端运行（不是错误项）。需要手机/飞书对话时，点击右上角「管理消息通道」接入飞书或自定义 Bot。"}
                 </small>
               </div>
             </div>
@@ -799,7 +824,9 @@ export function PersonalSettings({
                   <strong>个人主线会话</strong>
                   <small>
                     {personal?.mainSessionPath
-                      ? "已持久化主线：桌面端与外部单一 Bot 实时共享同一条对话。"
+                      ? draft.channelEnabled
+                        ? "已持久化主线：桌面端与外部单一 Bot 实时共享同一条对话。"
+                        : "已持久化主线：当前仅桌面端使用；重新开启对外通道后外部 Bot 会直接接上这条主线。"
                       : "进入个人总控模式后将自动创建并持久化主线对话。"}
                   </small>
                 </div>

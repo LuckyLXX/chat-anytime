@@ -484,7 +484,7 @@ export interface ImChannelStatus {
   lastEventSummary?: string;
   lastIgnored?: string;
   lastError?: string;
-  /** Personal 模式开启时的通道角色：primary=唯一对外 Bot，suspended=已安全挂起（切回工作台恢复）。 */
+  /** Personal 模式开启时的通道角色：primary=唯一对外 Bot，suspended=已安全挂起（切回工作台或重新开启对外通道后恢复）。 */
   personalRole?: "primary" | "suspended";
 }
 
@@ -542,6 +542,12 @@ export interface PersonalModeSettings {
   agentId?: string;
   /** Personal 模式下唯一对外提供服务的 IM 通道 id；缺省自动选取已启用的主通道（飞书优先）。 */
   primaryChannelId?: string;
+  /**
+   * 是否启用「对外单一 IM 通道」：缺省 true（旧配置行为不变）。
+   * false = 个人总控仅桌面端运行——不绑定主通道、不建立任何 IM 连接（消息通道里的
+   * 原配置原样保留，重新开启或切回工作台即恢复）。用户显式关闭才停用。
+   */
+  channelEnabled?: boolean;
   /** 后台派发任务的默认权限模式；缺省 `"workspace"`（工作区内写放行，高风险审批回传单 Bot）。 */
   workerAccessMode?: AccessMode;
   /** 显式项目路由表（由 roster_list 置顶返回）。 */

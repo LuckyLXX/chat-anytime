@@ -70,7 +70,7 @@
 
 **SSH** — 分层：ssh2 客户端在主进程、14 个 `ssh_*` 工具在 utility 走 RPC。硬事实：完成检测用 OSC 633 标记且**必须是字符级状态机**（远端 readline 会把回显折行并重复边界字符，行正则永远匹配不上）；`client.setNoDelay(true)` 必须显式开；resize 是 `setWindow(rows, cols, …)` 的 ssh2 口径；exec 通道**必须排水**，否则 `close` 永远不来；SFTP 上传在 OPEN 回调前不读流、超时是 idle 预算且先 `stat` 核对远端大小；密码默认不进 AI transcript——唯一口子是 `settings.ssh.allowAiPassword`（缺省关，工具层 + 主进程双门禁）放开 `ssh_connect` 的 password/rememberPassword；`host-save`/`host-import` 任何设置下都不带密码，AI 密码被拒必须快速失败而不是等 90s 输入预算。细节 → 记忆「PiDesktop SSH 指纹信任与主机建管（AI 侧）」。
 
-**IM 通道** — 飞书长连接与自定义通道共用一套网关，只按 kind 选适配器；会话标题 `<通道名> · <对方>`、IM 会话强制关 Div 气泡（飞书卡片不渲染 HTML）；密钥只在 credentials.json（safeStorage）。自定义通道可勾「放行所有 peerId」（`allowAny`，鉴权交给上游脚本；默认仍是 deny-first——空白名单 = 不服务任何人，飞书分支净化时丢弃该字段）。IM 新建会话的模型按**会话归属角色**的 `defaultModel` 解析（`pickNewSessionModel`，不读全局激活角色；旧实现读 `currentAgent` 导致通道指定的角色用错默认模型）。细节 → 记忆「PiDesktop 飞书 IM 通道（长连接 P1）实现事实」。
+**IM 通道** — 飞书长连接与自定义通道共用一套网关，只按 kind 选适配器；会话标题 `<通道名> · <对方>`、IM 会话强制关 Div 气泡（飞书卡片不渲染 HTML）；密钥只在 credentials.json（safeStorage）。自定义通道可勾「放行所有 peerId」（`allowAny`，鉴权交给上游脚本；默认仍是 deny-first——空白名单 = 不服务任何人，飞书分支净化时丢弃该字段）。IM 新建会话的模型按**会话归属角色**的 `defaultModel` 解析（`pickNewSessionModel`，不读全局激活角色；旧实现读 `currentAgent` 导致通道指定的角色用错默认模型）。个人总控可整体关闭对外通道（`settings.personal.channelEnabled:false`，缺省开=旧行为）：关闭时 `resolvePersonalPrimaryChannel` 恒为 undefined，网关把全部通道标 `suspended` 且不建任何连接、不打日志，`primaryChannelId` 原样保留供重新启用。细节 → 记忆「PiDesktop 飞书 IM 通道（长连接 P1）实现事实」。
 
 **Vision** — 图片永远留在会话 transcript；无图片输入能力的模型在传输层剥离图片 + 尾部 hint 引导 `recognize_images`；`settings.providers[].models[].imageInput` 覆盖目录元数据，是唯一判据。工具 schema 字节稳定。
 

@@ -2,7 +2,7 @@ import { ChevronDown, MessageSquare, PlugZap, Save, ShieldCheck, Wifi, WifiOff }
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { AccessMode, ImChannelConfig } from "../../shared/protocol";
 import { normalizeImAllowFrom } from "../../shared/im";
-import { resolvePersonalPrimaryChannel } from "../../shared/personal";
+import { personalChannelEnabled, resolvePersonalPrimaryChannel } from "../../shared/personal";
 import { ImCustomChannelSettings, customChannelStatus } from "./ImCustomChannelSettings";
 import { useDesktopStore } from "./store";
 
@@ -496,7 +496,9 @@ export function ImChannelSettings(): ReactNode {
   }, [customChannels, newDraft]);
 
   const feishuStatus = imStatus?.channels.find((item) => item.channelId === FEISHU_CHANNEL_ID);
-  const feishuBadge = statusLabel(masterEnabled ? feishuStatus?.state : "disabled");
+  // 个人总控接管（含「已关闭通道」）时显示「已挂起」，不让用户误以为是自己把通道关了。
+  const feishuSuspended = masterEnabled && feishuStatus?.personalRole === "suspended";
+  const feishuBadge = feishuSuspended ? { text: "已挂起", tone: "off" as const } : statusLabel(masterEnabled ? feishuStatus?.state : "disabled");
   const detailChannel = customDetailId ? customChannels.find((channel) => channel.id === customDetailId) : undefined;
 
   function newChannelId(): string {
@@ -533,6 +535,7 @@ export function ImChannelSettings(): ReactNode {
 
   const draftVisible = Boolean(newDraft && !customChannels.some((channel) => channel.id === newDraft.id));
   const personalEnabled = settings.personal?.enabled === true;
+  const personalChannelOn = personalChannelEnabled(settings.personal);
   const personalPrimary = personalEnabled ? resolvePersonalPrimaryChannel(settings.im, settings.personal) : undefined;
 
   return (
@@ -556,9 +559,11 @@ export function ImChannelSettings(): ReactNode {
         <div className="im-personal-banner" role="status">
           <strong>Personal Agent 单入口模式已开启：</strong>
           <span>
-            {personalPrimary
-              ? `对外仅由「${personalPrimary.label?.trim() || (personalPrimary.kind === "feishu" ? "飞书" : personalPrimary.id)}」提供服务并路由至个人总控主线；其余通道已安全挂起，切回工作台后自动恢复。`
-              : "启用一条通道后将自动作为唯一对外 Bot 接入个人总控主线。"}
+            {!personalChannelOn
+              ? "个人总控已在「总控配置 → 对外单一 Bot 入口」里关闭通道：当前仅在桌面端运行，下列通道配置原样保留但不会建立连接；到总控配置重新勾选后即恢复。"
+              : personalPrimary
+                ? `对外仅由「${personalPrimary.label?.trim() || (personalPrimary.kind === "feishu" ? "飞书" : personalPrimary.id)}」提供服务并路由至个人总控主线；其余通道已安全挂起，切回工作台后自动恢复。`
+                : "没有可用通道时个人总控仅在桌面端运行；启用一条通道并保存后会自动作为唯一对外 Bot 接入个人总控主线。"}
           </span>
         </div>
       )}
@@ -580,7 +585,9 @@ export function ImChannelSettings(): ReactNode {
             />
             {customChannels.map((channel) => {
               const status = imStatus?.channels.find((item) => item.channelId === channel.id);
-              const badge = customChannelStatus(masterEnabled ? status?.state : "disabled");
+              const badge = masterEnabled && status?.personalRole === "suspended"
+                ? { text: "已挂起", tone: "off" as const }
+                : customChannelStatus(masterEnabled ? status?.state : "disabled");
               // 端口 0 = 随机：运行中时以实际监听地址为准，否则显示配置里的 host:port。
               const where = status?.endpoint
                 ? status.endpoint.replace(/^https?:\/\//u, "").replace(/\/v1$/u, "")

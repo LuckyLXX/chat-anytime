@@ -5700,6 +5700,48 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
   font-size: 11px;
   line-height: 1.5;
 }
+/* 通道开关行：勾上=启用对外单 Bot，取消=仅桌面端运行（不是错误态）。 */
+.personal-channel-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+}
+.personal-channel-switch input {
+  width: 14px;
+  height: 14px;
+  margin: 2px 0 0;
+  flex: 0 0 auto;
+}
+.personal-channel-switch > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.personal-channel-switch strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.personal-channel-switch small {
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+.personal-settings-im-preview.is-off {
+  border-style: dashed;
+}
+.personal-settings-im-preview.is-off .personal-settings-im-copy strong {
+  color: var(--text-muted);
+}
+.personal-settings .agent-field select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
 .personal-access-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));

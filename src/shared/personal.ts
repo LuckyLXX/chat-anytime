@@ -145,6 +145,8 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     : undefined;
   const agentId = trimmed(raw.agentId);
   const primaryChannelId = trimmed(raw.primaryChannelId);
+  // 通道开关：只记显式的 false（缺省 = 启用，旧配置行为不变）。
+  const channelEnabled = raw.channelEnabled === false ? false : undefined;
   const workerAccessMode = VALID_ACCESS_MODES.includes(raw.workerAccessMode as AccessMode)
     ? (raw.workerAccessMode as AccessMode)
     : undefined;
@@ -162,6 +164,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && !divMode
     && !agentId
     && !primaryChannelId
+    && channelEnabled !== false
     && !workerAccessMode
     && !routes
     && !allowedAgentIds
@@ -180,6 +183,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(divMode ? { divMode } : {}),
     ...(agentId ? { agentId } : {}),
     ...(primaryChannelId ? { primaryChannelId } : {}),
+    ...(channelEnabled === false ? { channelEnabled: false } : {}),
     ...(workerAccessMode ? { workerAccessMode } : {}),
     ...(routes ? { routes } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
@@ -443,9 +447,15 @@ export function parsePersonalTaskCallbackText(text: string): ParsedPersonalTaskC
   };
 }
 
+/** 个人总控是否启用「对外单一 IM 通道」（缺省 true；只有显式 `channelEnabled: false` 才关闭）。 */
+export function personalChannelEnabled(personal?: PersonalModeSettings): boolean {
+  return personal?.channelEnabled !== false;
+}
+
 /**
  * 解析 Personal 模式下唯一对外提供服务的 IM 主通道：
  * - Personal 模式未开启：返回 undefined（工作台模式，全部已启用通道各自按原配置运行）；
+ * - 显式关闭通道（`channelEnabled: false`）：返回 undefined（个人总控仅桌面端运行，不接管任何通道）；
  * - 指定了 `primaryChannelId` 且该通道存在于 `im.channels`：以它为唯一对外 Bot；
  * - 未指定或指向已删除通道：优先选择第一条 `enabled` 的飞书通道 → 第一条 `enabled` 通道 → 第一条已配置通道；
  * - 无任何通道时返回 undefined。
@@ -455,6 +465,7 @@ export function resolvePersonalPrimaryChannel(
   personal: PersonalModeSettings | undefined
 ): ImChannelConfig | undefined {
   if (!personal?.enabled) return undefined;
+  if (!personalChannelEnabled(personal)) return undefined;
   const channels = im?.channels ?? [];
   if (channels.length === 0) return undefined;
   if (personal.primaryChannelId) {

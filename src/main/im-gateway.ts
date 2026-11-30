@@ -9,7 +9,7 @@ import {
   splitByBytes,
   splitMarkdown
 } from "../shared/im.js";
-import { resolvePersonalPrimaryChannel } from "../shared/personal.js";
+import { personalChannelEnabled, resolvePersonalPrimaryChannel } from "../shared/personal.js";
 import type {
   AccessMode,
   DesktopSettings,
@@ -256,10 +256,24 @@ export class ImGateway {
       return;
     }
     const personalActive = settings?.personal?.enabled === true;
+    const personalChannelOn = personalChannelEnabled(settings?.personal);
     const personalPrimary = resolvePersonalPrimaryChannel(im, settings?.personal);
     for (const channel of im.channels) {
       const secret = this.deps.getSecret({ id: channel.id, kind: channel.kind })?.trim() ?? "";
       const base = { channelId: channel.id, updatedAt: this.now() } as const;
+      if (personalActive && !personalChannelOn) {
+        // 用户显式关闭了个人总控的对外通道（settings.personal.channelEnabled = false）：
+        // 全部通道安全挂起——不建连接、不删配置、不打日志（这是用户的选择，不是异常）；
+        // 重新开启或切回工作台时 start() 会按原配置恢复。
+        this.channels.set(channel.id, {
+          config: channel,
+          secret,
+          api: this.apiFor(channel, secret),
+          ws: this.noopWs(),
+          status: { ...base, state: "disabled", personalRole: "suspended", message: "个人总控已关闭对外通道（重新开启或切回工作台后自动恢复）" }
+        });
+        continue;
+      }
       if (personalActive && personalPrimary && channel.id !== personalPrimary.id) {
         // Personal 模式单一 Bot 收敛：非主通道安全挂起（不建连接、不删配置），切回工作台即恢复。
         this.channels.set(channel.id, {

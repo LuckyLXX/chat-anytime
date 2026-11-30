@@ -86,6 +86,7 @@ import { PersonalTopbarActions } from "./components/PersonalTopbarActions";
 import { PersonalSettings } from "./PersonalSettings";
 import {
   PERSONAL_BUILTIN_AGENT_ID,
+  personalChannelEnabled,
   resolvePersonalAvatar,
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
@@ -587,6 +588,8 @@ export function App(): ReactNode {
     [settings.agents, personalSettings]
   );
   const personalPrimaryChannel = personalModeActive ? resolvePersonalPrimaryChannel(settings.im, personalSettings) : undefined;
+  /** 个人总控是否启用对外通道（缺省开；显式关闭时顶栏显示「通道已关闭」并提供重新开启入口）。 */
+  const personalChannelOn = personalChannelEnabled(personalSettings);
   const personalPrimaryStatus = personalPrimaryChannel
     ? imStatus?.channels.find((item) => item.channelId === personalPrimaryChannel.id)
     : undefined;
@@ -3366,19 +3369,23 @@ export function App(): ReactNode {
                 </span>
                 <button
                   type="button"
-                  className={`personal-bot-pill${settings.im?.enabled && personalPrimaryStatus?.state === "connected" ? " is-online" : ""}`}
-                  title="点击配置单一对外 IM Bot 通道"
-                  onClick={() => openSettingsOn("im")}
+                  className={`personal-bot-pill${personalChannelOn && settings.im?.enabled && personalPrimaryStatus?.state === "connected" ? " is-online" : ""}`}
+                  title={personalChannelOn
+                    ? "点击配置单一对外 IM Bot 通道"
+                    : "个人总控的对外通道已关闭（仅桌面端运行）· 点击到总控配置重新开启"}
+                  onClick={() => openSettingsOn(personalChannelOn ? "im" : "personal")}
                 >
                   <span className="personal-bot-pill-dot" />
                   <span>
-                    {personalPrimaryChannel
-                      ? settings.im?.enabled
-                        ? (personalPrimaryStatus?.state === "connected"
-                            ? `对外单一 Bot：${personalPrimaryStatus.botName || personalPrimaryChannel.label || (personalPrimaryChannel.kind === "feishu" ? "飞书" : personalPrimaryChannel.id)}`
-                            : `${personalPrimaryChannel.label || (personalPrimaryChannel.kind === "feishu" ? "飞书" : personalPrimaryChannel.id)} · ${personalPrimaryStatus?.state === "connecting" ? "连接中" : "未连上"}`)
-                        : "外部 IM 总开关未开"
-                      : "配置外部单一 Bot"}
+                    {!personalChannelOn
+                      ? "通道已关闭 · 仅桌面端运行"
+                      : personalPrimaryChannel
+                        ? settings.im?.enabled
+                          ? (personalPrimaryStatus?.state === "connected"
+                              ? `对外单一 Bot：${personalPrimaryStatus.botName || personalPrimaryChannel.label || (personalPrimaryChannel.kind === "feishu" ? "飞书" : personalPrimaryChannel.id)}`
+                              : `${personalPrimaryChannel.label || (personalPrimaryChannel.kind === "feishu" ? "飞书" : personalPrimaryChannel.id)} · ${personalPrimaryStatus?.state === "connecting" ? "连接中" : "未连上"}`)
+                          : "外部 IM 总开关未开"
+                        : "配置外部单一 Bot（可选）"}
                   </span>
                 </button>
               </div>

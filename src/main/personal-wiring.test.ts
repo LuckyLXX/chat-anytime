@@ -192,6 +192,84 @@ describe("Personal Agent IM single-bot takeover & closed-loop behavior", () => {
     expect(statusInWorkbench.channels.find((c) => c.channelId === "custom-bridge")?.personalRole).toBeUndefined();
     gateway.dispose();
   });
+
+  it("个人总控显式关闭通道后不建连接、全部挂起、且不刷日志（重新开启即恢复）", async () => {
+    const dir = await makeTempDir();
+    const closedSettings = makeSettings(true);
+    closedSettings.personal = { ...closedSettings.personal!, enabled: true, channelEnabled: false };
+    let currentSettings = closedSettings;
+    const startedIds: string[] = [];
+    const createWsCalls: string[] = [];
+    const logs: Array<{ level: string; message: string }> = [];
+    const sentCards: unknown[] = [];
+    const sentCommands: RuntimeCommand[] = [];
+
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      getSettings: () => currentSettings,
+      getSecret: () => "secret-token",
+      sendCommand: (cmd) => sentCommands.push(cmd),
+      push: () => undefined,
+      log: (level, message) => logs.push({ level, message }),
+      makeApprovalCode: () => "ABCD2345",
+      createApi: (): ImApiLike => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "个人管家 Bot" } }),
+        sendText: async () => ({ ok: true, data: { messageId: "m-text" } }),
+        sendCard: async (chatId, card) => {
+          sentCards.push({ chatId, card });
+          return { ok: true, data: { messageId: `m-card-${sentCards.length}` } };
+        },
+        patchCard: async (messageId) => ({ ok: true, data: { messageId } })
+      }),
+      createWs: (config, _secret, handlers): ImWsLike => {
+        createWsCalls.push(config.id);
+        return {
+          start: async () => {
+            startedIds.push(config.id);
+            handlers.onStatus("connected");
+          },
+          dispose: () => undefined
+        };
+      }
+    });
+
+    gateway.start();
+    await Promise.resolve();
+    // 链路不启动：连 transport 都不建，就不可能报错或抢通道。
+    expect(createWsCalls).toEqual([]);
+    expect(startedIds).toEqual([]);
+    // 两条通道都被安全挂起（不删配置、不丢密钥）。
+    const closed = gateway.status();
+    expect(closed.channels.map((c) => [c.channelId, c.state, c.personalRole])).toEqual([
+      ["feishu", "disabled", "suspended"],
+      ["custom-bridge", "disabled", "suspended"]
+    ]);
+    // 关闭是用户的选择，不是异常：启动过程一条日志都不该刷。
+    expect(logs).toEqual([]);
+
+    // 后台任务回报不会误发：没有主通道就没有可推送的会话。
+    gateway.handleRuntimeMessage({
+      type: "im.proactive",
+      sessionId: "sess-personal-main",
+      title: "Personal Agent · 任务回报",
+      text: "✅ 已完成",
+      tone: "answer"
+    });
+    await Promise.resolve();
+    expect(sentCards).toEqual([]);
+    expect(sentCommands).toEqual([]);
+
+    // 重新开启：原有单 Bot 收敛语义恢复（主通道连上、其余挂起）。
+    currentSettings = makeSettings(true);
+    gateway.restart();
+    await Promise.resolve();
+    expect(createWsCalls).toEqual(["feishu"]);
+    expect(startedIds).toEqual(["feishu"]);
+    expect(gateway.status().channels.find((c) => c.channelId === "feishu")?.personalRole).toBe("primary");
+    expect(gateway.status().channels.find((c) => c.channelId === "custom-bridge")?.personalRole).toBe("suspended");
+    gateway.dispose();
+  });
 });
 
 describe("Personal Agent 跨进程接线契约", () => {
