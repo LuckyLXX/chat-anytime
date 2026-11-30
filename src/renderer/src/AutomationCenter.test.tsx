@@ -321,4 +321,92 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
     });
     expect(container.textContent).toContain("还没有定时规则");
   });
+
+  it("defaults to full final output with collapsible attachments, omits idle live strip, filters only-pending, and supports J/K/E/R shortcuts + undo toast", () => {
+    const now = Date.now();
+    useDesktopStore.setState({
+      automationTranscripts: {
+        "run-1": {
+          live: false,
+          messages: [
+            { id: "u1", role: "user", timestamp: now - 5_000, blocks: [{ type: "text", text: "请实现批量执行" }] },
+            { id: "a1", role: "assistant", timestamp: now - 3_000, blocks: [{ type: "tool-call", id: "tc1", name: "bash", arguments: { command: "npm test" } }] },
+            { id: "a2", role: "assistant", timestamp: now - 1_000, blocks: [{ type: "text", text: "最终交付结论：全部测试与构建通过。" }] }
+          ]
+        }
+      }
+    });
+
+    render(
+      [task({ id: "task-news", name: "AI每日新闻日报" })],
+      [
+        run({
+          id: "run-1",
+          taskId: "task-code",
+          taskName: "新增 SSH 批量后台执行",
+          trigger: "dispatch",
+          startedAt: now - 10_000,
+          changedFiles: [
+            { path: "src/main/ssh-batch.ts", status: "added", added: 524, removed: 0 },
+            { path: "src/renderer/src/SshBatchBar.tsx", status: "modified", added: 278, removed: 12 }
+          ]
+        }),
+        run({
+          id: "run-2",
+          taskId: "task-news",
+          taskName: "AI每日新闻日报",
+          trigger: "cron",
+          changedFiles: undefined,
+          preview: "今日简报摘要",
+          startedAt: now - 20_000
+        })
+      ],
+      { initialTab: "overview" }
+    );
+
+    // 空闲时不占整行 live-strip，状态信息收拢到顶栏胶囊
+    expect(container.querySelector('[data-section="live-strip"]')).toBeNull();
+    expect(container.querySelector(".workbench-capacity-pill")?.textContent).toContain("空闲 0/");
+
+    // 默认在「最终输出」标签直接渲染最后一条完整助手回复，附件条默认收起
+    const activeTab = container.querySelector('.workbench-drawer-tabs button[aria-selected="true"]');
+    expect(activeTab?.textContent).toContain("最终输出");
+    expect(container.querySelector(".workbench-mail-prose")?.textContent).toContain("最终交付结论：全部测试与构建通过。");
+    const attachToggle = container.querySelector<HTMLButtonElement>(".workbench-attach-summary")!;
+    expect(attachToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(attachToggle.textContent).toContain("工作区改动 2 个文件");
+
+    // 展开附件条后可见完整文件路径，并可切换到独立「改动文件」标签
+    act(() => attachToggle.click());
+    expect(attachToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector(".workbench-attach-body")?.textContent).toContain("src/main/ssh-batch.ts");
+    act(() => button(".workbench-attach-link").click());
+    expect(container.querySelector('.workbench-drawer-tabs button[aria-selected="true"]')?.textContent).toContain("改动文件");
+
+    // 「仅待验收」开关隐藏自动简报
+    const onlyPendingBtn = [...container.querySelectorAll<HTMLButtonElement>(".workbench-only-pending-btn")].find((b) => b.textContent?.includes("仅待验收"))!;
+    act(() => onlyPendingBtn.click());
+    expect(container.querySelector('[data-run-id="run-2"]')).toBeNull();
+    expect(container.querySelector('[data-run-id="run-1"]')).not.toBeNull();
+    act(() => onlyPendingBtn.click());
+    expect(container.querySelector('[data-run-id="run-2"]')).not.toBeNull();
+
+    // 快捷键 J/K 切换、R 唤起回复框、E 归档并弹撤销 toast
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "j" })); });
+    expect(container.querySelector('[data-run-id="run-2"]')?.classList.contains("selected")).toBe(true);
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "k" })); });
+    expect(container.querySelector('[data-run-id="run-1"]')?.classList.contains("selected")).toBe(true);
+
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "r" })); });
+    expect(container.querySelector(".workbench-reject-box textarea")).not.toBeNull();
+    act(() => button(".workbench-reject-cancel").click());
+    expect(container.querySelector(".workbench-reject-box textarea")).toBeNull();
+
+    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" })); });
+    expect(sent).toContainEqual({ type: "automation.run.review", runId: "run-1", reviewState: "approved" });
+    const undoBtn = container.querySelector<HTMLButtonElement>(".workbench-toast-undo");
+    expect(undoBtn).not.toBeNull();
+    act(() => undoBtn!.click());
+    expect(sent).toContainEqual({ type: "automation.run.review", runId: "run-1", reviewState: "pending" });
+  });
 });
