@@ -11,7 +11,6 @@ import {
   LoaderCircle,
   Radio,
   RotateCcw,
-  SlidersHorizontal,
   X,
   XCircle
 } from "lucide-react";
@@ -35,7 +34,6 @@ interface PersonalModeDrawerProps {
   permissions: PermissionRequest[];
   backgroundBrowsers?: BrowserBackgroundSessionInfo[];
   onOpenBackgroundBrowser?: (tabId: string) => void;
-  onOpenPersonalSettings: () => void;
   onOpenImSettings: () => void;
   onOpenActiveTask: (item: AutomationActiveRun) => void;
   onOpenQueuedTask: (item: AutomationQueuedRun) => void;
@@ -65,7 +63,6 @@ export function PersonalModeDrawer({
   permissions,
   backgroundBrowsers = [],
   onOpenBackgroundBrowser,
-  onOpenPersonalSettings,
   onOpenImSettings,
   onOpenActiveTask,
   onOpenQueuedTask,
@@ -394,11 +391,10 @@ export function PersonalModeDrawer({
         </section>
       </div>
 
+      {/* 页脚只放**顶栏没有的**入口：总控配置已经固定在总控顶栏（唯一注册点见
+          components/PersonalTopbarActions.tsx），这里再画一个就会同屏出现两个同名按钮
+          —— 抽屉默认是打开的（PersonalModeDrawer 之前就是这么撞车的）。 */}
       <footer className="personal-drawer-foot">
-        <button type="button" className="personal-drawer-foot-btn" onClick={onOpenPersonalSettings}>
-          <SlidersHorizontal size={13} />
-          <span>总控配置</span>
-        </button>
         <button type="button" className="personal-drawer-foot-btn" onClick={onOpenImSettings}>
           <Radio size={13} />
           <span>通道设置</span>

@@ -5248,7 +5248,10 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 }
 .personal-drawer-foot {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* 页脚只放顶栏没有的入口，数量会变（曾有两个，去掉重复的「总控配置」后只剩「通道设置」）：
+     按子元素数量自动分列，单个按钮填满整行，不再留半格空位。 */
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 6px;
   flex: 0 0 auto;
   padding: 8px 12px;

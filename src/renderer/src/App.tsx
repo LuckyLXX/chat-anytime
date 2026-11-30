@@ -82,6 +82,7 @@ import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { ExitWrap, useExitPresence, useExitPresenceValue } from "./components/Presence";
 import { PermissionDialog } from "./components/RuntimeDialogs";
 import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
+import { PersonalTopbarActions } from "./components/PersonalTopbarActions";
 import { PersonalSettings } from "./PersonalSettings";
 import {
   PERSONAL_BUILTIN_AGENT_ID,
@@ -3393,21 +3394,15 @@ export function App(): ReactNode {
                   <Search size={13} />
                   <kbd>{APP_SHORTCUT_LABELS.palette}</kbd>
                 </button>
-                <button
-                  type="button"
-                  className="personal-topbar-btn"
-                  title="配置个人总控名称、人设、默认模型与后台权限"
-                  onClick={() => openSettingsOn("personal")}
-                >
-                  <SlidersHorizontal size={14} />
-                  <span>总控配置</span>
-                </button>
-                <button
-                  type="button"
-                  className={`personal-topbar-btn${previewOpened ? " active" : ""}`}
-                  aria-pressed={previewOpened}
-                  title={previewOpened ? "收起右侧预览面板（后台浏览器自动退回隐藏宿主继续跑）" : backgroundBrowserSessions.length > 0 ? `展开预览面板（当前有 ${backgroundBrowserSessions.length} 个后台助手浏览器运行中）` : "展开预览面板（浏览器 / 文件 / Diff / 记忆）"}
-                  onClick={() => {
+                <PersonalTopbarActions
+                  galleryCount={galleryApps.length}
+                  galleryRunningServices={galleryServices.filter(galleryServiceLive).length}
+                  onOpenPersonalSettings={() => openSettingsOn("personal")}
+                  onOpenGalleryWall={() => setGalleryWallOpen(true)}
+                  previewOpened={previewOpened}
+                  previewTabCount={preview?.tabs.length ?? 0}
+                  backgroundBrowserCount={backgroundBrowserSessions.length}
+                  onTogglePreview={() => {
                     if (previewOpened) {
                       setPreviewOpened(false);
                     } else {
@@ -3419,21 +3414,10 @@ export function App(): ReactNode {
                       }
                     }
                   }}
-                >
-                  {previewOpened ? <PanelRightClose size={15} /> : backgroundBrowserSessions.length > 0 ? <Globe2 size={15} /> : <Eye size={15} />}
-                  <span>{backgroundBrowserSessions.length > 0 ? "浏览器" : "预览"}</span>
-                  {(backgroundBrowserSessions.length > 0 || (preview?.tabs.length ?? 0) > 0) && (
-                    <span className="personal-topbar-count">
-                      {backgroundBrowserSessions.length > 0 ? backgroundBrowserSessions.length : preview!.tabs.length}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className={`personal-topbar-btn${personalDrawerOpen && !previewOpened ? " active" : ""}`}
-                  aria-pressed={personalDrawerOpen && !previewOpened}
-                  title={personalDrawerOpen && !previewOpened ? "收起后台任务流抽屉" : "展开后台任务流抽屉"}
-                  onClick={() => {
+                  drawerOpen={personalDrawerOpen}
+                  drawerAttentionCount={automationQueue.active.length + personalPendingApprovalCount}
+                  drawerAttentionWarning={personalPendingApprovalCount > 0}
+                  onToggleDrawer={() => {
                     if (previewOpened) {
                       setPreviewOpened(false);
                       setPersonalDrawerOpen(true);
@@ -3441,25 +3425,8 @@ export function App(): ReactNode {
                       setPersonalDrawerOpen((open) => !open);
                     }
                   }}
-                >
-                  <ListChecks size={15} />
-                  <span>任务流</span>
-                  {(automationQueue.active.length + personalPendingApprovalCount) > 0 && (
-                    <span className={`personal-topbar-count${personalPendingApprovalCount > 0 ? " is-warning" : ""}`}>
-                      {automationQueue.active.length + personalPendingApprovalCount}
-                    </span>
-                  )}
-                </button>
-                <span className="topbar-sep" aria-hidden="true" />
-                <button
-                  type="button"
-                  className="personal-topbar-btn"
-                  title="切回完整多工作区与多助手工作台（不丢失当前主线与后台任务）"
-                  onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
-                >
-                  <LayoutGrid size={14} />
-                  <span>工作台</span>
-                </button>
+                  onExitToWorkbench={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
+                />
               </div>
             </>
           ) : (
@@ -3676,7 +3643,6 @@ export function App(): ReactNode {
                   permissions={permissions}
                   backgroundBrowsers={backgroundBrowserSessions}
                   onOpenBackgroundBrowser={openBackgroundBrowserTab}
-                  onOpenPersonalSettings={() => openSettingsOn("personal")}
                   onOpenImSettings={() => openSettingsOn("im")}
                   onOpenActiveTask={openPersonalQueueTask}
                   onOpenQueuedTask={openPersonalQueueTask}
