@@ -1,5 +1,5 @@
 import { Bot, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
-import { Fragment, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AccessMode, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
 import { thinkingLevelLabels } from "../../shared/locale";
@@ -98,7 +98,25 @@ interface GeneralSettingsProps {
 
 export function GeneralSettings({ settings, models, providers, jevKeyConfigured, onSaved, onDraftCommitted, onCancel }: GeneralSettingsProps): ReactNode {
   const configuredModels = models.filter((model) => model.configured);
+  const [visionExpanded, setVisionExpanded] = useState(settings.vision?.enabled === true);
   const [jevExpanded, setJevExpanded] = useState(false);
+  const [activeAnchor, setActiveAnchor] = useState<"basics" | "interface" | "capabilities" | "extensions">("basics");
+  const basicsSectionRef = useRef<HTMLDivElement | null>(null);
+  const interfaceSectionRef = useRef<HTMLDivElement | null>(null);
+  const capabilitiesSectionRef = useRef<HTMLDivElement | null>(null);
+  const extensionsSectionRef = useRef<HTMLDivElement | null>(null);
+
+  function jumpToSection(key: "basics" | "interface" | "capabilities" | "extensions"): void {
+    setActiveAnchor(key);
+    const target = key === "basics"
+      ? basicsSectionRef.current
+      : key === "interface"
+        ? interfaceSectionRef.current
+        : key === "capabilities"
+          ? capabilitiesSectionRef.current
+          : extensionsSectionRef.current;
+    target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
   // Jev 快速决策（实验性、缺省关闭）：字段各自本地化，保存走独立的 jev.save 命令
   // （密钥与配置分开落位，不混进「保存通用设置」的整包提交）。
   const [jevEnabled, setJevEnabled] = useState(settings.jev?.enabled === true);
@@ -281,9 +299,34 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
           ? { label: "连接正常", tone: "ok" as const }
           : { label: "已启用", tone: "ok" as const };
 
+  const visionSelectedModel = visionModelOptions.find((model) => `${model.provider}/${model.id}` === visionModel);
+  const visionStatus = !visionEnabled
+    ? { label: "未启用", tone: "off" as const }
+    : visionSelectedModel
+      ? { label: `已启用 · ${visionSelectedModel.name || visionSelectedModel.id}`, tone: "ok" as const }
+      : { label: "已启用 · 待选模型", tone: "warn" as const };
+
   return (
     <form className="general-settings" data-pane="general-settings" onSubmit={onSubmit}>
+      <header className="general-page-head">
+        <span className="general-page-title">
+          <strong>通用设置</strong>
+          <small>管理新会话默认值、界面偏好、快捷键与全局能力总闸</small>
+        </span>
+        <div className="general-section-nav" role="navigation" aria-label="通用设置分区快捷跳转">
+          <button type="button" className={activeAnchor === "basics" ? "active" : ""} onClick={() => jumpToSection("basics")}>基础</button>
+          <button type="button" className={activeAnchor === "interface" ? "active" : ""} onClick={() => jumpToSection("interface")}>界面与快捷键</button>
+          <button type="button" className={activeAnchor === "capabilities" ? "active" : ""} onClick={() => jumpToSection("capabilities")}>能力总闸</button>
+          <button type="button" className={activeAnchor === "extensions" ? "active" : ""} onClick={() => jumpToSection("extensions")}>视觉与实验</button>
+        </div>
+      </header>
+
       <div className="general-settings-body">
+        <div className="general-section-heading" ref={basicsSectionRef}>
+          <span>基础配置</span>
+          <small>修改后点击底部「保存通用设置」统一生效</small>
+        </div>
+
         <section className="general-card" aria-label="对话与权限">
           <div className="general-card-head"><strong>对话与权限</strong><small>新会话的默认值；访问模式是全局权限轴</small></div>
           <div className="general-card-body">
@@ -294,27 +337,6 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
             </div>
             {settings.accessMode === "full" && <p className="general-warning">完全访问会允许 Pi 直接执行命令并访问工作区外路径，请只在可信项目中使用。</p>}
             {settings.accessMode === "workspace" && <p className="general-hint">工作区内的文件写入会自动允许；bash 命令和工作区外路径仍会询问。</p>}
-          </div>
-        </section>
-
-        <section className="general-card" aria-label="视觉识别（图片兜底）">
-          <div className="general-card-head">
-            <strong>视觉识别（图片兜底）</strong>
-            <small>全局项：对话模型不支持图片输入时，发送的图片交给这里选的多模态模型识别，结果以文本交给对话模型</small>
-            <span className="general-card-actions">
-              <label className="checkbox-setting general-vision-switch"><input type="checkbox" checked={visionEnabled} onChange={(event) => setVisionEnabled(event.target.checked)} />启用</label>
-            </span>
-          </div>
-          <div className="general-card-body">
-            <div className="general-field-row">
-              <label className="general-field"><span>视觉模型</span><ModelSelect models={visionModelOptions} providers={providers} value={visionModel} disabled={visionModelOptions.length === 0} emptyMessage="暂无已配置的多模态模型" placeholder="请选择视觉模型" onChange={setVisionModel} /><small>只列已配置且支持图片输入的模型</small></label>
-              <label className="general-field general-field-wide"><span>识别提示词（可选）</span><textarea rows={3} value={visionPrompt} placeholder="留空使用默认提示词：转写图中文字、描述物体、布局与配色等" onChange={(event) => setVisionPrompt(event.target.value)} /></label>
-            </div>
-            {visionError && <p className="form-error general-form-error">{visionError}</p>}
-            <div className="general-card-footer">
-              <button className="primary-button compact-button" type="button" disabled={visionSaving} onClick={() => void saveVision()}>{visionSaving ? "正在保存" : "保存视觉识别设置"}</button>
-              <small>独立保存，不受「保存通用设置」影响</small>
-            </div>
           </div>
         </section>
 
@@ -332,77 +354,10 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
           </div>
         </section>
 
-        <section className="general-card" aria-label="能力总闸">
-          <div className="general-card-head"><strong>能力总闸</strong><small>关掉即从活动集摘除该族工具；会话级开关独立于此</small></div>
-          <div className="general-card-body">
-            {CAPABILITY_SWITCHES.map(({ key, title, hint, icon: Icon }) => (
-              <Fragment key={key}>
-                <label className="general-switch-row" title={`总闸：关掉后${title}工具不再注入任何会话`}>
-                  <span className="general-switch-icon"><Icon size={13} /></span>
-                  <span className="general-switch-copy"><strong>{title}</strong><small>{hint}</small></span>
-                  <input type="checkbox" className="general-switch" data-control="capability-switch" data-capability={key} checked={capabilityEnabled(key)} onChange={(event) => toggleCapability(key, event.target.checked)} />
-                </label>
-                {/* SSH 子开关必须紧跟 SSH 总闸行：挂在列表末尾时会坠在「设计模式」
-                    下面，缩进的卡片看着像没对齐（2026-10-20 用户报的 ui bug）。 */}
-                {key === "ssh" && (
-                  <label className="general-switch-row general-subswitch" title="开启后连接新主机会直接记录并信任其指纹（含 AI 触发的连接），不再弹确认卡；指纹记录后若发生变化仍会拒绝连接（防中间人）。">
-                    <span className="general-switch-icon"><ShieldCheck size={13} /></span>
-                    <span className="general-switch-copy"><strong>首次连接自动信任指纹</strong><small>新主机直接记录指纹、不弹确认卡（含 AI 连接）；指纹变化仍拒绝</small></span>
-                    <input type="checkbox" className="general-switch" data-control="ssh-auto-trust" checked={settings.ssh?.autoTrustFingerprint === true} onChange={(event) => toggleAutoTrustFingerprint(event.target.checked)} />
-                  </label>
-                )}
-                {/* 「允许 AI 输入密码」缺省关：密码会随工具参数留在会话记录里，所以文案必须把
-                    代价说在开关旁边（关着时 AI 传密码直接报错，不会静默降级成弹卡）。 */}
-                {key === "ssh" && (
-                  <label className="general-switch-row general-subswitch" title="开启后 AI 调用 ssh_connect 可直接带密码连接（等于替你在密码卡里输入），并可要求「记住密码」（加密保存在本机主机配置）；密码会随工具参数留在会话记录里。默认关闭：关闭时 AI 传密码会直接报错。">
-                    <span className="general-switch-icon"><KeyRound size={13} /></span>
-                    <span className="general-switch-copy"><strong>允许 AI 输入密码</strong><small>ssh_connect 可直接带密码（等同替你填密码卡）；密码会留在会话记录里</small></span>
-                    <input type="checkbox" className="general-switch" data-control="ssh-ai-password" checked={settings.ssh?.allowAiPassword === true} onChange={(event) => toggleAllowAiPassword(event.target.checked)} />
-                  </label>
-                )}
-              </Fragment>
-            ))}
-          </div>
-        </section>
-
-        <section className={jevExpanded ? "general-card general-card-jev expanded" : "general-card general-card-jev"} aria-label="Jev 快速决策">
-          <div className="general-card-head jev-head">
-            <button type="button" className="general-jev-toggle" data-control="jev-expand" aria-expanded={jevExpanded} onClick={() => setJevExpanded((open) => !open)}>
-              <ChevronDown size={14} className={jevExpanded ? "chevron" : "chevron collapsed"} />
-              <strong>Jev 快速决策</strong>
-              <em className="general-jev-badge experimental">实验性</em>
-              <em className={jevExpanded ? "general-jev-badge" : `general-jev-badge ${jevStatus.tone}`}>{jevStatus.label}</em>
-            </button>
-            <label className="checkbox-setting general-jev-switch" title="总闸：关闭时不注入任何工具、不读密钥、不产生请求">
-              <input type="checkbox" checked={jevEnabled} onChange={(event) => setJevEnabled(event.target.checked)} />启用 browser_jev_run
-            </label>
-          </div>
-          {jevExpanded && (
-            <div className="general-card-body">
-              <p className="general-hint">由 Jev（TypeSafe）逐轮决策、主模型只给一次目标，在内置浏览器里连续操作页面。它需要一个能访问的 TypeSafe 端点；<strong>内网环境通常没有，请保持关闭</strong>。关闭时不注入任何工具、不读密钥、不产生请求。</p>
-              <div className="general-field-row">
-                <label className="general-field"><span>TypeSafe 接口地址</span><input value={jevBaseUrl} placeholder="https://api.typesafe.ai/v1" spellCheck={false} onChange={(event) => setJevBaseUrl(event.target.value)} /><small>含 /v1；也可填自建网关（如 Vercel AI Gateway 的 /typesafe/v1）</small></label>
-                <label className="general-field"><span>Jev 模型</span><input value={jevModel} placeholder="jev-latest" spellCheck={false} onChange={(event) => setJevModel(event.target.value)} /><small>可固定版本，例如 jev-1.13.0</small></label>
-                <label className="general-field"><span>单次步数上限</span><input inputMode="numeric" value={jevMaxSteps} placeholder="30" onChange={(event) => setJevMaxSteps(event.target.value)} /><small>1–100，默认 30；达到上限会把页面现状交回模型</small></label>
-              </div>
-              <div className="general-field-row">
-                <label className="general-field general-field-wide"><span>文本助手模型</span><ModelSelect models={configuredModels} providers={providers} value={jevTextModel} emptyMessage="暂无已配置模型" placeholder="请选择用于给字段填值的模型" onChange={setJevTextModel} /><small>Jev 只做选择，字段值由这个模型生成（走已配置的模型服务）</small></label>
-                <label className="general-field"><span>TypeSafe API Key</span><input type="password" value={jevApiKey} autoComplete="off" placeholder={jevKeyConfigured ? "已保存，留空则继续使用" : "请输入 API 密钥（存本机加密凭据，不进配置文件）"} onChange={(event) => setJevApiKey(event.target.value)} /></label>
-              </div>
-              <label className="checkbox-setting general-jev-autopilot" title="关闭后每走一步就把控制权交回主模型（不会自动连跑）">
-                <input type="checkbox" checked={jevAutoPilot} onChange={(event) => setJevAutoPilot(event.target.checked)} />自动驾驶（连续执行到完成/阻塞；关闭则一次只走一步）
-              </label>
-              {jevError && <p className="form-error general-form-error">{jevError}</p>}
-              {jevTestStatus !== "idle" && <p className={jevTestStatus === "error" ? "form-error jev-test-result" : "form-hint jev-test-result"} data-role="jev-test-result">{jevTestStatus === "loading" ? "正在连接 TypeSafe…" : jevTestMessage}</p>}
-              <div className="general-jev-footer">
-                <button className="primary-button compact-button" type="button" disabled={jevSaving} onClick={() => void saveJev()}>{jevSaving ? "正在保存" : "保存 Jev 设置"}</button>
-                <button className="secondary-button compact-button" type="button" data-control="jev-test" disabled={jevTestStatus === "loading"} onClick={() => void testJev()}>{jevTestStatus === "loading" ? "测试中" : "测试连接"}</button>
-                <button className="secondary-button compact-button" type="button" disabled={!jevKeyConfigured} onClick={() => void clearJevKey()}>清除密钥</button>
-                {jevSaved && <span className="form-hint">已保存</span>}
-              </div>
-            </div>
-          )}
-        </section>
+        <div className="general-section-heading" ref={interfaceSectionRef}>
+          <span>界面与快捷键</span>
+          <small>主题样式请在左栏「外观」中调整</small>
+        </div>
 
         <section className="general-card" aria-label="界面">
           <div className="general-card-head"><strong>界面</strong><small>外观主题在「外观」页；这里只管对话过程与空态的展示开关</small></div>
@@ -447,11 +402,131 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
             </label>
           </div>
         </section>
+
+        <div className="general-section-heading" ref={capabilitiesSectionRef}>
+          <span>能力总闸与安全</span>
+          <small>控制内置高权限工具族是否允许注入会话</small>
+        </div>
+
+        <section className="general-card" aria-label="能力总闸">
+          <div className="general-card-head"><strong>能力总闸</strong><small>关掉即从活动集摘除该族工具；会话级开关独立于此</small></div>
+          <div className="general-card-body">
+            {CAPABILITY_SWITCHES.map(({ key, title, hint, icon: Icon }) => (
+              <Fragment key={key}>
+                <label className="general-switch-row" title={`总闸：关掉后${title}工具不再注入任何会话`}>
+                  <span className="general-switch-icon"><Icon size={13} /></span>
+                  <span className="general-switch-copy"><strong>{title}</strong><small>{hint}</small></span>
+                  <input type="checkbox" className="general-switch" data-control="capability-switch" data-capability={key} checked={capabilityEnabled(key)} onChange={(event) => toggleCapability(key, event.target.checked)} />
+                </label>
+                {/* SSH 子开关必须紧跟 SSH 总闸行：挂在列表末尾时会坠在「设计模式」
+                    下面，缩进的卡片看着像没对齐（2026-10-20 用户报的 ui bug）。 */}
+                {key === "ssh" && (
+                  <label className="general-switch-row general-subswitch" title="开启后连接新主机会直接记录并信任其指纹（含 AI 触发的连接），不再弹确认卡；指纹记录后若发生变化仍会拒绝连接（防中间人）。">
+                    <span className="general-switch-icon"><ShieldCheck size={13} /></span>
+                    <span className="general-switch-copy"><strong>首次连接自动信任指纹</strong><small>新主机直接记录指纹、不弹确认卡（含 AI 连接）；指纹变化仍拒绝</small></span>
+                    <input type="checkbox" className="general-switch" data-control="ssh-auto-trust" checked={settings.ssh?.autoTrustFingerprint === true} onChange={(event) => toggleAutoTrustFingerprint(event.target.checked)} />
+                  </label>
+                )}
+                {/* 「允许 AI 输入密码」缺省关：密码会随工具参数留在会话记录里，所以文案必须把
+                    代价说在开关旁边（关着时 AI 传密码直接报错，不会静默降级成弹卡）。 */}
+                {key === "ssh" && (
+                  <label className="general-switch-row general-subswitch" title="开启后 AI 调用 ssh_connect 可直接带密码连接（等于替你在密码卡里输入），并可要求「记住密码」（加密保存在本机主机配置）；密码会随工具参数留在会话记录里。默认关闭：关闭时 AI 传密码会直接报错。">
+                    <span className="general-switch-icon"><KeyRound size={13} /></span>
+                    <span className="general-switch-copy"><strong>允许 AI 输入密码</strong><small>ssh_connect 可直接带密码（等同替你填密码卡）；密码会留在会话记录里</small></span>
+                    <input type="checkbox" className="general-switch" data-control="ssh-ai-password" checked={settings.ssh?.allowAiPassword === true} onChange={(event) => toggleAllowAiPassword(event.target.checked)} />
+                  </label>
+                )}
+              </Fragment>
+            ))}
+          </div>
+        </section>
+
+        <div className="general-section-heading" ref={extensionsSectionRef}>
+          <span>视觉兜底与实验功能</span>
+          <small>下列两项各自独立保存，不受底部「保存通用设置」影响</small>
+        </div>
+
+        <section className={visionExpanded ? "general-card general-card-collapsible general-card-vision expanded" : "general-card general-card-collapsible general-card-vision"} aria-label="视觉识别（图片兜底）">
+          <div className="general-card-head general-collapsible-head">
+            <button type="button" className="general-collapsible-toggle general-vision-toggle" aria-expanded={visionExpanded} onClick={() => setVisionExpanded((open) => !open)}>
+              <ChevronDown size={14} className={visionExpanded ? "chevron" : "chevron collapsed"} />
+              <strong>视觉识别（图片兜底）</strong>
+              <em className={`general-jev-badge ${visionStatus.tone}`}>{visionStatus.label}</em>
+            </button>
+            <label className="checkbox-setting general-vision-switch" title="对话模型不支持图片输入时，交由指定多模态模型代为识图">
+              <input
+                type="checkbox"
+                checked={visionEnabled}
+                onChange={(event) => {
+                  const next = event.target.checked;
+                  setVisionEnabled(next);
+                  if (next) setVisionExpanded(true);
+                }}
+              />启用
+            </label>
+          </div>
+          {visionExpanded && (
+            <div className="general-card-body">
+              <p className="general-hint">全局项：对话模型不支持图片输入时，发送的图片交给这里选的多模态模型识别，结果以文本交给对话模型。</p>
+              <div className="general-field-row">
+                <label className="general-field"><span>视觉模型</span><ModelSelect models={visionModelOptions} providers={providers} value={visionModel} disabled={visionModelOptions.length === 0} emptyMessage="暂无已配置的多模态模型" placeholder="请选择视觉模型" onChange={setVisionModel} /><small>只列已配置且支持图片输入的模型</small></label>
+                <label className="general-field general-field-wide"><span>识别提示词（可选）</span><textarea rows={3} value={visionPrompt} placeholder="留空使用默认提示词：转写图中文字、描述物体、布局与配色等" onChange={(event) => setVisionPrompt(event.target.value)} /></label>
+              </div>
+              {visionError && <p className="form-error general-form-error">{visionError}</p>}
+              <div className="general-card-footer">
+                <button className="primary-button compact-button" type="button" disabled={visionSaving} onClick={() => void saveVision()}>{visionSaving ? "正在保存" : "保存视觉识别设置"}</button>
+                <small>独立保存，不受「保存通用设置」影响</small>
+              </div>
+            </div>
+          )}
+        </section>
+
+        <section className={jevExpanded ? "general-card general-card-collapsible general-card-jev expanded" : "general-card general-card-collapsible general-card-jev"} aria-label="Jev 快速决策">
+          <div className="general-card-head jev-head">
+            <button type="button" className="general-jev-toggle" data-control="jev-expand" aria-expanded={jevExpanded} onClick={() => setJevExpanded((open) => !open)}>
+              <ChevronDown size={14} className={jevExpanded ? "chevron" : "chevron collapsed"} />
+              <strong>Jev 快速决策</strong>
+              <em className="general-jev-badge experimental">实验性</em>
+              <em className={jevExpanded ? "general-jev-badge" : `general-jev-badge ${jevStatus.tone}`}>{jevStatus.label}</em>
+            </button>
+            <label className="checkbox-setting general-jev-switch" title="总闸：关闭时不注入任何工具、不读密钥、不产生请求">
+              <input type="checkbox" checked={jevEnabled} onChange={(event) => setJevEnabled(event.target.checked)} />启用 browser_jev_run
+            </label>
+          </div>
+          {jevExpanded && (
+            <div className="general-card-body">
+              <p className="general-hint">由 Jev（TypeSafe）逐轮决策、主模型只给一次目标，在内置浏览器里连续操作页面。它需要一个能访问的 TypeSafe 端点；<strong>内网环境通常没有，请保持关闭</strong>。关闭时不注入任何工具、不读密钥、不产生请求。</p>
+              <div className="general-field-row">
+                <label className="general-field"><span>TypeSafe 接口地址</span><input value={jevBaseUrl} placeholder="https://api.typesafe.ai/v1" spellCheck={false} onChange={(event) => setJevBaseUrl(event.target.value)} /><small>含 /v1；也可填自建网关（如 Vercel AI Gateway 的 /typesafe/v1）</small></label>
+                <label className="general-field"><span>Jev 模型</span><input value={jevModel} placeholder="jev-latest" spellCheck={false} onChange={(event) => setJevModel(event.target.value)} /><small>可固定版本，例如 jev-1.13.0</small></label>
+                <label className="general-field"><span>单次步数上限</span><input inputMode="numeric" value={jevMaxSteps} placeholder="30" onChange={(event) => setJevMaxSteps(event.target.value)} /><small>1–100，默认 30；达到上限会把页面现状交回模型</small></label>
+              </div>
+              <div className="general-field-row">
+                <label className="general-field general-field-wide"><span>文本助手模型</span><ModelSelect models={configuredModels} providers={providers} value={jevTextModel} emptyMessage="暂无已配置模型" placeholder="请选择用于给字段填值的模型" onChange={setJevTextModel} /><small>Jev 只做选择，字段值由这个模型生成（走已配置的模型服务）</small></label>
+                <label className="general-field"><span>TypeSafe API Key</span><input type="password" value={jevApiKey} autoComplete="off" placeholder={jevKeyConfigured ? "已保存，留空则继续使用" : "请输入 API 密钥（存本机加密凭据，不进配置文件）"} onChange={(event) => setJevApiKey(event.target.value)} /></label>
+              </div>
+              <label className="checkbox-setting general-jev-autopilot" title="关闭后每走一步就把控制权交回主模型（不会自动连跑）">
+                <input type="checkbox" checked={jevAutoPilot} onChange={(event) => setJevAutoPilot(event.target.checked)} />自动驾驶（连续执行到完成/阻塞；关闭则一次只走一步）
+              </label>
+              {jevError && <p className="form-error general-form-error">{jevError}</p>}
+              {jevTestStatus !== "idle" && <p className={jevTestStatus === "error" ? "form-error jev-test-result" : "form-hint jev-test-result"} data-role="jev-test-result">{jevTestStatus === "loading" ? "正在连接 TypeSafe…" : jevTestMessage}</p>}
+              <div className="general-jev-footer">
+                <button className="primary-button compact-button" type="button" disabled={jevSaving} onClick={() => void saveJev()}>{jevSaving ? "正在保存" : "保存 Jev 设置"}</button>
+                <button className="secondary-button compact-button" type="button" data-control="jev-test" disabled={jevTestStatus === "loading"} onClick={() => void testJev()}>{jevTestStatus === "loading" ? "测试中" : "测试连接"}</button>
+                <button className="secondary-button compact-button" type="button" disabled={!jevKeyConfigured} onClick={() => void clearJevKey()}>清除密钥</button>
+                {jevSaved && <span className="form-hint">已保存</span>}
+              </div>
+            </div>
+          )}
+        </section>
       </div>
 
       <footer className="general-settings-footer">
-        <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
-        <button className="primary-button" type="submit">保存通用设置</button>
+        <span className="general-footer-note">基础配置、界面与快捷键、能力总闸随此处统一保存</span>
+        <div className="general-footer-actions">
+          <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
+          <button className="primary-button" type="submit">保存通用设置</button>
+        </div>
       </footer>
     </form>
   );

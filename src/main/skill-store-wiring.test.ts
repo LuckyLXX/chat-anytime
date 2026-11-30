@@ -120,11 +120,14 @@ describe("渲染端接线", () => {
     expect(store).toContain("if (result.requestId !== state.detailRequestId) return {};");
   });
 
-  it("App.tsx 四处注册齐全（联合类型 / nav / 内容分支 / 命令面板）", () => {
-    expect(app).toContain('type SettingsTab = "general" | "models" | "agents" | "subagents" | "appearance" | "resources" | "skill-store" | "intranet-store" | "im" | "hooks" | "usage" | "automation"');
-    expect(app).toContain('onClick={() => setTab("skill-store")}>Skill 商店</button>');
+  it("App.tsx 与 settings-nav 四处注册齐全（联合类型 / nav / 内容分支 / 命令面板）", () => {
+    const settingsNav = read("../renderer/src/lib/settings-nav.ts");
+    expect(settingsNav).toContain('"skill-store"');
+    expect(settingsNav).toContain('tab: "skill-store"');
+    expect(settingsNav).toContain('label: "Skill 商店"');
+    expect(app).toContain("filteredNavGroups.map");
     expect(app).toContain('tab === "skill-store" ? <SkillStoreSettings />');
-    expect(app).toContain('{ tab: "skill-store", label: "Skill 商店" }');
+    expect(app).toContain("for (const entry of SETTINGS_NAV_ITEMS)");
   });
 
   it("共享组件发命令带 requestId + source，安装前必须二次确认", () => {

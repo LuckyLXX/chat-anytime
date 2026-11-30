@@ -18,6 +18,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const read = (relative: string): string => readFileSync(join(here, relative), "utf8").replace(/\r\n?/g, "\n");
 
 const app = read("../renderer/src/App.tsx");
+const settingsNav = read("../renderer/src/lib/settings-nav.ts");
 const resources = read("../renderer/src/ResourceSettings.tsx");
 const subagents = read("../renderer/src/SubagentSettings.tsx");
 const styles = read("../renderer/src/styles.css");
@@ -25,15 +26,23 @@ const guide = read("../../docs/theme-guide.md");
 
 describe("资源设置三拆：四个顶层菜单", () => {
   it("SettingsTab 联合类型收进 mcp / skills / commands（旧 resources 保留兼容）", () => {
-    expect(app).toContain('"mcp" | "skills" | "commands"');
-    expect(app).toContain('"resources"');
+    expect(settingsNav).toContain('"mcp"');
+    expect(settingsNav).toContain('"skills"');
+    expect(settingsNav).toContain('"commands"');
+    expect(settingsNav).toContain('"resources"');
+    expect(app).toContain('type SettingsTab');
   });
 
-  it("左侧导航用三菜单替换「技能与工具」", () => {
-    expect(app).toContain('onClick={() => setTab("mcp")}>MCP Server</button>');
-    expect(app).toContain('onClick={() => setTab("skills")}>Skill</button>');
-    expect(app).toContain('onClick={() => setTab("commands")}>自定义命令</button>');
-    expect(app).not.toContain('>技能与工具</button>');
+  it("左侧导航用三菜单替换「技能与工具」（由 settings-nav 统一驱动）", () => {
+    expect(settingsNav).toContain('tab: "mcp"');
+    expect(settingsNav).toContain('label: "MCP Server"');
+    expect(settingsNav).toContain('tab: "skills"');
+    expect(settingsNav).toContain('label: "Skill"');
+    expect(settingsNav).toContain('tab: "commands"');
+    expect(settingsNav).toContain('label: "自定义命令"');
+    expect(app).toContain("filteredNavGroups.map");
+    expect(app).not.toContain(">技能与工具</button>");
+    expect(settingsNav).not.toContain('label: "技能与工具"');
   });
 
   it("内容分支分别渲染三个两段式组件", () => {
@@ -43,10 +52,11 @@ describe("资源设置三拆：四个顶层菜单", () => {
     expect(app).toContain('import { McpSettings, SkillSettings, CommandSettings } from "./ResourceSettings"');
   });
 
-  it("命令面板三条都能直达", () => {
-    expect(app).toContain('{ tab: "mcp", label: "MCP Server" }');
-    expect(app).toContain('{ tab: "skills", label: "Skill" }');
-    expect(app).toContain('{ tab: "commands", label: "自定义命令" }');
+  it("命令面板三条都能直达（共用 SETTINGS_NAV_ITEMS）", () => {
+    expect(app).toContain("for (const entry of SETTINGS_NAV_ITEMS)");
+    expect(settingsNav).toContain('tab: "mcp"');
+    expect(settingsNav).toContain('tab: "skills"');
+    expect(settingsNav).toContain('tab: "commands"');
   });
 
   it("三个页面组件各自导出，且 ResourceSettings 仍是兼容别名", () => {

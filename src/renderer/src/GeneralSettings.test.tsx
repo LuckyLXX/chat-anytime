@@ -103,16 +103,27 @@ function render(overrides: { settings?: DesktopSettings; jevKeyConfigured?: bool
 }
 
 describe("通用页结构契约", () => {
-  it("带 data-pane=general-settings 钩子与七张分区卡片", () => {
+  it("带 data-pane=general-settings 钩子、分区快捷跳转与七张分区卡片", () => {
     render();
     const form = container.querySelector("[data-pane=\"general-settings\"]");
     expect(form).not.toBeNull();
-    // 视觉识别卡是 2026-09-23 从「模型服务」页迁来的全局项（原先挂在每个服务商的
-    // 滚动内容里），位置固定在「对话与权限」之后；快捷键卡是 2026-11-05 新增，
-    // 窗口内直接动作与全局呼出开关都收在它里面。
+    expect(container.querySelectorAll(".general-section-nav button")).toHaveLength(4);
+    // 2026-11-30 重排：前半段 5 张卡片归底部「保存通用设置」统一提交，
+    // 后半段 2 张可折叠扩展卡（视觉识别兜底 / Jev 快速决策）各自独立保存。
     expect([...container.querySelectorAll(".general-card")].map((card) => card.getAttribute("aria-label"))).toEqual([
-      "对话与权限", "视觉识别（图片兜底）", "默认工作区", "能力总闸", "Jev 快速决策", "界面", "快捷键"
+      "对话与权限", "默认工作区", "界面", "快捷键", "能力总闸", "视觉识别（图片兜底）", "Jev 快速决策"
     ]);
+  });
+
+  it("视觉识别卡未启用时默认收起，勾选启用后自动展开", () => {
+    render();
+    const card = container.querySelector(".general-card[aria-label=\"视觉识别（图片兜底）\"]") as HTMLElement;
+    expect(card).not.toBeNull();
+    expect(card.querySelector(".general-card-body")).toBeNull();
+    expect(card.querySelector(".general-vision-toggle")?.getAttribute("aria-expanded")).toBe("false");
+    act(() => { (card.querySelector(".general-vision-switch input") as HTMLInputElement).click(); });
+    expect(card.querySelector(".general-card-body")).not.toBeNull();
+    expect(card.querySelector(".general-vision-toggle")?.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("视觉识别卡读全局 settings.vision，并走独立的 vision.save", async () => {

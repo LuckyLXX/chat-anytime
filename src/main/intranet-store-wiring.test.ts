@@ -103,11 +103,14 @@ describe("渲染端接线", () => {
     expect(store).toContain("applySkillStoreMessage(state, message.result)");
   });
 
-  it("App.tsx 四处注册齐全", () => {
-    expect(app).toContain('"skill-store" | "intranet-store"');
-    expect(app).toContain('onClick={() => setTab("intranet-store")}>内网 Skill 商店</button>');
+  it("App.tsx 与 settings-nav 四处注册齐全", () => {
+    const settingsNav = read("../renderer/src/lib/settings-nav.ts");
+    expect(settingsNav).toContain('"intranet-store"');
+    expect(settingsNav).toContain('tab: "intranet-store"');
+    expect(settingsNav).toContain('label: "内网 Skill 商店"');
+    expect(app).toContain("filteredNavGroups.map");
     expect(app).toContain('tab === "intranet-store" ? <IntranetSkillStoreSettings />');
-    expect(app).toContain('{ tab: "intranet-store", label: "内网 Skill 商店" }');
+    expect(app).toContain("for (const entry of SETTINGS_NAV_ITEMS)");
     expect(app).toContain('import { IntranetSkillStoreSettings } from "./IntranetSkillStoreSettings";');
   });
 

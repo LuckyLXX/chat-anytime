@@ -237,6 +237,12 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
 
   return (
     <form className="appearance-page" data-pane="appearance-settings" onSubmit={onSubmit}>
+      <header className="appearance-page-head">
+        <span className="appearance-page-title">
+          <strong>外观与主题</strong>
+          <small>选择明暗模式、微调密度与圆角、调整透明度或加载自定义 CSS，右侧实时预览</small>
+        </span>
+      </header>
       <div className="appearance-page-body">
         <div className="appearance-columns">
           <div className="appearance-column">

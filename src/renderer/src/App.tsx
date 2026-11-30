@@ -1,8 +1,10 @@
 import {
+  Activity,
   AlertCircle,
   Archive,
   ArchiveRestore,
   Bot,
+  Boxes,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -11,6 +13,7 @@ import {
   CircleStop,
   Clock,
   Computer,
+  Cpu,
   Eye,
   FileText,
   Folder,
@@ -21,9 +24,13 @@ import {
   MessageSquarePlus,
   MessageCircle,
   LayoutGrid,
+  PlugZap,
+  Puzzle,
   Search,
   Server,
   SlidersHorizontal,
+  Smartphone,
+  Sparkles,
   Square,
   SquarePen,
   SquareTerminal,
@@ -157,9 +164,18 @@ import { SubagentSettings } from "./SubagentSettings";
 import { UsageSettings } from "./UsageSettings";
 import { AutomationSettings } from "./AutomationSettings";
 import { GeneralSettings } from "./GeneralSettings";
+import {
+  SETTINGS_NAV_ITEMS,
+  filterSettingsNavGroups,
+  normalizeSettingsTab,
+  resolveSettingsNavContext,
+  type SettingsTab,
+  type VisibleSettingsTab
+} from "./lib/settings-nav";
 import { McpSettings, SkillSettings, CommandSettings } from "./ResourceSettings";
 import { IntranetSkillStoreSettings } from "./IntranetSkillStoreSettings";
 import { ImChannelSettings } from "./ImChannelSettings";
+import { RemoteMobileSettings } from "./RemoteMobileSettings";
 import { SkillStoreSettings } from "./SkillStoreSettings";
 import { ModelSettings } from "./ModelSettings";
 
@@ -279,7 +295,24 @@ function PreviewDivider({ split, dragging, onStart, onMove, onEnd, onCancel, onK
     />
   );
 }
-type SettingsTab = "general" | "models" | "agents" | "subagents" | "appearance" | "resources" | "skill-store" | "intranet-store" | "im" | "hooks" | "usage" | "automation" | "mcp" | "skills" | "commands" | "personal";
+const SETTINGS_TAB_ICONS: Record<VisibleSettingsTab, typeof Settings> = {
+  general: SlidersHorizontal,
+  appearance: Sparkles,
+  models: Cpu,
+  agents: Bot,
+  subagents: Users,
+  personal: Radio,
+  mcp: PlugZap,
+  skills: Puzzle,
+  commands: SquareTerminal,
+  "skill-store": Boxes,
+  "intranet-store": Server,
+  im: MessageCircle,
+  remote: Smartphone,
+  automation: Zap,
+  hooks: GitBranch,
+  usage: Activity
+};
 
 interface WorkspaceMenuEntry {
   path: string;
@@ -400,10 +433,14 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
 
 function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onOpenWorkbench }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onOpenWorkbench(): void }): ReactNode {
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
+  const [navQuery, setNavQuery] = useState("");
   // 命令面板/侧栏入口：设置页已打开（初始 tab 已固定）时也能切到指定 tab。
   useEffect(() => {
     if (initialTab) setTab(initialTab);
   }, [initialTab]);
+  const activeTab = normalizeSettingsTab(tab);
+  const navContext = useMemo(() => resolveSettingsNavContext(tab), [tab]);
+  const filteredNavGroups = useMemo(() => filterSettingsNavGroups(navQuery), [navQuery]);
   const initialSettingsRef = useRef<import("../../shared/protocol").DesktopSettings>(structuredClone(settings));
   const [agentList, setAgentList] = useState<AgentProfile[]>(settings.agents);
   const [selectedAgentId, setSelectedAgentId] = useState(settings.currentAgentId);
@@ -489,8 +526,102 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={closeSettings}>
       <section className="settings-dialog settings-center settings-wide" data-pane="settings-dialog" onMouseDown={(event) => event.stopPropagation()}>
-        <header><div><Settings size={19} /><div><h2>ChatAnyTime 设置</h2><p>模型服务和 Agent 角色配置保存在本机。</p></div></div><button className="icon-button" type="button" title="关闭设置" aria-label="关闭设置" onClick={closeSettings}><X size={18} /></button></header>
-        <div className="settings-body"><nav className="settings-tabs"><button type="button" className={tab === "general" ? "active" : ""} onClick={() => setTab("general")}>通用</button><button type="button" className={tab === "models" ? "active" : ""} onClick={() => setTab("models")}>模型服务</button><button type="button" className={tab === "agents" ? "active" : ""} onClick={() => setTab("agents")}>Agent 角色</button><button type="button" className={tab === "personal" ? "active" : ""} onClick={() => setTab("personal")}>个人总控</button><button type="button" className={tab === "subagents" ? "active" : ""} onClick={() => setTab("subagents")}>子智能体</button><button type="button" className={tab === "mcp" ? "active" : ""} onClick={() => setTab("mcp")}>MCP Server</button><button type="button" className={tab === "skills" ? "active" : ""} onClick={() => setTab("skills")}>Skill</button><button type="button" className={tab === "commands" ? "active" : ""} onClick={() => setTab("commands")}>自定义命令</button><button type="button" className={tab === "skill-store" ? "active" : ""} onClick={() => setTab("skill-store")}>Skill 商店</button><button type="button" className={tab === "intranet-store" ? "active" : ""} onClick={() => setTab("intranet-store")}>内网 Skill 商店</button><button type="button" className={tab === "im" ? "active" : ""} onClick={() => setTab("im")}>消息通道</button><button type="button" className={tab === "hooks" ? "active" : ""} onClick={() => setTab("hooks")}>钩子</button><button type="button" className={tab === "appearance" ? "active" : ""} onClick={() => setTab("appearance")}>外观</button><button type="button" className={tab === "usage" ? "active" : ""} onClick={() => setTab("usage")}>用量统计</button><button type="button" className={tab === "automation" ? "active" : ""} onClick={() => setTab("automation")}>自动化任务</button><div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div></nav><div className="settings-content">{tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}</div></div>
+        <header className="settings-dialog-header">
+          <div>
+            <Settings size={19} />
+            <div>
+              <div className="settings-dialog-title-row">
+                <h2>ChatAnyTime 设置</h2>
+                <span className="settings-dialog-crumb" aria-label="当前设置位置">
+                  <span>{navContext.group.label}</span>
+                  <ChevronRight size={12} aria-hidden="true" />
+                  <strong>{navContext.item.label}</strong>
+                </span>
+              </div>
+              <p>{navContext.item.description}</p>
+            </div>
+          </div>
+          <button className="icon-button" type="button" title="关闭设置" aria-label="关闭设置" onClick={closeSettings}><X size={18} /></button>
+        </header>
+        <div className="settings-body">
+          <nav className="settings-tabs" aria-label="设置分类导航">
+            <div className="settings-nav-search">
+              <Search size={13} className="settings-nav-search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                value={navQuery}
+                placeholder="搜索设置项…"
+                aria-label="搜索设置项"
+                onChange={(event) => setNavQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    const first = filteredNavGroups[0]?.items[0]?.item;
+                    if (first) {
+                      event.preventDefault();
+                      setTab(first.tab);
+                    }
+                  } else if (event.key === "Escape" && navQuery) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setNavQuery("");
+                  }
+                }}
+              />
+              {navQuery && (
+                <button
+                  type="button"
+                  className="settings-nav-search-clear"
+                  aria-label="清空搜索"
+                  title="清空搜索"
+                  onClick={() => setNavQuery("")}
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <div className="settings-tabs-scroll">
+              {filteredNavGroups.length === 0 ? (
+                <div className="settings-nav-empty">
+                  <span>未找到匹配的设置项</span>
+                  <button type="button" className="secondary-button compact-button" onClick={() => setNavQuery("")}>重置搜索</button>
+                </div>
+              ) : (
+                filteredNavGroups.map((group) => (
+                  <div className="settings-nav-group" key={group.id}>
+                    <div className="settings-nav-group-label">{group.label}</div>
+                    <div className="settings-nav-group-items">
+                      {group.items.map(({ item, matchedKeyword }) => {
+                        const Icon = SETTINGS_TAB_ICONS[item.tab];
+                        const isActive = activeTab === item.tab;
+                        return (
+                          <button
+                            key={item.tab}
+                            type="button"
+                            data-settings-tab={item.tab}
+                            className={isActive ? "settings-nav-item active" : "settings-nav-item"}
+                            aria-current={isActive ? "page" : undefined}
+                            title={item.description}
+                            onClick={() => setTab(item.tab)}
+                          >
+                            <Icon size={14} className="settings-nav-icon" aria-hidden="true" />
+                            <span className="settings-nav-copy">
+                              <span className="settings-nav-label">{item.label}</span>
+                              {matchedKeyword && <small className="settings-nav-hit">含：{matchedKeyword}</small>}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div>
+          </nav>
+          <div className="settings-content">
+            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}
+          </div>
+        </div>
       </section>
     </div>
   );
@@ -3173,28 +3304,12 @@ export function App(): ReactNode {
     });
   }
 
-  const settingsTabs: { tab: SettingsTab; label: string }[] = [
-    { tab: "general", label: "通用" },
-    { tab: "models", label: "模型服务" },
-    { tab: "agents", label: "Agent 角色" },
-    { tab: "personal", label: "个人总控" },
-    { tab: "subagents", label: "子智能体" },
-    { tab: "appearance", label: "外观" },
-    { tab: "mcp", label: "MCP Server" },
-    { tab: "skills", label: "Skill" },
-    { tab: "commands", label: "自定义命令" },
-    { tab: "skill-store", label: "Skill 商店" },
-    { tab: "intranet-store", label: "内网 Skill 商店" },
-    { tab: "hooks", label: "钩子" },
-    { tab: "usage", label: "用量统计" },
-    { tab: "automation", label: "自动化任务" }
-  ];
-  for (const entry of settingsTabs) {
+  for (const entry of SETTINGS_NAV_ITEMS) {
     paletteActions.push({
       id: `settings.${entry.tab}`,
       title: `打开设置：${entry.label}`,
       group: "设置",
-      keywords: `settings ${entry.tab}`,
+      keywords: `settings ${entry.tab} ${entry.keywords.join(" ")}`,
       searchOnly: true,
       run: () => openSettingsOn(entry.tab)
     });
