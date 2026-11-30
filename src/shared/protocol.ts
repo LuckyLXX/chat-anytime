@@ -19,6 +19,7 @@ import type { MemoryHealth } from "./memory-health.js";
 export type { MemoryDuplicateGroup, MemoryHealth, MemoryHealthIssue, MemoryHealthIssueKind } from "./memory-health.js";
 import type { ThemeImportOutcome } from "./theme-assets.js";
 import type { SshTriageCommand, SshTriageCommandResult } from "./ssh-triage.js";
+import type { SshBatchCommand, SshBatchCommandResult, SshBatchDetail, SshBatchSummary } from "./ssh-batch.js";
 import type { SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSource } from "./skill-store.js";
 export type { SkillStoreCategory, SkillStoreCommand, SkillStoreDetail, SkillStoreFile, SkillStoreInstallOutcome, SkillStoreInstallSummary, SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSkill, SkillStoreSort, SkillStoreSource, SkillStoreUninstallOutcome, SkillStoreVersion } from "./skill-store.js";
 export type {
@@ -41,6 +42,38 @@ export type {
   SshTriageHostStatus,
   SshTriageHostSummaryRow
 } from "./ssh-triage.js";
+export type {
+  SshBatchCommand,
+  SshBatchCommandResult,
+  SshBatchDetail,
+  SshBatchFailure,
+  SshBatchHostRow,
+  SshBatchHostStatus,
+  SshBatchStatus,
+  SshBatchSummary,
+  SshBatchTotals
+} from "./ssh-batch.js";
+export {
+  SSH_BATCH_COMMAND_LIMIT_CHARS,
+  SSH_BATCH_DEFAULT_CONCURRENCY,
+  SSH_BATCH_DEFAULT_TIMEOUT_MS,
+  SSH_BATCH_FAILURE_LABELS,
+  SSH_BATCH_GLOBAL_CONCURRENCY,
+  SSH_BATCH_HOST_STATUS_LABELS,
+  SSH_BATCH_KEEP_BATCHES,
+  SSH_BATCH_MAX_CONCURRENCY,
+  SSH_BATCH_MAX_HOSTS,
+  SSH_BATCH_MAX_TIMEOUT_MS,
+  SSH_BATCH_MIN_TIMEOUT_MS,
+  SSH_BATCH_OUTPUT_LIMIT_CHARS,
+  SSH_BATCH_STATUS_LABELS,
+  batchTotals,
+  clampBatchConcurrency,
+  clampBatchTimeout,
+  describeBatchHostRow,
+  detectDangerousCommands,
+  validateBatchCommand
+} from "./ssh-batch.js";
 export {
   SSH_TRIAGE_BATCH_STATUS_LABELS,
   SSH_TRIAGE_CARD_LIMITS,
@@ -1853,7 +1886,13 @@ export type SshCommand =
   // 连接参数与已知指纹；缺凭据/未信任指纹一律 fail closed，绝不 reveal 终端标签）。
   // 状态更新不推事件，由面板可见时短轮询 triage.list / triage.detail 拉取。
   // 命令与结果形状在 shared/ssh-triage.ts（与检查项、卡片类型同处一个模块）。
-  | SshTriageCommand;
+  | SshTriageCommand
+  // ——— 批量执行（ssh.batch.*）———
+  // 同样是后台短连接（每台 Client → exec → 关闭，绝不开终端标签、不入
+  // SSH_MAX_CONNECTIONS 那条交互连接上限），但**会推事件**：进度帧经
+  // `ssh:batch-progress` 增量推给渲染端（payload 只含行摘要、不含输出正文），
+  // 状态栏因此无需短轮询。形状在 shared/ssh-batch.ts。
+  | SshBatchCommand;
 
 export type SshCommandResult =
   | { kind: "hosts"; hosts: SshHostSummary[]; groups: SshGroupSummary[]; connectedHostIds: string[] }
@@ -1868,6 +1907,8 @@ export type SshCommandResult =
   | { kind: "sftp-listing"; path: string; /** 远端 home（面包屑「主目录」用）；解析失败时缺省。 */ home?: string; entries: SshRemoteEntry[] }
   // ——— 后台排障（triage）———
   | SshTriageCommandResult
+  // ——— 批量执行（ssh.batch.*）———
+  | SshBatchCommandResult
   | { kind: "void" };
 
 export type SshEventData =
@@ -1944,7 +1985,24 @@ export type SshAutomationRequest =
   // 由 HOST_IMPORT_LIMIT 把关，仍不带任何密码。
   | { op: "host-import"; hosts: Array<{ name: string; host: string; username: string; port?: number; groupName?: string }> }
   | { op: "group-save"; group: { name: string }; target?: string }
-  | { op: "group-delete"; group: string };
+  | { op: "group-delete"; group: string }
+  // ——— 批量执行（AI，2026-12）：后台短连接跑同一条命令，每台独立超时与输出。
+  // hostIds / groupIds 可同时给（并集去重），分组由主进程展开成快照。立即返回批次
+  // 摘要；waitMs 给定时最多等这么久再返回（等到了就是终态，没等到就带着进度返回，
+  // 再用 batch-status 轮询）。危险命令（detectDangerousCommands 命中）必须在
+  // confirmDangerous 里显式确认——缺失即拒绝，与渲染端的确认框同一道拦。
+  | {
+      op: "batch-exec";
+      hostIds?: string[];
+      groupIds?: string[];
+      command: string;
+      timeoutMs?: number;
+      concurrency?: number;
+      waitMs?: number;
+      confirmDangerous?: boolean;
+    }
+  /** 批次状态/结果（waitMs 给定时最多等这么久；hostId 给定时带回该台输出正文）。 */
+  | { op: "batch-status"; batchId: string; hostId?: string; waitMs?: number };
 
 export interface SshConnectionInfo {
   terminalId: string;
@@ -1975,7 +2033,11 @@ export type SshAutomationData =
   /** 批量导入结果（逐条）：failed 里的条目**没有落库**，其余全部成功。 */
   | { kind: "host-imported"; total: number; created: number; updated: number; groupsCreated: string[]; failed: Array<{ index: number; name: string; error: string }> }
   | { kind: "group-saved"; group: SshGroupSummary; created: boolean }
-  | { kind: "group-deleted"; groupName: string; movedHosts: number };
+  | { kind: "group-deleted"; groupName: string; movedHosts: number }
+  /** 批量执行已建立（或已等到终态）：进度帧与结果形状在 shared/ssh-batch.ts。 */
+  | { kind: "batch-exec"; batch: SshBatchSummary }
+  /** 批次状态；hostId 给定时带该台的 stdout/stderr。 */
+  | { kind: "batch-status"; detail: SshBatchDetail };
 
 export type SshAutomationResult =
   | { ok: true; data: SshAutomationData }
@@ -3817,4 +3879,10 @@ export interface DesktopApi {
    */
   onSshHostsChanged(listener: () => void): () => void;
   onSshTriageChanged(listener: () => void): () => void;
+  /**
+   * 批量执行的**增量进度帧**（每台状态变化时推一次，已节流；payload 只含行摘要，
+   * 不带输出正文）。状态栏用它在进行中实时刷新；面板首次挂载仍走
+   * `ssh { type: "ssh.batch.list" }` 拉当前状态作为基准。
+   */
+  onSshBatchProgress(listener: (batch: SshBatchSummary) => void): () => void;
 }

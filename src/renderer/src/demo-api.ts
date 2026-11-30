@@ -2017,6 +2017,10 @@ export function createDemoApi(): DesktopApi {
     },
     onSshTriageChanged(): () => void {
       return () => {};
+    },
+    // demo 模式没有批量执行（主进程不存在）：状态栏读到空清单后自然不渲染。
+    onSshBatchProgress(): () => void {
+      return () => {};
     }
   };
 }

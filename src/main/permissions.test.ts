@@ -43,6 +43,9 @@ describe("desktop tool permissions", () => {
     // 云服务器命令无 checkpoint 可回滚，workspace 模式不自动放行；权限卡的
     // allow-session 是保留的自动放行路径。
     expect(toolRisk(undefined, "ssh_exec", { command: "rm -rf /tmp/x" })).toBe("ssh");
+    // 批量执行同轴（一次作用于多台，更值得确认）；结果读取是只读观察，与 ssh_read 同免门。
+    expect(toolRisk(undefined, "ssh_exec_multi", { hosts: ["prod"], command: "uptime" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_exec_multi_result", { batchId: "batch-1" })).toBeUndefined();
     expect(toolRisk(undefined, "ssh_connect", { host: "prod" })).toBe("ssh");
     expect(toolRisk(undefined, "ssh_write", { data: "y\n" })).toBe("ssh");
     expect(toolRisk(undefined, "ssh_close", {})).toBe("ssh");

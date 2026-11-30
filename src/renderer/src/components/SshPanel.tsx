@@ -1,7 +1,9 @@
-import { Activity, ChevronDown, ChevronRight, Folder, LoaderCircle, Pencil, Plus, Search, Server, Trash2, TriangleAlert, X } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Activity, ChevronDown, ChevronRight, Folder, LoaderCircle, Pencil, Play, Plus, Search, Server, Trash2, TriangleAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { SshGroupSummary, SshHostSummary } from "../../../shared/protocol";
+import { SSH_BATCH_DEFAULT_CONCURRENCY, SSH_BATCH_DEFAULT_TIMEOUT_MS, SSH_BATCH_MAX_CONCURRENCY, SSH_BATCH_MAX_HOSTS, detectDangerousCommands } from "../../../shared/ssh-batch";
 import { sshEndpointKey } from "../../../shared/ssh-triage";
+import { SshBatchBar } from "./SshBatchBar";
 import { SshTriageCard, type SshTriageSummarySeed } from "./SshTriageCard";
 import { SshTriagePanel } from "./SshTriagePanel";
 
@@ -78,6 +80,16 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
   const [groupDraft, setGroupDraft] = useState<GroupDraftState>({ mode: "idle" });
   const [listError, setListError] = useState<string | undefined>(undefined);
   const [tests, setTests] = useState<Record<string, HostTestState>>({});
+  // ——— 批量执行（后台跑，不开终端标签，见 shared/ssh-batch.ts）———
+  /** 多选的主机 id（分组表头可整组勾选）。 */
+  const [selectedHostIds, setSelectedHostIds] = useState<Set<string>>(() => new Set());
+  /** 批量执行表单（命令 / 超时 / 并发）；undefined = 未打开。 */
+  const [batchDraft, setBatchDraft] = useState<{ command: string; timeoutSeconds: string; concurrency: string; error?: string; submitting: boolean }>();
+  /** 危险命令二次确认（列出命中项 + 目标主机数与前几台主机名）。 */
+  const [batchConfirm, setBatchConfirm] = useState<{ hostIds: string[]; hits: string[]; command: string }>();
+  /** 状态栏的刷新信号（本面板刚发起/取消过批次时 +1）。 */
+  const [batchRefresh, setBatchRefresh] = useState(0);
+  const [batchNotice, setBatchNotice] = useState("");
 
   const refresh = useCallback(async (): Promise<void> => {
     try {
@@ -197,6 +209,90 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
     }
   };
 
+  const selectedHosts = useMemo(() => (hosts ?? []).filter((host) => selectedHostIds.has(host.id)), [hosts, selectedHostIds]);
+
+  const toggleHostSelected = (hostId: string): void => {
+    setSelectedHostIds((current) => {
+      const next = new Set(current);
+      if (next.has(hostId)) next.delete(hostId);
+      else next.add(hostId);
+      return next;
+    });
+  };
+
+  /** 整组勾选/取消（分组表头的复选框）；搜索过滤时只作用于当前可见的成员。 */
+  const toggleGroupSelected = (members: SshHostSummary[]): void => {
+    setSelectedHostIds((current) => {
+      const next = new Set(current);
+      const all = members.length > 0 && members.every((host) => next.has(host.id));
+      for (const host of members) {
+        if (all) next.delete(host.id);
+        else next.add(host.id);
+      }
+      return next;
+    });
+  };
+
+  const beginBatch = (): void => {
+    if (selectedHosts.length === 0) return;
+    setBatchNotice("");
+    setBatchDraft({
+      command: "",
+      timeoutSeconds: String(Math.round(SSH_BATCH_DEFAULT_TIMEOUT_MS / 1000)),
+      concurrency: String(SSH_BATCH_DEFAULT_CONCURRENCY),
+      submitting: false
+    });
+  };
+
+  /** 真正发起批次（危险命令已确认、或本来就不危险时走这里）。 */
+  const startBatch = async (hostIds: string[], command: string, timeoutSeconds: string, concurrency: string, confirmDangerous: boolean): Promise<void> => {
+    setBatchDraft((current) => (current ? { ...current, submitting: true, error: undefined } : current));
+    try {
+      const result = await window.piDesktop.ssh({
+        type: "ssh.batch.start",
+        hostIds,
+        command,
+        timeoutMs: Math.round(Number.parseFloat(timeoutSeconds) * 1000) || SSH_BATCH_DEFAULT_TIMEOUT_MS,
+        concurrency: Math.round(Number.parseFloat(concurrency)) || SSH_BATCH_DEFAULT_CONCURRENCY,
+        ...(confirmDangerous ? { confirmDangerous: true } : {})
+      });
+      if (result.kind !== "ssh-batch") throw new Error("主进程没有返回批次号");
+      setBatchDraft(undefined);
+      setBatchConfirm(undefined);
+      setSelectedHostIds(new Set());
+      setBatchNotice(`已开始批量执行（${result.batch.totals.total} 台 · 并发 ${result.batch.concurrency}）：结果在下方状态栏，逐台可展开看输出。`);
+      setBatchRefresh((value) => value + 1);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setBatchDraft((current) => ({ ...(current ?? { command, timeoutSeconds, concurrency, submitting: false }), submitting: false, error: message }));
+    }
+  };
+
+  /** 表单提交：危险命令先弹二次确认（列出命中项与目标主机），否则直接开始。 */
+  const submitBatch = async (): Promise<void> => {
+    if (!batchDraft || batchDraft.submitting) return;
+    const command = batchDraft.command;
+    if (!command.trim()) {
+      setBatchDraft({ ...batchDraft, error: "请填写要执行的命令" });
+      return;
+    }
+    const hostIds = selectedHosts.map((host) => host.id);
+    if (hostIds.length === 0) {
+      setBatchDraft({ ...batchDraft, error: "请至少选择一台主机" });
+      return;
+    }
+    if (hostIds.length > SSH_BATCH_MAX_HOSTS) {
+      setBatchDraft({ ...batchDraft, error: `单批最多 ${SSH_BATCH_MAX_HOSTS} 台主机，本次选了 ${hostIds.length} 台，请分批执行` });
+      return;
+    }
+    const hits = detectDangerousCommands(command);
+    if (hits.length > 0) {
+      setBatchConfirm({ hostIds, hits, command });
+      return;
+    }
+    await startBatch(hostIds, command, batchDraft.timeoutSeconds, batchDraft.concurrency, false);
+  };
+
   // 展开态落盘（副作用放 effect 里，不塞进 state updater）。
   useEffect(() => {
     writeExpandedGroups(expandedGroups);
@@ -231,7 +327,14 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
           ? `往返 ${test.roundTripMs}ms`
           : "测试失败";
     return (
-      <li key={host.id} className="ssh-host-row">
+      <li key={host.id} className={`ssh-host-row${selectedHostIds.has(host.id) ? " selected" : ""}`}>
+        <input
+          type="checkbox"
+          className="ssh-host-select"
+          aria-label={`选择 ${host.name}（批量执行）`}
+          checked={selectedHostIds.has(host.id)}
+          onChange={() => toggleHostSelected(host.id)}
+        />
         <span className={`ssh-host-dot ${connected ? "connected" : ""}`} title={connected ? "已连接" : "未连接"} />
         <div className="ssh-host-meta">
           <strong>{host.name}</strong>
@@ -344,6 +447,88 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
           />
         </label>
       )}
+      {(selectedHosts.length > 0 || batchDraft !== undefined) && (
+        <div className="ssh-batch-toolbar">
+          <span>
+            已选 <strong>{selectedHosts.length}</strong> 台
+            {selectedHosts.length > 0
+              ? `：${selectedHosts.slice(0, 3).map((host) => host.name).join("、")}${selectedHosts.length > 3 ? ` 等 ${selectedHosts.length} 台` : ""}`
+              : ""}
+          </span>
+          <div className="ssh-batch-toolbar-actions">
+            {/* 刻意不复用 data-control="ssh-host-connect"：那是「连接这一台」的主题钩子，
+                批量执行是另一个动作；新增公开钩子要同步五处镜像，等真有人要定主题再加。 */}
+            <button type="button" className="primary-button" disabled={selectedHosts.length === 0 || batchDraft !== undefined} onClick={beginBatch}>
+              <Play size={14} />批量执行
+            </button>
+            <button type="button" className="ghost-button" disabled={selectedHosts.length === 0} onClick={() => setSelectedHostIds(new Set())}>清除选择</button>
+          </div>
+        </div>
+      )}
+      {batchNotice && <p role="status" className="ssh-batch-notice">{batchNotice}</p>}
+      {batchDraft && (
+        <form className="ssh-host-form ssh-batch-form" onSubmit={(event) => { event.preventDefault(); void submitBatch(); }}>
+          <div className="ssh-form-title">批量执行 · {selectedHosts.length} 台主机</div>
+          <label className="field">
+            <span>命令（每台执行同一份）</span>
+            <textarea
+              rows={3}
+              value={batchDraft.command}
+              placeholder="例：uptime && df -h /"
+              onChange={(event) => setBatchDraft({ ...batchDraft, command: event.target.value, error: undefined })}
+              autoFocus
+            />
+          </label>
+          <div className="ssh-form-row">
+            <label className="field">
+              <span>单台超时（秒）</span>
+              <input value={batchDraft.timeoutSeconds} inputMode="numeric" onChange={(event) => setBatchDraft({ ...batchDraft, timeoutSeconds: event.target.value })} />
+            </label>
+            <label className="field">
+              <span>并发台数</span>
+              <input value={batchDraft.concurrency} inputMode="numeric" onChange={(event) => setBatchDraft({ ...batchDraft, concurrency: event.target.value })} />
+            </label>
+          </div>
+          <p className="ssh-batch-hint">
+            后台执行：不开终端标签，每台一条临时 SSH 连接（单批最多 {SSH_BATCH_MAX_HOSTS} 台 · 并发 ≤{SSH_BATCH_MAX_CONCURRENCY}）。
+            结果只保留在本次运行的内存里，逐台输出可在状态栏展开。
+          </p>
+          {batchDraft.error && <div className="ssh-form-error" role="alert">{batchDraft.error}</div>}
+          <div className="ssh-form-actions">
+            <button type="submit" className="primary-button" disabled={batchDraft.submitting}>
+              {batchDraft.submitting ? <LoaderCircle className="spinning" size={14} /> : <Play size={14} />}
+              开始执行
+            </button>
+            <button type="button" className="ghost-button" disabled={batchDraft.submitting} onClick={() => setBatchDraft(undefined)}><X size={14} />取消</button>
+          </div>
+        </form>
+      )}
+      {batchConfirm && (
+        <div className="ssh-batch-confirm" role="alertdialog" aria-label="危险命令确认">
+          <div className="ssh-batch-confirm-head"><TriangleAlert size={16} /><strong>该命令被判定为危险操作，请确认</strong></div>
+          <ul>{batchConfirm.hits.map((hit) => <li key={hit}>{hit}</li>)}</ul>
+          <p>
+            将在 <strong>{batchConfirm.hostIds.length}</strong> 台主机上执行：
+            {batchConfirm.hostIds.slice(0, 3).map((id) => hosts?.find((host) => host.id === id)?.name ?? id).join("、")}
+            {batchConfirm.hostIds.length > 3 ? ` 等 ${batchConfirm.hostIds.length} 台` : ""}
+          </p>
+          <pre>{batchConfirm.command}</pre>
+          <div className="ssh-form-actions">
+            <button
+              type="button"
+              className="primary-button danger"
+              onClick={() => void startBatch(
+                batchConfirm.hostIds,
+                batchConfirm.command,
+                batchDraft?.timeoutSeconds ?? String(Math.round(SSH_BATCH_DEFAULT_TIMEOUT_MS / 1000)),
+                batchDraft?.concurrency ?? String(SSH_BATCH_DEFAULT_CONCURRENCY),
+                true
+              )}
+            >确认执行</button>
+            <button type="button" className="ghost-button" onClick={() => setBatchConfirm(undefined)}>再想想</button>
+          </div>
+        </div>
+      )}
       {groupDraft.mode === "editing" && (
         <form className="ssh-host-form ssh-group-form" onSubmit={(event) => { event.preventDefault(); void saveGroupDraft(); }}>
           <div className="ssh-form-title">{groupDraft.id ? `重命名分组：${groupNameOf(groupDraft.id) ?? ""}` : "新建分组"}</div>
@@ -424,6 +609,20 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
             return (
               <section key={bucket.key} className="ssh-group">
                 <header className="ssh-group-head" onClick={searching ? undefined : () => toggleGroup(bucket.key)}>
+                  {visibleHosts.length > 0 && (
+                    <input
+                      type="checkbox"
+                      className="ssh-group-select"
+                      aria-label={`全选分组 ${bucket.label}`}
+                      checked={visibleHosts.every((host) => selectedHostIds.has(host.id))}
+                      ref={(element) => {
+                        // 部分选中画半勾（原生 indeterminate 只能命令式设）。
+                        if (element) element.indeterminate = visibleHosts.some((host) => selectedHostIds.has(host.id)) && !visibleHosts.every((host) => selectedHostIds.has(host.id));
+                      }}
+                      onClick={(event) => event.stopPropagation()}
+                      onChange={() => toggleGroupSelected(visibleHosts)}
+                    />
+                  )}
                   {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   {bucket.group ? <Folder size={14} /> : null}
                   <strong className="ssh-group-name">{bucket.label}</strong>
@@ -450,6 +649,15 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
         </div>
       )}
       </div>
+      {/* 批量执行状态栏：固定在面板底部（sticky），不开终端标签。
+          刷新信号来自本面板刚发起的批次；AI 触发的批次由 onSshBatchProgress 推进来。 */}
+      <SshBatchBar
+        refreshSignal={batchRefresh}
+        onOpenHost={(hostId) => {
+          const host = hosts?.find((item) => item.id === hostId);
+          if (host) onConnect(host);
+        }}
+      />
     </div>
   );
 }

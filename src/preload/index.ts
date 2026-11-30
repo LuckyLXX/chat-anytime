@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserElementPick, BrowserTextSelection, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent, DesktopApi, GalleryPanelOptions, GalleryServiceStartRequest, RuntimeCommand, RuntimeMessage, SshCommand, SshEventData, SshRevealEvent, TerminalCommand, TerminalEventData } from "../shared/protocol.js";
+import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserElementPick, BrowserTextSelection, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent, DesktopApi, GalleryPanelOptions, GalleryServiceStartRequest, RuntimeCommand, RuntimeMessage, SshBatchSummary, SshCommand, SshEventData, SshRevealEvent, TerminalCommand, TerminalEventData } from "../shared/protocol.js";
 
 const api: DesktopApi = {
   platform: process.platform,
@@ -106,6 +106,11 @@ const api: DesktopApi = {
     const handler = (): void => listener();
     ipcRenderer.on("ssh:triage-changed", handler);
     return () => ipcRenderer.removeListener("ssh:triage-changed", handler);
+  },
+  onSshBatchProgress: (listener: (batch: SshBatchSummary) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, batch: SshBatchSummary): void => listener(batch);
+    ipcRenderer.on("ssh:batch-progress", handler);
+    return () => ipcRenderer.removeListener("ssh:batch-progress", handler);
   }
 };
 

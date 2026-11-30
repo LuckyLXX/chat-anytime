@@ -29,9 +29,9 @@ function toolByName(tools: ReturnType<typeof buildSshTools>, name: string) {
 }
 
 describe("buildSshTools", () => {
-  it("exposes the fourteen ssh_* tools with stable names", () => {
+  it("exposes the sixteen ssh_* tools with stable names", () => {
     const { tools } = createHarness();
-    expect(tools.map((tool) => tool.name)).toEqual(["ssh_hosts", "ssh_host_save", "ssh_host_delete", "ssh_host_import", "ssh_group_save", "ssh_group_delete", "ssh_connect", "ssh_trust_fingerprint", "ssh_exec", "ssh_write", "ssh_read", "ssh_close", "ssh_upload", "ssh_download"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["ssh_hosts", "ssh_host_save", "ssh_host_delete", "ssh_host_import", "ssh_group_save", "ssh_group_delete", "ssh_connect", "ssh_trust_fingerprint", "ssh_exec", "ssh_exec_multi", "ssh_exec_multi_result", "ssh_write", "ssh_read", "ssh_close", "ssh_upload", "ssh_download"]);
   });
 
   it("honors the live master switch on every tool", async () => {
@@ -46,6 +46,8 @@ describe("buildSshTools", () => {
       ssh_connect: { host: "prod" },
       ssh_trust_fingerprint: { host: "prod" },
       ssh_exec: { command: "uptime" },
+      ssh_exec_multi: { hosts: ["prod"], command: "uptime" },
+      ssh_exec_multi_result: { batchId: "batch-1" },
       ssh_write: { data: "y" },
       ssh_read: {},
       ssh_close: {},
@@ -318,5 +320,81 @@ describe("buildSshTools", () => {
     expect(deleted.requests[0]!.request).toEqual({ op: "group-delete", group: "生产环境" });
     expect(text).toContain("3 台主机已移入未分组");
     await expect(toolByName(deleted.tools, "ssh_group_delete").execute("id", {}, undefined, undefined, undefined as never)).rejects.toThrow("分组名称");
+  });
+});
+
+describe("ssh_exec_multi", () => {
+  const hostsData = {
+    ok: true as const,
+    data: {
+      kind: "hosts" as const,
+      hosts: [
+        { id: "h1", name: "生产一", host: "10.0.0.1", port: 22, username: "root", hasPassword: true },
+        { id: "h2", name: "生产二", host: "10.0.0.2", port: 22, username: "root", hasPassword: true },
+        { id: "h3", name: "测试一", host: "10.0.0.3", port: 22, username: "root", hasPassword: true, groupId: "g2" }
+      ],
+      groups: [{ id: "g1", name: "生产" }, { id: "g2", name: "测试" }],
+      connections: []
+    }
+  };
+
+  function batchHarness() {
+    const requests: Array<{ request: Record<string, unknown>; timeoutMs: number | undefined }> = [];
+    const tools = buildSshTools({
+      request: async (request, timeoutMs) => {
+        requests.push({ request: request as unknown as Record<string, unknown>, timeoutMs });
+        if ((request as { op: string }).op === "hosts") return hostsData;
+        return { ok: true, data: { kind: "batch-exec", batch } } as never;
+      },
+      enabled: () => true
+    });
+    return { tools, requests };
+  }
+
+  const batch = {
+    id: "batch-1",
+    title: "12:00 · 2 台主机",
+    command: "uptime",
+    status: "finished" as const,
+    createdAt: 1,
+    endedAt: 2,
+    concurrency: 4,
+    timeoutMs: 60_000,
+    hosts: [
+      { hostId: "h1", hostName: "生产一", endpoint: "root@10.0.0.1:22", status: "success" as const, exitCode: 0, durationMs: 1200, stdoutChars: 30, stderrChars: 0 },
+      { hostId: "h2", hostName: "生产二", endpoint: "root@10.0.0.2:22", status: "error" as const, exitCode: null, durationMs: 300, stdoutChars: 0, stderrChars: 0, failure: "auth-failed" as const, error: "密码认证被拒绝" }
+    ],
+    totals: { total: 2, queued: 0, running: 0, success: 1, failed: 0, error: 1, canceled: 0, notRun: 0, done: 2 }
+  };
+
+  it("把主机/分组名称解析成 id 后发起批次，回执逐台列出结果", async () => {
+    const { tools, requests } = batchHarness();
+    const tool = toolByName(tools, "ssh_exec_multi");
+    const result = await tool.execute("id", { hosts: [" 生产一 "], groups: ["生产"], command: "uptime", timeoutSeconds: 30, concurrency: 2 }, undefined, undefined, undefined as never);
+    const sent = requests[1]!.request;
+    expect(sent).toMatchObject({ op: "batch-exec", hostIds: ["h1"], groupIds: ["g1"], command: "uptime", timeoutMs: 30_000, concurrency: 2, waitMs: 15_000 });
+    // 危险命令标志只在显式确认时出现（缺省一带就是「永远已确认」）。
+    expect(sent.confirmDangerous).toBeUndefined();
+    const text = JSON.stringify(result);
+    expect(text).toContain("batch-1");
+    expect(text).toContain("生产一");
+    expect(text).toContain("密码认证被拒绝");
+    expect(text).toContain("ssh_exec_multi_result");
+  });
+
+  it("未知主机/分组直接报错并列出候选（不下发批次 RPC）", async () => {
+    const { tools, requests } = batchHarness();
+    const tool = toolByName(tools, "ssh_exec_multi");
+    await expect(tool.execute("id", { hosts: ["不存在"], command: "uptime" }, undefined, undefined, undefined as never)).rejects.toThrow(/未找到主机「不存在」/u);
+    await expect(tool.execute("id", { groups: ["不存在"], command: "uptime" }, undefined, undefined, undefined as never)).rejects.toThrow(/未找到分组/u);
+    // 只有两次 hosts 查询，没有 batch-exec。
+    expect(requests.map((item) => (item.request as { op: string }).op)).toEqual(["hosts", "hosts"]);
+  });
+
+  it("危险命令的确认标志原样透传（主进程据此放行）", async () => {
+    const { tools, requests } = batchHarness();
+    const tool = toolByName(tools, "ssh_exec_multi");
+    await tool.execute("id", { hosts: ["生产一"], command: "systemctl restart nginx", confirmDangerous: true }, undefined, undefined, undefined as never);
+    expect(requests[1]!.request).toMatchObject({ op: "batch-exec", confirmDangerous: true });
   });
 });

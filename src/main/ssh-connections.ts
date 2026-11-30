@@ -78,14 +78,29 @@ export interface SshExecStreamLike {
   close?(): void;
 }
 
-/** 后台只读命令的可调参数（triage 采集：超时、输出上限、用户停止信号）。 */
+/** 后台只读/批量命令的可调参数（triage 采集与批量执行共用：超时、输出上限、停止信号）。 */
 export interface SshBackgroundCommandOptions {
   /** 单条命令的总时长上限（含建连）；缺省 20 秒。 */
   timeoutMs?: number;
+  /**
+   * 超时上限（缺省 `BACKGROUND_EXEC_MAX_TIMEOUT_MS` = 120 秒）。
+   *
+   * 只有**用户显式发起**的批量执行才需要更长的窗口（最长 600 秒）；后台排障（triage）
+   * 刻意不传，保持「一条诊断命令不该比一次 exec 等更久」的旧口径。
+   */
+  timeoutCapMs?: number;
   /** stdout/stderr **各自**的字符上限（只保留尾部）；缺省 8KB。 */
   maxOutputChars?: number;
   /** 用户停止：abort 后立即关通道、放掉客户端。 */
   signal?: AbortSignal;
+  /**
+   * 未知指纹时的处理：false（缺省）= fail closed（不探测、不信任、不写库）。
+   *
+   * 只有「用户已在设置里开了首连自动信任」（settings.ssh.autoTrustFingerprint）时才由
+   * 批量执行器传 true：那是用户已经就 TOFU 做过的一次性选择，与人工面板的首连行为
+   * 同口径；指纹**已记录但本次不一致**仍一律拒绝（防中间人，不受此开关影响）。
+   */
+  allowUnknownFingerprint?: boolean;
   /**
    * 逐块回调（stdout 与 stderr 都算）。排查采集用它把输出边收边落盘：崩馈/断电时
    * 当前项的部分输出不会丢（启动归档只补状态，不补字节）。
@@ -909,11 +924,13 @@ export class SshConnectionManager {
     const password = this.availablePassword(hostId);
     if (password === undefined) return backgroundFailure("credentials-missing", "该主机没有可用密码：先在终端连接一次并输入密码，再回来重查");
     const known = this.deps.knownHosts.get(stored.host, stored.port);
-    if (known === undefined) {
-      return backgroundFailure("fingerprint-unknown", `该主机指纹尚未信任（${stored.host}:${stored.port} 没有记录）：先在 SSH 面板连接一次并确认指纹，再回来重查`);
+    const trustUnknown = options.allowUnknownFingerprint === true;
+    if (known === undefined && !trustUnknown) {
+      return backgroundFailure("fingerprint-unknown", `该主机指纹尚未信任（${stored.host}:${stored.port} 没有记录）：先在 SSH 面板连接一次并确认指纹（或在设置里打开「首次连接自动信任指纹」），再重试`);
     }
     if (options.signal?.aborted) return backgroundFailure("stopped", "已停止");
-    const timeoutMs = Math.min(BACKGROUND_EXEC_MAX_TIMEOUT_MS, Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(options.timeoutMs ?? BACKGROUND_EXEC_TIMEOUT_MS)));
+    const timeoutCapMs = Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(options.timeoutCapMs ?? BACKGROUND_EXEC_MAX_TIMEOUT_MS));
+    const timeoutMs = Math.min(timeoutCapMs, Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(options.timeoutMs ?? BACKGROUND_EXEC_TIMEOUT_MS)));
     const limit = Math.min(BACKGROUND_EXEC_MAX_CHARS, Math.max(256, Math.round(options.maxOutputChars ?? EXEC_OUTPUT_LIMIT_CHARS)));
     const client = this.deps.createClient();
     return await new Promise<SshBackgroundCommandResult>((resolve) => {
@@ -1022,7 +1039,12 @@ export class SshConnectionManager {
         const fingerprint = fingerprintOfHostKey(key);
         if (known === fingerprint) return true;
         if (known === undefined) {
-          // 防御性分支：上面已经 fail closed 过未知指纹，这里绝不放行。
+          // 未知指纹：默认 fail closed（上面已提前拦截）；只有用户开了「首连自动信任」
+          // 的批量执行会走到这里，按人工首连的同一条口径直接记录并放行。
+          if (trustUnknown) {
+            this.deps.knownHosts.put(stored.host, stored.port, fingerprint);
+            return true;
+          }
           return false;
         }
         fingerprintMismatch = true;
@@ -1447,6 +1469,11 @@ export class SshConnectionManager {
           this.deps.notifyHostsChanged?.();
           return { ok: true, data: { kind: "group-saved", group: saved, created: !existing } };
         }
+        case "batch-exec":
+        case "batch-status":
+          // 批量执行由 SshBatchManager 处理（index.ts 在 RPC 入口就分流了，到不了这里）。
+          // 显式列出而不是 default 兜底：RPC 形状变了要让编译器提醒，而不是运行期惊喜。
+          throw new Error("批量执行请求应由 SshBatchManager 处理");
         case "group-delete": {
           const group = this.findGroup(request.group);
           const movedHosts = this.deps.hostStore.removeGroup(group.id);

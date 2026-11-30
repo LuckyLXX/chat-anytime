@@ -50,7 +50,9 @@ export function toolRisk(
   // （等于接受该主机的身份），后两者改主机清单（含删除已存密码），都是真实副作用。
   // ssh_host_import / ssh_group_save / ssh_group_delete 同理（批量导入一次改一批，
   // 分组删除会让组内主机回落未分组）——同为配置写入轴。
-  if (toolName === "ssh_connect" || toolName === "ssh_exec" || toolName === "ssh_write" || toolName === "ssh_close" || toolName === "ssh_upload" || toolName === "ssh_download" || toolName === "ssh_trust_fingerprint" || toolName === "ssh_host_save" || toolName === "ssh_host_delete" || toolName === "ssh_host_import" || toolName === "ssh_group_save" || toolName === "ssh_group_delete") return "ssh";
+  // ssh_exec_multi 与 ssh_exec 同级（批量命令不可回滚，且一次作用于多台）；
+  // ssh_exec_multi_result 是只读观察（读回已产生的输出），与 ssh_read 同免门。
+  if (toolName === "ssh_connect" || toolName === "ssh_exec" || toolName === "ssh_exec_multi" || toolName === "ssh_write" || toolName === "ssh_close" || toolName === "ssh_upload" || toolName === "ssh_download" || toolName === "ssh_trust_fingerprint" || toolName === "ssh_host_save" || toolName === "ssh_host_delete" || toolName === "ssh_host_import" || toolName === "ssh_group_save" || toolName === "ssh_group_delete") return "ssh";
   return undefined;
 }
 

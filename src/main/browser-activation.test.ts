@@ -135,11 +135,12 @@ describe("browser/ssh 工具族前缀成本", () => {
 
   // 2026-10-14：先加 ssh_trust_fingerprint / ssh_host_save / ssh_host_delete（8 → 11，
   // 实测 968），同日再加 host_import / group_save / group_delete（11 → 14，实测 1329）。
-  // 上界随之抬到 1.6K；描述仍只写「何时用 + 关键边界」，教程一律落首次回执。
-  it("ssh 整族仍在 ~0.6–1.6K tokens 量级", () => {
+  // 2026-12 批量执行：加 ssh_exec_multi / ssh_exec_multi_result（14 → 16，实测 1757）。
+  // 上界随工具数抬到 1.9K；描述仍只写「何时用 + 关键边界」，教程一律落回执。
+  it("ssh 整族仍在 ~0.6–1.9K tokens 量级", () => {
     const tools = buildSshTools({ request: async () => ({ ok: true }) as never, enabled: () => true });
     const tokens = estimateToolTokens(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })));
     expect(tokens).toBeGreaterThan(600);
-    expect(tokens).toBeLessThan(1600);
+    expect(tokens).toBeLessThan(1900);
   });
 });

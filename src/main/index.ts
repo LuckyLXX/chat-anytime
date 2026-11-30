@@ -15,7 +15,7 @@ import { mergeSavedAppearance, settingsForRenderer } from "./appearance-assets.j
 import { createSettingsPersistence, diffSettings, readSettingsFile, settingsPath as settingsFilePath, type SettingsPersistence } from "./settings-store.js";
 import { pruneSessionPaths, setArchivedSessionPaths, togglePinnedSessionPath } from "./session-scope.js";
 import { collectPromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
-import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserDownloadPrefs, BrowserPreviewCommand, BrowserPreviewState, DesktopBootstrap, DesktopSettings, GalleryServiceProbe, ImChannelKind, ResourceCatalog, RuntimeCommand, RuntimeMessage, RuntimeSnapshot, SshCommand, SshCommandResult, SshEventData, SshTriageCommand, SshRevealEvent, TerminalCommand, TerminalEventData, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
+import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserDownloadPrefs, BrowserPreviewCommand, BrowserPreviewState, DesktopBootstrap, DesktopSettings, GalleryServiceProbe, ImChannelKind, ResourceCatalog, RuntimeCommand, RuntimeMessage, RuntimeSnapshot, SshAutomationRequest, SshAutomationResult, SshBatchCommand, SshBatchSummary, SshCommand, SshCommandResult, SshEventData, SshTriageCommand, SshRevealEvent, TerminalCommand, TerminalEventData, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
 import { PREVIEW_FILE_SCHEME, isPanelWorkHost, parseWorkspaceFilePreviewUrl } from "../shared/protocol.js";
 import { createMainSnapshotCache } from "./snapshot-baselines.js";
 import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
@@ -50,6 +50,7 @@ import { createSshHostStore, type SshHostCrypto } from "./ssh-host-store.js";
 import { createSshKnownHostsStore } from "./ssh-known-hosts.js";
 import { SshConnectionManager, type SshClientLike } from "./ssh-connections.js";
 import { createSshTriageManager, type SshTriageManager } from "./ssh-triage.js";
+import { createSshBatchManager, type SshBatchManager } from "./ssh-batch.js";
 import { installSingleInstanceGuard } from "./single-instance.js";
 import { ImGateway } from "./im-gateway.js";
 import { normalizeImChannel } from "../shared/im.js";
@@ -286,6 +287,82 @@ function ensureSshTriage(): SshTriageManager {
     onChange: () => pushSshTriageChanged()
   });
   return sshTriageManager;
+}
+
+// —— SSH 批量执行（batch）：后台短连接 + 增量进度推送 ——
+let sshBatchManager: SshBatchManager | undefined;
+/**
+ * 进度帧的合并闸门（按批次 id 节流 120ms）。
+ *
+ * 为什么逐台推而不是整批推：状态栏要在「每台状态变化」时立刻动起来；但一台切换状态会
+ * 连带整行数组变化，100 台的主机一旦并发度高就会把一个批次的状态切换挤成几十帧。
+ * 120ms 的尾随合并既保住砦0.1 秒级的观感，又把帧数压到固定上限。
+ */
+const sshBatchProgressTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function pushSshBatchProgress(batch: SshBatchSummary): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (sshBatchProgressTimers.has(batch.id)) return;
+  sshBatchProgressTimers.set(batch.id, setTimeout(() => {
+    sshBatchProgressTimers.delete(batch.id);
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    try {
+      // 只推末一帧：批次的最新摘要由管理器现算（帧里已经是当前状态）。
+      const latest = ensureSshBatch().list().find((item) => item.id === batch.id);
+      if (latest) mainWindow.webContents.send("ssh:batch-progress", latest);
+    } catch {
+      // 窗口正在销毁 / 批次已被关闭：下一次 list 会重新对齐
+    }
+  }, 120));
+}
+function ensureSshBatch(): SshBatchManager {
+  sshBatchManager ??= createSshBatchManager({
+    hostStore: ensureSshHostStore(),
+    // 与 triage 共用同一条后台短连接通道：凭据/连接参数/指纹库全是一份。
+    exec: (hostId, command, options) => ensureSshManager().runBackgroundCommand(hostId, command, options),
+    // 未知指纹：只有用户开了「首连自动信任」才放行（实时读，与人工面板同口径）。
+    allowUnknownFingerprint: () => loadSettings().ssh?.autoTrustFingerprint === true,
+    onProgress: (batch) => pushSshBatchProgress(batch)
+  });
+  return sshBatchManager;
+}
+
+/**
+ * AI 侧的批量执行入口（utility 的 ssh_exec_multi / ssh_exec_multi_result 经 RPC 到这里）。
+ *
+ * 与渲染端走**同一条** `start()` 路径：主机解析、单批上限、危险命令门禁、并发与
+ * 超时全部在管理器里，工具层无法绕过（它只能传参）。`waitMs` 让模型不用自己开轮询：
+ * 常见命令一两秒就跑完，等到了就直接拿终态。
+ */
+async function handleSshBatchAutomation(request: Extract<SshAutomationRequest, { op: "batch-exec" | "batch-status" }>): Promise<SshAutomationResult> {
+  const manager = ensureSshBatch();
+  try {
+    if (request.op === "batch-exec") {
+      const batch = manager.start({
+        ...(request.hostIds !== undefined ? { hostIds: request.hostIds } : {}),
+        ...(request.groupIds !== undefined ? { groupIds: request.groupIds } : {}),
+        command: request.command,
+        ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
+        ...(request.concurrency !== undefined ? { concurrency: request.concurrency } : {}),
+        ...(request.confirmDangerous === true ? { confirmDangerous: true } : {})
+      });
+      const waitMs = clampBatchWait(request.waitMs);
+      const settled = waitMs > 0 ? (await manager.awaitBatch(batch.id, waitMs)) ?? batch : batch;
+      return { ok: true, data: { kind: "batch-exec", batch: settled } };
+    }
+    const waitMs = clampBatchWait(request.waitMs);
+    if (waitMs > 0) await manager.awaitBatch(request.batchId, waitMs);
+    // detail() 自己会抱「批次不存在」的错（先确认存在再取，免得 awaitBatch 的 undefined 掩盖原因）。
+    const detail = manager.detail(request.batchId, request.hostId);
+    return { ok: true, data: { kind: "batch-status", detail } };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** 等批次的时长夹取（0 = 不等；上限十分钟，与工具侧的等待预算对齐）。 */
+function clampBatchWait(value: unknown): number {
+  const parsed = typeof value === "number" && Number.isFinite(value) ? Math.round(value) : 0;
+  return Math.min(600_000, Math.max(0, parsed));
 }
 
 function settingsPath(): string { return settingsFilePath(app.getPath("userData")); }
@@ -986,8 +1063,14 @@ function startRuntime(): void {
     }
     if (message.type === "ssh-automation.request") {
       // AI SSH 操作（连接/执行/交互输入/读取）：连接归 tab 所有，会话销毁不释放。
-      void ensureSshManager().handleAutomation(message.sessionKey, message.request).then((result) => {
-        runtimeProcess?.postMessage({ type: "ssh-automation.result", requestId: message.requestId, result });
+      // 批量执行（batch-exec / batch-status）走**批量管理器**而不是连接管理器：它只开
+      // 临时短连接、不碰用户的终端标签（两者共享同一套凭据/指纹，见 ensureSshBatch）。
+      const request = message.request;
+      const result = request.op === "batch-exec" || request.op === "batch-status"
+        ? handleSshBatchAutomation(request)
+        : ensureSshManager().handleAutomation(message.sessionKey, request);
+      void result.then((settled) => {
+        runtimeProcess?.postMessage({ type: "ssh-automation.result", requestId: message.requestId, result: settled });
       });
       return;
     }
@@ -1478,6 +1561,22 @@ function isSshCommand(value: unknown): value is SshCommand {
       return typeof command.hostId === "string" && command.hostId.trim() !== ""
         && typeof command.fromEndpoint === "string" && command.fromEndpoint.trim() !== ""
         && typeof command.accept === "boolean";
+    // —— 批量执行（ssh.batch.*）：只校验形状，主机解析/上限/危险命令门禁都在管理器里。 ——
+    case "ssh.batch.start":
+      return (command.hostIds === undefined || (Array.isArray(command.hostIds) && command.hostIds.every((id) => typeof id === "string")))
+        && (command.groupIds === undefined || (Array.isArray(command.groupIds) && command.groupIds.every((id) => typeof id === "string")))
+        && typeof command.command === "string"
+        && (command.timeoutMs === undefined || typeof command.timeoutMs === "number")
+        && (command.concurrency === undefined || typeof command.concurrency === "number")
+        && (command.title === undefined || typeof command.title === "string")
+        && (command.confirmDangerous === undefined || typeof command.confirmDangerous === "boolean");
+    case "ssh.batch.list":
+      return true;
+    case "ssh.batch.detail":
+      return typeof command.batchId === "string" && command.batchId.trim() !== "" && (command.hostId === undefined || typeof command.hostId === "string");
+    case "ssh.batch.cancel":
+    case "ssh.batch.clear":
+      return typeof command.batchId === "string" && command.batchId.trim() !== "";
     case "hosts":
       return true;
     default:
@@ -1893,6 +1992,11 @@ function registerIpc(): void {
     if (command.type.startsWith("triage.")) {
       return ensureSshTriage().handle(command as SshTriageCommand);
     }
+    // 批量执行（ssh.batch.*）同样走独立管理器：它只开临时短连接，不碰交互终端的
+    // 连接/标签/流，但**会推进度事件**（ssh:batch-progress）。
+    if (command.type.startsWith("ssh.batch.")) {
+      return ensureSshBatch().handle(command as SshBatchCommand);
+    }
     // SFTP 是流式异步操作（上传/下载要跨秒到分钟），走独立异步入口；
     // 其余命令保持原有的同步语义（终端输入/连接等必须即时返回）。
     const manager = ensureSshManager();
@@ -1952,6 +2056,10 @@ app.on("before-quit", () => {
     clearTimeout(sshTriageNotifyTimer);
     sshTriageNotifyTimer = undefined;
   }
+  // 批量执行：停掉在途命令（批次不落盘，随进程消失）。
+  sshBatchManager?.dispose();
+  for (const timer of sshBatchProgressTimers.values()) clearTimeout(timer);
+  sshBatchProgressTimers.clear();
   runtimeProcess?.kill();
 });
 app.on("will-quit", () => { globalShortcut.unregisterAll(); });

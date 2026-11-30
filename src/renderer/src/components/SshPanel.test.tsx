@@ -65,10 +65,29 @@ function memoryStorage(seed: Record<string, string> = {}): Storage {
 
 async function renderHosts(hosts: SshHostSummary[], groups: SshGroupSummary[] = [], storage?: Storage): Promise<RenderHandlers> {
   let notifyHostsChanged: (() => void) | undefined;
-  const ssh = vi.fn(async (command: { type: string }) => {
+  const ssh = vi.fn(async (command: { type: string; hostIds?: string[] }) => {
     // 连接测试走异步入口（主进程握手 + 一条 echo 往返），桩一个固定结果。
     if (command.type === "host.test") {
       return { kind: "host-tested", result: { hostId: hosts[0]?.id ?? "", ok: true, connectMs: 480, roundTripMs: 142 } };
+    }
+    // 批量执行：状态栏会先拉一次清单（空），发起时返回一个最小批次。
+    if (command.type === "ssh.batch.list") return { kind: "ssh-batches", batches: [] };
+    if (command.type === "ssh.batch.start") {
+      const ids = command.hostIds ?? [];
+      return {
+        kind: "ssh-batch",
+        batch: {
+          id: "batch-1",
+          title: "测试批次",
+          command: "uptime",
+          status: "running",
+          createdAt: 1,
+          concurrency: 4,
+          timeoutMs: 60_000,
+          hosts: ids.map((id) => ({ hostId: id, hostName: id, endpoint: "root@10.0.0.8:22", status: "queued", exitCode: null, stdoutChars: 0, stderrChars: 0 })),
+          totals: { total: ids.length, queued: ids.length, running: 0, success: 0, failed: 0, error: 0, canceled: 0, notRun: 0, done: 0 }
+        }
+      };
     }
     return { kind: "hosts", hosts, groups, connectedHostIds: [] };
   });
@@ -132,10 +151,13 @@ describe("SshPanel theme hooks", () => {
   // 得先切走再切回来）。事件只带「变了」这一个信息，数据仍由面板重新拉。
   it("re-fetches the host list when the main process reports a change", async () => {
     const handlers = await renderHosts([host]);
-    expect(handlers.ssh).toHaveBeenCalledTimes(1);
+    // 面板挂载时还会顺带拉一次批量执行批次清单（bar 的基准），所以只数 hosts 这一类。
+    const hostListCalls = (): number => handlers.ssh.mock.calls.filter((call) => (call[0] as { type: string }).type === "hosts").length;
+    expect(hostListCalls()).toBe(1);
     await handlers.emitHostsChanged();
-    expect(handlers.ssh).toHaveBeenCalledTimes(2);
-    expect((handlers.ssh.mock.calls[1] as unknown[])[0]).toEqual({ type: "hosts" });
+    expect(hostListCalls()).toBe(2);
+    const lastHostsCall = handlers.ssh.mock.calls.filter((call) => (call[0] as { type: string }).type === "hosts").pop();
+    expect(lastHostsCall?.[0]).toEqual({ type: "hosts" });
   });
 });
 
@@ -228,5 +250,86 @@ describe("SshPanel group collapse & search", () => {
     await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(input.value).toBe("");
     expect(container.textContent).toContain("生产环境");
+  });
+});
+
+/**
+ * 批量执行（2026-12 需求）：主机多选 + 后台执行表单 + 危险命令二次确认。
+ * 产品形态是**不开终端标签**，所以验收点全在面板上：勾选、表单、确认框、发出的命令。
+ */
+describe("SshPanel batch exec", () => {
+  async function typeInto(selector: string, text: string): Promise<void> {
+    const element = container.querySelector(selector) as HTMLTextAreaElement | null;
+    expect(element, `${selector} 缺失`).not.toBeNull();
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    await act(async () => {
+      setter?.call(element, text);
+      element!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  function checkboxOf(hostName: string): HTMLInputElement {
+    const input = container.querySelector(`input[aria-label="选择 ${hostName}（批量执行）"]`) as HTMLInputElement | null;
+    expect(input, `${hostName} 的复选框缺失`).not.toBeNull();
+    return input!;
+  }
+
+  it("勾选主机后出现批量入口，普通命令直接发起（不带确认标志）", async () => {
+    const handlers = await renderHosts([host]);
+    expect(container.textContent).not.toContain("批量执行");
+
+    await act(async () => { checkboxOf(host.name).click(); });
+    expect(container.textContent).toContain("已选 1 台");
+
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("批量执行")) as HTMLButtonElement;
+    await act(async () => { start.click(); });
+    expect(container.textContent).toContain("批量执行 · 1 台主机");
+
+    await typeInto(".ssh-batch-form textarea", "uptime");
+    const form = container.querySelector(".ssh-batch-form") as HTMLFormElement;
+    await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+
+    expect(handlers.ssh).toHaveBeenCalledWith({
+      type: "ssh.batch.start",
+      hostIds: [host.id],
+      command: "uptime",
+      timeoutMs: 60_000,
+      concurrency: 4
+    });
+    // 没有危险命令 → 不弹确认框，也不带 confirmDangerous。
+    expect(container.querySelector("[role=\"alertdialog\"]")).toBeNull();
+  });
+
+  it("危险命令先弹二次确认（列主机数 + 主机名），确认后才带 confirmDangerous 发起", async () => {
+    const handlers = await renderHosts([host]);
+    await act(async () => { checkboxOf(host.name).click(); });
+    const start = [...container.querySelectorAll("button")].find((button) => button.textContent?.includes("批量执行")) as HTMLButtonElement;
+    await act(async () => { start.click(); });
+
+    await typeInto(".ssh-batch-form textarea", "rm -rf /");
+    const form = container.querySelector(".ssh-batch-form") as HTMLFormElement;
+    await act(async () => { form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+
+    const dialog = container.querySelector("[role=\"alertdialog\"]");
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("递归删除系统路径");
+    // 确认框必须列清「多少台 + 前几台主机名」，否则用户无从判断影响面。
+    expect(dialog?.textContent).toContain("1 台主机上执行");
+    expect(dialog?.textContent).toContain(host.name);
+    expect(handlers.ssh).not.toHaveBeenCalledWith(expect.objectContaining({ type: "ssh.batch.start" }));
+
+    const confirm = [...(dialog?.querySelectorAll("button") ?? [])].find((button) => button.textContent?.includes("确认执行")) as HTMLButtonElement;
+    await act(async () => { confirm.click(); });
+    expect(handlers.ssh).toHaveBeenCalledWith(expect.objectContaining({ type: "ssh.batch.start", hostIds: [host.id], command: "rm -rf /", confirmDangerous: true }));
+  });
+
+  it("分组表头可整组勾选（含半勾态）", async () => {
+    await renderHosts([prodHost], [groupProd], memoryStorage());
+    const selectAll = container.querySelector("input[aria-label=\"全选分组 生产环境\"]") as HTMLInputElement | null;
+    expect(selectAll).not.toBeNull();
+    await act(async () => { selectAll!.click(); });
+    expect(container.textContent).toContain("已选 1 台");
+    await act(async () => { selectAll!.click(); });
+    expect(container.textContent).not.toContain("已选 1 台");
   });
 });
