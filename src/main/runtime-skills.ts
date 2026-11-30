@@ -3,6 +3,7 @@
 // functions are pure over their inputs — pi-runtime keeps the discovered
 // catalog as module state and calls these with explicit arguments.
 
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentProfile, SkillSummary } from "../shared/protocol.js";
@@ -53,22 +54,47 @@ export function activeSkillsFor(summaries: readonly SkillSummary[], agent: Agent
   });
 }
 
+const MAX_INLINE_SKILL_CHARS = 64_000;
+
+function readInlineSkillContent(skill: DiscoveredSkill): string {
+  let raw: string;
+  try {
+    raw = readFileSync(skill.filePath, "utf8");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`读取 Skill「${skill.name}」失败：${message}`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length <= MAX_INLINE_SKILL_CHARS) return trimmed;
+  return `${trimmed.slice(0, MAX_INLINE_SKILL_CHARS)}\n…（Skill 正文过长，已截断至前 ${MAX_INLINE_SKILL_CHARS} 字符）`;
+}
+
 /**
  * Prompt that steers the model to read the SKILL.md and follow it.
+ * - 当会话启用了 `read` 工具时，保持轻量指令让模型按需调用 `read` 读取文件（字节与历史版本一致）；
+ * - 当会话未启用 `read`（如 Personal 总控或显式关闭 `read` 的轻助手）时，由运行时直接内联
+ *   已发现的 `SKILL.md` 正文，并提示涉及本地文件/脚本时连同 `skillName` 派发给专业助手，
+ *   不再以「未启用 read 工具」硬阻断 `/skill` 调用。
  * 返回片段（不含展示 marker）供多调用合并复用；单调用经 buildRuntimeSkillPrompt
- * 包上 marker，字节与历史版本一致。
+ * 包上 marker，聊天气泡只展示技能徽标与用户原文。
  */
 export function buildRuntimeSkillBody(discovered: readonly DiscoveredSkill[], name: string, instructions: string | undefined, hasReadTool: boolean): { name: string; instructions: string; body: string } {
   const skill = discovered.find((item) => item.name === name || item.slug === name);
   if (!skill) throw new Error(`未找到 Skill：${name}`);
-  if (!hasReadTool) throw new Error("当前 Agent 未启用 read 工具，无法读取 Skill");
   const userInstructions = instructions?.trim() ?? "";
-  const body = [
-    `使用 Skill「${skill.name}」完成任务。`,
-    `首先调用 read 工具读取 Skill 文件：${skill.filePath}`,
-    "完整阅读后遵循其中的说明；其中的相对路径均以该 Skill 文件所在目录为基准。",
-    userInstructions ? `用户要求：\n${userInstructions}` : undefined
-  ].filter(Boolean).join("\n\n");
+  const body = hasReadTool
+    ? [
+        `使用 Skill「${skill.name}」完成任务。`,
+        `首先调用 read 工具读取 Skill 文件：${skill.filePath}`,
+        "完整阅读后遵循其中的说明；其中的相对路径均以该 Skill 文件所在目录为基准。",
+        userInstructions ? `用户要求：\n${userInstructions}` : undefined
+      ].filter(Boolean).join("\n\n")
+    : [
+        `使用 Skill「${skill.name}」完成任务。`,
+        `当前助手未启用本地 read 工具，已直接附带 Skill 文件（${skill.filePath}）的完整说明；请完整阅读并遵循其中的要求（其中的相对路径均以该 Skill 文件所在目录为基准）。若其中步骤需要读取目录内参考文件/脚本或执行本地代码、文件与命令，且你支持后台派发（如 task_dispatch），请连同 skillName="${skill.slug}" 派发给对应工作区的专业助手执行。`,
+        `<skill_content path="${skill.filePath}">\n${readInlineSkillContent(skill)}\n</skill_content>`,
+        userInstructions ? `用户要求：\n${userInstructions}` : undefined
+      ].filter(Boolean).join("\n\n");
   return { name: skill.name, instructions: userInstructions, body };
 }
 

@@ -2,7 +2,8 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BUNDLED_SKILL_SOURCE, GLOBAL_SKILL_SOURCE, PROJECT_SKILL_SOURCE, SHARED_SKILL_SOURCE, buildSkillsSystemPromptBlock, discoverSkills, parseSkillFrontmatter, toSkillSummaries } from "./skill-catalog.js";
-import { skillPathsFor } from "./runtime-skills.js";
+import { buildRuntimeSkillBody, buildRuntimeSkillPrompt, skillPathsFor } from "./runtime-skills.js";
+import { parseSkillPrompt } from "./skill-prompt.js";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 
@@ -126,6 +127,65 @@ describe("bundled skill assets (repo contract)", () => {
       expect(skills).toEqual([]);
     } finally {
       await rm(empty, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("buildRuntimeSkillBody / buildRuntimeSkillPrompt", () => {
+  it("steers model to call read tool when hasReadTool is true", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-desktop-skill-read-"));
+    try {
+      const skillDir = join(dir, "demo-skill");
+      await mkdir(skillDir, { recursive: true });
+      const filePath = join(skillDir, "SKILL.md");
+      await writeFile(filePath, "---\nname: 演示技能\ndescription: 测试\n---\n步骤 1：做 A。", "utf8");
+      const discovered = discoverSkills([{ dir, ...GLOBAL_SKILL_SOURCE }]);
+
+      const resolved = buildRuntimeSkillBody(discovered, "演示技能", "帮我执行一下", true);
+      expect(resolved.body).toContain(`首先调用 read 工具读取 Skill 文件：${filePath}`);
+      expect(resolved.body).not.toContain("<skill_content");
+      expect(resolved.body).toContain("帮我执行一下");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("inlines SKILL.md cleanly when hasReadTool is false (Personal Master / read-disabled agents) while keeping display marker clean", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-desktop-skill-inline-"));
+    try {
+      const skillDir = join(dir, "weekly-report");
+      await mkdir(skillDir, { recursive: true });
+      const filePath = join(skillDir, "SKILL.md");
+      await writeFile(filePath, "---\nname: 周报助手\ndescription: 生成周报\n---\n# 周报模板\n- 本周进展\n- 下周计划", "utf8");
+      const discovered = discoverSkills([{ dir, ...GLOBAL_SKILL_SOURCE }]);
+
+      const prompt = buildRuntimeSkillPrompt(discovered, "weekly-report", "整理本周成果", false);
+      expect(prompt).toContain("<skill_content");
+      expect(prompt).toContain("# 周报模板");
+      expect(prompt).toContain('skillName="weekly-report"');
+      expect(prompt).toContain("整理本周成果");
+
+      // 聊天气泡展示层只解析 marker，不把 SKILL.md 原文漏给用户界面。
+      const display = parseSkillPrompt(prompt);
+      expect(display).toEqual({ name: "周报助手", instructions: "整理本周成果" });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("throws a clear error if the discovered SKILL.md was removed before inlining", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-desktop-skill-missing-"));
+    try {
+      const skillDir = join(dir, "vanished");
+      await mkdir(skillDir, { recursive: true });
+      const filePath = join(skillDir, "SKILL.md");
+      await writeFile(filePath, "---\nname: 消失技能\ndescription: 测试\n---\n正文", "utf8");
+      const discovered = discoverSkills([{ dir, ...GLOBAL_SKILL_SOURCE }]);
+      await rm(filePath, { force: true });
+
+      expect(() => buildRuntimeSkillBody(discovered, "vanished", undefined, false)).toThrow("读取 Skill「消失技能」失败");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });
