@@ -7629,6 +7629,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "session.new": {
       const claim = command.requestId ? sessionNewClaims.get(command.requestId) : undefined;
       if (claim?.cancelled) throw new Error("新话题创建已取消");
+      const activateNew = command.activate !== false;
       const targetWorkspace = command.workspace ? resolve(command.workspace) : workspace;
       if (!targetWorkspace) throw new Error("请先打开工作区，再新建话题");
       let targetInfo;
@@ -7644,8 +7645,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (!targetAgent) throw new Error("目标助手不存在或已归档");
       const previousWorkspace = workspace;
       const previousActive = activeRuntime;
-      workspace = targetWorkspace;
-      touchRecentWorkspace(targetWorkspace);
+      if (activateNew) {
+        workspace = targetWorkspace;
+        touchRecentWorkspace(targetWorkspace);
+      }
       // Always a fresh session id: the previously active session is parked and
       // keeps running, so a busy turn never blocks starting a new topic.
       const manager = SessionManager.create(targetWorkspace, agentWorkspaceSessionDir(getAgentDir(), targetAgent.id, targetWorkspace));
@@ -7655,11 +7658,13 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         workspaceOverride: targetWorkspace,
         inheritComputerMode: activeRuntime?.computerMode.enabled === true,
         inheritTeamMode: activeRuntime?.teamMode.enabled === true,
+        ...(activateNew ? {} : { skipActivate: true, noGenerationGuard: true }),
         ...(claim ? { isCancelled: () => claim.cancelled } : {})
       });
-      const resolution = sessionNewResolution(liveSessions.has(newSessionId) && activeRuntime?.session.sessionId === newSessionId, claim?.cancelled === true);
+      const createdInStore = liveSessions.has(newSessionId) && (!activateNew || activeRuntime?.session.sessionId === newSessionId);
+      const resolution = sessionNewResolution(createdInStore, claim?.cancelled === true);
       if (resolution === "cancelled") {
-        if (activeRuntime === previousActive && workspace === targetWorkspace) workspace = previousWorkspace;
+        if (activateNew && activeRuntime === previousActive && workspace === targetWorkspace) workspace = previousWorkspace;
         throw new Error("新话题创建已取消");
       }
       if (command.requestId) {

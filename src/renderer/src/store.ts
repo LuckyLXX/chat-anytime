@@ -24,6 +24,7 @@ import type {
   ProviderOption,
   ProviderSettings,
   QuestionRequest,
+  RemoteBridgeStatus,
   ResourceCatalog,
   RuntimeMessage,
   RuntimeSnapshot,
@@ -684,6 +685,9 @@ interface DesktopState {
   intranetSource: IntranetStoreConnectionState;
   /** IM 通道当前状态（主进程网关快照；bootstrap 与 im.status 推送同源）。 */
   imStatus?: ImStatus;
+  /** 移动端远程桥接状态与配对回执（主进程推送）。 */
+  remoteStatus?: RemoteBridgeStatus;
+  remoteSave?: { requestId: string; ok: boolean; message: string; at: number };
   /** 最近一次「停止成员」的受理回执（team.stop-result 推送）：带来源会话，按 pane 过滤。 */
   teamStopResult?: TeamStopResult & { at: number; sessionId?: string };
   /** IM「测试连接」的最近一次结果（im.test-result 推送）。 */
@@ -954,6 +958,8 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   intranetStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [] },
   intranetSource: { saving: false },
   imStatus: undefined,
+  remoteStatus: undefined,
+  remoteSave: undefined,
   restoredBrowserTabs: [],
   usageStatsLoading: false,
   settings: emptySettings,
@@ -1002,6 +1008,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       jevKeyConfigured: Boolean(bootstrap.settings.jevKeyConfigured),
       intranetSource: { saving: false, ...(bootstrap.settings.intranetStore ? { config: bootstrap.settings.intranetStore } : {}) },
       imStatus: bootstrap.imStatus ?? get().imStatus,
+      remoteStatus: bootstrap.remoteStatus ?? get().remoteStatus,
       customModels: bootstrap.settings.providers.find((provider) => provider.id === "chatanytime-openai-compatible")?.models ?? []
     });
     permissionBootstrapPending = false;
@@ -1461,6 +1468,28 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "im.status":
         set({ imStatus: message.status });
+        break;
+      case "remote.status":
+        set({ remoteStatus: message.status });
+        break;
+      case "remote.settings":
+        set((state) => {
+          const next = { ...state.settings };
+          if (message.remote) next.remote = message.remote;
+          else delete next.remote;
+          return { settings: next };
+        });
+        break;
+      case "remote.save-result":
+        set((state) => ({
+          remoteSave: {
+            requestId: message.requestId,
+            ok: message.ok,
+            message: message.ok ? "已保存" : (message.error ?? "保存失败"),
+            at: Date.now()
+          },
+          settings: message.remote ? { ...state.settings, remote: message.remote } : state.settings
+        }));
         break;
       case "im.settings":
         // 主进程独占的 IM 配置（保存/删除后的权威快照）：整体替换，不做增量合并。

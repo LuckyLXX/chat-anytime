@@ -11,6 +11,7 @@ import { normalizeThinkingLevelMap } from "../shared/thinking-levels.js";
 import { normalizeShortcuts } from "../shared/shortcuts.js";
 import { parseImSettings } from "../shared/im.js";
 import { normalizePersonalSettings } from "../shared/personal.js";
+import { normalizeRemoteSettings } from "../shared/remote.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeAvatarDataUrl } from "../shared/avatar.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
@@ -686,6 +687,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     intranetStore: normalizeIntranetStore(source.intranetStore),
     im: normalizeIm(source.im),
     personal: normalizePersonalSettings(source.personal),
+    remote: normalizeRemoteSettings(source.remote),
     ...(pinnedSessionPaths ? { pinnedSessionPaths } : {}),
     ...(archivedSessionPaths ? { archivedSessionPaths } : {})
   };

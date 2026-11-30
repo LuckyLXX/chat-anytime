@@ -1,0 +1,224 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import type { DesktopSettings, RuntimeCommand, RuntimeSnapshot } from "../shared/protocol.js";
+import {
+  decryptEnvelope,
+  encryptEnvelope,
+  generateE2eeKeyBase64Url,
+  isEncryptedEnvelope,
+  type ClientAppFrame,
+  type ServerAppFrame
+} from "../shared/remote-protocol.js";
+import { RemoteBridge } from "./remote-bridge.js";
+import { RemoteWatchCoordinator } from "./remote-watch-coordinator.js";
+import { defaultSettings } from "./settings.js";
+
+function nextAppFrame(ws: WebSocket, e2eeKey?: string): Promise<ServerAppFrame> {
+  return new Promise((resolve, reject) => {
+    const onMsg = async (raw: WebSocket.RawData) => {
+      cleanup();
+      try {
+        let parsed = JSON.parse(raw.toString()) as unknown;
+        if (isEncryptedEnvelope(parsed)) {
+          if (!e2eeKey) throw new Error("unexpected encrypted frame");
+          parsed = JSON.parse(await decryptEnvelope(parsed, e2eeKey));
+        }
+        resolve(parsed as ServerAppFrame);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    const onErr = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    const cleanup = () => {
+      ws.off("message", onMsg);
+      ws.off("error", onErr);
+    };
+    ws.on("message", onMsg);
+    ws.on("error", onErr);
+  });
+}
+
+async function sendAppFrame(ws: WebSocket, frame: ClientAppFrame, e2eeKey?: string): Promise<void> {
+  const json = JSON.stringify(frame);
+  if (e2eeKey) {
+    const env = await encryptEnvelope(json, e2eeKey);
+    ws.send(JSON.stringify(env));
+    return;
+  }
+  ws.send(json);
+}
+
+describe("RemoteBridge", () => {
+  const bridges: RemoteBridge[] = [];
+
+  afterEach(() => {
+    while (bridges.length) bridges.pop()?.dispose();
+  });
+
+  it("handles E2EE LAN auth, bootstrap, active/watched session updates, RPCs, and terminal cleanup", async () => {
+    const e2eeKey = generateE2eeKeyBase64Url();
+    const sentCommands: RuntimeCommand[] = [];
+    const termCommands: unknown[] = [];
+
+    const activeSnap: RuntimeSnapshot = {
+      revision: 10,
+      workspace: "D:\\work\\repo",
+      agentId: "default",
+      agentName: "Pi 主助手",
+      sessionId: "s-active",
+      model: { provider: "anthropic", id: "claude-sonnet-4" },
+      thinkingLevel: "high",
+      busy: false,
+      status: "就绪",
+      queuedMessages: [],
+      messages: [
+        { id: "m1", role: "user", timestamp: 1, blocks: [{ type: "text", text: "hello" }] }
+      ],
+      executions: [],
+      backgroundProcesses: [],
+      sessions: [
+        {
+          id: "s-active",
+          path: "D:\\sessions\\s-active.jsonl",
+          workspace: "D:\\work\\repo",
+          agentId: "default",
+          title: "测试会话",
+          modifiedAt: 100,
+          messageCount: 1
+        }
+      ],
+      recentWorkspaces: [{ path: "D:\\work\\repo", openedAt: 100 }]
+    };
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      remote: {
+        enabled: true,
+        lanPort: 0,
+        deviceId: "pc-test-1",
+        desktopName: "TestPC",
+        e2ee: true,
+        tokenConfigured: true
+      }
+    };
+
+    const bridge = new RemoteBridge({
+      getSettings: () => settings,
+      getSecrets: () => ({ token: "tok-secret-1", e2eeKey, desktopSecret: "dsec-1" }),
+      getDesktopMeta: () => ({ name: "TestPC", platform: "win32", version: "2.1.0" }),
+      sendToRuntime: (cmd) => sentCommands.push(cmd),
+      pushToDesktop: () => {},
+      getLatestSnapshot: () => activeSnap,
+      getLatestCatalog: () => ({ models: [{ provider: "anthropic", id: "claude-sonnet-4", name: "Claude Sonnet 4", configured: true, input: ["text", "image"], imageInput: true }] }),
+      getPendingPermissions: () => [],
+      getPendingQuestions: () => [],
+      listWorkspaceDirectory: async (ws) => ({ relativePath: "", entries: [{ name: "README.md", relativePath: "README.md", kind: "file" }] }),
+      searchWorkspaceFiles: async () => ({ entries: [] }),
+      readWorkspaceFilePreview: async (ws, rel) => ({ workspace: ws, relativePath: rel, name: "README.md", kind: "markdown", size: 12, content: "# Hello" }),
+      handleTerminalCommand: (cmd) => termCommands.push(cmd),
+      handleSshCommand: async () => ({ kind: "hosts", hosts: [], groups: [], connectedHostIds: [] }),
+      watchCoordinator: new RemoteWatchCoordinator(),
+      getLanAddresses: () => ["127.0.0.1"]
+    });
+    bridges.push(bridge);
+    bridge.start();
+
+    // Wait for random port bind
+    await vi.waitFor(() => expect(bridge.status().lanListening).toBe(true));
+    const lanUrl = bridge.status().lanUrls[0]!;
+    expect(bridge.status().pairingUri).toContain("catmobile://pair?");
+
+    const ws = new WebSocket(lanUrl);
+    await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+
+    const authOkP = nextAppFrame(ws, e2eeKey);
+    await sendAppFrame(ws, {
+      type: "auth.hello",
+      v: 1,
+      deviceId: "pc-test-1",
+      token: "tok-secret-1",
+      clientId: "mobile-1",
+      clientName: "Pixel 9"
+    }, e2eeKey);
+
+    const authOk = await authOkP;
+    expect(authOk.type).toBe("auth.ok");
+    if (authOk.type !== "auth.ok") throw new Error("auth failed");
+    expect(authOk.e2ee).toBe(true);
+    expect(authOk.bootstrap.desktopName).toBe("TestPC");
+    expect(authOk.bootstrap.sessions[0]?.id).toBe("s-active");
+
+    // Subscribe to active session -> gets mapped snapshot even when pi-runtime wouldn't emit session.state
+    const subP = nextAppFrame(ws, e2eeKey);
+    await sendAppFrame(ws, {
+      type: "rpc.req",
+      reqId: "r1",
+      method: "session.subscribe",
+      params: { sessionId: "s-active" }
+    }, e2eeKey);
+    const subRes = await subP;
+    expect(subRes).toMatchObject({ type: "rpc.res", reqId: "r1", ok: true });
+    if (subRes.type === "rpc.res" && subRes.ok) {
+      const result = subRes.result as { snapshot?: { sessionId: string } };
+      expect(result.snapshot?.sessionId).toBe("s-active");
+    }
+
+    // Active state.patch propagates as session.patch to subscribed mobile client
+    const patchP = nextAppFrame(ws, e2eeKey);
+    bridge.handleRuntimeMessage({
+      type: "state.patch",
+      snapshot: { sessionId: "s-active", revision: 11, busy: true, status: "正在工作" }
+    });
+    const patchEvent = await patchP;
+    expect(patchEvent).toMatchObject({
+      type: "event",
+      event: "session.patch",
+      data: { sessionId: "s-active", baseRevision: 10, revision: 11, snapshot: { busy: true } }
+    });
+
+    // Read-only file preview RPC
+    const fileP = nextAppFrame(ws, e2eeKey);
+    await sendAppFrame(ws, {
+      type: "rpc.req",
+      reqId: "r2",
+      method: "files.preview",
+      params: { workspace: "D:\\work\\repo", relativePath: "README.md" }
+    }, e2eeKey);
+    const fileRes = await fileP;
+    expect(fileRes).toMatchObject({
+      type: "rpc.res",
+      reqId: "r2",
+      ok: true,
+      result: { name: "README.md", content: "# Hello" }
+    });
+
+    // Terminal create + event routing + disconnect cleanup
+    const termCreateP = nextAppFrame(ws, e2eeKey);
+    await sendAppFrame(ws, {
+      type: "rpc.req",
+      reqId: "r3",
+      method: "terminal.create",
+      params: { terminalId: "t1", cols: 80, rows: 24 }
+    }, e2eeKey);
+    expect(await termCreateP).toMatchObject({ type: "rpc.res", reqId: "r3", ok: true });
+    expect(termCommands[0]).toMatchObject({ type: "create", terminalId: "remote-pty:mobile-1:t1" });
+
+    const termEvtP = nextAppFrame(ws, e2eeKey);
+    bridge.handleTerminalEvent("remote-pty:mobile-1:t1", { type: "data", terminalId: "remote-pty:mobile-1:t1", data: "hi\r\n" });
+    expect(await termEvtP).toEqual({
+      type: "event",
+      event: "terminal.event",
+      data: { type: "data", terminalId: "t1", data: "hi\r\n" }
+    });
+
+    // Close socket -> kills remote PTY and releases watch
+    ws.close();
+    await vi.waitFor(() => {
+      expect(termCommands.some((c) => (c as { type: string; terminalId: string }).type === "kill" && (c as { terminalId: string }).terminalId === "remote-pty:mobile-1:t1")).toBe(true);
+      expect(sentCommands.some((c) => c.type === "session.watch" && !c.watch && c.sessionId === "s-active")).toBe(true);
+    });
+  });
+});

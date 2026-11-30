@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
@@ -55,6 +56,10 @@ import { installSingleInstanceGuard } from "./single-instance.js";
 import { ImGateway } from "./im-gateway.js";
 import { normalizeImChannel } from "../shared/im.js";
 import type { ImChannelConfig } from "../shared/protocol.js";
+import { RemoteBridge } from "./remote-bridge.js";
+import { RemoteWatchCoordinator } from "./remote-watch-coordinator.js";
+import { normalizeRemoteSettings } from "../shared/remote.js";
+import { generateE2eeKeyBase64Url } from "../shared/remote-protocol.js";
 
 /**
  * 关闭 Chromium 的「原生窗口遮挡检测」（Windows）：不关它，浏览器自动化截图会在
@@ -116,6 +121,8 @@ let antigravitySupervisor: AntigravityProcessSupervisor | undefined;
  * 懒创建（bootstrap / 设置页测试连接也要用），`startImGateway()` 才真正建连。
  */
 let imGateway: ImGateway | undefined;
+let remoteBridge: RemoteBridge | undefined;
+const remoteWatchCoordinator = new RemoteWatchCoordinator();
 let latestSnapshot: RuntimeSnapshot | undefined;
 /**
  * active 快照的按会话基线（bootstrap 的数据源）。
@@ -183,6 +190,7 @@ const spawnNodePty = (file: string, args: string[], options: PtySpawnOptions): P
 const terminalManager = new TerminalManager({
   spawnPty: spawnNodePty,
   publish: (terminalId, event: TerminalEventData) => {
+    remoteBridge?.handleTerminalEvent(terminalId, event);
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`terminal:data:${terminalId}`, event);
   },
   defaultCwd: () => latestSnapshot?.workspace ?? loadSettings().lastWorkspace
@@ -246,6 +254,7 @@ function ensureSshManager(): SshConnectionManager {
     // AI 输密码的口子（缺省关）：与上一条同样的 live 语义，磁盘设置现读。
     allowAiPassword: () => loadSettings().ssh?.allowAiPassword === true,
     publish: (terminalId, event: SshEventData) => {
+      remoteBridge?.handleSshEvent(terminalId, event);
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`ssh:data:${terminalId}`, event);
     },
     reveal: (event: SshRevealEvent) => {
@@ -701,6 +710,12 @@ function sendToRuntime(command: RuntimeCommand): void { if (!runtimeProcess) thr
  * 明文只进 safeStorage 通道，settings.json 只留 `appSecretConfigured`。
  */
 const IM_CREDENTIAL_PREFIX = "im.";
+const REMOTE_CREDENTIAL_PREFIX = "remote.";
+const REMOTE_TOKEN_KEY = `${REMOTE_CREDENTIAL_PREFIX}token`;
+const REMOTE_E2EE_KEY = `${REMOTE_CREDENTIAL_PREFIX}e2eeKey`;
+const REMOTE_DESKTOP_SECRET_KEY = `${REMOTE_CREDENTIAL_PREFIX}desktopSecret`;
+const REMOTE_RELAY_ACCESS_KEY = `${REMOTE_CREDENTIAL_PREFIX}relayAccessKey`;
+
 function imCredentialKey(kind: ImChannelKind, channelId: string): string { return `${IM_CREDENTIAL_PREFIX}${kind}.${channelId}`; }
 function imSecret(kind: ImChannelKind, channelId: string): string | undefined {
   const key = imCredentialKey(kind, channelId);
@@ -710,11 +725,13 @@ function imSecret(kind: ImChannelKind, channelId: string): string | undefined {
   return loadCredentials()[key];
 }
 /**
- * 下发给 utility 的密钥表：**剥掉 IM 通道密钥**。
+ * 下发给 utility 的密钥表：**剥掉 IM 通道与移动端远程桥接密钥**。
  * utility 只要模型服务商的 key；通道密钥多一个进程知道就多一份暴露面，且它永远用不到。
  */
 function runtimeApiKeys(): Record<string, string> {
-  return Object.fromEntries(Object.entries(credentialsCache).filter(([key]) => !key.startsWith(IM_CREDENTIAL_PREFIX)));
+  return Object.fromEntries(
+    Object.entries(credentialsCache).filter(([key]) => !key.startsWith(IM_CREDENTIAL_PREFIX) && !key.startsWith(REMOTE_CREDENTIAL_PREFIX))
+  );
 }
 
 function createImGateway(): ImGateway {
@@ -838,6 +855,155 @@ function handleImCommand(command: RuntimeCommand): boolean {
       pushRuntimeMessage({ type: "im.status", status: imGatewayStatus() });
       return true;
     }
+    default:
+      return false;
+  }
+}
+
+function remoteSecret(key: string): string | undefined {
+  return credentialsCache[key] || loadCredentials()[key];
+}
+
+function ensureRemoteSecrets(rotateToken = false): { token?: string; e2eeKey?: string; desktopSecret?: string; relayAccessKey?: string; ok: boolean } {
+  let token = rotateToken ? undefined : remoteSecret(REMOTE_TOKEN_KEY);
+  let e2eeKey = remoteSecret(REMOTE_E2EE_KEY);
+  let desktopSecret = remoteSecret(REMOTE_DESKTOP_SECRET_KEY);
+  let ok = true;
+  if (!token) {
+    token = randomBytes(24).toString("base64url");
+    if (!saveCredential(REMOTE_TOKEN_KEY, token)) ok = false;
+  }
+  if (!e2eeKey) {
+    e2eeKey = generateE2eeKeyBase64Url();
+    if (!saveCredential(REMOTE_E2EE_KEY, e2eeKey)) ok = false;
+  }
+  if (!desktopSecret) {
+    desktopSecret = randomBytes(24).toString("base64url");
+    if (!saveCredential(REMOTE_DESKTOP_SECRET_KEY, desktopSecret)) ok = false;
+  }
+  const relayAccessKey = remoteSecret(REMOTE_RELAY_ACCESS_KEY);
+  return { token, e2eeKey, desktopSecret, relayAccessKey, ok };
+}
+
+function createRemoteBridge(): RemoteBridge {
+  return new RemoteBridge({
+    getSettings: () => loadSettings(),
+    getSecrets: () => ({
+      token: remoteSecret(REMOTE_TOKEN_KEY),
+      e2eeKey: remoteSecret(REMOTE_E2EE_KEY),
+      desktopSecret: remoteSecret(REMOTE_DESKTOP_SECRET_KEY),
+      relayAccessKey: remoteSecret(REMOTE_RELAY_ACCESS_KEY)
+    }),
+    getDesktopMeta: () => ({ name: hostname() || "PiDesktop", platform: process.platform, version: app.getVersion() }),
+    sendToRuntime: (command) => sendToRuntime(command),
+    pushToDesktop: (message) => pushRuntimeMessage(message),
+    getLatestSnapshot: () => latestSnapshot,
+    getLatestCatalog: () => latestCatalog,
+    getPendingPermissions: () => pendingPermissions.list(),
+    getPendingQuestions: () => pendingQuestions.list(),
+    listWorkspaceDirectory: (workspace, relativePath) => listWorkspaceDirectory(workspace, relativePath),
+    searchWorkspaceFiles: (workspace, query) => searchWorkspaceFiles(workspace, query),
+    readWorkspaceFilePreview: (workspace, relativePath) => readWorkspaceFilePreview(workspace, relativePath),
+    handleTerminalCommand: (command) => terminalManager.handle(command),
+    handleSshCommand: (command) => ensureSshManager().handleAsync(command) ?? ensureSshManager().handle(command),
+    watchCoordinator: remoteWatchCoordinator,
+    log: (level, message) => {
+      console.log(`[remote] ${message}`);
+      if (level === "warn") pushRuntimeMessage({ type: "log", level: "warn", message: `移动端远程：${message}` });
+    }
+  });
+}
+
+function ensureRemoteBridge(): RemoteBridge {
+  if (!remoteBridge) remoteBridge = createRemoteBridge();
+  return remoteBridge;
+}
+
+function startRemoteBridge(): void {
+  try {
+    ensureRemoteBridge().start();
+  } catch (error) {
+    console.warn(`移动端远程桥接启动失败：${String(error)}`);
+  }
+}
+
+function remoteBridgeStatus() {
+  return remoteBridge?.status() ?? {
+    enabled: false,
+    lanListening: false,
+    lanUrls: [],
+    relayState: "off" as const,
+    clients: []
+  };
+}
+
+function handleRemoteCommand(command: RuntimeCommand): boolean {
+  switch (command.type) {
+    case "remote.settings.save": {
+      const settings = loadSettings();
+      const previous = { ...settings };
+      const normalized = normalizeRemoteSettings({
+        ...command.remote,
+        deviceId: command.remote.deviceId || settings.remote?.deviceId || `pc-${randomBytes(6).toString("hex")}`
+      });
+      if (!normalized) {
+        pushRuntimeMessage({ type: "remote.save-result", requestId: command.requestId, ok: false, error: "移动端远程配置参数无效" });
+        return true;
+      }
+      let secretOk = true;
+      if (normalized.enabled) {
+        secretOk = ensureRemoteSecrets(false).ok;
+      }
+      if (command.relayAccessKey !== undefined) {
+        const trimmedKey = command.relayAccessKey.trim();
+        if (trimmedKey) {
+          if (!saveCredential(REMOTE_RELAY_ACCESS_KEY, trimmedKey)) secretOk = false;
+        } else {
+          deleteCredential(REMOTE_RELAY_ACCESS_KEY);
+        }
+      }
+      const nextRemote = {
+        ...normalized,
+        ...(remoteSecret(REMOTE_TOKEN_KEY) ? { tokenConfigured: true } : {}),
+        ...(remoteSecret(REMOTE_RELAY_ACCESS_KEY) ? { relayAccessKeyConfigured: true } : {})
+      };
+      settings.remote = nextRemote;
+      persistSettings().schedule(diffSettings(previous, settings));
+      ensureRemoteBridge().restart();
+      pushRuntimeMessage({ type: "remote.settings", remote: nextRemote });
+      pushRuntimeMessage({ type: "remote.status", status: remoteBridgeStatus() });
+      pushRuntimeMessage({
+        type: "remote.save-result",
+        requestId: command.requestId,
+        ok: secretOk,
+        remote: nextRemote,
+        ...(!secretOk ? { error: "系统加密存储不可用，配对凭据未能持久化" } : {})
+      });
+      return true;
+    }
+    case "remote.token.rotate": {
+      const settings = loadSettings();
+      const previous = { ...settings };
+      const ensured = ensureRemoteSecrets(true);
+      if (settings.remote) {
+        settings.remote = { ...settings.remote, tokenConfigured: Boolean(ensured.token) };
+        persistSettings().schedule(diffSettings(previous, settings));
+      }
+      ensureRemoteBridge().restart();
+      if (settings.remote) pushRuntimeMessage({ type: "remote.settings", remote: settings.remote });
+      pushRuntimeMessage({ type: "remote.status", status: remoteBridgeStatus() });
+      pushRuntimeMessage({
+        type: "remote.save-result",
+        requestId: command.requestId,
+        ok: ensured.ok,
+        ...(settings.remote ? { remote: settings.remote } : {}),
+        ...(!ensured.ok ? { error: "刷新 Token 失败：系统加密存储不可用" } : {})
+      });
+      return true;
+    }
+    case "remote.status":
+      pushRuntimeMessage({ type: "remote.status", status: remoteBridgeStatus() });
+      return true;
     default:
       return false;
   }
@@ -1121,6 +1287,7 @@ function startRuntime(): void {
       source.providers = source.providers.map((provider) => provider.id === message.providerId ? { ...provider, models: message.models } : provider);
       persistSettings().schedule(diffSettings(previous, source));
     }
+    remoteBridge?.handleRuntimeMessage(message);
     // 面板推送只服务面板窗口（渲染端零消费），不转发——省掉流式期间每 500ms 一次
     // 结构化克隆（载荷含最多 40 条会话摘要 + 各 live 会话的 todo）。
     // main 自己的 ingest 在上一行，不受影响。
@@ -1673,7 +1840,7 @@ function registerIpc(): void {
     const settings: DesktopSettings = settingsForRenderer({ ...source, providers: source.providers.map((provider) => ({ ...provider, keyConfigured: Boolean(credentialsCache[provider.id]) })), jevKeyConfigured: Boolean(credentialsCache[JEV_CREDENTIAL_ID]) });
     // 后台服务在主进程里跑，渲染端重载不打断它们 —— 看板必须靠这一帧恢复，否则
     // 「刷新页面 = 服务从看板上消失，而进程还在」。
-    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), galleryServices: galleryServices?.list() ?? [] };
+    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), galleryServices: galleryServices?.list() ?? [] };
   });
   // 主题导入：对话框与全部文件工作都在主进程（渲染端不再用 webkitdirectory + FileReader
   // 读盘、不再把资产变成 base64 过 IPC）。渲染端只拿 CSS 文本与统计。
@@ -2005,8 +2172,17 @@ function registerIpc(): void {
   ipcMain.handle("runtime:send", (_event, command: RuntimeCommand): void => {
     // IM 通道设置（含 App Secret）只由主进程落盘/回推，不进流程队列，也不转发 utility。
     if (handleImCommand(command)) return;
+    // 移动端远程桥接设置只由主进程落盘/回推，不转发 utility。
+    if (handleRemoteCommand(command)) return;
     // 内网商店地址配置只由主进程落盘/回推，不进流程队列，也不转发 utility。
     if (handleIntranetStoreCommand(command)) return;
+    // 分屏 watch 订阅由协调器统一计数，避免桌面最大化或切格时把手机观察掐断。
+    if (command.type === "session.watch") {
+      for (const emitted of remoteWatchCoordinator.setDesktopWatch(command.sessionId, command.watch, command.hidden)) {
+        sendToRuntime(emitted);
+      }
+      return;
+    }
     updateSettings(command);
     sendToRuntime(enrichSkillStoreCommand(command));
   });
@@ -2023,6 +2199,7 @@ app.whenReady().then(() => {
   createWindow();
   // 通道在窗口建好之后再起：连接状态推送要有渲染端可收（bootstrap 也有同一份快照兜底）。
   startImGateway();
+  startRemoteBridge();
   applyPaletteHotkey();
   // 启动期间（ready 之前）到达的「又点了一次图标」：窗口现在已经建好，补一次前置。
   singleInstance.flushPendingActivation();
@@ -2033,6 +2210,7 @@ app.on("before-quit", () => {
   quitting = true;
   settingsPersistence?.flush();
   imGateway?.dispose();
+  remoteBridge?.dispose();
   browserAutomationController?.dispose();
   computerOverlayController?.dispose();
   browserPreviewController?.dispose();

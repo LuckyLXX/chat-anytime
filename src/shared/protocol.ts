@@ -13,6 +13,8 @@ import type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapsho
 export type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemorySnapshotEntry, MemoryStatus } from "./memory.js";
 import type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult } from "./codex.js";
 export type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult, CodexAuthStatus } from "./codex.js";
+import type { RemoteBridgeSettings, RemoteBridgeStatus, RemoteClientInfo } from "./remote.js";
+export type { RemoteBridgeSettings, RemoteBridgeStatus, RemoteClientInfo } from "./remote.js";
 import type { AntigravityCliSettings, AntigravityConnectionState, AntigravityConnectionTestResult } from "./antigravity.js";
 export type { AntigravityCliSettings, AntigravityConnectionState, AntigravityConnectionTestResult } from "./antigravity.js";
 import type { MemoryHealth } from "./memory-health.js";
@@ -629,6 +631,11 @@ export interface DesktopSettings {
    * 是唯一读入口，`migrateSettings` 必须读回，否则下次任意设置写入会把它抹掉。
    */
   im?: ImSettings;
+  /**
+   * 移动端远程桥接配置（独立写入口 `remote.settings.save`，不进 settings.save 的 Pick）：
+   * `normalizeRemoteSettings`（shared/remote.ts）是唯一读入口，`migrateSettings` 必须读回。
+   */
+  remote?: RemoteBridgeSettings;
   /**
    * Personal Agent 单入口总控模式配置（独立写入口 `personal.save`，不进 settings.save 的 Pick）：
    * `normalizePersonalSettings`（shared/personal.ts）是唯一读入口，`migrateSettings` 必须读回。
@@ -3255,8 +3262,8 @@ export type RuntimeCommand =
   | { type: "workspace.open"; path: string }
   /** 仅从最近工作区列表移除，不碰任何会话；当前工作区被 forget 时回落到最近一个存在的工作区。 */
   | { type: "workspace.forget"; path: string }
-  /** agentId 缺省 = 当前助手；归档助手不能作为显式目标。 */
-  | { type: "session.new"; workspace?: string; agentId?: string; /** 可选的请求标识，用于等待创建结果。 */ requestId?: string }
+  /** agentId 缺省 = 当前助手；归档助手不能作为显式目标。activate=false 时在后台创建会话，不抢桌面焦点与工作区。 */
+  | { type: "session.new"; workspace?: string; agentId?: string; /** 可选的请求标识，用于等待创建结果。 */ requestId?: string; activate?: boolean }
   /** 取消尚未完成的带 requestId 的 session.new；不删除已创建的会话。 */
   | { type: "session.cancel-new"; requestId: string }
   /** activate=false（分屏启动恢复的背景格）：创建 record 但不激活——全局镜像
@@ -3538,6 +3545,10 @@ export type RuntimeCommand =
   | { type: "im.channel.test"; requestId: string; channelId: string; appId?: string; appSecret?: string; domain?: string }
   /** 请求当前通道状态（结果经 im.status 推送）。 */
   | { type: "im.status" }
+  /** 移动端远程桥接设置（主进程独占：token/密钥落 credentials.json，配置落 settings.remote；不转发 utility）。 */
+  | { type: "remote.settings.save"; requestId: string; remote: RemoteBridgeSettings; relayAccessKey?: string }
+  | { type: "remote.token.rotate"; requestId: string }
+  | { type: "remote.status" }
   | { type: "question.resolve"; id: string; answers?: string[]; /** 移交出口选定的实施模型（handoffOption 流程携带；ask_question 忽略）。 */ model?: { provider: string; id: string } }
   /** 回滚单条回复内指定文件的改动：按（文件 + 调用 id）定位快照，每文件取最早快照恢复；targets 可含多个文件。 */
   | { type: "checkpoint.rollback"; sessionId?: string; targets: CheckpointRollbackTarget[] }
@@ -3662,6 +3673,10 @@ export type RuntimeMessage =
    * 伪造确认会让「主进程没接上/密钥没存进去」看起来像成功。
    */
   | { type: "im.save-result"; requestId: string; ok: boolean; channel?: ImChannelConfig; enabled?: boolean; error?: string }
+  /** 移动端远程桥接状态、权威配置与保存回执（主进程推送）。 */
+  | { type: "remote.status"; status: RemoteBridgeStatus }
+  | { type: "remote.settings"; remote?: RemoteBridgeSettings }
+  | { type: "remote.save-result"; requestId: string; ok: boolean; remote?: RemoteBridgeSettings; error?: string }
   /**
    * IM 会话内部事件（utility → main，由 im-gateway 消费，**不转发渲染端**）：
    * 会话就绪、回合阶段、流式增量（700ms 合并的当前 assistant 全量文本）。
@@ -3763,6 +3778,8 @@ export interface DesktopBootstrap {
   permissions?: PermissionRequest[];
   /** IM 通道当前状态（主进程网关快照；缺省 = 没有网关或未初始化）。 */
   imStatus?: ImStatus;
+  /** 移动端远程桥接状态（主进程网关快照；缺省 = 未启用或未初始化）。 */
+  remoteStatus?: RemoteBridgeStatus;
   /**
    * 正在跑的后台服务（渲染端重载后看板要能立即恢复：进程在主进程里，不随页面刷新）。
    * 缺省/空 = 没有服务在跑。
