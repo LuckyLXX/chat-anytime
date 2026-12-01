@@ -6057,8 +6057,79 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   font-size: 11px;
   line-height: 1.5;
 }
-/* 通道开关行：勾上=启用对外单 Bot，取消=仅桌面端运行（不是错误态）。 */
-.personal-channel-switch {
+/* 个人总控页的两处复选框（路由卡「启用 Git Worktree 并行隔离」+「对外单一 Bot 入口」总开关）。
+   2026-12-01 用户反馈前者的勾选框是浏览器原生方块（土黄色大块），完全没跟主题走。根因两条：
+   1) .settings-dialog label (0,1,1) 的 grid + 15px/18px 外边距压过 .personal-route-worktree-toggle
+      裸类的 inline-flex/margin，整行被撑成「方块独占一行 + 文字掉到下一行」；
+   2) .settings-dialog input (0,1,1) 本是输入框规则，却连 checkbox 一起命中 → 38px 高、满宽、
+      1px 边框 + --surface-input 底色，勾选框被拉成一个大号原生方块。
+   所以：行布局与复选框都必须带 .personal-settings 前缀（(0,2,0)/(0,3,1)）才压得住弹窗全局规则；
+   复选框本身改按主题变量自绘（appearance:none），未选=输入框同款边框+底色，选中=--accent 实心
+   + --surface 勾（深色主题自动是「亮底深勾」、浅色是「蓝底白勾」，第三方主题跟随各自的 accent）。
+   尺寸/圆角/边框与角色页自绘勾选框 .agent-check-box 同一套（14px / 4px / border-strong /
+   surface-input），只有勾色不同：那里写死 color:#fff，浅色 accent 上会发白糊掉，这里用 --surface
+   让勾色跟随 accent 明度自动取反。
+   不用 accent-color 走浏览器原生绘制：原生勾选态在带自定义底色的 checkbox 上会丢勾、且勾色由
+   Chromium 调色板决定，深色主题下发灰发土黄，正是这次要修的问题。 */
+.personal-settings .personal-route-worktree-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 6px 0 0;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.personal-settings .personal-route-worktree-toggle input[type="checkbox"],
+.personal-settings .personal-channel-switch input[type="checkbox"] {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--surface-input);
+  cursor: pointer;
+  transition: border-color .12s ease, background .12s ease;
+}
+.personal-settings .personal-route-worktree-toggle input[type="checkbox"]::after,
+.personal-settings .personal-channel-switch input[type="checkbox"]::after {
+  content: "";
+  width: 3.5px;
+  height: 7px;
+  margin-top: -2px;
+  border-right: 1.6px solid transparent;
+  border-bottom: 1.6px solid transparent;
+  transform: rotate(45deg);
+}
+.personal-settings .personal-route-worktree-toggle input[type="checkbox"]:checked,
+.personal-settings .personal-channel-switch input[type="checkbox"]:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.personal-settings .personal-route-worktree-toggle input[type="checkbox"]:checked::after,
+.personal-settings .personal-channel-switch input[type="checkbox"]:checked::after {
+  border-right-color: var(--surface);
+  border-bottom-color: var(--surface);
+}
+.personal-settings .personal-route-worktree-toggle input[type="checkbox"]:focus-visible,
+.personal-settings .personal-channel-switch input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+/* 通道开关的正文是 12px 主标题 + 10.5px 说明，首行行高 17.4px 高于 14px 方框，
+   方框顶对齐会偏上 1.7px，补 2px 才与首行文字光学居中（路由卡那行是 11px 单行，
+   行高 14.1px 与方框等高，margin 保持 0 刚好）。 */
+.personal-settings .personal-channel-switch input[type="checkbox"] { margin-top: 2px; }
+/* 通道开关行：勾上=启用对外单 Bot，取消=仅桌面端运行（不是错误态）。
+   .personal-settings 前缀不能删：(0,2,0) 才压得住 .settings-dialog label (0,1,1) 的
+   grid + 15px/18px 外边距，否则勾选框会掉到文字上方、整行比卡片其它内容多缩进 18px。 */
+.personal-settings .personal-channel-switch {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -6068,12 +6139,7 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   font-weight: 400;
   line-height: 1.45;
 }
-.personal-channel-switch input {
-  width: 14px;
-  height: 14px;
-  margin: 2px 0 0;
-  flex: 0 0 auto;
-}
+/* 尺寸与自绘样式见上方「个人总控页的两处复选框」共享块（.personal-settings 前缀）。 */
 .personal-channel-switch > span {
   display: grid;
   gap: 2px;
