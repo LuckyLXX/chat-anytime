@@ -169,6 +169,7 @@ import { resolveVisionModel } from "./vision.js";
 import { buildResourceCatalog } from "./resource-catalog.js";
 import { agentWorkspaceSessionDir, backfillUnpersistedSessions, isSessionArchived, isSessionPinned, isUnstartedSession, mergeSessionSummary, overlayLiveRunStatus, pruneVanishedSessions, sameSessionDir, sessionFileMatchesId, setArchivedSessionPaths, sortSessionSummaries, togglePinnedSessionPath, type LiveSessionSeed } from "./session-scope.js";
 import { listSessionScopes, pickRecentSession, resolveSessionOwner, summarizeAllSessions, type SessionScope, type WorkspaceExistsEntry } from "./session-catalog.js";
+import { displaySessionTitle } from "./session-title-display.js";
 import { createWorkspaceResources } from "./workspace-resources.js";
 import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionSummary, summarizeLiveSession, type CachedSessionSummary, type SessionEntrySource, type SessionHeaderLine } from "./session-summary-cache.js";
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary, isPersonalSessionSummary } from "../shared/session-origin.js";
@@ -5638,7 +5639,9 @@ function hydrateSessionsFromIndex(): void {
       path: summary.path,
       workspace: summary.cwd || "未知工作区",
       agentId,
-      title: summary.name || summary.firstMessage || "新会话",
+      // 与 session-catalog 同一份标题口径：首帧索引水合也不能把斜杠调用的
+      // marker 原文当标题（否则侧栏会在刷新完成前短暂闪出 `<!-- … -->`）。
+      title: displaySessionTitle(summary.name, summary.firstMessage) ?? "新会话",
       modifiedAt: summary.modified.getTime(),
       messageCount: summary.messageCount,
       ...(summary.origin ? { origin: summary.origin } : {}),

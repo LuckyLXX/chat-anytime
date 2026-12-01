@@ -4,6 +4,7 @@ import type { AgentProfile, SessionSummary } from "../shared/protocol.js";
 import { listSessionSummaries, type CachedSessionSummary, type ParsedSessionManager, type SessionEntrySource, type SessionFileSummary, type SessionHeaderLine } from "./session-summary-cache.js";
 import { isAutomationSessionSummary } from "../shared/session-origin.js";
 import { isSessionArchived, isSessionPinned, sessionPathKey, sortSessionSummaries } from "./session-scope.js";
+import { displaySessionTitle } from "./session-title-display.js";
 
 /**
  * 全局会话目录（workspace-first 改造，方案 A §2.3）。
@@ -261,7 +262,9 @@ export async function summarizeAllSessions(
         id: item.id,
         path: item.path,
         workspace: item.cwd || UNKNOWN_WORKSPACE,
-        title: item.name || item.firstMessage || NEW_SESSION_TITLE,
+        // 斜杠调用会话的首条消息是 marker + 模板（不是用户原话）：列表标题走展示层
+        // 归一化，别把 `<!-- pidesktop-skill-display:… -->` 露出去。
+        title: displaySessionTitle(item.name, item.firstMessage) ?? NEW_SESSION_TITLE,
         modifiedAt: item.modified.getTime(),
         messageCount: item.messageCount,
         agentId: scope.agentId,
