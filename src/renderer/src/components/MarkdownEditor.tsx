@@ -3,6 +3,7 @@ import Vditor from "vditor";
 import { AlertCircle, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { editorContentSnapshotDelayMs, editorObserverThrottleMs } from "../lib/markdown-editor-policy";
+import { EDITOR_TAB_INDENT, handleEditorTabKeydown } from "../lib/markdown-tab";
 
 /** 编辑器保存状态，用于预览面板右上角的反馈指示器。 */
 export type EditorSaveStatus = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -226,6 +227,13 @@ export function MarkdownEditor(props: MarkdownEditorProps): ReactNode {
       value: initialContent,
       height: "100%",
       cache: { enable: false },
+      // 正文/代码块/标题里的 Tab 插缩进而不是移走焦点（Vditor 的 fixTab / fixCodeBlock
+      // 都要求这个选项才有动作）。列表项的 Tab 由下面的 keydown 接管，见 lib/markdown-tab.ts。
+      tab: EDITOR_TAB_INDENT,
+      // 键盘逃生口：Tab 被缩进占用后，Esc 让编辑区失焦（Vditor 本来也会吃掉 Esc 的默认行为）。
+      esc: () => {
+        vditorRef.current?.blur();
+      },
       toolbar: [
         "headings", "bold", "italic", "|",
         "strike", "quote", "|",
@@ -280,6 +288,13 @@ export function MarkdownEditor(props: MarkdownEditorProps): ReactNode {
     el.addEventListener("compositionstart", onCompositionStart);
     el.addEventListener("compositionend", onCompositionEnd);
 
+    // Tab 键接管：捕获阶段挂在 host 上（早于 Vditor 在编辑元素上的监听），只在焦点确实
+    // 在编辑区内时动手；焦点在工具栏/侧栏时完全不介入，原生焦点导航不受影响。
+    const onTabKeyDown = (event: KeyboardEvent): void => {
+      handleEditorTabKeydown(event, el.querySelector<HTMLElement>(".vditor-ir .vditor-reset"));
+    };
+    el.addEventListener("keydown", onTabKeyDown, true);
+
     // 兜底：Vditor IR 模式对部分编辑（setext 标题、分割线等）不触发 input 回调，
     // 观察 DOM 变化后同步值并安排保存，保证任何改动都不会静默丢失。
     const observer = new MutationObserver(() => {
@@ -307,6 +322,7 @@ export function MarkdownEditor(props: MarkdownEditorProps): ReactNode {
       composingRef.current = false;
       el.removeEventListener("compositionstart", onCompositionStart);
       el.removeEventListener("compositionend", onCompositionEnd);
+      el.removeEventListener("keydown", onTabKeyDown, true);
       observer.disconnect();
       if (saveTimerRef.current) {
         // 卸载前立即落盘未保存的改动（避免切 tab 时丢失 800ms 防抖窗口内的输入）
