@@ -1,0 +1,5 @@
+# .mjs 一律以 LF 存储与检出。
+# 原因：带 `#!` shebang 的 .mjs 被 vitest（vite ssrTransform）加载时，
+# CRLF 会让 shebang 剥离后残留 \r，直接抛 `SyntaxError: Invalid or unexpected token`
+# （2026-12-02 CI 首跑 drawio-preview-kind.test.ts 就栽在这上面；本地 LF 全绿）。
+*.mjs text eol=lf
