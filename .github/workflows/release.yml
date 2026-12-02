@@ -105,6 +105,9 @@ jobs:
       - name: 构建
         run: npm run build
 
+      - name: 准备裁剪版离线 draw.io 前端资源
+        run: npm run prepare:drawio
+
       # 不暴露 GH_TOKEN，并用 --publish never 关掉 electron-builder 自带的发布（避免与下面的 gh 步骤重复）
       - name: 打包安装包（NSIS）
         run: npx electron-builder --win nsis --publish never

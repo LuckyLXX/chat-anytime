@@ -1,17 +1,21 @@
-import { AlertCircle, Check, ClipboardList, Code2, Eye, File, FileCode2, FileDiff, FileText, Globe2, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
+import { AlertCircle, Check, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
 import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, WorkspaceFilePreview } from "../../../shared/protocol";
 import { IMAGE_PREVIEW_LIMIT_BYTES, workspaceFilePreviewUrl } from "../../../shared/protocol";
 import { artifactSandbox, buildArtifactPreviewSource, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, type Artifact, type DynamicPreviewAction } from "../lib/content";
 import { galleryAbsolutePath } from "../../../shared/gallery";
 import { extractMarkdownHeadings, type MarkdownHeading } from "../lib/content-pipeline";
 import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
+import { ContextMenu } from "./ContextMenu";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { MarkdownOutline } from "./MarkdownOutline";
 import type { PreviewSelection } from "../lib/preview-selection";
 import { PreviewSelectionPopover } from "./PreviewSelectionPopover";
 import type { EditorSaveStatus } from "./MarkdownEditor";
 import { CodeBlock, MarkdownPreviewContent } from "./RichContent";
 import { PreviewDeviceMenu } from "./PreviewDeviceMenu";
+import { useFileContextMenu } from "../lib/use-file-context-menu";
 
 // Vditor 体积大且只在「编辑 markdown」时用到：拆出首包，打开编辑器时再加载。
 const MarkdownEditor = lazy(() => import("./MarkdownEditor").then((module) => ({ default: module.MarkdownEditor })));
@@ -22,6 +26,8 @@ const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ d
 const SshPanel = lazy(() => import("./SshPanel").then((module) => ({ default: module.SshPanel })));
 const SshTerminalPanel = lazy(() => import("./SshTerminalPanel").then((module) => ({ default: module.SshTerminalPanel })));
 const DiffView = lazy(() => import("./DiffView").then((module) => ({ default: module.DiffView })));
+const OfficePreview = lazy(() => import("./OfficePreview").then((module) => ({ default: module.OfficePreview })));
+const DrawioPreview = lazy(() => import("./DrawioPreview").then((module) => ({ default: module.DrawioPreview })));
 
 function PreviewPaneFallback({ label }: { label: string }): ReactNode {
   return <div className="preview-empty-state"><LoaderCircle size={18} className="spinning" /><span>{label}</span></div>;
@@ -129,6 +135,7 @@ function targetIcon(target: PreviewTarget): ReactNode {
   if (target.type === "terminal") return <Terminal size={15} />;
   if (target.type === "ssh" || target.type === "ssh-terminal") return <Server size={15} />;
   if (target.type === "plan") return <ClipboardList size={15} />;
+  if (target.type === "file") return <FileTypeIcon path={target.file.name} size={15} />;
   return <FileCode2 size={15} />;
 }
 
@@ -199,6 +206,38 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
     const pdfUrl = workspaceFilePreviewUrl(root, file.relativePath);
     return <div className="preview-pdf"><iframe src={pdfUrl} title={file.name} /></div>;
   }
+  if (file.kind === "office") {
+    return (
+      <Suspense fallback={<PreviewPaneFallback label="正在载入 Office 预览…" />}>
+        <OfficePreview file={file} workspace={file.workspace ?? workspace} />
+      </Suspense>
+    );
+  }
+  if (file.kind === "drawio" && file.content !== undefined && !file.truncated) {
+    return (
+      <Suspense fallback={<PreviewPaneFallback label="正在载入 draw.io 画布…" />}>
+        <DrawioPreview
+          key={file.relativePath}
+          tabId={tabId}
+          relativePath={file.relativePath}
+          name={file.name}
+          initialContent={file.content}
+          workspace={file.workspace ?? workspace}
+          externalConflict={editorState?.externalConflict}
+          remoteReload={editorState?.remoteReload}
+          onDirtyChange={(dirty) => onEditorChange?.({ dirty })}
+          onContentChange={onEditorContentChange}
+          onSaved={onEditorSaved}
+          onStatusChange={onEditorStatusChange}
+          onSaveError={onEditorSaveError}
+          onResolveConflict={onResolveConflict}
+        />
+      </Suspense>
+    );
+  }
+  if (file.kind === "drawio" && file.content !== undefined && file.truncated) {
+    return <div className="preview-scroll preview-code"><CodeBlock language="xml" code={file.content} /></div>;
+  }
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
@@ -236,6 +275,8 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const artifact = targetArtifact(target);
   const dynamic = Boolean(artifact && isDynamicArtifact(artifact));
   const markdownEditable = !artifact && target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated;
+  const drawioEditable = !artifact && target.type === "file" && target.file.kind === "drawio" && target.file.content !== undefined && !target.file.truncated;
+  const saveStatusVisible = markdownEditable || drawioEditable;
   const editing = activeEditorState?.editing !== false;
   const [paused, setPaused] = useState(false);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
@@ -259,12 +300,15 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const stageRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const fragmentTimersRef = useRef<number[]>([]);
+  const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
 
   const showSource = sourceModes[activeTabId] === true;
   const outlineOpen = outlineModes[activeTabId] === true;
   // 大纲按钮只对 markdown 类预览有意义（文件预览 / 计划）。
   const outlineable = !showSource && !artifact && (target.type === "plan" || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated));
-  const sourceable = Boolean(artifact) || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined) || target.type === "plan";
+  const sourceable = Boolean(artifact) || (target.type === "file" && (target.file.kind === "markdown" || target.file.kind === "office" || target.file.kind === "drawio") && target.file.content !== undefined) || target.type === "plan";
+  const activeFileRoot = target.type === "file" ? (target.file.workspace ?? target.workspace ?? workspace) : undefined;
+  const activeFileExternalOpenable = target.type === "file" && target.file.kind !== "office" && Boolean(activeFileRoot);
   const device = deviceModes[activeTabId] ?? storedPreviewDevice();
   const fit = deviceFits[activeTabId] ?? storedPreviewFit();
   const deviceable = Boolean(artifact);
@@ -456,7 +500,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   }
 
   const selectionSupported = (target.type === "artifact" && showSource)
-    || (target.type === "file" && ["markdown", "code", "text", "html", "svg"].includes(target.file.kind))
+    || (target.type === "file" && (["markdown", "code", "text", "html", "svg"].includes(target.file.kind) || (target.file.kind === "drawio" && showSource)))
     || target.type === "diff" || target.type === "plan";
   const selectionSource = targetMetadata(target).path ?? targetMetadata(target).title;
 
@@ -465,8 +509,25 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
       <div className="preview-tabs" role="tablist" aria-label="预览标签">
         {tabs.map((tab) => {
           const tabMeta = targetMetadata(tab.target);
+          const tabFile = tab.target.type === "file" ? tab.target.file : undefined;
+          const tabRoot = tab.target.type === "file" ? (tab.target.file.workspace ?? tab.target.workspace ?? workspace) : undefined;
           return (
-            <div className={`preview-tab${tab.id === activeTabId ? " active" : ""}`} key={tab.id} role="presentation">
+            <div
+              className={`preview-tab${tab.id === activeTabId ? " active" : ""}`}
+              key={tab.id}
+              role="presentation"
+              onContextMenu={(event) => {
+                if (!tabFile || !tabRoot) return;
+                event.preventDefault();
+                event.stopPropagation();
+                openFileMenu({
+                  x: event.clientX,
+                  y: event.clientY,
+                  workspace: tabRoot,
+                  relativePath: tabFile.relativePath
+                });
+              }}
+            >
               <button type="button" className="preview-tab-main" role="tab" aria-selected={tab.id === activeTabId} title={tabMeta.path ?? tabMeta.title} onClick={() => onSelectTab(tab.id)}>
                 {tab.target.type === "browser" && tab.target.loading ? <LoaderCircle className="spinning" size={15} /> : targetIcon(tab.target)}
                 <span>{tabMeta.title}</span>
@@ -486,7 +547,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
           </div>}
         </div>
         <div className="preview-tab-actions">
-          {markdownEditable && activeEditorState?.saveStatus && activeEditorState.saveStatus !== "idle" && (
+          {saveStatusVisible && activeEditorState?.saveStatus && activeEditorState.saveStatus !== "idle" && (
             <span
               className={`editor-save-status ${activeEditorState.saveStatus}`}
               role="status"
@@ -499,6 +560,25 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
           {markdownEditable && <button className="icon-button" type="button" title={editing ? "切换到预览" : "切换到编辑"} aria-label={editing ? "预览" : "编辑"} onClick={() => onToggleEditing?.()}>{editing ? <Eye size={15} /> : <Pencil size={15} />}</button>}
           {outlineable && <button className="icon-button" data-control="preview-outline-toggle" type="button" aria-pressed={outlineOpen} title={outlineOpen ? "隐藏大纲" : "显示文档大纲"} aria-label={outlineOpen ? "隐藏大纲" : "显示文档大纲"} onClick={() => setOutlineModes((prev) => ({ ...prev, [activeTabId]: !outlineOpen }))}><ListTree size={15} /></button>}
           {sourceable && <button className="icon-button" type="button" title={showSource ? "切换到预览" : "查看源代码"} aria-label={showSource ? "预览" : "源代码"} onClick={() => setSourceModes((prev) => ({ ...prev, [activeTabId]: !showSource }))}>{showSource ? <Eye size={15} /> : <Code2 size={15} />}</button>}
+          {activeFileExternalOpenable && target.type === "file" && activeFileRoot && (
+            <button
+              className="icon-button"
+              type="button"
+              title="用系统默认应用打开（右键标签可选择具体应用）"
+              aria-label="用系统默认应用打开"
+              onClick={() => {
+                if (window.piDesktop.openWorkspaceFileDefault) {
+                  void window.piDesktop.openWorkspaceFileDefault(activeFileRoot, target.file.relativePath).catch(() => {
+                    void window.piDesktop.revealInExplorer(activeFileRoot, target.file.relativePath).catch(() => undefined);
+                  });
+                } else {
+                  void window.piDesktop.revealInExplorer(activeFileRoot, target.file.relativePath).catch(() => undefined);
+                }
+              }}
+            >
+              <ExternalLink size={15} />
+            </button>
+          )}
           {deviceable && !showSource && <PreviewDeviceMenu device={device} fit={fit} scalePercent={(stageLayout?.scale ?? 1) * 100} onDeviceChange={changeDeviceMode} onFitChange={changeDeviceFit} />}
           {publishable && <button className="icon-button" data-control="gallery-publish" type="button" title="发布为作品（登记到作品墙，可一键运行/继续开发）" aria-label="发布为作品" onClick={() => onPublishFile?.(publishablePath!, title)}><LayoutGrid size={15} /></button>}
           {dynamic && <button className="icon-button" type="button" aria-label={paused ? "继续动态预览" : "暂停动态预览"} title={paused ? "继续" : "暂停"} onClick={() => { postPreviewAction(paused ? DYNAMIC_PREVIEW_ACTIONS.resume : DYNAMIC_PREVIEW_ACTIONS.pause); setPaused((current) => !current); }}>{paused ? <Play size={15} /> : <Pause size={15} />}</button>}
@@ -532,6 +612,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         {target.type === "loading" && <div className="preview-empty"><LoaderCircle className="spinning" size={26} /><strong>正在读取文件</strong><span>{target.path}</span></div>}
         {target.type === "error" && <div className="preview-empty preview-error"><AlertCircle size={26} /><strong>无法打开预览</strong><span>{target.message}</span></div>}
       </div>
+      {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
     </aside>
   );
 }

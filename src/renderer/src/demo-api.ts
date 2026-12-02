@@ -31,7 +31,7 @@ import type {
   SshRevealEvent,
   UsageStats
 } from "../../shared/protocol";
-import { resolveGalleryPublish, upsertGalleryApp } from "../../shared/gallery";
+import { normalizeGalleryApp, resolveGalleryPublish, sortGalleryApps, upsertGalleryApp } from "../../shared/gallery";
 import type { GalleryDataClearResult, GalleryDataResult, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult } from "../../shared/gallery";
 import type { SkillStoreResult } from "../../shared/skill-store";
 import type { ThemeImportOutcome } from "../../shared/theme-assets";
@@ -857,6 +857,21 @@ export function createDemoApi(): DesktopApi {
     async revealInExplorer(_workspace: string, _relativePath?: string): Promise<void> {
       // 浏览器演示环境没有系统文件管理器可打开。
     },
+    async readWorkspaceFileBytes(_workspace: string, _relativePath: string): Promise<Uint8Array> {
+      return new Uint8Array();
+    },
+    async openWorkspaceFileDefault(_workspace: string, _relativePath: string): Promise<void> {
+      // 浏览器演示环境不拉起本机应用。
+    },
+    async listFileApplications(_workspace: string, _relativePath: string): Promise<import("../../shared/protocol").FileApplicationInfo[]> {
+      return [];
+    },
+    async openWorkspaceFileWithApp(_workspace: string, _relativePath: string, _appId: string): Promise<void> {
+      // 浏览器演示环境不拉起本机应用。
+    },
+    async convertOfficeToPdf(_workspace: string, _relativePath: string): Promise<import("../../shared/protocol").OfficePdfConvertResult> {
+      return { ok: false, reason: "no-engine", message: "演示环境不支持本机 PDF 转换" };
+    },
     async workspaceDirectoryExists(_path: string): Promise<boolean> {
       // 演示工作区是虚拟路径：声称存在，否则「继续开发」在演示里会被判定为失效。
       return true;
@@ -944,6 +959,9 @@ export function createDemoApi(): DesktopApi {
     async galleryDataClear(): Promise<GalleryDataClearResult> {
       // 演示环境没有真存储可清：如实回成功（真实路径会连同面板窗口一起重载）。
       return { ok: true };
+    },
+    async galleryPickPath(): Promise<{ ok: true; relativePath?: string; canceled?: boolean } | { ok: false; message: string }> {
+      return { ok: false, message: "演示环境不支持本地文件选择对话框" };
     },
     async themeImport(): Promise<ThemeImportOutcome> {
       // 演示环境没有文件系统也没有原生对话框：如实告知，不伪造一个成功的导入
@@ -1215,7 +1233,11 @@ export function createDemoApi(): DesktopApi {
           break;
         }
         case "gallery.update": {
-          demoGalleryApps = demoGalleryApps.map((item) => (item.id === command.id ? { ...item, ...command.patch, id: item.id, updatedAt: Date.now() } : item));
+          demoGalleryApps = sortGalleryApps(demoGalleryApps.map((item) => {
+            if (item.id !== command.id) return item;
+            const merged = normalizeGalleryApp({ ...item, ...command.patch, id: item.id, kind: item.kind, workspace: item.workspace, entry: item.entry, createdAt: item.createdAt, updatedAt: Date.now() });
+            return merged ?? item;
+          }));
           emit({ type: "gallery.apps", apps: demoGalleryApps });
           break;
         }

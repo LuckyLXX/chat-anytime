@@ -1,8 +1,8 @@
 import { createReadStream } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
-import type { WorkspaceDirectoryEntry, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchEntry, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
+import type { OfficeFileFormat, ToolExecution, WorkspaceDirectoryEntry, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchEntry, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
 import { IMAGE_PREVIEW_LIMIT_BYTES } from "../shared/protocol.js";
 
 const textPreviewLimit = 1024 * 1024;
@@ -11,6 +11,12 @@ const textPreviewLimit = 1024 * 1024;
 const imagePreviewLimit = IMAGE_PREVIEW_LIMIT_BYTES;
 
 const markdownExtensions = new Set([".md", ".markdown", ".mdx"]);
+
+/** 判断文件名是否为 draw.io 图表文件（`.drawio` 或 `.drawio.xml`）。 */
+export function isDrawioFileName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower.endsWith(".drawio") || lower.endsWith(".drawio.xml");
+}
 // 仅收录 Chromium 可解码的栅格格式（SVG 走下方文本/artifact 分支）。
 const imageMimeTypes: Record<string, string> = {
   ".avif": "image/avif",
@@ -43,14 +49,37 @@ const mediaMimeTypes: Record<string, string> = {
   ".flac": "audio/flac",
   ".opus": "audio/ogg"
 };
+/** Office 文档与表格：供右侧 OfficePreview 按扩展名渲染，原始字节经 pidesktop-file:// 流式读取。 */
+const officeFormats: Record<string, OfficeFileFormat> = {
+  ".docx": "docx",
+  ".doc": "doc",
+  ".xlsx": "xlsx",
+  ".xls": "xls",
+  ".csv": "csv",
+  ".tsv": "tsv",
+  ".pptx": "pptx",
+  ".ppt": "ppt"
+};
+
+const officeMimeTypes: Record<string, string> = {
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".doc": "application/msword",
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".xls": "application/vnd.ms-excel",
+  ".csv": "text/csv; charset=utf-8",
+  ".tsv": "text/tab-separated-values; charset=utf-8",
+  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  ".ppt": "application/vnd.ms-powerpoint"
+};
+
 /**
  * pidesktop-file:// 协议可流式读取的扩展名 → Content-Type：PDF 走 Chromium
- * 内置查看器，栅格图片供聊天气泡 <img> 直接引用工作区相对路径，音视频供
- * <video> / <audio> 播放（媒体元素按 Range 分段拉取，见 previewFileResponse）。
+ * 内置查看器，Office 文档供右侧预览器按需拉取 ArrayBuffer，栅格图片供聊天气泡
+ * <img> 直接引用工作区相对路径，音视频供 <video> / <audio> 播放。
  *
  * SVG 仍然不收：SVG 可携带脚本，且文本预览/artifact 分支已有专门通路。
  */
-export const previewFileMimeTypes: Record<string, string> = { ".pdf": "application/pdf", ...imageMimeTypes, ...mediaMimeTypes };
+export const previewFileMimeTypes: Record<string, string> = { ".pdf": "application/pdf", ...officeMimeTypes, ...imageMimeTypes, ...mediaMimeTypes };
 
 /** 协议可服务的文件类型；未知扩展名返回 undefined（调用方回 415）。 */
 export function previewFileMimeType(filePath: string): string | undefined {
@@ -114,7 +143,12 @@ export function previewFileResponse({ filePath, size, mimeType, rangeHeader, met
   if (range === "unsatisfiable") {
     return new Response(null, {
       status: 416,
-      headers: { "Content-Range": `bytes */${size}`, "Accept-Ranges": "bytes", "Cache-Control": "no-cache" }
+      headers: {
+        "Content-Range": `bytes */${size}`,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-cache",
+        "Access-Control-Allow-Origin": "*"
+      }
     });
   }
   const partial = range === "ignore" ? undefined : range;
@@ -126,7 +160,9 @@ export function previewFileResponse({ filePath, size, mimeType, rangeHeader, met
     "Accept-Ranges": "bytes",
     // 同路径文件可能被重新生成（AI 覆盖写同名文件）：禁缓存但保留条件请求语义。
     "Cache-Control": "no-cache",
-    "X-Content-Type-Options": "nosniff"
+    "X-Content-Type-Options": "nosniff",
+    // 允许渲染页（dev http://localhost 与 prod file://）通过 fetch() 读取流式预览文件。
+    "Access-Control-Allow-Origin": "*"
   };
   if (partial) headers["Content-Range"] = `bytes ${start}-${end}/${size}`;
   const status = partial ? 206 : 200;
@@ -232,11 +268,11 @@ export function isArtifactProducingTool(toolName: string): boolean {
 /** 工具结果文本中可识别为“交付产物”的文件扩展名（图片优先，含常见交付格式）。 */
 const artifactExtensions = new Set([
   ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".ico", ".svg",
-  ".pdf", ".zip", ".docx", ".xlsx", ".pptx", ".md", ".markdown",
-  ".mp4", ".mov", ".mp3", ".wav", ".json", ".html", ".htm", ".csv", ".txt"
+  ".pdf", ".zip", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".md", ".markdown",
+  ".mp4", ".mov", ".mp3", ".wav", ".json", ".html", ".htm", ".csv", ".tsv", ".txt"
 ]);
 
-const artifactTokenPattern = /(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[^\s"'`<>\[\](){}|;，。；：、！？【】“”‘’*]+\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svg|pdf|zip|docx|xlsx|pptx|md|markdown|mp4|mov|mp3|wav|json|html?|csv|txt)(?![A-Za-z0-9])/giu;
+const artifactTokenPattern = /(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[^\s"'`<>\[\](){}|;，。；：、！？【】“”‘’*]+\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svg|pdf|zip|docx?|xlsx?|pptx?|md|markdown|mp4|mov|mp3|wav|json|html?|csv|tsv|txt)(?![A-Za-z0-9])/giu;
 
 /**
  * 命令文本中显式写出的输出路径：-o/--output/--save* 的值、> / >> 重定向目标、
@@ -368,6 +404,84 @@ export async function collectProducedArtifacts(
   return [...merged.values()];
 }
 
+const DELIVERABLE_STAT_BATCH = 32;
+
+/**
+ * 批量复核工作区相对路径是否仍作为普通文件存在于磁盘。
+ *
+ * 用于回合结束（`agent_settled`）与历史会话恢复时剔除「回合中途写出、随后被删掉」
+ * 的临时产物，避免交付产物面板列出已不存在的文件。
+ *
+ * 容错口径：
+ * - 工作区根目录自身不存在/不可访问时返回 `undefined`（调用方保留原状，避免离线盘或
+ *   临时失联把整条历史会话的交付产物清空）；
+ * - 合法路径按 `resolve(workspace, ...)` 检查 `stat().isFile()`（兼容 Windows 目录
+ *   junction，同 `readWorkspaceFilePreview`），拒绝越界路径与逃逸出工作区的符号链接；
+ * - 无 12 条输出扫描上限，对路径去重分批并发 stat。
+ */
+export async function filterExistingWorkspacePaths(
+  workspace: string | undefined,
+  relativePaths: readonly string[]
+): Promise<Set<string> | undefined> {
+  if (!workspace || relativePaths.length === 0) return undefined;
+  const root = resolve(workspace);
+  const rootInfo = await stat(root).catch(() => undefined);
+  if (!rootInfo?.isDirectory()) return undefined;
+  const rootReal = await realpath(root).catch(() => root);
+  const unique = [...new Set(relativePaths)];
+  const existing = new Set<string>();
+  for (let offset = 0; offset < unique.length; offset += DELIVERABLE_STAT_BATCH) {
+    const batch = unique.slice(offset, offset + DELIVERABLE_STAT_BATCH);
+    const checks = await Promise.all(batch.map(async (relativePath): Promise<string | undefined> => {
+      const normalized = safeRelativePath(root, relativePath);
+      if (!normalized || isAbsolute(relativePath)) return undefined;
+      const candidate = resolve(root, ...normalized.split("/"));
+      const entryInfo = await lstat(candidate).catch(() => undefined);
+      if (!entryInfo) return undefined;
+      if (entryInfo.isSymbolicLink()) {
+        const real = await realpath(candidate).catch(() => undefined);
+        if (!real || (real !== rootReal && !safeRelativePath(rootReal, real))) return undefined;
+        const targetInfo = await stat(candidate).catch(() => undefined);
+        return targetInfo?.isFile() ? relativePath : undefined;
+      }
+      return entryInfo.isFile() ? relativePath : undefined;
+    }));
+    for (const item of checks) {
+      if (item !== undefined) existing.add(item);
+    }
+  }
+  return existing;
+}
+
+/**
+ * 按「已确认磁盘缺失的路径集合」裁剪单条执行记录的 `changedFile` / `changedFiles`：
+ * 只剔除明确命中的缺失路径，不误伤并发异步回填新加入的产物；无命中时原样返回同一对象
+ * 引用（不触发下游增量补丁）；有命中时返回去掉失效项的新对象，保留原始调用参数/输出/patch。
+ */
+export function pruneExecutionMissingFiles(
+  execution: ToolExecution,
+  missingPaths: ReadonlySet<string>
+): ToolExecution {
+  if (missingPaths.size === 0) return execution;
+  const nextChangedFile = execution.changedFile && !missingPaths.has(execution.changedFile.relativePath)
+    ? execution.changedFile
+    : undefined;
+  const hadChangedFiles = execution.changedFiles !== undefined;
+  const filteredFiles = execution.changedFiles?.filter((item) => !missingPaths.has(item.relativePath));
+  const nextChangedFiles = filteredFiles && filteredFiles.length > 0 ? filteredFiles : undefined;
+  const fileUnchanged = nextChangedFile === execution.changedFile;
+  const filesUnchanged = !hadChangedFiles
+    ? nextChangedFiles === undefined
+    : (nextChangedFiles !== undefined && nextChangedFiles.length === execution.changedFiles!.length);
+  if (fileUnchanged && filesUnchanged) return execution;
+  const updated: ToolExecution = { ...execution };
+  if (nextChangedFile) updated.changedFile = nextChangedFile;
+  else delete updated.changedFile;
+  if (nextChangedFiles) updated.changedFiles = nextChangedFiles;
+  else delete updated.changedFiles;
+  return updated;
+}
+
 async function readPrefix(path: string, limit: number): Promise<Buffer> {
   const handle = await open(path, "r");
   try {
@@ -419,12 +533,22 @@ export async function readWorkspaceFilePreview(workspace: string, requestedPath:
   // PDF 由自定义协议 pidesktop-file:// 流式加载（渲染端 iframe 内 Chromium 查看器），
   // 不在此处读取内容，避免大文件在 IPC 与渲染内存中复制。
   if (extension === ".pdf") return { ...base, kind: "pdf" };
+  // Office 二进制/OOXML 文档（docx/doc/xlsx/xls/pptx/ppt）由 OfficePreview 通过
+  // pidesktop-file:// 流式读取或主进程本机转换，不在 IPC 内联大文件字节。
+  const officeFormat = officeFormats[extension];
+  if (officeFormat && officeFormat !== "csv" && officeFormat !== "tsv") {
+    return { ...base, kind: "office", officeFormat, mimeType: officeMimeTypes[extension] };
+  }
 
   const data = await readPrefix(candidate, textPreviewLimit);
   if (looksBinary(data)) return { ...base, kind: "binary" };
   const content = data.toString("utf8");
   const truncated = info.size > data.length || undefined;
+  if (officeFormat === "csv" || officeFormat === "tsv") {
+    return { ...base, kind: "office", officeFormat, language: "text", mimeType: officeMimeTypes[extension], content, truncated };
+  }
   if (markdownExtensions.has(extension)) return { ...base, kind: "markdown", language: "markdown", content, truncated };
+  if (isDrawioFileName(name)) return { ...base, kind: "drawio", language: "xml", content, truncated };
   if (extension === ".html" || extension === ".htm") return { ...base, kind: "html", language: "html", content, truncated };
   if (extension === ".svg") return { ...base, kind: "svg", language: "svg", content, truncated };
   const language = filenameLanguages[name.toLowerCase()] ?? codeLanguages[extension];
@@ -740,6 +864,18 @@ export async function resolveWorkspaceEntry(workspace: string, requestedPath?: s
   const rootReal = await realpath(root);
   if (!safeRelativePath(rootReal, await realpath(candidate))) throw new Error("路径必须位于当前工作区内");
   return { absolutePath: candidate, kind: "file" };
+}
+
+/** 读取工作区可预览文件的原始字节（仅放行 previewFileMimeType 白名单且限制 32 MB）。 */
+export async function readWorkspaceFileBytes(workspace: string, requestedPath: string, maxBytes = 32 * 1024 * 1024): Promise<Uint8Array> {
+  const location = await resolveWorkspaceEntry(workspace, requestedPath);
+  if (location.kind !== "file") throw new Error("只能预览普通文件");
+  if (!previewFileMimeType(location.absolutePath)) throw new Error("该文件类型不支持字节读取");
+  const info = await stat(location.absolutePath);
+  if (!info.isFile()) throw new Error("只能预览普通文件");
+  if (info.size > maxBytes) throw new Error(`文件超过 ${(maxBytes / 1024 / 1024).toFixed(0)} MB 轻预览上限，请改用外部应用打开`);
+  const data = await readFile(location.absolutePath);
+  return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
 /** 读取工作区普通文件的名称/相对路径/体积（文件树「添加到聊天」组装附件用）。 */

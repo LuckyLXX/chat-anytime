@@ -6,37 +6,42 @@ import { join, resolve } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
-import { resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { resolveBundledDrawioDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { isDrawioAssetUrl, serveDrawioAsset } from "./drawio-protocol.js";
 import { migrateSettings, mergeBrowserSettings, normalizeIntranetStore, normalizeJev, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
-import { normalizePersonalSettings } from "../shared/personal.js";
+import { normalizePersonalSettings, normalizePersonalWorkspaceKey } from "../shared/personal.js";
 import { manualDownloadPrefs } from "./browser-manual-download.js";
 import { mergeSavedAppearance, settingsForRenderer } from "./appearance-assets.js";
 import { createSettingsPersistence, diffSettings, readSettingsFile, settingsPath as settingsFilePath, type SettingsPersistence } from "./settings-store.js";
 import { pruneSessionPaths, setArchivedSessionPaths, togglePinnedSessionPath } from "./session-scope.js";
 import { collectPromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
-import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserDownloadPrefs, BrowserPreviewCommand, BrowserPreviewState, DesktopBootstrap, DesktopSettings, GalleryServiceProbe, ImChannelKind, ResourceCatalog, RuntimeCommand, RuntimeMessage, RuntimeSnapshot, SshAutomationRequest, SshAutomationResult, SshBatchCommand, SshBatchSummary, SshCommand, SshCommandResult, SshEventData, SshTriageCommand, SshRevealEvent, TerminalCommand, TerminalEventData, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
-import { PREVIEW_FILE_SCHEME, isPanelWorkHost, parseWorkspaceFilePreviewUrl } from "../shared/protocol.js";
+import type { AttachmentImportOutcome, AttachmentImportRequest, BrowserDownloadPrefs, BrowserPreviewCommand, BrowserPreviewState, DesktopBootstrap, DesktopSettings, FileApplicationInfo, GalleryServiceProbe, ImChannelKind, OfficePdfConvertResult, ResourceCatalog, RuntimeCommand, RuntimeMessage, RuntimeSnapshot, SshAutomationRequest, SshAutomationResult, SshBatchCommand, SshBatchSummary, SshCommand, SshCommandResult, SshEventData, SshTriageCommand, SshRevealEvent, TerminalCommand, TerminalEventData, WorkspaceDirectoryListing, WorkspaceEntryResult, WorkspaceFilePreview, WorkspaceFileSearchResult, WorkspaceFileStat, WorkspaceFileWriteResult } from "../shared/protocol.js";
+import { PREVIEW_FILE_SCHEME, isPanelWorkHost, parseOfficePdfPreviewUrl, parseWorkspaceFilePreviewUrl } from "../shared/protocol.js";
+import { FileApplicationsService } from "./file-applications.js";
+import { OfficePdfConverter } from "./office-pdf-converter.js";
 import { createMainSnapshotCache } from "./snapshot-baselines.js";
 import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
 import type { ThemeImportOutcome } from "../shared/theme-assets.js";
 import { serveThemeAsset, migrateInlineThemeAssets, reconcileThemeAssetDirs, themeAssetsDirFor, resolveThemeAgentDir, importThemeCssFile, importThemeDirectory, promoteThemeScope } from "./theme-assets.js";
-import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, listWorkspaceDirectory, previewFileMimeType, previewFileResponse, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, safeRelativePath, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
+import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, listWorkspaceDirectory, previewFileMimeType, previewFileResponse, readWorkspaceFileBytes, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, safeRelativePath, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
 import { pruneDisabledModelRefs } from "./model-catalog.js";
 import { BrowserPreviewController } from "./browser-preview.js";
 import { BrowserAutomationController } from "./browser-automation.js";
 import { ComputerOverlayController } from "./computer-overlay.js";
 import { DesignSnapshotController } from "./design-snapshot.js";
-import { galleryThumbsDirFor, readGalleryThumb, resolveGalleryAgentDir } from "./gallery-store.js";
+import { galleryThumbsDirFor, readGalleryThumb, realPathInsideWorkspace, resolveGalleryAgentDir } from "./gallery-store.js";
 import { createShellLauncher, GalleryServiceRunner, killProcessTree } from "./gallery-service-runner.js";
 import { CodexProcessSupervisor } from "./codex-process.js";
 import { AntigravityProcessSupervisor } from "./antigravity-process.js";
-import { normalizeGalleryPanelOptions, type GalleryDataClearResult, type GalleryDataResult, type GalleryServiceRecord, type GalleryServiceStartRequest, type GalleryServiceStartResult } from "../shared/gallery.js";
+import { galleryAbsolutePath, galleryEntryFromAbsolute, normalizeGalleryPanelOptions, type GalleryDataClearResult, type GalleryDataResult, type GalleryServiceRecord, type GalleryServiceStartRequest, type GalleryServiceStartResult } from "../shared/gallery.js";
+import { supportedThinkingLevels } from "../shared/thinking-levels.js";
 import { createPanelStateCache } from "./panel-state.js";
 import { panelBoundsPathFor } from "./panel-bounds.js";
 import { PanelWindowController } from "./panel-window.js";
 import { PanelProtocolRoute } from "./panel-protocol.js";
+import { PanelAiBridge, PanelPushStore } from "./panel-ai-bridge.js";
 import { clearPanelData, measurePanelData, type PanelDataDeps } from "./panel-storage.js";
 import { installPanelCorsRelaxation } from "./panel-cors.js";
 import { createTrayController, type TrayController } from "./tray.js";
@@ -171,11 +176,86 @@ let panelCorsInstalled = false;
  * 为什么放在 main：执行状态只在 utility 内存里，而面板要在「主窗口已关闭/
  * 渲染端不在线」时照样能读——main 是唯一同时连着两边的进程。
  */
-const panelState = createPanelStateCache(() => ({
-  version: app.getVersion(),
-  ...(latestSnapshot?.agentName ? { agentName: latestSnapshot.agentName } : {}),
-  ...(latestSnapshot?.workspace ? { workspace: latestSnapshot.workspace } : {})
-}));
+const panelState = createPanelStateCache(
+  () => ({
+    version: app.getVersion(),
+    ...(latestSnapshot?.agentName ? { agentName: latestSnapshot.agentName } : {}),
+    ...(latestSnapshot?.workspace ? { workspace: latestSnapshot.workspace } : {})
+  }),
+  () => ({
+    permissions: pendingPermissions.list().length,
+    questions: pendingQuestions.list().length
+  })
+);
+/** AI → 面板反向推送状态存储（按 appId + channel 隔离，实时经 SSE 广播）。 */
+const panelPushStore = new PanelPushStore();
+/**
+ * 面板作品的零 Key AI 推理、长期记忆与主会话派发桥（按 appId 做能力门禁、并发与频控护栏）。
+ * 密钥永不出进程：推理与记忆查询转交 utility 执行，结果由主进程拦截回传。
+ */
+const panelAiBridge = new PanelAiBridge({
+  hasCapability: (appId, capability) => latestResources?.gallery.find((item) => item.id === appId)?.capabilities?.includes(capability) === true,
+  resolveDefaults: (appId) => {
+    const targetApp = latestResources?.gallery.find((item) => item.id === appId);
+    return {
+      ...(targetApp?.aiModel ? { model: targetApp.aiModel } : {}),
+      ...(targetApp?.aiThinkingLevel ? { thinkingLevel: targetApp.aiThinkingLevel } : {})
+    };
+  },
+  listModels: (appId) => {
+    const targetApp = latestResources?.gallery.find((item) => item.id === appId);
+    const models = (latestCatalog?.models ?? [])
+      .filter((item) => item.configured && item.enabled !== false)
+      .map((item) => ({
+        ref: `${item.provider}/${item.id}`,
+        provider: item.provider,
+        id: item.id,
+        name: item.name,
+        imageInput: item.imageInput,
+        reasoning: item.reasoning !== false,
+        thinkingLevels: supportedThinkingLevels(item.thinkingLevelMap, item.reasoning)
+      }));
+    const currentSettings = loadSettings();
+    const fallbackModel = latestSnapshot?.model
+      ? `${latestSnapshot.model.provider}/${latestSnapshot.model.id}`
+      : currentSettings.model
+        ? `${currentSettings.model.provider}/${currentSettings.model.id}`
+        : models[0]?.ref;
+    const defaultModel = targetApp?.aiModel || fallbackModel;
+    const defaultThinkingLevel = targetApp?.aiThinkingLevel ?? latestSnapshot?.thinkingLevel ?? currentSettings.thinkingLevel ?? "medium";
+    return {
+      ok: true,
+      ...(defaultModel ? { defaultModel } : {}),
+      defaultThinkingLevel,
+      models
+    };
+  },
+  sendRequest: ({ requestId, appId, request }) => {
+    if (!runtimeProcess) throw new Error("Pi 运行时尚未就绪");
+    sendToRuntime({ type: "panel.ai.request", requestId, appId, request });
+  },
+  sendCancel: (requestId) => {
+    if (!runtimeProcess) return;
+    sendToRuntime({ type: "panel.ai.cancel", requestId });
+  },
+  sendMemoryRequest: ({ requestId, appId, workspace, request }) => {
+    if (!runtimeProcess) throw new Error("Pi 运行时尚未就绪");
+    sendToRuntime({ type: "panel.memory.request", requestId, appId, workspace, request });
+  },
+  dispatchSession: (appId, request) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false;
+    const targetApp = latestResources?.gallery.find((item) => item.id === appId);
+    if (request.showMain !== false) showMainWindow();
+    mainWindow.webContents.send("runtime:message", {
+      type: "panel.session.dispatch",
+      appId,
+      title: targetApp?.title ?? "面板作品",
+      workspace: targetApp?.workspace ?? "",
+      request
+    } satisfies RuntimeMessage);
+    return true;
+  }
+});
 // 设计导出缩略图（design_export 回执附图）：离屏渲染导出 HTML 并截图，无需真实预览标签页。
 const designSnapshotController = new DesignSnapshotController();
 /**
@@ -389,7 +469,7 @@ function readJson(path: string): unknown {
 // （渲染端 origin 不是工作区，相对路径没有基准，必须经协议映射）。
 // 必须在 app ready 之前注册 scheme 特权。
 protocol.registerSchemesAsPrivileged([
-  { scheme: PREVIEW_FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } }
+  { scheme: PREVIEW_FILE_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, bypassCSP: true } }
 ]);
 
 /**
@@ -405,10 +485,17 @@ protocol.registerSchemesAsPrivileged([
  */
 const panelProtocolRoute = new PanelProtocolRoute({
   state: () => panelState.snapshot(),
+  subscribeState: (listener) => panelState.subscribe(listener),
+  subscribePush: (appId, listener) => panelPushStore.subscribe(appId, listener),
+  pushedState: (appId) => panelPushStore.snapshot(appId),
   action: (panelRequest, context) => {
     if (panelRequest.action === "show-main") return handlePanelAction("show-main");
     return panelWindows?.handleAction(context.appId, panelRequest) ?? false;
-  }
+  },
+  aiModels: (context) => panelAiBridge.handleAiModels(context.appId),
+  aiComplete: (request, context) => panelAiBridge.handleAiRequest(context.appId, request, context.signal),
+  dispatchSession: (request, context) => panelAiBridge.handleSessionDispatch(context.appId, request),
+  memoryRequest: (request, context) => panelAiBridge.handleMemoryRequest(context.appId, context.workspace, request, context.signal)
 });
 
 /** 渲染端传来的 URL 是不是面板地址（host 形状判定；解析不了就不是）。 */
@@ -420,18 +507,48 @@ function isPanelRequest(rawUrl: string): boolean {
   }
 }
 
+const fileApplicationsService = new FileApplicationsService();
+let officePdfConverterInstance: OfficePdfConverter | undefined;
+function getOfficePdfConverter(): OfficePdfConverter {
+  if (!officePdfConverterInstance) {
+    officePdfConverterInstance = new OfficePdfConverter({ cacheDir: join(app.getPath("userData"), "office-pdf-cache") });
+  }
+  return officePdfConverterInstance;
+}
+
 /**
- * 工作区文件、主题资产、面板作品三条通路共用 `pidesktop-file://`，靠 host 区分：
+ * 工作区文件、主题资产、面板作品、Office 转换 PDF 四条通路共用 `pidesktop-file://`，靠 host 区分：
  * `theme` = 主题资产（图片 / 字体，落盘在 agentDir），`preview` = 工作区文件，
- * `w-<作品>` = 面板作品（页面 / 资产 / 状态端点 / 数据量测页）。
+ * `office-pdf` = 主进程受控转换缓存 PDF，`w-<作品>` = 面板作品（页面 / 资产 / 状态端点 / 数据量测页）。
  */
 function registerPreviewFileProtocol(): void {
   protocol.handle(PREVIEW_FILE_SCHEME, async (request) => {
     if (isPanelRequest(request.url)) return panelProtocolRoute.handle(request);
+    if (request.method.toUpperCase() === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS" }
+      });
+    }
     const themeAsset = parseThemeAssetUrl(request.url);
     if (themeAsset) return serveThemeAsset(themeAsset);
     // host 是 theme 但解析不通过 = 穿越/绝对路径/非法编码：明确 403，不落回预览分支。
     if (isThemeAssetUrl(request.url)) return new Response("主题资产地址非法", { status: 403 });
+    if (isDrawioAssetUrl(request.url)) {
+      return serveDrawioAsset(request, resolveBundledDrawioDir(app.getAppPath(), app.isPackaged));
+    }
+    const officePdfToken = parseOfficePdfPreviewUrl(request.url);
+    if (officePdfToken) {
+      const pdfPath = getOfficePdfConverter().resolvePdfPath(officePdfToken);
+      if (!pdfPath) return new Response("转换后的 PDF 不存在或已过期", { status: 404 });
+      try {
+        const info = await stat(pdfPath);
+        if (!info.isFile()) return new Response("转换后的 PDF 不存在", { status: 404 });
+        return previewFileResponse({ filePath: pdfPath, size: info.size, mimeType: "application/pdf", rangeHeader: request.headers.get("range"), method: request.method });
+      } catch {
+        return new Response("转换后的 PDF 不存在或已过期", { status: 404 });
+      }
+    }
     const parsed = parseWorkspaceFilePreviewUrl(request.url);
     if (!parsed) return new Response("预览地址无效", { status: 400 });
     try {
@@ -1120,6 +1237,39 @@ function startRuntime(): void {
       }
       return;
     }
+    // Personal 总控受控维护项目路由表（内部协议，不直接转发渲染端）：
+    // 只写名称/别名/路径/默认助手/备注，若更新已有工作区路由则原样保留用户配置的 accessMode 与 worktreeIsolation。
+    if (message.type === "personal.routeUpsert") {
+      const settings = loadSettings();
+      const previous = { ...settings };
+      const current = settings.personal ?? { enabled: true };
+      const existingRoutes = current.routes ?? [];
+      const incomingKey = normalizePersonalWorkspaceKey(message.route.workspace);
+      const matchIndex = existingRoutes.findIndex((item) => normalizePersonalWorkspaceKey(item.workspace) === incomingKey);
+      const nextRoutes = matchIndex >= 0
+        ? existingRoutes.map((item, index) => index === matchIndex
+            ? {
+                ...item,
+                name: message.route.name,
+                aliases: message.route.aliases,
+                workspace: message.route.workspace,
+                ...(message.route.agentId ? { agentId: message.route.agentId } : { agentId: undefined }),
+                ...(message.route.note ? { note: message.route.note } : { note: undefined })
+              }
+            : item)
+        : [...existingRoutes, {
+            id: message.route.id,
+            name: message.route.name,
+            aliases: message.route.aliases,
+            workspace: message.route.workspace,
+            ...(message.route.agentId ? { agentId: message.route.agentId } : {}),
+            ...(message.route.note ? { note: message.route.note } : {})
+          }];
+      settings.personal = normalizePersonalSettings({ ...current, routes: nextRoutes });
+      persistSettings().schedule(diffSettings(previous, settings));
+      pushRuntimeMessage({ type: "personal.settings", ...(settings.personal ? { personal: settings.personal } : {}) });
+      return;
+    }
     // Codex 受监管子进程（内部协议，不转发渲染端）：进程只在 main 拉起/回收，
     // utility 拿到的是受限的 stdio 事件流。
     if (message.type === "codex.process.start") {
@@ -1281,6 +1431,17 @@ function startRuntime(): void {
       pruneRemovedPanelWorks(latestResources, message.resources);
       latestResources = message.resources;
     }
+    if (message.type === "gallery.apps" && latestResources) {
+      // utility 变更作品（发布/编辑/删除/补封面）时只发 gallery.apps 不重发整份 resources：
+      // 必须同步回写 latestResources.gallery 并触发面板清理，否则删除面板作品后既不关窗也不清数据，
+      // 渲染端重载后的 bootstrap 也会回退到旧清单。
+      const nextResources: ResourceCatalog = { ...latestResources, gallery: message.apps };
+      pruneRemovedPanelWorks(latestResources, nextResources);
+      latestResources = nextResources;
+    }
+    if (message.type === "personal.status" && latestResources) {
+      latestResources = { ...latestResources, personalStatus: message.status };
+    }
     if (message.type === "custom-models") {
       const source = loadSettings();
       const previous = { ...source };
@@ -1288,6 +1449,40 @@ function startRuntime(): void {
       persistSettings().schedule(diffSettings(previous, source));
     }
     remoteBridge?.handleRuntimeMessage(message);
+    // 面板 AI 推理、记忆桥接与反向推送只归主进程消费，不转发给渲染端。
+    if (message.type === "panel.ai.event") {
+      panelAiBridge.handleEvent(message);
+      return;
+    }
+    if (message.type === "panel.memory.result") {
+      panelAiBridge.handleMemoryResult(message);
+      return;
+    }
+    if (message.type === "panel.push") {
+      try {
+        panelPushStore.push(message.appId, {
+          channel: message.channel,
+          data: message.data,
+          ...(message.summary ? { summary: message.summary } : {})
+        });
+        if (message.open && !panelWindows?.isOpen(message.appId)) {
+          const targetApp = latestResources?.gallery.find((item) => item.id === message.appId && item.kind === "panel");
+          if (targetApp) {
+            void ensurePanelWindows().open({
+              id: targetApp.id,
+              title: targetApp.title,
+              workspace: targetApp.workspace,
+              filePath: galleryAbsolutePath(targetApp.workspace, targetApp.entry),
+              panel: normalizeGalleryPanelOptions(targetApp.panel),
+              reload: false
+            }).catch(() => undefined);
+          }
+        }
+      } catch (error) {
+        console.warn(`[gallery] 面板反向推送失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+      return;
+    }
     // 面板推送只服务面板窗口（渲染端零消费），不转发——省掉流式期间每 500ms 一次
     // 结构化克隆（载荷含最多 40 条会话摘要 + 各 live 会话的 todo）。
     // main 自己的 ingest 在上一行，不受影响。
@@ -1296,6 +1491,7 @@ function startRuntime(): void {
   runtimeProcess.on("exit", (code) => {
     runtimeProcess = undefined;
     // utility 意外退出：它拥有的外部 CLI 进程树必须一起回收（否则成为孤儿进程）。
+    panelAiBridge.failAll("Pi 运行时意外停止，AI 推理已中断");
     codexSupervisor?.shutdown();
     codexSupervisor = undefined;
     antigravitySupervisor?.shutdown();
@@ -1591,6 +1787,7 @@ function pruneRemovedPanelWorks(previous: ResourceCatalog | undefined, next: Res
   const alive = new Set(next.gallery.map((app) => app.id));
   for (const app of previous.gallery) {
     if (alive.has(app.id) || app.kind !== "panel") continue;
+    panelPushStore.clear(app.id);
     panelWindows?.close(app.id);
     void clearPanelData(app.id, panelDataDeps()).then((result) => {
       if (!result.ok) console.warn(`[gallery] 清理已删除作品「${app.title}」的数据失败：${result.message}`);
@@ -1609,6 +1806,34 @@ function ensurePanelCorsRelaxation(): void {
   if (panelCorsInstalled) return;
   panelCorsInstalled = true;
   installPanelCorsRelaxation({ isPanelWebContents: (webContentsId) => panelWindows?.isPanelWebContents(webContentsId) ?? false });
+}
+
+function ensurePanelWindows(): PanelWindowController {
+  // 惰性创建：页面与端点都由常驻的协议路由提供，这里只是建/管窗口。
+  panelWindows ??= new PanelWindowController({
+    route: panelProtocolRoute,
+    boundsPath: panelBoundsPathFor(resolveGalleryAgentDir()),
+    openExternal: (url) => {
+      void shell.openExternal(url).catch(() => undefined);
+    },
+    prepareClosed: (appId) => {
+      panelAiBridge.cancelApp(appId);
+      const runner = galleryServices;
+      const ticket = runner?.prepareOwnerStop(appId);
+      return () => {
+        try {
+          const stopped = runner?.stopByOwner(appId, ticket) ?? 0;
+          if (stopped > 0) console.info(`[gallery] 面板「${appId}」关闭，已停止 ${stopped} 个平台托管的本地服务`);
+        } catch (error) {
+          console.warn(`[gallery] 面板「${appId}」关闭后的服务收尾失败：${error instanceof Error ? error.message : String(error)}`);
+        }
+        pushGalleryServices();
+      };
+    }
+  });
+  // 面板作品常要直接调外部模型 API（那些服务多半没有 CORS）；放宽只作用于面板窗口。
+  ensurePanelCorsRelaxation();
+  return panelWindows;
 }
 
 /** 托盘（懒建）：关闭主窗口后回得去的唯一常驻入口，也是真正的退出入口。 */
@@ -1943,7 +2168,15 @@ function registerIpc(): void {
     if (!resolvedWorkspace) throw new Error("请先打开工作区，再保存文件");
     if (typeof relativePath !== "string") throw new Error("保存文件路径无效");
     if (typeof content !== "string") throw new Error("文件内容无效");
-    return writeWorkspaceFile(resolvedWorkspace, relativePath, content);
+    const result = await writeWorkspaceFile(resolvedWorkspace, relativePath, content);
+    if (runtimeProcess) {
+      try {
+        sendToRuntime({ type: "workspace.fileEdited", workspace: resolvedWorkspace, relativePath: result.relativePath });
+      } catch {
+        // 通知运行时是 best-effort：保存本身已落盘成功，绝不因运行时未就绪让保存报错。
+      }
+    }
+    return result;
   });
   ipcMain.handle("desktop:list-workspace-directory", async (_event, workspace: string, relativePath?: string): Promise<WorkspaceDirectoryListing> => {
     if (typeof workspace !== "string" || !workspace.trim()) throw new Error("请指定要浏览的工作区");
@@ -1980,6 +2213,33 @@ function registerIpc(): void {
     const location = await resolveWorkspaceEntry(workspace, relativePath);
     if (location.kind === "file") shell.showItemInFolder(location.absolutePath);
     else await shell.openPath(location.absolutePath);
+  });
+  ipcMain.handle("desktop:read-workspace-file-bytes", async (_event, workspace: string, relativePath: string): Promise<Uint8Array> => {
+    return readWorkspaceFileBytes(workspace, relativePath);
+  });
+  ipcMain.handle("desktop:open-workspace-file-default", async (_event, workspace: string, relativePath: string): Promise<void> => {
+    const location = await resolveWorkspaceEntry(workspace, relativePath);
+    if (location.kind !== "file") throw new Error("只能使用外部应用打开普通文件");
+    const err = await shell.openPath(location.absolutePath);
+    if (err) throw new Error(err);
+  });
+  ipcMain.handle("desktop:list-file-applications", async (_event, workspace: string, relativePath: string): Promise<FileApplicationInfo[]> => {
+    const location = await resolveWorkspaceEntry(workspace, relativePath);
+    if (location.kind !== "file") return [];
+    return fileApplicationsService.listApplications(location.absolutePath);
+  });
+  ipcMain.handle("desktop:open-workspace-file-with-app", async (_event, workspace: string, relativePath: string, appId: string): Promise<void> => {
+    if (typeof appId !== "string" || !appId.trim()) throw new Error("请指定要使用的应用");
+    const location = await resolveWorkspaceEntry(workspace, relativePath);
+    if (location.kind !== "file") throw new Error("只能使用外部应用打开普通文件");
+    await fileApplicationsService.openWithApplication(location.absolutePath, appId);
+  });
+  ipcMain.handle("desktop:convert-office-to-pdf", async (_event, workspace: string, relativePath: string): Promise<OfficePdfConvertResult> => {
+    const location = await resolveWorkspaceEntry(workspace, relativePath);
+    if (location.kind !== "file") {
+      return { ok: false, reason: "unsupported", message: "只能转换普通文件" };
+    }
+    return getOfficePdfConverter().convertToPdf(location.absolutePath);
   });
   // 工作区存在性预检：作品清单跨工作区，工作区被删/改名后「继续开发」必须能
   // 准确报出「已失效」并带上完整路径（而不是笼统的「新建话题失败」）。
@@ -2033,46 +2293,12 @@ function registerIpc(): void {
     const workspace = typeof input?.workspace === "string" ? input.workspace.trim() : "";
     const filePath = typeof input?.filePath === "string" ? input.filePath.trim() : "";
     if (!id || !workspace || !filePath) return { ok: false, message: "面板作品信息不完整（缺少 id / 工作区 / 入口）" };
-    // 惰性创建：页面与端点都由常驻的协议路由提供，这里只是建/管窗口。
-    panelWindows ??= new PanelWindowController({
-      route: panelProtocolRoute,
-      boundsPath: panelBoundsPathFor(resolveGalleryAgentDir()),
-      openExternal: (url) => {
-        void shell.openExternal(url).catch(() => undefined);
-      },
-      // 面板窗口一关，平台为它起的本地服务也跟着停（2026-10-11 用户选定：不在后台
-      // 留没人用的进程）。分两段（2026-11-16 计划 4.3⑥ / 4.4）：
-      // ① **关窗当拍同步**抓快照并取消在途认领（`prepareOwnerStop` 只改内存，不杀进程）；
-      // ② 下一个 tick 再按快照停（`closed` 还在 Electron 销毁窗口的同步栈里，而收尾
-      //    要结束一整棵进程树）。
-      // 为什么不「关窗就整拍跳过」：快照记的是「那一刻的记录 id + 认领序号 + 在途 start
-      // 的认领 id」，关窗后重开产生的新记录 / 被重新认领过的老记录天然不在里面（不会
-      // 误杀新服务），而关窗时在途的那次认领会一起被取消（跳过整拍会让它探活回来后
-      // spawn 出一个没有主人的进程）。外部已可达的服务从来没登记记录，也永远不会进
-      // 这条链路。
-      prepareClosed: (appId) => {
-        const runner = galleryServices;
-        const ticket = runner?.prepareOwnerStop(appId);
-        return () => {
-          try {
-            const stopped = runner?.stopByOwner(appId, ticket) ?? 0;
-            if (stopped > 0) console.info(`[gallery] 面板「${appId}」关闭，已停止 ${stopped} 个平台托管的本地服务`);
-          } catch (error) {
-            // 收尾失败要留一条痕迹，别让「看板还挂着服务」无从追。
-            console.warn(`[gallery] 面板「${appId}」关闭后的服务收尾失败：${error instanceof Error ? error.message : String(error)}`);
-          }
-          // 看板必须跟着刷新（不刷就是「窗口关了，服务还挂在看板上」）。
-          pushGalleryServices();
-        };
-      }
-    });
-    // 面板作品常要直接调外部模型 API（那些服务多半没有 CORS）；放宽只作用于面板窗口。
-    ensurePanelCorsRelaxation();
+    const controller = ensurePanelWindows();
     // 作品墙的「运行」带 reload：已有窗口也要加载当前入口（继续开发后必须看到最新代码）。
     // 非 true 一律当 false（fail-closed：内部调用/旧客户端沿用「只前置」的语义）。
     const reload = input?.reload === true;
     try {
-      const result = await panelWindows.open({
+      const result = await controller.open({
         id,
         title: typeof input?.title === "string" && input.title.trim() ? input.title.trim() : "面板",
         workspace,
@@ -2111,6 +2337,24 @@ function registerIpc(): void {
     // 面板页可能正开着并持有内存里的旧数据：清完必须重载，否则用户看到的是「没清掉」。
     if (result.ok) panelWindows?.reload(appId);
     return result;
+  });
+  ipcMain.handle("gallery:pick-path", async (_event, input: { workspace?: unknown; mode?: unknown } | undefined): Promise<{ ok: true; relativePath?: string; canceled?: boolean } | { ok: false; message: string }> => {
+    const root = typeof input?.workspace === "string" ? input.workspace.trim() : "";
+    const mode = input?.mode === "directory" || input?.mode === "image" ? input.mode : "file";
+    if (!root) return { ok: false, message: "请先打开工作区" };
+    const options: Electron.OpenDialogOptions = mode === "directory"
+      ? { title: "选择作品项目目录", defaultPath: root, properties: ["openDirectory"] }
+      : mode === "image"
+        ? { title: "选择作品封面图片", defaultPath: root, properties: ["openFile"], filters: [{ name: "封面图片", extensions: ["png", "jpg", "jpeg", "webp", "gif", "svg"] }] }
+        : { title: "选择作品入口文件", defaultPath: root, properties: ["openFile"], filters: [{ name: "网页与常见资源", extensions: ["html", "htm", "svg", "png", "jpg", "jpeg", "webp", "gif", "*"] }] };
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+    const picked = result.filePaths[0];
+    if (result.canceled || !picked) return { ok: true, canceled: true };
+    const relative = galleryEntryFromAbsolute(root, picked);
+    if (relative === undefined) return { ok: false, message: "请选择当前工作区内的路径" };
+    const real = await realPathInsideWorkspace(root, picked);
+    if (real !== true) return { ok: false, message: "所选路径通过链接指向工作区外，无法使用" };
+    return { ok: true, relativePath: relative };
   });
   ipcMain.handle("terminal:command", (_event, command: TerminalCommand): void => {
     if (!isTerminalCommand(command)) throw new Error("终端命令无效");
@@ -2213,6 +2457,8 @@ app.on("before-quit", () => {
   remoteBridge?.dispose();
   browserAutomationController?.dispose();
   computerOverlayController?.dispose();
+  panelAiBridge.dispose();
+  panelPushStore.dispose();
   browserPreviewController?.dispose();
   panelWindows?.dispose();
   // 后台服务随应用退出全部停掉（用户 2026-11-12 选定：不留孤儿进程；下次启动是干净状态）。

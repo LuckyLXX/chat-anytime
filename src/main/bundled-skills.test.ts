@@ -1,6 +1,6 @@
 import { join, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { resolveBundledDrawioDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
 
 describe("resolveBundledSkillsDir", () => {
   it("maps the packaged asar path to <resources>/skills", () => {
@@ -45,5 +45,13 @@ describe("resolveBundledSkillsDir", () => {
     // 三个内置目录互不重叠
     expect(packaged).not.toBe(resolveBundledSkillsDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true));
     expect(packaged).not.toBe(resolveBundledSubagentsDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true));
+  });
+
+  it("resolves the bundled drawio dir with the same layout rules", () => {
+    const packaged = resolveBundledDrawioDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true);
+    expect(packaged).toBe(resolve(join("C:", "Program Files", "ChatAnyTime", "resources", "drawio")));
+    expect(resolveBundledDrawioDir(join("D:", "code", "PiDesktop"), false, () => true)).toBe(resolve(join("D:", "code", "PiDesktop", "resources", "drawio")));
+    expect(resolveBundledDrawioDir(join("D:", "code", "PiDesktop"), false, () => false)).toBeUndefined();
+    expect(packaged).not.toBe(resolveBundledToolsDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true));
   });
 });

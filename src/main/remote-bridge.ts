@@ -1477,7 +1477,7 @@ export class RemoteBridge {
           workspace: prev.workspace ?? p.workspace,
           relativePath: prev.relativePath,
           name: prev.name,
-          kind: prev.kind,
+          kind: prev.kind === "office" ? (prev.content !== undefined ? "text" : "binary") : prev.kind === "drawio" ? "code" : prev.kind,
           size: prev.size,
           ...(prev.language ? { language: prev.language } : {}),
           ...(prev.mimeType ? { mimeType: prev.mimeType } : {}),

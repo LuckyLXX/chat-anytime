@@ -43,3 +43,11 @@ export function resolveBundledSubagentsDir(appPath: string, isPackaged: boolean,
 export function resolveBundledToolsDir(appPath: string, isPackaged: boolean, exists: (path: string) => boolean = existsSync): string | undefined {
   return resolveBundledDir(appPath, isPackaged, "tools", exists);
 }
+
+/**
+ * 内置离线 draw.io 静态前端目录（打包 `<安装目录>/drawio`，dev `<repo>/resources/drawio`）：
+ * 经主进程 `pidesktop-file://drawio/...` 协议提供给右侧 DrawioPreview iframe，完全离线可用。
+ */
+export function resolveBundledDrawioDir(appPath: string, isPackaged: boolean, exists: (path: string) => boolean = existsSync): string | undefined {
+  return resolveBundledDir(appPath, isPackaged, "drawio", exists);
+}

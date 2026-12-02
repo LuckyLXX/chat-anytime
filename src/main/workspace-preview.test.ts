@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, symlink, utimes, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { artifactCandidatesFromBashCommand, artifactCandidatesFromOutput, changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, existingWorkspaceFiles, isArtifactProducingTool, listWorkspaceDirectory, parseByteRange, previewFileMimeType, previewFileResponse, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
+import { artifactCandidatesFromBashCommand, artifactCandidatesFromOutput, changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, existingWorkspaceFiles, filterExistingWorkspacePaths, isArtifactProducingTool, listWorkspaceDirectory, parseByteRange, previewFileMimeType, previewFileResponse, pruneExecutionMissingFiles, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
 import { IMAGE_PREVIEW_LIMIT_BYTES } from "../shared/protocol.js";
 
 const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -183,6 +183,27 @@ describe("workspace file preview", () => {
     expect(preview).toMatchObject({ kind: "pdf", relativePath: "manual.pdf", name: "manual.pdf", size: pdfBytes.length, workspace });
     expect(preview.content).toBeUndefined();
     expect(preview.data).toBeUndefined();
+  });
+
+  it("classifies Office documents and CSV/TSV with officeFormat and exposes streamable MIME types", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "pidesktop-office-"));
+    const docxBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]);
+    await writeFile(join(workspace, "report.docx"), docxBytes);
+    await writeFile(join(workspace, "sheet.xlsx"), docxBytes);
+    await writeFile(join(workspace, "slides.pptx"), docxBytes);
+    await writeFile(join(workspace, "data.csv"), "a,b\n1,2\n", "utf8");
+
+    const docx = await readWorkspaceFilePreview(workspace, "report.docx");
+    expect(docx).toMatchObject({ kind: "office", officeFormat: "docx", relativePath: "report.docx" });
+    expect(docx.content).toBeUndefined();
+    expect(await readWorkspaceFilePreview(workspace, "sheet.xlsx")).toMatchObject({ kind: "office", officeFormat: "xlsx" });
+    expect(await readWorkspaceFilePreview(workspace, "slides.pptx")).toMatchObject({ kind: "office", officeFormat: "pptx" });
+    expect(await readWorkspaceFilePreview(workspace, "data.csv")).toMatchObject({ kind: "office", officeFormat: "csv", content: "a,b\n1,2\n" });
+
+    expect(previewFileMimeType("report.docx")).toContain("wordprocessingml");
+    expect(previewFileMimeType("sheet.xlsx")).toContain("spreadsheetml");
+    expect(previewFileMimeType("slides.pptx")).toContain("presentationml");
+    expect(previewFileMimeType("data.csv")).toContain("text/csv");
   });
 
   it("rejects traversal, absolute paths, directories and symlinks outside the workspace", async () => {
@@ -520,5 +541,70 @@ describe("workspace entry reveal & stat（文件树右键）", () => {
     await expect(workspaceDirectoryExists(join(workspace, "app.ts"))).resolves.toBe(false);
     await expect(workspaceDirectoryExists(join(workspace, "no-such-dir"))).resolves.toBe(false);
     await expect(workspaceDirectoryExists("")).resolves.toBe(false);
+  });
+});
+
+describe("交付产物存在性复核（过滤回合内已删除临时文件）", () => {
+  it("filterExistingWorkspacePaths 只保留工作区内仍存在的普通文件，并容错缺失工作区", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "pidesktop-deliverables-"));
+    await mkdir(join(workspace, "src"), { recursive: true });
+    await mkdir(join(workspace, "tmp-tab-probe"), { recursive: true });
+    await writeFile(join(workspace, "src", "real.ts"), "export const ok = true;\n", "utf8");
+    // 模拟 tmp-tab-probe 目录下文件已删除，仅留空目录或整体缺失
+    const existing = await filterExistingWorkspacePaths(workspace, [
+      "src/real.ts",
+      "tmp-tab-probe/index.html",
+      "tmp-tab-probe",
+      "../escape.ts",
+      "src/real.ts"
+    ]);
+    expect(existing).toBeDefined();
+    expect([...existing!]).toEqual(["src/real.ts"]);
+    // 工作区目录本身不可用时返回 undefined，避免离线盘误清全部交付产物
+    await expect(filterExistingWorkspacePaths(join(workspace, "no-such-root"), ["src/real.ts"])).resolves.toBeUndefined();
+    await expect(filterExistingWorkspacePaths(undefined, ["src/real.ts"])).resolves.toBeUndefined();
+  });
+
+  it("pruneExecutionMissingFiles 精准剔除缺失路径，无缺失时保持原对象引用且不误伤未检查的新产物", () => {
+    const base = {
+      id: "call-1",
+      name: "write",
+      args: { path: "tmp-tab-probe/index.html" },
+      status: "completed" as const,
+      startedAt: 1,
+      completedAt: 2,
+      output: "ok",
+      changedFile: { relativePath: "tmp-tab-probe/index.html" },
+      changedFiles: [{ relativePath: "tmp-tab-probe/index.html" }]
+    };
+    // 无缺失路径时原样返回同一引用，避免触发无效增量补丁
+    expect(pruneExecutionMissingFiles(base, new Set())).toBe(base);
+    expect(pruneExecutionMissingFiles(base, new Set(["other/deleted.ts"]))).toBe(base);
+
+    // 命中缺失路径时清空 changedFile / changedFiles，同时保留工具原始 args/output
+    const prunedSingle = pruneExecutionMissingFiles(base, new Set(["tmp-tab-probe/index.html"]));
+    expect(prunedSingle).not.toBe(base);
+    expect(prunedSingle.changedFile).toBeUndefined();
+    expect(prunedSingle.changedFiles).toBeUndefined();
+    expect(prunedSingle.args).toEqual(base.args);
+    expect(prunedSingle.output).toBe("ok");
+
+    // 多产物执行只裁掉已删除的项，保留存续项与并发回填新加入但不在 missing 集合里的路径
+    const multi = {
+      ...base,
+      id: "call-2",
+      name: "delegate_agent",
+      changedFile: undefined,
+      changedFiles: [
+        { relativePath: "tmp-tab-probe/v2.html" },
+        { relativePath: "src/real.ts" },
+        { relativePath: "outputs/concurrent-backfill.png" }
+      ]
+    };
+    const prunedMulti = pruneExecutionMissingFiles(multi, new Set(["tmp-tab-probe/v2.html"]));
+    expect(prunedMulti.changedFiles).toEqual([
+      { relativePath: "src/real.ts" },
+      { relativePath: "outputs/concurrent-backfill.png" }
+    ]);
   });
 });

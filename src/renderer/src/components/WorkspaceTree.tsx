@@ -1,21 +1,16 @@
-import { AlertCircle, ChevronRight, FileCode2, File as FileIcon, FileText, Folder, FolderOpen, Image as ImageIcon, LoaderCircle, Pencil, Trash2 } from "lucide-react";
+import { AlertCircle, ChevronRight, Folder, FolderOpen, LoaderCircle, Pencil, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { WorkspaceDirectoryEntry } from "../../../shared/protocol";
 import { useDesktopStore } from "../store";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { FileTypeIcon } from "./FileTypeIcon";
 import { ExitWrap, useExitPresenceValue } from "./Presence";
 import { useOverlayLayer } from "../lib/overlay-layers";
-
-const IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"];
-const CODE_EXTENSIONS = ["ts", "tsx", "js", "jsx", "cjs", "mjs", "json", "jsonc", "css", "scss", "less", "html", "htm", "py", "go", "rs", "java", "c", "cpp", "cc", "h", "hpp", "cs", "rb", "php", "sh", "bash", "zsh", "yml", "yaml", "toml", "sql", "xml"];
+import { useFileContextMenu } from "../lib/use-file-context-menu";
 
 function entryIcon(name: string): ReactNode {
-  const ext = name.includes(".") ? name.split(".").at(-1)!.toLowerCase() : "";
-  if (IMAGE_EXTENSIONS.includes(ext)) return <ImageIcon size={14} />;
-  if (ext === "md" || ext === "markdown" || ext === "mdx") return <FileText size={14} />;
-  if (CODE_EXTENSIONS.includes(ext)) return <FileCode2 size={14} />;
-  return <FileIcon size={14} />;
+  return <FileTypeIcon path={name} size={14} />;
 }
 
 type EntryKind = "file" | "directory" | "root";
@@ -208,6 +203,7 @@ export function WorkspaceTree({ workspace, onOpenFile, onAddToChat, onError, onP
   const [error, setError] = useState<string>();
   const [reloadToken, setReloadToken] = useState(0);
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
+  const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
   const [dialog, setDialog] = useState<TreeDialog | null>(null);
   // 新建成功后的定位（展开目标目录 + 高亮新条目），1.6s 后清掉高亮。
   const [createdEntry, setCreatedEntry] = useState<CreatedEntry>();
@@ -289,24 +285,7 @@ export function WorkspaceTree({ workspace, onOpenFile, onAddToChat, onError, onP
     const copyText = (text: string): void => {
       navigator.clipboard.writeText(text).catch((error) => onError(error instanceof Error ? error.message : "复制失败"));
     };
-    const items: ContextMenuItem[] = [
-      ...(kind === "file" ? [
-        { label: "打开预览", onClick: () => onOpenFile(relativePath) },
-        { label: "添加到聊天", onClick: () => onAddToChat(relativePath) }
-      ] : []),
-      // 发布入口（用户点名的实体按钮之一）：文件 → 网页型作品（入口=该文件）；
-      // 目录 → 服务型作品（入口=该目录，需补启动命令）。root 不发布（工作区整体不是作品）。
-      ...(onPublish && kind !== "root" ? [
-        { label: kind === "directory" ? "发布为作品（服务型）" : "发布为作品", onClick: () => onPublish(relativePath, name, kind) }
-      ] : []),
-      {
-        label: "在资源管理器中打开",
-        onClick: () => {
-          window.piDesktop.revealInExplorer(workspace, kind === "root" ? undefined : relativePath).catch((error) => onError(error instanceof Error ? error.message : "打开失败"));
-        }
-      },
-      { label: "复制绝对路径", onClick: () => copyText(joinWorkspacePath(workspace, kind === "root" ? "" : relativePath)) },
-      ...(kind !== "root" ? [{ label: "复制相对路径", onClick: () => copyText(relativePath) }] : []),
+    const manageItems: ContextMenuItem[] = [
       {
         label: "新建文件",
         onClick: () => setDialog({
@@ -342,8 +321,41 @@ export function WorkspaceTree({ workspace, onOpenFile, onAddToChat, onError, onP
         }
       ] : [])
     ];
+    if (kind === "file") {
+      setMenu(null);
+      openFileMenu({
+        x,
+        y,
+        workspace,
+        relativePath,
+        onOpenPreview: () => onOpenFile(relativePath),
+        onError,
+        extraTopItems: [
+          { key: "add-to-chat", label: "添加到聊天", onClick: () => onAddToChat(relativePath) },
+          ...(onPublish ? [{ key: "publish", label: "发布为作品", onClick: () => onPublish(relativePath, name, "file") }] : [])
+        ],
+        extraBottomItems: manageItems
+      });
+      return;
+    }
+    closeFileMenu();
+    const items: ContextMenuItem[] = [
+      // 发布入口（用户点名的实体按钮之一）：目录 → 服务型作品（入口=该目录，需补启动命令）。root 不发布。
+      ...(onPublish && kind !== "root" ? [
+        { label: "发布为作品（服务型）", onClick: () => onPublish(relativePath, name, kind) }
+      ] : []),
+      {
+        label: "在资源管理器中打开",
+        onClick: () => {
+          window.piDesktop.revealInExplorer(workspace, kind === "root" ? undefined : relativePath).catch((error) => onError(error instanceof Error ? error.message : "打开失败"));
+        }
+      },
+      { label: "复制绝对路径", onClick: () => copyText(joinWorkspacePath(workspace, kind === "root" ? "" : relativePath)) },
+      ...(kind !== "root" ? [{ label: "复制相对路径", onClick: () => copyText(relativePath) }] : []),
+      ...manageItems
+    ];
     setMenu({ x, y, items });
-  }, [onAddToChat, onError, onOpenFile, onPublish, refresh, revealCreated, workspace]);
+  }, [closeFileMenu, onAddToChat, onError, onOpenFile, onPublish, openFileMenu, refresh, revealCreated, workspace]);
 
   const openBackgroundMenu = useCallback((x: number, y: number): void => {
     openRowMenu("", "", "root", x, y);
@@ -368,6 +380,7 @@ export function WorkspaceTree({ workspace, onOpenFile, onAddToChat, onError, onP
       {/* 菜单与弹窗必须通过 Portal 挂到 body：.sidebar 处于 .desktop-shell > * 的
           z-index:1 堆叠上下文中，fixed 浮层会被主区域盖住导致“右键没反应”。 */}
       {menu && createPortal(<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />, document.body)}
+      {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
       {dialogPresence.rendered && (() => { const dialog = dialogPresence.value; if (!dialog) return null; return createPortal(<ExitWrap exiting={dialogPresence.exiting}><TreeDialogView dialog={dialog} onClose={() => setDialog(null)} /></ExitWrap>, document.body); })()}
     </>
   );

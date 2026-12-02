@@ -552,8 +552,41 @@ export interface PersonalDispatchRoute {
   agentId?: string;
   /** 项目简介或派单注意事项（可选）。 */
   note?: string;
-  /** 该项目可选的专属权限覆盖（缺省继承总控默认后台权限）。 */
+  /** 该项目可选的专属权限上限（缺省继承总控默认后台权限；派单只能降权不能提权）。 */
   accessMode?: AccessMode;
+  /** 是否允许同仓库写任务自动用 Git Worktree 并行隔离（缺省 false）。 */
+  worktreeIsolation?: boolean;
+}
+
+/** 主动巡检与拟派单策略：off=关闭主动触发；observe=影子演练（先生成建议卡待一键确认）；auto=自动执行（缺省）。 */
+export type PersonalProactiveMode = "off" | "observe" | "auto";
+
+/** 后台派发助手的结构化交付结果类型。 */
+export type PersonalWorkerOutcome = "ready" | "partial" | "blocked" | "dropped" | "handback";
+
+/** 观察模式（observe）下记录的拟派单建议卡，供用户在抽屉一键批准或忽略。 */
+export interface PersonalObserveProposal {
+  id: string;
+  name: string;
+  prompt: string;
+  workspace: string;
+  agentId: string;
+  agentName?: string;
+  accessMode: AccessMode;
+  reason?: string;
+  source: "cron" | "proactive";
+  sourceTaskId?: string;
+  createdAt: number;
+}
+
+/** 个人总控运行态（暂停调度 / 未送达回报数 / 观察模式待确认建议），由 utility 实时推送。 */
+export interface PersonalRuntimeStatus {
+  /** 后台调度是否已暂停（冻结新排队任务启动，不中断运行中任务）。 */
+  paused: boolean;
+  /** 连续投递失败等待重试或人工重发的后台回报条数。 */
+  failedCallbackCount: number;
+  /** 观察模式下待人工确认的拟派单建议列表。 */
+  observeProposals: PersonalObserveProposal[];
 }
 
 export interface PersonalModeSettings {
@@ -583,8 +616,10 @@ export interface PersonalModeSettings {
    * 原配置原样保留，重新开启或切回工作台即恢复）。用户显式关闭才停用。
    */
   channelEnabled?: boolean;
-  /** 后台派发任务的默认权限模式；缺省 `"workspace"`（工作区内写放行，高风险审批回传单 Bot）。 */
+  /** 后台派发任务的默认权限上限；缺省 `"workspace"`（工作区内写放行，高风险审批回传单 Bot）。 */
   workerAccessMode?: AccessMode;
+  /** 主动巡检/拟派单策略（缺省 `"auto"`；设为 `"observe"` 时先生成建议卡待一键确认）。 */
+  proactiveMode?: PersonalProactiveMode;
   /** 显式项目路由表（由 roster_list 置顶返回）。 */
   routes?: PersonalDispatchRoute[];
   /** 可调度专业助手白名单（空/缺省 = 全部未归档专业助手）。 */
@@ -1074,7 +1109,24 @@ export function isDelegationProgress(value: unknown): value is DelegationProgres
     && Array.isArray(record.steps);
 }
 
-export type WorkspaceFilePreviewKind = "markdown" | "code" | "html" | "svg" | "image" | "text" | "binary" | "pdf";
+export type WorkspaceFilePreviewKind = "markdown" | "code" | "html" | "svg" | "image" | "text" | "binary" | "pdf" | "office" | "drawio";
+
+export type OfficeFileFormat = "docx" | "doc" | "xlsx" | "xls" | "csv" | "tsv" | "pptx" | "ppt";
+
+/** 系统为某文件扩展名注册的关联应用（如 WPS、Word、VS Code）。 */
+export interface FileApplicationInfo {
+  id: string;
+  name: string;
+  /** 32×32 PNG data URL；提取不到时省略。 */
+  icon?: string;
+  isDefault?: boolean;
+}
+
+export type OfficePdfEngine = "libreoffice" | "ms-office" | "wps";
+
+export type OfficePdfConvertResult =
+  | { ok: true; url: string; engine: OfficePdfEngine; cached: boolean }
+  | { ok: false; reason: "no-engine" | "unsupported" | "timeout" | "failed"; message: string };
 
 /** 图片预览内联为 base64 数据 URL 的体积上限（与聊天附件 20MB 限制一致）。 */
 export const IMAGE_PREVIEW_LIMIT_BYTES = 20 * 1024 * 1024;
@@ -1086,6 +1138,7 @@ export interface WorkspaceFilePreview {
   size: number;
   language?: string;
   mimeType?: string;
+  officeFormat?: OfficeFileFormat;
   content?: string;
   data?: string;
   truncated?: boolean;
@@ -1108,6 +1161,15 @@ export interface WorkspaceFileWriteResult {
 
 /** 工作区文件预览的自定义协议：PDF 等大文件由主进程流式读取，避免内联拷贝。 */
 export const PREVIEW_FILE_SCHEME = "pidesktop-file";
+
+/** 内置离线 draw.io 静态资源在 pidesktop-file:// 协议下的固定 host。 */
+export const DRAWIO_PROTOCOL_HOST = "drawio";
+
+/** 生成内置离线 draw.io 资源的协议 URL（默认指向 index.html）。 */
+export function drawioAssetUrl(relativePath = "index.html"): string {
+  const clean = relativePath.replace(/^\/+/u, "");
+  return `${PREVIEW_FILE_SCHEME}://${DRAWIO_PROTOCOL_HOST}/${clean || "index.html"}`;
+}
 
 /**
  * 生成工作区文件的协议 URL，形如 pidesktop-file://preview/<enc(workspace)>/<enc(relativePath)>。
@@ -1132,6 +1194,29 @@ export function parseWorkspaceFilePreviewUrl(input: string): { workspace: string
     const relativePath = decodeURIComponent(segments[1]!);
     if (!workspace || !relativePath || relativePath.includes("..")) return undefined;
     return { workspace, relativePath };
+  } catch {
+    return undefined;
+  }
+}
+
+const OFFICE_PDF_TOKEN = /^[a-zA-Z0-9_-]{8,64}$/u;
+
+/** Office 本机转换产出的临时 PDF 协议 URL（仅接受主进程签发的受控 token）。 */
+export function officePdfPreviewUrl(token: string): string {
+  return `${PREVIEW_FILE_SCHEME}://office-pdf/${encodeURIComponent(token)}.pdf`;
+}
+
+/** 解析 Office 转换 PDF 的协议 URL；格式非法一律返回 undefined。 */
+export function parseOfficePdfPreviewUrl(input: string): string | undefined {
+  try {
+    const url = new URL(input);
+    if (url.protocol !== `${PREVIEW_FILE_SCHEME}:` || url.hostname !== "office-pdf") return undefined;
+    const segments = url.pathname.split("/").filter(Boolean);
+    if (segments.length !== 1) return undefined;
+    const raw = decodeURIComponent(segments[0]!);
+    if (!raw.endsWith(".pdf")) return undefined;
+    const token = raw.slice(0, -4);
+    return OFFICE_PDF_TOKEN.test(token) ? token : undefined;
   } catch {
     return undefined;
   }
@@ -1702,8 +1787,10 @@ export interface ComputerSettings {
 // 运行一律走内置浏览器 + 本地静态服务（单文件/多文件/服务型统一心智）；
 // 数据模型与纯函数在 shared/gallery.ts，渲染端与主进程共用同一套判定。
 // 命名同 automation：**下划线工具名**（gallery_publish），命令用点号。
-import type { GalleryApp as GalleryAppModel, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult } from "./gallery.js";
-export type { GalleryApp, GalleryDraft, GalleryKind, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus } from "./gallery.js";
+import type { GalleryApp as GalleryAppModel, GalleryCapability, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult } from "./gallery.js";
+export type { GalleryApp, GalleryCapability, GalleryDraft, GalleryKind, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus } from "./gallery.js";
+import type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
+export type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
 
 /**
  * 服务型作品「运行」的探测/等待回执（gallery:await-service）。
@@ -1757,6 +1844,10 @@ export interface PanelStatePayload {
   sessions: SessionSummary[];
   /** 只有 live 会话才有执行明细。 */
   live: PanelSessionLive[];
+  /** 当前等待用户审批的权限请求数（桌宠/抽屉可据此主动提醒）。 */
+  pendingPermissions?: number;
+  /** 当前等待用户作答的提问数。 */
+  pendingQuestions?: number;
 }
 
 /**
@@ -2471,6 +2562,14 @@ export interface AutomationActiveRun {
   feedback?: string;
   teamMode?: boolean;
   skillName?: string;
+  /** 后台助手中途通过 worker_report 抛出的待拍板问题（存在即置顶进「需我处理」）。 */
+  humanQuestion?: string;
+  /** 待拍板问题的快捷选项（可选）。 */
+  questionOptions?: string[];
+  /** 若启用 Git Worktree 隔离，记录所在临时分支名。 */
+  worktreeBranch?: string;
+  /** 是否为只读共享锁任务（同工作区可并行）。 */
+  readOnly?: boolean;
 }
 
 /** 当前在队列中等待执行的任务快照。 */
@@ -2487,12 +2586,16 @@ export interface AutomationQueuedRun {
   waitingFor: string;
   round?: number;
   feedback?: string;
+  /** 排队优先级（用户追问/重试为 high，可插队并使用 +1 交互槽位）。 */
+  priority?: "high" | "normal";
 }
 
 /** 调度器实时队列状态（活跃 + 排队）。 */
 export interface AutomationQueueState {
   active: AutomationActiveRun[];
   queued: AutomationQueuedRun[];
+  /** 调度器是否处于全局暂停态。 */
+  paused?: boolean;
 }
 
 /** 后台派发任务完成/需要审批时的回传目标（Personal Agent 闭环）。 */
@@ -2526,6 +2629,12 @@ export interface AutomationDispatchInput {
   maxRetries?: number;
   /** 延时派发秒数；缺省或 <=0 表示立刻入队执行。 */
   delaySeconds?: number;
+  /** 极简路由备注（仅背景/约束，不含实现方案；可选）。 */
+  routingNote?: string;
+  /** 是否为主动建议型派单（proactiveMode=observe 时转建议卡待人工批准）。 */
+  proactive?: boolean;
+  /** 是否在独立 Git Worktree 中执行（由路由表决定，避免同仓库写锁串行）。 */
+  worktreeIsolation?: boolean;
   /** 完成后回传与审批转发目标（Personal Agent 总控派发时自动绑定）。 */
   replyTo?: AutomationReplyTarget;
 }
@@ -2637,6 +2746,19 @@ export interface AutomationRunRecord {
   feedback?: string;
   /** 本次运行改动的文件摘要（最多 20 条）。 */
   changedFiles?: AutomationDeliverableFile[];
+  /** 后台助手通过 worker_report 声明的结构化结局（ready/partial/blocked/dropped/handback）。 */
+  workerOutcome?: PersonalWorkerOutcome;
+  /** 后台助手提出的具体待拍板问题（存在即进「需我处理」）。 */
+  humanQuestion?: string;
+  /** 待拍板问题的快捷选项。 */
+  questionOptions?: string[];
+  /** 后台助手退单原因（workerOutcome === "handback"）。 */
+  handbackReason?: string;
+  /** 是否因应用重启/进程异常而中断（抽屉显示「中断待恢复」并支持一键重试）。 */
+  interrupted?: boolean;
+  /** 若使用 Git Worktree 并行隔离，记录实际 worktree 绝对路径与分支名。 */
+  worktreePath?: string;
+  worktreeBranch?: string;
   /** 最后一段助手文本截断 240 字（已清洗 HTML 标签）。 */
   preview?: string;
   error?: string;
@@ -2692,6 +2814,8 @@ export interface AutomationTask {
   reportToPersonal?: boolean;
   /** Personal Agent 派发时的回传目标：结算自动汇报主线/IM、权限审批透传单入口 Bot。 */
   replyTo?: AutomationReplyTarget;
+  /** 是否启用 Git Worktree 并行隔离执行（继承命中项目路由配置）。 */
+  worktreeIsolation?: boolean;
   enabled: boolean;
   createdAt: number;
   lastRun?: AutomationRunInfo;
@@ -2718,6 +2842,8 @@ export interface ResourceCatalog {
   automationConfig?: AutomationConfig;
   /** 自动化调度器实时队列状态（活跃运行 + 排队；bootstrap 初始注入）。 */
   automationQueue?: AutomationQueueState;
+  /** 个人总控运行态快照（暂停态 / 未送达回报数 / 观察模式待确认建议；bootstrap 初始注入）。 */
+  personalStatus?: PersonalRuntimeStatus;
   /**
    * 作品清单（全局跨工作区）。**必须在 bootstrap 快照里带一份**：utility 的
    * 启动推送（`gallery.apps`）发得比渲染端订阅早（main 先 fork runtime 再建窗口），
@@ -3262,6 +3388,8 @@ export type RuntimeCommand =
   | { type: "workspace.open"; path: string }
   /** 仅从最近工作区列表移除，不碰任何会话；当前工作区被 forget 时回落到最近一个存在的工作区。 */
   | { type: "workspace.forget"; path: string }
+  /** 用户经桌面侧边栏编辑器手动保存了工作区文件：通知同工作区的活跃会话标记未读变更，供下次提问尾部提醒与写入防覆盖门禁使用。 */
+  | { type: "workspace.fileEdited"; workspace: string; relativePath: string }
   /** agentId 缺省 = 当前助手；归档助手不能作为显式目标。activate=false 时在后台创建会话，不抢桌面焦点与工作区。 */
   | { type: "session.new"; workspace?: string; agentId?: string; /** 可选的请求标识，用于等待创建结果。 */ requestId?: string; activate?: boolean }
   /** 取消尚未完成的带 requestId 的 session.new；不删除已创建的会话。 */
@@ -3504,6 +3632,8 @@ export type RuntimeCommand =
   | { type: "automation.run.review.batch"; runIds: string[]; reviewState: "approved" | "pending" }
   /** 看板打回续跑：在原后台会话追加修改意见继续执行新一轮，原记录标为 reworked。 */
   | { type: "automation.run.reject"; runId: string; feedback: string }
+  /** 一键重试失败/中断/受阻的后台任务（优先在原会话带 recovery note 恢复续跑，按高优先级插队）。 */
+  | { type: "automation.run.retry"; runId: string }
   /** 打开某条任务（或活跃后台执行队列条目）关联的会话：优先直连 live 会话，未命中再按磁盘恢复。 */
   | { type: "automation.session.open"; taskId: string; sessionId?: string; agentId?: string }
   | { type: "permission.resolve"; id: string; decision: PermissionDecision }
@@ -3537,6 +3667,14 @@ export type RuntimeCommand =
   | { type: "personal.newSession" }
   /** 在 Personal 模式下从正在查看的后台任务会话切回个人总控主线（不动 IM 路由）。 */
   | { type: "personal.focusMain" }
+  /** 暂停或恢复 Personal / 工作台后台调度（暂停期间冻结新排队任务启动，不打断运行中任务）。 */
+  | { type: "personal.pause"; paused: boolean }
+  /** 立即重试所有未送达的后台任务回报（Outbox）。 */
+  | { type: "personal.callbacks.retry" }
+  /** 审批或忽略观察模式（observe）生成的拟派单建议卡。 */
+  | { type: "personal.proposal.resolve"; id: string; action: "approve" | "dismiss" }
+  /** 回答后台助手通过 worker_report 抛出的待拍板问题（运行中直接 steer 注入，已结束则高优先级原会话续跑）。 */
+  | { type: "personal.question.answer"; taskId?: string; runId?: string; answer: string }
   /** IM 通道设置（主进程独占：密钥落 credentials.json、配置落 settings.im；不转发 utility）。 */
   /** enabled = 总开关（设置页一次保存同时提交总闸与通道卡）；缺省保持现值。 */
   | { type: "im.channel.save"; requestId: string; channel: ImChannelConfig; appSecret?: string; enabled?: boolean }
@@ -3575,10 +3713,14 @@ export type RuntimeCommand =
    *  成功后推送全量 gallery.apps。人操作，不过 AI 权限门。 */
   | { type: "gallery.publish"; draft: GalleryDraftModel; sessionId?: string }
   | { type: "gallery.remove"; id: string }
-  /** 改标题/描述/启动命令/url/排序（patch 的非法字段被忽略）。 */
-  | { type: "gallery.update"; id: string; patch: Partial<GalleryAppModel> }
+  /** 改标题/描述/标签/启动命令/url/窗口偏好/排序/能力授权（patch 的非法字段被忽略；可选 cover 重新生成封面）。 */
+  | { type: "gallery.update"; id: string; patch: Partial<GalleryAppModel>; cover?: string }
   /** 记录一次运行（lastRunAt + 清单重排）；真正的运行（开浏览器 tab）在渲染端。 */
-  | { type: "gallery.run"; id: string };
+  | { type: "gallery.run"; id: string }
+  // —— 面板作品 AI / 记忆底座桥接（main → utility，不入会话串行队列）——
+  | { type: "panel.ai.request"; requestId: string; appId: string; request: PanelAiRequest }
+  | { type: "panel.ai.cancel"; requestId: string }
+  | { type: "panel.memory.request"; requestId: string; appId: string; workspace: string; request: PanelMemoryRequest };
 
 export type RuntimeMessage =
   | { type: "catalog"; models: ModelOption[]; providers: ProviderOption[] }
@@ -3665,6 +3807,10 @@ export type RuntimeMessage =
   | { type: "personal.settings"; personal?: PersonalModeSettings }
   /** Personal 主线会话创建/变更内部回报（utility → main 持久化 mainSessionPath，不转发渲染端）。 */
   | { type: "personal.mainSession"; sessionPath: string; sessionId: string }
+  /** Personal 总控受控新增/更新项目路由（utility → main 持久化 settings.personal.routes，不转发渲染端）。 */
+  | { type: "personal.routeUpsert"; route: PersonalDispatchRoute }
+  /** Personal 总控运行态广播（暂停态 / 未送达回报数 / 观察模式拟派单建议）。 */
+  | { type: "personal.status"; status: PersonalRuntimeStatus }
   /** IM 「测试连接」结果（响应 im.channel.test；requestId 原样带回）。 */
   | { type: "im.test-result"; requestId: string; ok: boolean; message: string; botName?: string; latencyMs?: number }
   /**
@@ -3760,7 +3906,16 @@ export type RuntimeMessage =
    * 这条推送就是作品墙「运行中的服务」看板的数据源——面板关窗停服务也是同一张表
    * 的变化（旧版那条「面板已关闭」的孤儿标签消息随之删除）。
    */
-  | { type: "gallery.services"; services: GalleryServiceRecord[] };
+  | { type: "gallery.services"; services: GalleryServiceRecord[] }
+  /** utility → main：面板 AI 推理的流式/完成事件（主进程拦截，不转发给渲染端）。 */
+  | { type: "panel.ai.event"; requestId: string; event: PanelAiStreamEvent }
+  /** utility → main：面板长期记忆桥接响应（主进程拦截，不转发给渲染端）。 */
+  | { type: "panel.memory.result"; requestId: string; ok: true; data: unknown }
+  | { type: "panel.memory.result"; requestId: string; ok: false; error: string }
+  /** utility → main：AI 反向推送结构化数据到指定面板作品（主进程缓存并实时经 SSE 推送，不转发给渲染端）。 */
+  | { type: "panel.push"; appId: string; channel: string; data: unknown; summary?: string; open?: boolean }
+  /** main → renderer：面板作品向主会话派发文本/任务（需授权 session.send）。 */
+  | { type: "panel.session.dispatch"; appId: string; title: string; workspace: string; request: PanelSessionDispatchRequest };
 
 export interface DesktopBootstrap {
   platform: string;
@@ -3813,6 +3968,16 @@ export interface DesktopApi {
   renameWorkspaceEntry(workspace: string, relativePath: string, newName: string): Promise<WorkspaceEntryResult>;
   /** 在系统文件管理器中定位工作区条目：文件选中、文件夹进入；空路径打开工作区根目录。 */
   revealInExplorer(workspace: string, relativePath?: string): Promise<void>;
+  /** 按白名单 MIME 读取工作区预览文件原始字节（供 Office 轻预览在自定义协议 fetch 受限时兜底）。 */
+  readWorkspaceFileBytes?(workspace: string, relativePath: string): Promise<Uint8Array>;
+  /** 用操作系统默认关联应用打开工作区文件（如 WPS / Office / 浏览器）。 */
+  openWorkspaceFileDefault?(workspace: string, relativePath: string): Promise<void>;
+  /** 查询操作系统为该文件扩展名注册的关联应用列表（带图标与默认标记，按扩展名缓存）。 */
+  listFileApplications?(workspace: string, relativePath: string): Promise<FileApplicationInfo[]>;
+  /** 使用用户指定的关联应用打开工作区文件（不修改系统默认关联）。 */
+  openWorkspaceFileWithApp?(workspace: string, relativePath: string, appId: string): Promise<void>;
+  /** 使用本机已安装的 LibreOffice / MS Office / WPS 将 Office 文件转为可流式读取的 PDF。 */
+  convertOfficeToPdf?(workspace: string, relativePath: string): Promise<OfficePdfConvertResult>;
   /**
    * 工作区目录是否真实存在且是目录（作品「继续开发」切工作区前的预检）。
    * 作品清单跨工作区，工作区被删/改名后需要准确的「已失效」判定，而不是把
@@ -3862,6 +4027,8 @@ export interface DesktopApi {
   galleryDataMeasure(appId: string): Promise<GalleryDataResult>;
   /** 清空面板作品的数据（按 origin 清，只清这一个作品；它的面板开着会顺带重载）。 */
   galleryDataClear(appId: string): Promise<GalleryDataClearResult>;
+  /** 在工作区内挑选作品入口文件 / 项目目录 / 封面图片（越出工作区直接拒，不写盘）。 */
+  galleryPickPath(input: { workspace: string; mode: "file" | "directory" | "image" }): Promise<{ ok: true; relativePath?: string; canceled?: boolean } | { ok: false; message: string }>;
   /**
    * 主题导入（设置 → 外观的「导入 CSS」/「导入主题目录」）：主进程弹系统选择对话框、
    * 读盘、按 CSS 里的安全相对引用把资产写进 `<agentDir>/pidesktop-themes/current/`，

@@ -299,6 +299,8 @@ const REQUIRED_SKILLS = [
   'computer-use/uia.py',
   'computer-use/ui_detect.py',
   'computer-use/test/selfcheck.py',
+  'drawio/SKILL.md',
+  'drawio/scripts/validate_drawio.mjs',
   'generative-ui/SKILL.md',
   'generative-ui/assets/tailwindcss-browser.js',
   'memory-organize/SKILL.md',
@@ -342,6 +344,18 @@ check('内置查找工具（fd / rg）齐备', () => {
   assert(missing.length === 0, `缺少或体积异常（应 >1MB）：${missing.join(', ')}`)
   const total = REQUIRED_TOOLS.reduce((sum, name) => sum + fs.statSync(path.join(toolsDir, name)).size, 0)
   return `${REQUIRED_TOOLS.length} 个二进制，共 ${(total / 1024 / 1024).toFixed(1)}MB`
+})
+
+const REQUIRED_DRAWIO = ['index.html', 'js/app.min.js', 'js/bootstrap.js', 'js/main.js', 'js/PreConfig.js']
+
+check('内置离线 draw.io 引擎资产齐备', () => {
+  const drawioDir = path.join(UNPACKED, 'resources', 'drawio')
+  assert(fs.existsSync(drawioDir), `缺少 ${drawioDir}（打包前是否执行了 npm run prepare:drawio？）`)
+  const missing = REQUIRED_DRAWIO.filter((p) => !fs.existsSync(path.join(drawioDir, ...p.split('/'))))
+  assert(missing.length === 0, `缺少：${missing.join(', ')}`)
+  const appSize = fs.statSync(path.join(drawioDir, 'js', 'app.min.js')).size
+  assert(appSize > 500 * 1024, `js/app.min.js 体积异常（${appSize} bytes）`)
+  return `关键文件 ${REQUIRED_DRAWIO.length} 个齐备（app.min.js ${(appSize / 1024 / 1024).toFixed(1)}MB）`
 })
 
 check('资产里没有 __pycache__ / .pyc 残留', () => {

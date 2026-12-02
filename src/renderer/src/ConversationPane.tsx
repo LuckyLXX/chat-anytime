@@ -15,6 +15,7 @@ import {
   ChevronDown,
   CircleStop,
   CodeXml,
+  ExternalLink,
   File,
   FileDiff,
   Folder,
@@ -44,6 +45,7 @@ import {
   ScrollText
 } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type {
   AccessMode,
   AttachmentImportOutcome,
@@ -66,9 +68,12 @@ import type {
 import { delegationRoleLabels, extensionCalloutTitle, sessionRunStatusLabels, thinkingLevelLabels, toolLabel } from "../../shared/locale";
 import { THINKING_LEVELS, thinkingLevelDraftFrom, thinkingLevelMapFromDraft, thinkingLevelMenu, type ThinkingLevelDraft } from "../../shared/thinking-levels";
 import { CodeBlock, RichContent } from "./components/RichContent";
+import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
+import { FileTypeIcon } from "./components/FileTypeIcon";
 import { ImageLightbox } from "./components/ImageLightbox";
 import { ModelMenu } from "./components/ModelMenu";
 import { QuestionPanel } from "./components/QuestionPanel";
+import { useFileContextMenu } from "./lib/use-file-context-menu";
 import { compactPath, extractMentionTokens, formatDuration, type Artifact } from "./lib/content";
 import { contextUsageCacheLabel, contextUsagePercentLabel, contextUsageTone, contextUsageTooltip, formatTokenCount } from "./lib/context-usage";
 import { speedStatsGroups } from "./lib/speed-stats-format";
@@ -795,15 +800,33 @@ function CompactTimingMeta({ timing }: { timing: TurnTiming }): ReactNode {
   );
 }
 
+const DELIVERABLE_FOLD_LIMIT = 4;
+
 function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollback, rollbackStates, rollbackDisabled }: { files: ReplyChangedFile[]; workspace?: string; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; rollbackDisabled?: boolean }): ReactNode {
+  const [expanded, setExpanded] = useState(false);
+  const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
+  const foldable = files.length > DELIVERABLE_FOLD_LIMIT;
+  const visibleFiles = foldable && !expanded ? files.slice(0, DELIVERABLE_FOLD_LIMIT) : files;
+
+  const openExternal = useCallback((relativePath: string): void => {
+    if (!workspace) return;
+    if (window.piDesktop.openWorkspaceFileDefault) {
+      void window.piDesktop.openWorkspaceFileDefault(workspace, relativePath).catch(() => {
+        void window.piDesktop.revealInExplorer(workspace, relativePath).catch(() => undefined);
+      });
+    } else {
+      void window.piDesktop.revealInExplorer(workspace, relativePath).catch(() => undefined);
+    }
+  }, [workspace]);
+
   return (
-    <details className="reply-files-panel">
+    <details className="reply-files-panel" open>
       <summary>
         <span><PackageOpen size={14} /><strong>交付产物</strong><em>{files.length}</em></span>
         <span className="reply-files-toggle" aria-hidden="true" />
       </summary>
-      <div className="reply-files-list">
-        {files.map((file) => {
+      <div className="reply-files-grid" data-single={visibleFiles.length === 1 ? "true" : undefined}>
+        {visibleFiles.map((file) => {
           const { relativePath, kind, execution } = file;
           const name = relativePath.split("/").at(-1) ?? relativePath;
           const hasDiff = Boolean(execution.patch);
@@ -814,20 +837,82 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
           const rollbackAction = file.toolCallIds
             .map((id) => rollbackStates?.get(`${id}:${pathKey}`) ?? rollbackStates?.get(id))
             .find((action) => action !== undefined);
+
+          const openRowContextMenu = (x: number, y: number): void => {
+            if (!workspace) return;
+            const extraBottomItems: ContextMenuItem[] = [];
+            if (!isImage && hasDiff) {
+              extraBottomItems.push({
+                key: "diff",
+                label: "查看变更",
+                icon: <FileDiff size={14} />,
+                onClick: () => onOpenDiff(execution)
+              });
+            }
+            if (!rollbackAction && onRollback && !rollbackDisabled) {
+              extraBottomItems.push({
+                key: "rollback",
+                label: "回滚此文件",
+                icon: <History size={14} />,
+                danger: true,
+                onClick: () => onRollback(file)
+              });
+            }
+            openFileMenu({
+              x,
+              y,
+              workspace,
+              relativePath,
+              onOpenPreview: () => onOpenFile(relativePath, workspace),
+              extraBottomItems
+            });
+          };
+
           return (
-            <div className="reply-file-row" key={relativePath}>
+            <div
+              className="reply-file-row reply-file-card"
+              key={relativePath}
+              onContextMenu={(event) => {
+                if (!workspace) return;
+                event.preventDefault();
+                event.stopPropagation();
+                openRowContextMenu(event.clientX, event.clientY);
+              }}
+            >
               <button
                 type="button"
                 className={isImage ? "reply-file-open reply-file-open-image" : "reply-file-open"}
-                title={isImage ? `预览图片 ${relativePath}` : `预览 ${relativePath}`}
+                title={isImage ? `预览图片 ${relativePath}（右键查看更多打开方式）` : `预览 ${relativePath}（右键查看更多打开方式）`}
                 aria-label={`预览 ${name}`}
                 onClick={() => onOpenFile(relativePath, workspace)}
               >
-                {isImage ? <ImageIcon size={14} /> : <File size={14} />}
+                <FileTypeIcon path={relativePath} size={17} tile />
                 <span className="reply-file-text"><strong>{name}</strong><small>{relativePath}</small></span>
               </button>
               <span className="reply-file-actions">
-                {!isImage && <button type="button" className="reply-file-action" title={hasDiff ? `查看 ${relativePath} 变更` : "暂无变更记录"} aria-label={`查看 ${name} 变更`} disabled={!hasDiff} onClick={() => onOpenDiff(execution)}><FileDiff size={14} /></button>}
+                {workspace && (
+                  <button
+                    type="button"
+                    className="reply-file-action"
+                    title={`用系统默认应用打开 ${name}`}
+                    aria-label={`用默认应用打开 ${name}`}
+                    onClick={() => openExternal(relativePath)}
+                  >
+                    <ExternalLink size={13} />
+                  </button>
+                )}
+                {!isImage && (
+                  <button
+                    type="button"
+                    className="reply-file-action"
+                    title={hasDiff ? `查看 ${relativePath} 变更` : "暂无变更记录"}
+                    aria-label={`查看 ${name} 变更`}
+                    disabled={!hasDiff}
+                    onClick={() => onOpenDiff(execution)}
+                  >
+                    <FileDiff size={14} />
+                  </button>
+                )}
                 {rollbackAction
                   ? <span className={`reply-file-rolled-back${rollbackAction === "deleted" ? " deleted" : ""}`} title={rollbackAction === "deleted" ? "该文件是本次新建，已随回滚删除" : "该文件已恢复到本次改动前的状态"}><Check size={12} />{rollbackAction === "deleted" ? "已删除" : "已回滚"}</span>
                   : onRollback && !rollbackDisabled && (
@@ -846,6 +931,18 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
           );
         })}
       </div>
+      {foldable && (
+        <button
+          type="button"
+          className="reply-files-more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          <span>{expanded ? "收起部分产物" : `展开其余 ${files.length - DELIVERABLE_FOLD_LIMIT} 个产物`}</span>
+        </button>
+      )}
+      {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
     </details>
   );
 }

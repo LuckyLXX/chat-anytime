@@ -11,6 +11,7 @@
     "demo": "vite --config .vite.demo.config.mjs",
     "package:win": "npm run build && electron-builder --win dir",
     "package:installer": "npm run build && electron-builder --win nsis --publish never",
+    "prepare:drawio": "node scripts/prepare-drawio-assets.mjs",
     "verify:package": "node .github/scripts/verify-package.cjs",
     "test": "vitest run"
   },
@@ -35,15 +36,18 @@
     "@vitejs/plugin-react": "5.0.4",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "docx-preview": "^0.4.1",
     "electron": "43.2.0",
     "electron-builder": "26.0.12",
     "electron-vite": "5.0.0",
     "happy-dom": "^20.14.0",
     "highlight.js": "11.11.1",
     "html2canvas-pro": "^2.3.3",
+    "jszip": "^3.10.2",
     "katex": "0.16.22",
     "lucide-react": "0.468.0",
     "mermaid": "11.16.1",
+    "pptx-preview": "^1.0.7",
     "react": "19.1.1",
     "react-dom": "19.1.1",
     "react-markdown": "10.1.0",
@@ -56,6 +60,7 @@
     "vditor": "^3.11.3",
     "vite": "7.3.6",
     "vitest": "4.0.18",
+    "xlsx": "^0.18.5",
     "zustand": "5.0.8"
   },
   "overrides": {
@@ -92,6 +97,10 @@
       {
         "from": "resources/tools",
         "to": "tools"
+      },
+      {
+        "from": "resources/drawio",
+        "to": "drawio"
       }
     ],
     "asarUnpack": [

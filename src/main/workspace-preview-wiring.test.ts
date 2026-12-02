@@ -8,6 +8,7 @@ const previewHandler = readFileSync(new URL("./index.ts", import.meta.url), "utf
 
 describe("workspace preview protocol wiring", () => {
   it("hands Range and method to the range-aware response builder", () => {
+    expect(previewHandler).toContain("corsEnabled: true");
     expect(previewHandler).toContain("previewFileResponse(");
     expect(previewHandler).toContain('rangeHeader: request.headers.get("range")');
     expect(previewHandler).toContain("method: request.method");
