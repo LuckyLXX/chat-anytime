@@ -1,29 +1,30 @@
 /* Theme Name: 森野假日 Forest Holiday */
 /*
- * 森野假日 —— 两张等距视角插画壁纸组成的明暗双模式主题。
+ * 森野假日 —— 两张等距视角插画壁纸拼成的明暗双模式主题（v2，按最新主题契约重构）。
  *
- *   亮色 = 夏日西瓜池（wallpaper-light.webp）：池水蓝＋叶绿＋西瓜红，
- *          瓷白玻璃面板浮在明亮插画之上，是盛夏午后的清爽感；
- *   暗色 = 夜森营地（wallpaper-dark.webp）：松林夜色＋溪流蓝＋篝火橙，
- *          面板沉入深松绿，强调色改为帐篷与营火的暖橙，底部留一层极淡的
- *          火光柔光，是夏夜里的暖。
+ *   亮色 = 夏日西瓜池（wallpaper-light.webp）：池水蓝 + 叶绿 + 西瓜红。
+ *          瓷白瓷面浮在明亮插画之上，是盛夏午后的清爽。
+ *   暗色 = 夜森营地（wallpaper-dark.webp）：松林夜色 + 溪流蓝 + 篝火橙。
+ *          面板沉入深松绿，强调色是帐篷与营火的暖橙，壁纸里那堆火会呼吸。
  *
- * 内容与取舍：
- *   · 全量 84 个语义 token 双模式覆盖，面板按 5 个公开面（侧栏/顶栏/输入框/
- *     对话框/预览）分别给底色，壁纸透出而不压住文字；
- *   · 轻度结构装饰：输入卡圆润瓷面 + 胶囊形发送/停止按钮 + 生成中呼吸光晕
- *     （焦点格限定、尊重减少动态偏好）+ 侧栏行圆角对齐 + 壁纸态发丝分隔线；
- *   · 场景感四件（全部纯 CSS、零新素材）：
- *     A1 暗色营火会呼吸（firelight 层 7s 明暗 + 微缩放，配静态暗角层）；
- *     A2 亮色池水会反光（双光带层缓慢横向漂流）；
- *     A3 气泡长出小角（用户气泡收右下角 + 一条西瓜皮/余烬下缘）；
- *     A4 状态有戏（生成中溪水光带滑过输入卡底缘、待决策时顶栏琥珀脉搏、
- *        提问面板光环、分屏失焦格输入卡收敛）；
- *   · 气泡透明度不写死：只在 token 层给一个较稳的默认（亮 90% / 暗 88%），
- *     设置里的「气泡透明度」滑块一动就接管（应用以 !important 注入
- *     `--bubble-alpha`），主题不去锁住这个运行时滑块。
+ * 这一版做了什么（对照契约逐项收口）：
+ *   · 84 个语义 token 双模式全量覆盖，输出最终色值、零 color-mix、零 base64；
+ *   · 五面分面底色（sidebar / topbar / composer / dialog / preview）单独给，
+ *     并双声明 --panel-bg 兼容旧契约；毛玻璃半径与饱和度走 --panel-blur* /
+ *     --panel-saturate 公开量；
+ *   · 造型量统一走 --radius-composer / --radius-bubble-user / --radius-bubble-ai /
+ *     --radius-code-block，用户开【界面微调】换圆角档位也不会抹平气泡小角；
+ *   · 消息全部改用契约钩子 [data-role] / [data-part="bubble"]，不再碰 .message-body；
+ *   · 场景四件（纯 CSS、零新素材）：
+ *     A1 暗色营火在壁纸里呼吸（火堆坐标 50% 58%）；
+ *     A2 亮色池面双光带缓慢漂流；
+ *     A3 用户气泡收右下角 + 一条西瓜皮/余烬下缘，助手气泡收左上角；
+ *     A4 状态有戏（焦点格生成流光、停止钮微搏、权限待批顶栏脉搏、分屏失焦格收敛）；
+ *   · 动效一律 respect prefers-reduced-motion 与 data-ui-motion="off"，
+ *     分屏只打焦点格（[data-pane-active]），侧栏装饰只在展开态生效。
  *
- * 纯 CSS，无脚本；图片与本文件同目录，导入时保持相对路径。
+ * 气泡透明度不写死：token 层只给一个稳妥默认（90%），用户在【外观】里拖动
+ * 「气泡透明度」滑块后，应用以 !important 注入的 --bubble-alpha 即接管。
  */
 
 /* ============================================================
@@ -53,17 +54,17 @@
   --preview-surface: #102b34;
   --blockquote-surface: #16323b;
   --panel-bg: rgb(13 31 39 / 90%);
-  /* 气泡默认透明度（同理，滑块优先） */
-  --bubble-alpha: 88%;
-  /* A3 用户气泡下缘：夜里的余烬色 */
-  --fh-rind: rgb(224 138 60 / 92%);
+  --bubble-alpha: 90%;
 
-  /* —— 面板分面底色（壁纸透出比例）—— */
+  /* —— 分面底色：壁纸透出的比例（旧契约兼容值一律与分面值相同）—— */
   --panel-bg-sidebar: rgb(9 22 29 / 86%);
   --panel-bg-topbar: rgb(11 26 33 / 82%);
   --panel-bg-composer: rgb(16 40 48 / 90%);
   --panel-bg-dialog: rgb(13 32 40 / 96%);
   --panel-bg-preview: rgb(11 29 36 / 93%);
+  --panel-blur: 12px;
+  --panel-blur-strong: 18px;
+  --panel-saturate: 118%;
 
   /* —— 文本 —— */
   --text: #e9f4f0;
@@ -144,11 +145,16 @@
   --scrollbar-thumb: rgb(255 167 87 / 36%);
   --scrollbar-thumb-hover: rgb(255 167 87 / 60%);
 
-  /* A1 营火（兼顾清晰度的取值）：大范围暖光只给到 16% 且压低纵向覆盖（它抬黑场=
-     降通透度，面积越小代价越小），动态感交给小面积高对比的余烬核（30%）。 */
-  --pi-overlay-firelight: radial-gradient(86% 46% at 50% 103%, rgb(255 150 60 / 16%), transparent 74%);
-  --pi-overlay-emberlight: radial-gradient(30% 17% at 58% 101%, rgb(255 190 108 / 30%), transparent 76%);
-  --pi-overlay-vignette: radial-gradient(124% 92% at 50% 46%, transparent 64%, rgb(2 10 14 / 16%) 100%);
+  /* —— 主题自用辅助量 —— */
+  --fh-rind: rgb(224 138 60 / 92%); /* 用户气泡下缘：余烬色 */
+  --fh-halo: 0 1px 10px rgb(2 10 13 / 62%); /* 壁纸上的正文微光护眼 */
+  --fh-hair: rgb(255 210 160 / 14%);
+
+  /* —— 视口装饰层（画在壁纸之上、界面之下：只暖壁纸，不压正文）——
+     A1 营火：火堆在壁纸里约 50% / 58%，大范围暖光给它，动态交给小面积余烬核。 */
+  --pi-layer-firelight: radial-gradient(30% 26% at 50% 58%, rgb(255 158 66 / 26%), transparent 72%);
+  --pi-layer-emberlight: radial-gradient(13% 10% at 50% 60%, rgb(255 196 112 / 34%), transparent 78%);
+  --pi-overlay-vignette: radial-gradient(128% 96% at 50% 46%, transparent 62%, rgb(2 10 14 / 22%) 100%);
 }
 
 /* ============================================================
@@ -178,18 +184,17 @@
   --preview-surface: #ffffff;
   --blockquote-surface: #edf8f1;
   --panel-bg: rgb(249 253 251 / 88%);
-  /* 气泡默认透明度：插画壁纸细节密，底下的正文/元信息用 90% 才稳；
-     用户一动【外观 → 气泡透明度】滑块，应用的 !important 注入值即接管此变量。 */
   --bubble-alpha: 90%;
-  /* A3 用户气泡下缘：西瓜皮绿 */
-  --fh-rind: rgb(63 154 95 / 88%);
 
-  /* —— 面板分面底色（壁纸透出比例）—— */
-  --panel-bg-sidebar: rgb(238 249 243 / 84%);
+  /* —— 分面底色：插画细节密，透出比例比暗色更保守 —— */
+  --panel-bg-sidebar: rgb(238 249 243 / 82%);
   --panel-bg-topbar: rgb(245 252 248 / 80%);
   --panel-bg-composer: rgb(255 255 255 / 90%);
   --panel-bg-dialog: rgb(252 254 253 / 96%);
   --panel-bg-preview: rgb(252 254 253 / 94%);
+  --panel-blur: 14px;
+  --panel-blur-strong: 18px;
+  --panel-saturate: 108%;
 
   /* —— 文本 —— */
   --text: #16332c;
@@ -220,8 +225,7 @@
   --selection-bg: #f8ccd4;
   --selection-text: #4a1119;
 
-  /* —— 状态：这两色会被当正文色压在各自的 soft 底色上（徽标/状态块），
-     因此取比“图标色”更深的调子，保证 5:1 以上 —— */
+  /* —— 状态：会被当正文色压在各自 soft 底色上，故取比图标色更深的调子 —— */
   --success: #15734c;
   --success-soft: #ddf3e6;
   --success-border: #74c99b;
@@ -242,7 +246,7 @@
   --tool-bubble-bg: #eaf6ee;
   --tool-bubble-border: #d8e9de;
 
-  /* —— 代码：深松绿的代码面（亮色下也保持高可读语法色）—— */
+  /* —— 代码：亮色下也保持一块深松绿的代码面 —— */
   --code-surface: #12302c;
   --code-text: #e6f4f0;
   --inline-code-surface: #e7f5ec;
@@ -271,22 +275,29 @@
   --scrollbar-thumb: rgb(47 125 90 / 34%);
   --scrollbar-thumb-hover: rgb(47 125 90 / 56%);
 
-  /* A2 池面反光（兼顾清晰度的取值）：窄而亮的“光斑”而不是宽而淡的“泛光”——
-     同样看得见移动，但任一瞬间只覆盖一小块，壁纸大部分区域保持原样通透。 */
+  /* —— 主题自用辅助量 —— */
+  --fh-rind: rgb(63 154 95 / 88%); /* 用户气泡下缘：西瓜皮绿 */
+  --fh-halo: 0 1px 8px rgb(255 255 255 / 78%);
+  --fh-hair: rgb(22 51 44 / 10%);
+
+  /* —— 视口装饰层 A2：窄而亮的池面光斑（同样只看得出移动，不糊住插画）—— */
   --pi-layer-poolshine:
-    linear-gradient(103deg, transparent 45%, rgb(255 255 255 / 40%) 50%, transparent 55%) 4% 0 / 130% 100% no-repeat,
-    linear-gradient(97deg, transparent 46%, rgb(255 255 255 / 26%) 51%, transparent 57%) 62% 0 / 200% 100% no-repeat;
+    linear-gradient(103deg, transparent 45%, rgb(255 255 255 / 26%) 50%, transparent 55%) 4% 0 / 130% 100% no-repeat,
+    linear-gradient(97deg, transparent 46%, rgb(255 255 255 / 18%) 51%, transparent 57%) 62% 0 / 200% 100% no-repeat;
   --pi-layer-poolshine-far:
-    linear-gradient(109deg, transparent 46%, rgb(255 255 255 / 30%) 52%, transparent 58%) 28% 0 / 165% 100% no-repeat;
+    linear-gradient(109deg, transparent 46%, rgb(255 255 255 / 20%) 52%, transparent 58%) 28% 0 / 165% 100% no-repeat;
 }
 
 /* ============================================================
- * 三、两模式共用的柔和尺度
+ * 三、造型量：圆角 / 材质 / 分面轮廓
  * ============================================================ */
 :root {
-  /* 界面微调默认档位：容器 12px / 控件 8px，圆角更圆润但不失分档 */
   --ui-container-radius: 12px;
   --ui-control-radius: 8px;
+  --radius-composer: 18px;
+  --radius-bubble-user: 16px 16px 4px 16px;
+  --radius-bubble-ai: 4px 16px 16px 16px;
+  --radius-code-block: 10px;
 }
 
 /* 壁纸态下玻璃面与插画之间补一条发丝线，边界更利落 */
@@ -294,7 +305,21 @@
   border-right: 1px solid var(--border);
 }
 [data-theme-wallpaper="true"] [data-pane="topbar"] {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--accent-border);
+}
+
+/* ============================================================
+ * 三·五、无框阅读流（editorial）的兜底
+ * 该形态下助手正文没有气泡底色、直接浮在插画上，而插画亮度不由主题控制——
+ * 这里按模式给左中阅读带补一层轻纱（右侧插画主体保持原样），层值经级联解析。
+ * ============================================================ */
+html[data-ui-chat-style="editorial"][data-theme-effective="dark"] {
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(4 14 18 / 80%) 0%, rgb(5 18 22 / 66%) 50%, rgb(6 20 24 / 38%) 76%, rgb(6 20 24 / 12%) 100%);
+}
+html[data-ui-chat-style="editorial"][data-theme-effective="light"] {
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(255 253 250 / 74%) 0%, rgb(255 254 252 / 56%) 50%, rgb(255 254 252 / 28%) 76%, rgb(255 254 252 / 6%) 100%);
 }
 
 /* ============================================================
@@ -302,8 +327,13 @@
  * ============================================================ */
 [data-pane="composer"] {
   border: 1px solid var(--accent-border);
-  border-radius: 16px;
-  box-shadow: var(--shadow-md);
+  border-radius: var(--radius-composer);
+  box-shadow: inset 0 1px 0 var(--fh-hair), var(--shadow-md);
+  transition: border-color 0.2s ease, box-shadow 0.22s ease;
+}
+[data-pane="composer"]:focus-within {
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--fh-hair), var(--shadow-md), 0 0 0 1px var(--focus-ring);
 }
 [data-pane="composer"] textarea {
   caret-color: var(--accent);
@@ -345,46 +375,109 @@
   box-shadow: none;
 }
 
-/* 生成中：焦点格输入卡定住一层稳定的暖光（动感交给下面的溪水光带，
-   不做两处同时呼吸，避免整屏都在“抖”） */
+/* 生成中：焦点格输入卡定住一层稳定的暖光（动感交给下面的溪水光带） */
 [data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
   border-color: var(--accent);
-  box-shadow: var(--shadow-md), 0 0 16px 1px var(--focus-ring);
+  box-shadow: inset 0 1px 0 var(--fh-hair), var(--shadow-md), 0 0 16px 1px var(--focus-ring);
 }
 
 /* ============================================================
- * 五、侧栏行：随主题圆角尺度对齐
+ * 五、侧栏：行圆角对齐主题尺度，选中行透出火光/叶影
  * ============================================================ */
 [data-pane="sidebar"] [data-row-kind="session"],
-[data-pane="sidebar"] [data-row-kind="workspace"] {
+[data-pane="sidebar"] [data-row-kind="workspace"],
+[data-pane="sidebar"] [data-row-kind="agent"] {
   border-radius: var(--ui-control-radius, 8px);
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
 }
-[data-pane="sidebar"] [data-row-kind="session"][data-row-active] {
-  box-shadow: inset 0 0 0 1px var(--accent-border);
+[data-pane="sidebar"] [data-row-kind="session"][data-row-active],
+[data-pane="sidebar"] [data-row-kind="workspace"][data-row-active] {
+  box-shadow: inset 0 0 0 1px var(--accent-border), inset 3px 0 0 var(--accent);
+}
+
+/* 新建话题：与发送按钮同族的胶囊手感 */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] [data-control="new-session"] {
+  border: 1px solid var(--accent-border);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 var(--fh-hair);
+  transition: transform 0.12s ease, box-shadow 0.18s ease, border-color 0.18s ease;
+}
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] [data-control="new-session"]:hover:not(:disabled) {
+  border-color: var(--accent);
+  box-shadow: inset 0 1px 0 var(--fh-hair), 0 4px 14px var(--focus-ring);
+}
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] [data-control="new-session"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 /* ============================================================
- * 六、A3 气泡长出小角
- * 用户气泡收掉右下角 + 一条“西瓜皮 / 余烬”下缘，助手气泡收掉左上角——
- * 两类消息靠**形态**就能分，不只靠颜色。不碰伪元素、不动 position
- * （.message-body 不是定位元素，挂伪元素会锚到别处）。
+ * 六、消息：气泡靠形态区分，不只靠颜色
  * 选择器刻意带 [data-theme-wallpaper="true"]：应用壁纸态的气泡规则是
- * (0,3,0) 且用了 background 简写，低特异性的 background-image 会被清掉。
+ * (0,3,0) 且用了 background 简写（color-mix + --bubble-alpha），
+ * 低特异性的 background-image 会被清掉。
  * ============================================================ */
-[data-role="user"] .message-body,
-[data-theme-wallpaper="true"] [data-role="user"] .message-body {
-  border-radius: 14px 14px 4px 14px;
+[data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"],
+[data-role="assistant"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-ai);
+}
+[data-theme-wallpaper="true"] [data-role="user"] [data-part="bubble"],
+[data-role="user"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-user);
   background-image: linear-gradient(180deg, transparent calc(100% - 3px), var(--fh-rind) calc(100% - 3px));
 }
-[data-role="assistant"] .message-body,
-[data-theme-wallpaper="true"] [data-role="assistant"] .message-body {
-  border-radius: 4px 14px 14px 14px;
+/* 暗色壁纸上正文带一层极轻的墨色光晕，插画细节再密也不啃字 */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="thinking"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="tool-call"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-composer-zone="stats"] {
+  text-shadow: var(--fh-halo);
+}
+
+/* 头像框：圆徽 + 一圈叶脉细环 */
+[data-role="assistant"] [data-part="avatar"],
+[data-role="user"] [data-part="avatar"] {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--accent-border), var(--shadow-sm);
+}
+
+/* 操作胶囊条与思考/工具折叠盒：与整体圆角尺度一致 */
+[data-role="assistant"] [data-part="actions"],
+[data-role="user"] [data-part="actions"] {
+  border-radius: 999px;
+}
+[data-part="timeline"] {
+  border-radius: var(--ui-container-radius, 12px);
+}
+
+/* 代码块：沉下去的一块深林，边缘给一圈内嵌发丝 */
+[data-part="code-block"] {
+  border-radius: var(--radius-code-block);
+  box-shadow: inset 0 0 0 1px var(--fh-hair);
 }
 
 /* ============================================================
- * 七、A4 状态有戏
+ * 七、浮层：右键菜单 / 下拉 / Toast 与主界面同一套材质
  * ============================================================ */
-/* 生成中：一道溪水光斑沿输入卡底缘滑过（.composer 已是绝对定位，伪元素直接可用） */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(11 28 35 / 92%);
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 var(--fh-hair), var(--shadow-md);
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(252 254 253 / 94%);
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 72%), var(--shadow-md);
+}
+
+/* ============================================================
+ * 八、状态反应（A4）
+ * ============================================================ */
+/* 生成中：一道溪水光斑沿焦点格输入卡底缘滑过 */
 [data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
   content: "";
   position: absolute;
@@ -392,21 +485,55 @@
   bottom: 0;
   left: 22px;
   height: 2px;
+  border-radius: 999px;
   background-image: linear-gradient(90deg, transparent, var(--accent) 42%, var(--accent) 58%, transparent);
   background-repeat: no-repeat;
   background-size: 26% 100%;
   pointer-events: none;
 }
 
-/* 待用户决策：顶栏底缘琥珀色脉搏；提问面板给一圈柔和光环 */
+/* 时间线节点：运行中流一道暖光，失败给告警边，用户中止保持中性 */
+[data-node-state="running"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+[data-node-state="error"] {
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+[data-node-state="aborted"] {
+  box-shadow: inset 2px 0 0 var(--border-strong);
+}
+
+/* 待用户决策：提问面板一圈柔光，顶栏底缘琥珀脉搏（动效在下面统一开） */
 [data-ui-question-pending] [data-pane="question-panel"] {
   box-shadow: var(--shadow-lg), 0 0 0 1px var(--accent-border);
+}
+[data-ui-permission-pending] [data-pane="topbar"] {
+  border-bottom-color: var(--warning);
+}
+
+/* 对话框与设置页：与主界面同一套瓷面 */
+[data-pane="settings-dialog"],
+[data-pane="permission-dialog"] {
+  border: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--fh-hair), var(--shadow-lg);
+}
+
+/* 空态标题：西瓜红到池水蓝的手绘感渐变字 */
+[data-ui-chat-empty] [data-pane="landing"] h1,
+[data-ui-chat-empty] [data-pane="timeline"] h1 {
+  background: linear-gradient(96deg, var(--accent), var(--link));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 
 /* 分屏：失焦格的输入卡收敛成素卡，焦点格保持瓷面 */
 [data-ui-split-open] [data-pane="conversation"]:not([data-pane-active]) [data-pane="composer"] {
   border-color: var(--border);
   box-shadow: var(--shadow-sm);
+}
+[data-ui-split-open] [data-pane="conversation"]:not([data-pane-active]) [data-pane="composer"]::after {
+  display: none;
 }
 
 /* A2 层加宽（几何与动效分开写：动效可被用户关掉，几何始终生效） */
@@ -416,31 +543,33 @@
   right: -16%;
 }
 
-/* 用户关掉界面动效时，溪水光斑（纯动效装饰）直接隐藏——静态信号由输入卡的暖光与边框承担 */
+/* 用户关掉界面动效：纯动效装饰（溪水光斑 / 池面光带 / 营火呼吸）直接隐藏，
+   静态信号由输入卡的暖光与边框承担 */
 html[data-ui-motion="off"][data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
   display: none;
 }
 
-/* 注意：应用只在【界面动效】关闭时给一份类名白名单停动画，主题新增的层
-   与控件动画不在名单内，因此需要自己认 data-ui-motion="off"。 */
+/* ============================================================
+ * 九、克制的场景动效（严守 prefers-reduced-motion 与 data-ui-motion="off"）
+ * ============================================================ */
 @media (prefers-reduced-motion: no-preference) {
-  /* —— A1 营火：大暖光慢呼吸 + 余烬核快闪（两者节奏不同才像火） —— */
+  /* A1 营火：大暖光慢呼吸 + 余烬核不规则闪烁（节奏不同才像火） */
   :root[data-theme-effective="dark"]:not([data-ui-motion="off"]) [data-theme-layer="firelight"] {
-    transform-origin: 50% 100%;
+    transform-origin: 50% 58%;
     animation: fh-firelight 6.8s ease-in-out infinite;
   }
   :root[data-theme-effective="dark"]:not([data-ui-motion="off"]) [data-theme-layer="emberlight"] {
-    transform-origin: 58% 100%;
+    transform-origin: 50% 60%;
     animation: fh-emberlight 3.4s ease-in-out infinite;
   }
-  /* —— A2 池面反光：两层不同速度/方向交叉漂流（用 transform，走合成层） —— */
+  /* A2 池面反光：两层不同速度/方向交叉漂流（用 transform，走合成层） */
   :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="poolshine"] {
     animation: fh-poolshine 15s ease-in-out infinite alternate;
   }
   :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="poolshine-far"] {
     animation: fh-poolshine 23s ease-in-out infinite alternate-reverse;
   }
-  /* —— A4 状态动画（data-ui-* 状态挂在 html 自己身上，不能写成后代） —— */
+  /* 状态动画（data-ui-* 状态挂在 html 自己身上，不能写成后代） */
   html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
     animation: fh-stream 3.4s linear infinite;
   }
@@ -455,28 +584,28 @@ html[data-ui-motion="off"][data-ui-generating] [data-pane="conversation"][data-p
 @keyframes fh-firelight {
   0%,
   100% {
-    opacity: 0.42;
+    opacity: 0.5;
     transform: scale(1);
   }
   28% {
-    opacity: 0.86;
+    opacity: 0.88;
     transform: scale(1.02);
   }
   46% {
-    opacity: 0.66;
+    opacity: 0.68;
     transform: scale(1.008);
   }
   64% {
     opacity: 1;
-    transform: scale(1.045);
+    transform: scale(1.04);
   }
   80% {
     opacity: 0.78;
-    transform: scale(1.022);
+    transform: scale(1.018);
   }
 }
 
-/* 余烬核：步伐不规则才像火苗，而不是在“呼吸” */
+/* 余烬核：步伐不规则才像火苗，而不是在「呼吸」 */
 @keyframes fh-emberlight {
   0%,
   100% {
@@ -518,7 +647,7 @@ html[data-ui-motion="off"][data-ui-generating] [data-pane="conversation"][data-p
   }
 }
 
-/* 光班从左侧滑入、从右侧滑出（background-size 26%，故 -26% → 126%） */
+/* 光斑从左侧滑入、从右侧滑出（background-size 26%，故 -26% → 126%） */
 @keyframes fh-stream {
   from {
     background-position: -26% 0;
@@ -541,7 +670,7 @@ html[data-ui-motion="off"][data-ui-generating] [data-pane="conversation"][data-p
 @keyframes fh-alert {
   0%,
   100% {
-    border-bottom-color: var(--border);
+    border-bottom-color: var(--accent-border);
   }
   50% {
     border-bottom-color: var(--warning);

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN" data-theme-effective="dark" data-theme-wallpaper="true">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>霜焰 Frost &amp; Ember · 独立预览</title>
+<link rel="stylesheet" href="./theme.css" />
+<style>
+  /* 这是一个「不含应用外壳」的最小预览台：只把 theme.css 的 token、壁纸与
+     装饰层摊开来看，方便核对明暗两套画面。层名与 theme.css 里的
+     --pi-layer-* / --pi-overlay-* 一一对应（改主题时同步这里的清单）。 */
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    font-size: 14px;
+    color: var(--text);
+    background: var(--surface);
+    overflow: hidden;
+  }
+  /* 壁纸 */
+  body::before {
+    content: ""; position: fixed; inset: 0; z-index: 0;
+    background-image: var(--chat-bg-image);
+    background-size: var(--chat-bg-size);
+    background-repeat: var(--chat-bg-repeat);
+    background-position: var(--chat-bg-position);
+    opacity: var(--chat-bg-opacity);
+  }
+  .layer, .overlay { position: fixed; inset: 0; pointer-events: none; }
+  .layer { z-index: 1; }
+  .overlay { z-index: 8; }
+
+  #layer-frost-mist { background: var(--pi-layer-frost-mist); }
+  #layer-snow-a { background: var(--pi-layer-snow-a); }
+  #layer-snow-b { background: var(--pi-layer-snow-b); }
+  #layer-snow-c { background: var(--pi-layer-snow-c); }
+  #layer-coldmist { background: var(--pi-layer-coldmist); }
+  #layer-emberglow { background: var(--pi-layer-emberglow); }
+  #layer-emberspark { background: var(--pi-layer-emberspark); }
+  #overlay-cinema { background: var(--pi-overlay-cinema); }
+  #overlay-grain { background: var(--pi-overlay-grain); }
+
+  /* —— 外壳 —— */
+  .shell {
+    position: relative; z-index: 2;
+    display: grid; grid-template-columns: 248px minmax(0, 1fr);
+    height: 100%;
+  }
+  [data-pane="sidebar"] {
+    display: flex; flex-direction: column; gap: 10px;
+    padding: 14px 12px;
+    background: var(--panel-bg-sidebar, var(--panel-bg));
+    backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+    -webkit-backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+  }
+  .brand { display: flex; align-items: center; gap: 8px; padding: 4px 6px 10px; font-weight: 700; }
+  .brand-dot { width: 22px; height: 22px; border-radius: 999px; background: var(--accent); }
+  [data-control="new-session"] {
+    height: 36px; border: 0; border-radius: var(--ui-control-radius, 7px);
+    background: var(--surface-sidebar-tabs); color: var(--text); cursor: pointer;
+  }
+  .rows { display: flex; flex-direction: column; gap: 2px; margin-top: 8px; }
+  .row {
+    padding: 9px 10px; border-radius: var(--ui-control-radius, 7px);
+    color: var(--text); background: transparent; text-align: left; border: 0; cursor: pointer;
+  }
+  .row:hover { background: var(--surface-sidebar-hover); }
+  .row.active { background: var(--surface-sidebar-active); color: var(--text-sidebar-active); }
+  .rows-label { margin: 12px 6px 2px; font-size: 11px; color: var(--text-muted); }
+
+  .main { display: flex; flex-direction: column; min-width: 0; }
+  [data-pane="topbar"] {
+    display: flex; align-items: center; gap: 10px;
+    height: 46px; padding: 0 190px 0 16px;
+    background: var(--panel-bg-topbar, var(--panel-bg));
+    backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+    -webkit-backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+  }
+  .title { font-weight: 600; }
+  .spacer { flex: 1; }
+  .badge {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    border: 1px solid var(--border-strong); color: var(--text-muted);
+  }
+  .badge.ok { color: var(--success); border-color: var(--success-border); background: var(--success-soft); }
+  .badge.warn { color: var(--warning); border-color: var(--warning); background: var(--warning-soft); }
+  .badge.danger { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+
+  [data-pane="conversation"] {
+    flex: 1; min-height: 0; display: flex; flex-direction: column;
+    padding: 18px 22px 0; overflow: hidden;
+  }
+  .thread { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow: auto; }
+  .msg { display: flex; gap: 10px; max-width: 720px; }
+  .msg[data-role="user"] { align-self: flex-end; flex-direction: row-reverse; }
+  [data-part="avatar"] {
+    flex: 0 0 28px; height: 28px; border-radius: 999px;
+    display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  }
+  .msg[data-role="assistant"] [data-part="avatar"] { background: var(--avatar-assistant); color: var(--avatar-assistant-text); }
+  .msg[data-role="user"] [data-part="avatar"] { background: var(--avatar-user); color: var(--avatar-user-text); }
+  [data-part="bubble"] {
+    position: relative; min-width: 0; padding: 12px 16px; color: var(--text);
+    background: color-mix(in srgb, var(--ai-bubble) var(--bubble-alpha), transparent);
+    line-height: 1.6; border: 1px solid var(--border-assistant);
+  }
+  .msg[data-role="user"] [data-part="bubble"] {
+    background: color-mix(in srgb, var(--user-bubble) var(--bubble-alpha), transparent);
+    color: var(--text-on-user-bubble);
+    border-color: var(--user-bubble-border);
+  }
+  [data-part="bubble"] code {
+    font-family: Consolas, monospace; font-size: 12px;
+    background: var(--inline-code-surface); color: var(--inline-code-text);
+    border-radius: 4px; padding: 1px 5px;
+  }
+  a { color: var(--link); }
+  [data-part="code-block"] {
+    margin: 10px 0 0; padding: 10px 12px;
+    max-width: 100%;
+    background: color-mix(in srgb, var(--code-surface) var(--bubble-alpha), transparent);
+    color: var(--code-text);
+    border: 1px solid var(--border); overflow: auto;
+    font-family: Consolas, monospace; font-size: 12px; line-height: 1.55;
+  }
+  [data-part="code-block"] .cm { color: var(--syntax-comment); }
+  [data-part="code-block"] .kw { color: var(--syntax-keyword); }
+  [data-part="code-block"] .st { color: var(--syntax-string); }
+  [data-part="code-block"] .nm { color: var(--syntax-number); }
+  [data-part="actions"] {
+    display: inline-flex; gap: 4px; margin-top: 8px;
+    padding: 2px 6px; border-radius: 999px;
+    background: var(--surface-raised); border: 1px solid var(--border);
+  }
+  [data-part="actions"] button {
+    border: 0; background: transparent; color: var(--text-muted);
+    font: inherit; font-size: 11px; padding: 2px 6px; cursor: pointer;
+  }
+  blockquote {
+    margin: 10px 0 0; padding: 8px 12px;
+    background: var(--blockquote-surface); border-left: 3px solid var(--blockquote-border);
+    color: var(--text-muted);
+  }
+
+  [data-pane="composer"] {
+    position: relative; margin: 14px 0 18px; padding: 12px 14px 10px;
+    background: var(--panel-bg-composer, var(--panel-bg));
+    backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+    -webkit-backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+  }
+  textarea {
+    width: 100%; height: 42px; resize: none; border: 0; outline: none;
+    background: transparent; color: var(--text); font: inherit;
+  }
+  textarea::placeholder { color: var(--text-muted); }
+  .composer-foot { display: flex; align-items: center; gap: 8px; }
+  .hint { font-size: 11px; color: var(--text-muted); }
+  [data-control="send"], [data-control="stop"] {
+    margin-left: auto; height: 30px; padding: 0 16px; border: 0; cursor: pointer;
+    font: inherit; font-size: 12px;
+  }
+
+  /* 浮层 / 对话框演示 */
+  .floats { position: fixed; right: 22px; bottom: 96px; z-index: 9; display: flex; flex-direction: column; gap: 8px; align-items: flex-end; }
+  [data-surface="context-menu"], [data-surface="toast"], [data-surface="popover"] {
+    padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
+    background: var(--surface-raised); color: var(--text); box-shadow: var(--shadow-md); font-size: 12px;
+  }
+  [data-surface="toast"] { background: var(--success-soft); color: var(--success); border-color: var(--success-border); }
+  [data-surface="popover"] { min-width: 180px; }
+  [data-surface="popover"] .opt { padding: 4px 6px; border-radius: 6px; }
+  [data-surface="popover"] .opt:hover { background: var(--surface-button-hover); }
+
+  .switch { position: fixed; top: 10px; right: 16px; z-index: 20; display: flex; gap: 6px; }
+  .switch button {
+    border: 1px solid var(--border-strong); border-radius: 999px; padding: 4px 12px;
+    background: var(--surface-raised); color: var(--text); font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .switch button[aria-pressed="true"] { background: var(--accent); color: var(--text-on-accent); border-color: var(--accent); }
+</style>
+</head>
+<body>
+<div class="layer" id="layer-frost-mist"></div>
+<div class="layer" id="layer-snow-a"></div>
+<div class="layer" id="layer-snow-b"></div>
+<div class="layer" id="layer-snow-c"></div>
+<div class="layer" id="layer-coldmist"></div>
+<div class="layer" id="layer-emberglow"></div>
+<div class="layer" id="layer-emberspark"></div>
+<div class="overlay" id="overlay-cinema"></div>
+<div class="overlay" id="overlay-grain"></div>
+
+<div class="switch">
+  <button type="button" id="mode-dark" aria-pressed="true">暗 · 焰</button>
+  <button type="button" id="mode-light" aria-pressed="false">亮 · 霜</button>
+</div>
+
+<div class="shell">
+  <aside data-pane="sidebar">
+    <div class="brand"><span class="brand-dot"></span><span>霜焰 Frost &amp; Ember</span></div>
+    <button type="button" data-control="new-session">+ 新建对话</button>
+    <div class="rows-label">最近话题</div>
+    <div class="rows">
+      <button class="row active" type="button" data-row-kind="session" data-row-active>主题视觉验收 · 样本对话</button>
+      <button class="row" type="button" data-row-kind="session">渲染管线与流式分块优化</button>
+      <button class="row" type="button" data-row-kind="session">自动化任务与定时巡检</button>
+    </div>
+    <div class="spacer"></div>
+    <button class="row" type="button" data-control="settings">外观与设置</button>
+  </aside>
+
+  <div class="main">
+    <header data-pane="topbar">
+      <span class="title">霜焰 Frost &amp; Ember</span>
+      <span class="spacer"></span>
+      <span class="badge ok">正常</span>
+      <span class="badge warn">提示</span>
+      <span class="badge danger">告警</span>
+    </header>
+
+    <div data-pane="conversation">
+      <div class="thread">
+        <article class="msg" data-role="user">
+          <div data-part="avatar">我</div>
+          <div data-part="bubble">检查一下正文、气泡、引用、代码与浮层的整体配色与层次感。</div>
+        </article>
+
+        <article class="msg" data-role="assistant">
+          <div data-part="avatar">PI</div>
+          <div data-part="bubble">
+            当前预览使用真实的 <code>theme.css</code>，覆盖正文排版、<a href="#">链接态</a>、
+            行内代码与状态徽标。取景框角标由 <code>[data-part="bubble"]::before/::after</code> 绘制。
+            <blockquote>引用块用于核对明暗双模式下的背景透出、边缘呼吸感与语法高亮对比度。</blockquote>
+            <pre data-part="code-block"><code><span class="cm">/* 面板材质与分面圆角 token 检验 */</span>
+<span class="kw">:root</span>[data-theme-effective=<span class="st">"dark"</span>] {
+  --panel-blur: <span class="nm">16px</span>;
+  --accent: <span class="st">#f59042</span>;
+}</code></pre>
+            <div data-part="actions"><button type="button">复制</button><button type="button">重试</button></div>
+          </div>
+        </article>
+
+        <article class="msg" data-role="user">
+          <div data-part="avatar">我</div>
+          <div data-part="bubble">看起来很有质感，再看一眼输入岛与浮层效果！</div>
+        </article>
+      </div>
+
+      <section data-pane="composer">
+        <textarea placeholder="在此输入内容，检视输入岛光标、占位字与按钮手感…"></textarea>
+        <div class="composer-foot">
+          <span class="hint">预览台 · 明暗双态</span>
+          <button type="button" data-control="send">发送</button>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="floats">
+  <div data-surface="context-menu">右键菜单 · 磨砂玻璃</div>
+  <div data-surface="toast">已保存外观设置</div>
+  <div data-surface="popover">
+    <div class="opt">模型：默认</div>
+    <div class="opt">思考等级：中</div>
+    <div class="opt">访问模式：工作区</div>
+  </div>
+</div>
+
+<script>
+  const root = document.documentElement;
+  const darkBtn = document.getElementById("mode-dark");
+  const lightBtn = document.getElementById("mode-light");
+  function setMode(mode) {
+    root.setAttribute("data-theme-effective", mode);
+    darkBtn.setAttribute("aria-pressed", String(mode === "dark"));
+    lightBtn.setAttribute("aria-pressed", String(mode === "light"));
+  }
+  darkBtn.addEventListener("click", () => setMode("dark"));
+  lightBtn.addEventListener("click", () => setMode("light"));
+</script>
+</body>
+</html>

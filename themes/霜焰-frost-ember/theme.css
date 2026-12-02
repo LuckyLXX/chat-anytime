@@ -1,0 +1,683 @@
+/* Theme Name: 霜焰 Frost & Ember */
+/*
+ * 霜焰 —— 两张电影感人像壁纸组成的明暗双模式主题（v2，按最新契约重构）。
+ *
+ *   亮色 = 霜（wallpaper-light.webp）：雪雾冷蓝的人像侧脸与远处尖塔，
+ *          界面是一层结霜的磨砂玻璃——低饱和、高模糊、发丝般的冷光边。
+ *   暗色 = 焰（wallpaper-dark.webp）：青绿瞳色与右侧余烬火光，
+ *          界面沉入炭黑青绿，强调色是火堆的橙，火光在壁纸里缓慢呼吸。
+ *
+ * 设计语言（与人物摄影的「电影感」对齐）：
+ *   · 冷/暖双基调：亮色去饱和（--panel-saturate 92%）像真实的霜玻璃，
+ *     暗色提饱和（118%）让瞳色与火光更浓；
+ *   · 极细发丝线 + 上半部内高光：玻璃边缘的冷反射，不用粗边框；
+ *   · 发送/停止做成有厚度的金属键（顶面高光 + 侧壁 + 投影，按下沉 3px）；
+ *   · 助手正文挂两枚取景框角标（::before / ::after），像取景器里的画面，
+ *     用户气泡切直角——两种消息靠形态就能分；
+ *   · 胶片颗粒用极轻的重复径向点合成（CSS 自生成，零素材），配电影暗角。
+ *
+ * 契约收口：
+ *   · 84 个语义 token 双模式全量覆盖；五面分面底色 + --panel-blur* 材质量；
+ *   · 圆角走 --radius-* 公开量；消息全部 [data-role] / [data-part]；
+ *   · 移除了 v1 里已退役的 design-* 钩子（设计模式已下线）；
+ *   · 所有动画都带 :not([data-ui-motion="off"]) 并包在 prefers-reduced-motion
+ *     里；分屏只打焦点格；侧栏装饰只在展开态生效。
+ */
+
+/* ============================================================
+ * 一、亮色 —— 霜（Frost）
+ * ============================================================ */
+:root[data-theme-effective="light"] {
+  --chat-bg-image: url("wallpaper-light.webp");
+  --chat-bg-opacity: 1;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: center;
+
+  /* —— 表面：结霜的瓷白 —— */
+  --surface: #f4f9fc;
+  --surface-muted: #eaf2f8;
+  --surface-raised: #ffffff;
+  --surface-conversation: #f7fbfd;
+  --surface-sidebar: #edf4f9;
+  --surface-sidebar-tabs: #e5eef5;
+  --surface-sidebar-hover: #dde9f2;
+  --surface-sidebar-active: #fde8d4;
+  --surface-sidebar-badge: #dbe8f1;
+  --surface-input: #ffffff;
+  --surface-footer: #f0f7fb;
+  --surface-detail: #f1f8fb;
+  --surface-button-hover: #e2eef6;
+  --preview-surface: #ffffff;
+  --blockquote-surface: #eaf4fa;
+  --panel-bg: rgb(247 252 254 / 88%);
+  --bubble-alpha: 90%;
+
+  /* —— 分面底色：霜玻璃透出一点雪雾，但不糊字 —— */
+  --panel-bg-sidebar: rgb(237 246 251 / 84%);
+  --panel-bg-topbar: rgb(246 252 254 / 78%);
+  --panel-bg-composer: rgb(255 255 255 / 90%);
+  --panel-bg-dialog: rgb(250 253 254 / 96%);
+  --panel-bg-preview: rgb(248 252 254 / 93%);
+  --panel-blur: 18px;
+  --panel-blur-strong: 22px;
+  --panel-saturate: 92%;
+
+  /* —— 文本：冷石墨 —— */
+  --text: #122530;
+  --text-muted: #48636f;
+  --text-sidebar-active: #8a3a0c;
+  --text-on-accent: #ffffff;
+  --on-accent: #ffffff;
+  --text-on-user-bubble: #ffffff;
+  --avatar-user-text: #ffffff;
+  --avatar-assistant-text: #0d2733;
+  --link: #0b5f86;
+
+  /* —— 边框：冰晶发丝 —— */
+  --border: #d5e5ef;
+  --border-strong: #b3ccdb;
+  --border-message: #dfeaf1;
+  --border-assistant: #dfeaf1;
+  --blockquote-border: #9db8c8;
+  --user-bubble-border: #0f6a8f;
+  --accent-border: #e2ab7c;
+
+  /* —— 强调：冰川青（配白字）—— */
+  --accent: #0d6a8e;
+  --accent-hover: #0a5674;
+  --accent-soft: #e0eff7;
+  --accent-text: #0b5474;
+  --focus-ring: rgb(13 106 142 / 30%);
+  --selection-bg: #bddfef;
+  --selection-text: #0a2c3d;
+
+  /* —— 状态 —— */
+  --success: #16765a;
+  --success-soft: #d9f3e8;
+  --success-border: #4aa88a;
+  --completed-border: #4aa88a;
+  --warning: #9a5c0c;
+  --warning-soft: #fdf0d9;
+  --danger: #b03a3e;
+  --danger-soft: #fbe6e6;
+  --danger-border: #d98f8f;
+  --danger-text: #a32a2a;
+
+  /* —— 气泡与头像 —— */
+  --blue: #1a6f9c;
+  --user-bubble: #14607f;
+  --ai-bubble: #ffffff;
+  --avatar-user: #14607f;
+  --avatar-assistant: #dceef7;
+  --tool-bubble-bg: #e9f3f8;
+  --tool-bubble-border: #d7e6ef;
+
+  /* —— 代码：冻湖深处的深蓝（亮色里也保持高可读语法色）—— */
+  --code-surface: #081c26;
+  --code-text: #e3f0f5;
+  --inline-code-surface: #e4f0f7;
+  --inline-code-text: #0b5474;
+  --syntax-keyword: #7fd0ff;
+  --syntax-string: #8fe3c0;
+  --syntax-number: #ffcf8a;
+  --syntax-comment: #8aa3b0;
+  --syntax-title: #ffc48a;
+  --syntax-meta: #ff9db4;
+
+  /* —— Diff —— */
+  --diff-add-text: #0f6349;
+  --diff-remove-text: #a32a2a;
+  --diff-hunk-text: #0b5474;
+  --diff-meta-text: #0b4f6c;
+
+  /* —— 交互与阴影 —— */
+  --user-action-border: rgb(255 255 255 / 46%);
+  --user-action-surface: rgb(255 255 255 / 18%);
+  --overlay: rgb(18 40 52 / 34%);
+  --shadow-sm: 0 1px 2px rgb(19 39 51 / 6%);
+  --shadow-md: 0 6px 20px rgb(19 39 51 / 10%);
+  --shadow-lg: 0 24px 68px rgb(19 39 51 / 18%);
+  --scrollbar-track: #edf4f9;
+  --scrollbar-thumb: rgb(13 106 142 / 30%);
+  --scrollbar-thumb-hover: rgb(13 106 142 / 54%);
+
+  /* —— 主题自用辅助量 —— */
+  --fe-hair: rgb(255 255 255 / 72%); /* 玻璃上缘冷反射 */
+  --fe-line: rgb(13 106 142 / 20%); /* 发丝线 */
+  --fe-key-top: #a9dcef; /* 金属键顶面 */
+  --fe-key-mid: #0d6a8e;
+  --fe-key-bottom: #07516b;
+  --fe-key-wall: #053a4d; /* 键的侧壁厚度 */
+  --fe-glow: rgb(13 106 142 / 26%);
+  --fe-grain: rgb(18 40 52 / 4%);
+  --fe-halo: 0 1px 8px rgb(255 255 255 / 86%);
+
+  /* —— 视口装饰层：雪雾（上冷下暖的双雾）、飘雪 —— */
+  --pi-layer-frost-mist:
+    radial-gradient(ellipse 112% 56% at 50% -12%, rgb(184 222 242 / 40%), transparent 68%),
+    radial-gradient(ellipse 76% 48% at 90% 104%, rgb(255 238 214 / 26%), transparent 72%);
+  --pi-layer-snow-a:
+    radial-gradient(circle 1.5px at 14px 22px, rgb(255 255 255 / 62%) 100%, transparent 100%) 0 0 / 92px 92px;
+  --pi-layer-snow-b:
+    radial-gradient(circle 1.1px at 41px 63px, rgb(255 255 255 / 46%) 100%, transparent 100%) 0 0 / 137px 137px;
+  --pi-layer-snow-c:
+    radial-gradient(circle 0.9px at 27px 11px, rgb(126 163 186 / 30%) 100%, transparent 100%) 0 0 / 197px 197px;
+
+  /* —— 覆盖层：电影暗角 + 画面顶端结霜 + 胶片颗粒 —— */
+  --pi-overlay-cinema:
+    radial-gradient(ellipse 122% 94% at 50% 46%, transparent 58%, rgb(120 150 170 / 14%) 100%),
+    linear-gradient(to bottom, rgb(236 248 255 / 26%), transparent 16%, transparent 86%, rgb(150 180 198 / 10%));
+  --pi-overlay-grain:
+    radial-gradient(circle 0.6px at 3px 5px, var(--fe-grain) 100%, transparent 100%) 0 0 / 7px 7px,
+    radial-gradient(circle 0.6px at 5px 2px, var(--fe-grain) 100%, transparent 100%) 0 0 / 11px 11px;
+}
+
+/* ============================================================
+ * 二、暗色 —— 焰（Ember）
+ * ============================================================ */
+:root[data-theme-effective="dark"] {
+  --chat-bg-image: url("wallpaper-dark.webp");
+  --chat-bg-opacity: 1;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: center;
+
+  /* —— 表面：炭黑青绿 —— */
+  --surface: #0b1416;
+  --surface-muted: #070e10;
+  --surface-raised: #12201f;
+  --surface-conversation: #0a1315;
+  --surface-sidebar: #081113;
+  --surface-sidebar-tabs: #0f1c1e;
+  --surface-sidebar-hover: #14282a;
+  --surface-sidebar-active: #2a2018;
+  --surface-sidebar-badge: #22332e;
+  --surface-input: #0d1a1c;
+  --surface-footer: #081113;
+  --surface-detail: #0a1517;
+  --surface-button-hover: #172b2c;
+  --preview-surface: #0a1416;
+  --blockquote-surface: #101e1e;
+  --panel-bg: rgb(10 20 22 / 88%);
+  --bubble-alpha: 88%;
+
+  /* —— 分面底色：火光与瞳色透过毛玻璃 —— */
+  --panel-bg-sidebar: rgb(8 17 19 / 82%);
+  --panel-bg-topbar: rgb(9 19 21 / 76%);
+  --panel-bg-composer: rgb(13 26 28 / 86%);
+  --panel-bg-dialog: rgb(11 21 23 / 95%);
+  --panel-bg-preview: rgb(10 20 22 / 92%);
+  --panel-blur: 16px;
+  --panel-blur-strong: 20px;
+  --panel-saturate: 118%;
+
+  /* —— 文本：霜白与灰绿 —— */
+  --text: #e7f1ee;
+  --text-muted: #9db3ae;
+  --text-sidebar-active: #ffd7ab;
+  --text-on-accent: #1a0d04;
+  --on-accent: #1a0d04;
+  --text-on-user-bubble: #eaf7f3;
+  --avatar-user-text: #1a0d04;
+  --avatar-assistant-text: #0b1416;
+  --link: #7fe3c8;
+
+  /* —— 边框 —— */
+  --border: #1e3335;
+  --border-strong: #2c4a4a;
+  --border-message: #1c3033;
+  --border-assistant: #1c3033;
+  --blockquote-border: #3d6a63;
+  --user-bubble-border: #3f8f7d;
+  --accent-border: #6b3a1c;
+
+  /* —— 强调：火堆的橙（配深墨字）—— */
+  --accent: #f59042;
+  --accent-hover: #ffa45c;
+  --accent-soft: #2a1a10;
+  --accent-text: #ffc896;
+  --focus-ring: rgb(245 144 66 / 38%);
+  --selection-bg: #7d4419;
+  --selection-text: #ffe9d2;
+
+  /* —— 状态 —— */
+  --success: #4fd8a4;
+  --success-soft: #0d2e26;
+  --success-border: #2f9b78;
+  --completed-border: #2f9b78;
+  --warning: #ffc46b;
+  --warning-soft: #33240e;
+  --danger: #ff7f7f;
+  --danger-soft: #3a1717;
+  --danger-border: #a14444;
+  --danger-text: #ffb0b0;
+
+  /* —— 气泡与头像 —— */
+  --blue: #8fd0e8;
+  --user-bubble: #17453c;
+  --ai-bubble: #101e20;
+  --avatar-user: #f59042;
+  --avatar-assistant: #9fe6d4;
+  --tool-bubble-bg: #132423;
+  --tool-bubble-border: #23403c;
+
+  /* —— 代码 —— */
+  --code-surface: #050c0e;
+  --code-text: #dbeae6;
+  --inline-code-surface: #241a12;
+  --inline-code-text: #ffcf9e;
+  --syntax-keyword: #ffa96b;
+  --syntax-string: #7fe3b8;
+  --syntax-number: #ffd07a;
+  --syntax-comment: #7d9694;
+  --syntax-title: #8fd0e8;
+  --syntax-meta: #ff9db4;
+
+  /* —— Diff —— */
+  --diff-add-text: #8fe8c0;
+  --diff-remove-text: #ffb3b3;
+  --diff-hunk-text: #ffd0a4;
+  --diff-meta-text: #ffd0a4;
+
+  /* —— 交互与阴影 —— */
+  --user-action-border: rgb(255 255 255 / 34%);
+  --user-action-surface: rgb(255 255 255 / 12%);
+  --overlay: rgb(2 6 8 / 62%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 28%);
+  --shadow-md: 0 8px 26px rgb(0 0 0 / 34%);
+  --shadow-lg: 0 24px 72px rgb(0 0 0 / 52%);
+  --scrollbar-track: #071012;
+  --scrollbar-thumb: rgb(245 144 66 / 40%);
+  --scrollbar-thumb-hover: rgb(245 144 66 / 66%);
+
+  /* —— 主题自用辅助量 —— */
+  --fe-hair: rgb(206 245 255 / 12%);
+  --fe-line: rgb(245 144 66 / 24%);
+  --fe-key-top: #ffc98e;
+  --fe-key-mid: #f59042;
+  --fe-key-bottom: #c95f1d;
+  --fe-key-wall: #7b360f;
+  --fe-glow: rgb(245 144 66 / 32%);
+  --fe-grain: rgb(0 0 0 / 10%);
+  --fe-halo: 0 1px 10px rgb(2 8 10 / 78%);
+
+  /* —— 视口装饰层：冷雾 + 右侧余烬（火光在壁纸里约 88% / 52%）—— */
+  --pi-layer-coldmist:
+    radial-gradient(ellipse 118% 60% at 50% -14%, rgb(116 196 226 / 12%), transparent 66%);
+  --pi-layer-emberglow:
+    radial-gradient(24% 30% at 88% 52%, rgb(255 138 46 / 26%), rgb(255 110 30 / 8%) 48%, transparent 76%);
+  --pi-layer-emberspark:
+    radial-gradient(circle 1.2px at 120px 80px, rgb(255 196 128 / 54%) 100%, transparent 100%) 0 0 / 173px 173px,
+    radial-gradient(circle 1px at 42px 140px, rgb(255 168 96 / 40%) 100%, transparent 100%) 0 0 / 251px 251px;
+
+  /* —— 覆盖层：电影暗角 + 胶片颗粒 —— */
+  --pi-overlay-cinema:
+    radial-gradient(ellipse 118% 92% at 50% 46%, transparent 54%, rgb(2 8 10 / 26%) 100%);
+  --pi-overlay-grain:
+    radial-gradient(circle 0.6px at 3px 5px, var(--fe-grain) 100%, transparent 100%) 0 0 / 7px 7px,
+    radial-gradient(circle 0.6px at 5px 2px, var(--fe-grain) 100%, transparent 100%) 0 0 / 11px 11px;
+}
+
+/* ============================================================
+ * 三、造型量：冷硬克制的圆角与材质
+ * ============================================================ */
+:root {
+  --ui-container-radius: 10px;
+  --ui-control-radius: 7px;
+  --radius-composer: 14px;
+  --radius-bubble-user: 10px 10px 3px 10px;
+  --radius-bubble-ai: 3px 10px 10px 10px;
+  --radius-code-block: 8px;
+}
+
+/* ============================================================
+ * 三·五、无框阅读流（editorial）的兜底
+ * 该形态下助手正文没有气泡底色，直接浮在照片上——照片亮度不受主题控制，
+ * 所以这里把护眼轻纱加厚（仍限定在左中阅读带，右侧人物保持通透），
+ * 并给正文补一层同色系光晕。层值经级联解析，按模式分别声明即可。
+ * ============================================================ */
+html[data-ui-chat-style="editorial"][data-theme-effective="dark"] {
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(4 8 10 / 78%) 0%, rgb(5 10 12 / 64%) 50%, rgb(6 12 14 / 36%) 76%, rgb(6 12 14 / 10%) 100%);
+}
+html[data-ui-chat-style="editorial"][data-theme-effective="light"] {
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(255 255 255 / 72%) 0%, rgb(252 254 255 / 56%) 50%, rgb(250 253 255 / 28%) 76%, rgb(250 253 255 / 6%) 100%);
+}
+html[data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"],
+html[data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-part="timeline"] {
+  text-shadow: var(--fe-halo);
+}
+
+/* ============================================================
+ * 四、外壳：侧栏与顶栏的霜火发丝线
+ * ============================================================ */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
+  border-right: 1px solid var(--border);
+  box-shadow: inset -1px 0 0 var(--fe-hair);
+}
+[data-ui-sidebar-collapsed] [data-pane="sidebar"] {
+  width: var(--layout-sidebar-collapsed-width);
+  border-right: 1px solid var(--border);
+}
+[data-pane="topbar"] {
+  border-bottom: 1px solid var(--border);
+}
+
+/* 侧栏行：贴近 1px 网格的窄圆角，选中行一道火光/冰线 */
+[data-pane="sidebar"] [data-row-kind="session"],
+[data-pane="sidebar"] [data-row-kind="workspace"],
+[data-pane="sidebar"] [data-row-kind="agent"] {
+  border-radius: var(--ui-control-radius, 7px);
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+[data-pane="sidebar"] [data-row-active] {
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--fe-line);
+}
+[data-pane="sidebar"] [data-row-active]:hover {
+  box-shadow: inset 2px 0 0 var(--accent), inset 0 0 0 1px var(--accent-border), 0 0 14px var(--fe-glow);
+}
+
+/* ============================================================
+ * 五、输入卡：磨砂玻璃片 + 金属键
+ * ============================================================ */
+[data-pane="composer"] {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-composer);
+  box-shadow: inset 0 1px 0 var(--fe-hair), var(--shadow-md);
+  transition: border-color 0.22s ease, box-shadow 0.22s ease;
+}
+[data-pane="composer"]:focus-within {
+  border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 var(--fe-hair), 0 0 0 1px var(--accent-border), 0 12px 34px var(--fe-glow);
+}
+[data-pane="composer"] textarea {
+  caret-color: var(--accent);
+}
+[data-pane="composer"] textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* 发送 / 停止：同一位置的实体金属键（顶面高光 → 侧壁 → 投影，按下沉 3px） */
+[data-pane="composer"] [data-control="send"],
+[data-pane="composer"] [data-control="stop"] {
+  border-radius: 999px;
+  color: var(--text-on-accent);
+  background: linear-gradient(180deg, var(--fe-key-top), var(--fe-key-mid) 48%, var(--fe-key-bottom));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 42%),
+    inset 0 -3px 6px rgb(0 0 0 / 24%),
+    0 3px 0 var(--fe-key-wall),
+    0 8px 18px var(--fe-glow);
+  transition: transform 90ms ease, box-shadow 90ms ease, filter 180ms ease;
+}
+[data-pane="composer"] [data-control="send"]:hover:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:hover:not(:disabled) {
+  filter: brightness(1.08) saturate(1.05);
+}
+[data-pane="composer"] [data-control="send"]:active:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 30%),
+    inset 0 -2px 4px rgb(0 0 0 / 22%),
+    0 0 0 var(--fe-key-wall),
+    0 3px 8px var(--fe-glow);
+}
+[data-pane="composer"] [data-control="send"]:focus-visible,
+[data-pane="composer"] [data-control="stop"]:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--accent),
+    0 8px 18px var(--fe-glow);
+}
+[data-pane="composer"] [data-control="send"]:disabled,
+[data-pane="composer"] [data-control="stop"]:disabled {
+  opacity: 0.45;
+  filter: none;
+  transform: none;
+  box-shadow: none;
+}
+
+/* 性能行 / 预览区小字：在照片上补一层墨色光晕 */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-composer-zone="stats"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="thinking"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="tool-call"] {
+  text-shadow: var(--fe-halo);
+}
+
+/* ============================================================
+ * 六、消息：取景框角标 + 直角用户气泡
+ * ============================================================ */
+[data-role="assistant"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-ai);
+}
+[data-role="user"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-user);
+}
+
+/* 取景框角标：左上 + 右下各一枚 L 形细线（bubble 自带 position: relative）。
+   尺寸 9px、内缩 3px，正好落在助手气泡 12px / 15px 的内边距里，不会压到正文与代码块。 */
+[data-role="assistant"] [data-part="bubble"]::before,
+[data-role="assistant"] [data-part="bubble"]::after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  pointer-events: none;
+  opacity: 0.44;
+}
+[data-role="assistant"] [data-part="bubble"]::before {
+  top: 3px;
+  left: 3px;
+  border-top: 1px solid var(--accent);
+  border-left: 1px solid var(--accent);
+}
+[data-role="assistant"] [data-part="bubble"]::after {
+  right: 3px;
+  bottom: 3px;
+  border-right: 1px solid var(--accent);
+  border-bottom: 1px solid var(--accent);
+}
+/* 无框阅读流下助手正文没有内边距与底色，角标会压住文字——直接隐去 */
+html[data-ui-chat-style="editorial"] [data-role="assistant"] [data-part="bubble"]::before,
+html[data-ui-chat-style="editorial"] [data-role="assistant"] [data-part="bubble"]::after {
+  display: none;
+}
+
+/* 代码块：胶片里的暗房底片 */
+[data-part="code-block"] {
+  border-radius: var(--radius-code-block);
+  box-shadow: inset 0 0 0 1px var(--fe-hair);
+}
+[data-role="assistant"] blockquote {
+  border-left: 2px solid var(--accent);
+}
+
+/* 头像：圆形金属徽 */
+[data-role="assistant"] [data-part="avatar"],
+[data-role="user"] [data-part="avatar"] {
+  border-radius: 999px;
+  box-shadow: 0 0 0 1px var(--fe-line), var(--shadow-sm);
+}
+
+/* ============================================================
+ * 七、浮层：与主界面同一套磨砂玻璃
+ * ============================================================ */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(9 19 21 / 94%);
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 var(--fe-hair), var(--shadow-md);
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(250 253 254 / 94%);
+  border-color: var(--border);
+  box-shadow: inset 0 1px 0 var(--fe-hair), var(--shadow-md);
+}
+
+/* ============================================================
+ * 八、状态反应与分屏
+ * ============================================================ */
+[data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
+  border-color: var(--accent-border);
+  box-shadow: inset 0 1px 0 var(--fe-hair), var(--shadow-md), 0 0 18px 1px var(--fe-glow);
+}
+
+[data-node-state="running"] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+[data-node-state="error"] {
+  box-shadow: inset 2px 0 0 var(--danger);
+}
+[data-node-state="aborted"] {
+  box-shadow: inset 2px 0 0 var(--border-strong);
+}
+
+[data-ui-question-pending] [data-pane="question-panel"] {
+  box-shadow: var(--shadow-lg), 0 0 0 1px var(--fe-line);
+}
+[data-ui-permission-pending] [data-pane="topbar"] {
+  border-bottom-color: var(--warning);
+}
+
+[data-pane="settings-dialog"],
+[data-pane="permission-dialog"] {
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: inset 0 1px 0 var(--fe-hair), var(--shadow-lg);
+}
+
+/* 空态标题：霜到焰的渐变字 */
+[data-ui-chat-empty] [data-pane="landing"] h1,
+[data-ui-chat-empty] [data-pane="timeline"] h1 {
+  background: linear-gradient(96deg, var(--accent) 0%, var(--link) 52%, var(--accent-text) 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+[data-ui-split-open] [data-pane="conversation"]:not([data-pane-active]) [data-pane="composer"] {
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+/* 雪层与余烬层的几何始终生效（动效另开） */
+:root[data-theme-effective="dark"] [data-theme-layer="emberspark"] {
+  left: -6%;
+  right: -6%;
+}
+
+/* ============================================================
+ * 九、克制的氛围动效（严守 prefers-reduced-motion 与 data-ui-motion="off"）
+ * ============================================================ */
+@media (prefers-reduced-motion: no-preference) {
+  /* 亮色：三层飘雪不同速度斜落 */
+  :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="snow-a"] {
+    animation: fe-snow-a 34s linear infinite;
+  }
+  :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="snow-b"] {
+    animation: fe-snow-b 52s linear infinite;
+  }
+  :root[data-theme-effective="light"]:not([data-ui-motion="off"]) [data-theme-layer="snow-c"] {
+    animation: fe-snow-c 73s linear infinite;
+  }
+  /* 暗色：余烬翻转上升 + 冷雾慢移 */
+  :root[data-theme-effective="dark"]:not([data-ui-motion="off"]) [data-theme-layer="emberspark"] {
+    animation: fe-ember-rise 21s linear infinite;
+  }
+  :root[data-theme-effective="dark"]:not([data-ui-motion="off"]) [data-theme-layer="coldmist"] {
+    animation: fe-mist-drift 26s ease-in-out infinite alternate;
+  }
+  /* 生成中：焦点格输入卡呼吸（金属键的橙色侧光） */
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
+    animation: fe-breathe 2.8s ease-in-out infinite;
+  }
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"] [data-control="stop"] {
+    animation: fe-stop-pulse 1.6s ease-in-out infinite;
+  }
+  /* 权限待批：顶栏底缘琥珀脉搏 */
+  html[data-ui-permission-pending]:not([data-ui-motion="off"]) [data-pane="topbar"] {
+    animation: fe-alert 2.6s ease-in-out infinite;
+  }
+}
+
+@keyframes fe-snow-a {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: -96px 96px;
+  }
+}
+@keyframes fe-snow-b {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 149px 149px;
+  }
+}
+@keyframes fe-snow-c {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: -211px 211px;
+  }
+}
+
+@keyframes fe-ember-rise {
+  from {
+    background-position: 0 0, 0 0;
+  }
+  to {
+    background-position: 40px -173px, -18px -251px;
+  }
+}
+
+@keyframes fe-mist-drift {
+  from {
+    transform: translateX(-2.5%);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateX(2.5%);
+    opacity: 1;
+  }
+}
+
+@keyframes fe-breathe {
+  0%,
+  100% {
+    box-shadow: inset 0 1px 0 var(--fe-hair), 0 0 0 1px var(--accent-border), 0 8px 24px var(--fe-glow);
+  }
+  50% {
+    box-shadow: inset 0 1px 0 var(--fe-hair), 0 0 0 1px var(--accent), 0 12px 38px var(--fe-glow);
+  }
+}
+
+@keyframes fe-stop-pulse {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.2) saturate(1.08);
+  }
+}
+
+@keyframes fe-alert {
+  0%,
+  100% {
+    border-bottom-color: var(--border);
+  }
+  50% {
+    border-bottom-color: var(--warning);
+  }
+}

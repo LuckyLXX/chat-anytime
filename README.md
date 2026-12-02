@@ -196,14 +196,15 @@ React renderer（React 19 + electron-vite）
 
 ## 主题
 
-主题是一份 CSS（可选：同目录图片 / 字体资产），导入方式为「设置 → 外观 → 导入 CSS / 导入主题目录」。仓库 [`themes/`](themes/) 里备了两套可直接导入的示例主题：
+主题是一份 CSS（可选：同目录图片 / 字体资产），导入方式为「设置 → 外观 → 导入 CSS / 导入主题目录」。仓库 [`themes/`](themes/) 里备了三套可直接导入的示例主题（均按最新主题契约重构，`check_theme.py` 全绿）：
 
 | 主题 | 风格 |
 | --- | --- |
-| [`forest-holiday`](themes/forest-holiday) | 森野假日：等距插画明暗双壁纸（盛夏西瓜池 / 夜森营地）+ 纯 CSS 场景感动效 |
-| [`pidesktop-anime-pink-dog-theme`](themes/pidesktop-anime-pink-dog-theme) | 粉发动漫少女与大白犬：春日草地 / 屋顶星夜双壁纸，低透明度铺底 + 粉白配色 |
+| [`forest-holiday`](themes/forest-holiday) | 森野假日：等距插画明暗双壁纸（盛夏西瓜池 / 夜森营地）+ 壁纸里呼吸的营火与池面反光 |
+| [`pidesktop-anime-pink-dog-theme`](themes/pidesktop-anime-pink-dog-theme) | 粉樱白犬：春日樱坡 / 星夜屋顶双壁纸，65/35 构图 + 樱色琉璃面板与飘落花瓣 |
+| [`霜焰-frost-ember`](themes/霜焰-frost-ember) | 霜焰：雪雾冷蓝 / 余烬火光双人像，磨砂去饱和 + 取景框角标 + 胶片颗粒的电影感 |
 
-`themes/forest-holiday/README.md` 记录了该主题的设计取舍与核验结论；主题编写契约与钩子清单见 [`docs/theme-guide.md`](docs/theme-guide.md)，也可以直接让助手用内置的「PiDesktop 主题创建器」技能来写。
+每个主题目录里的 `README.md` 记录了设计取舍与核验结论；主题编写契约与钩子清单见 [`docs/theme-guide.md`](docs/theme-guide.md)，也可以直接让助手用内置的「PiDesktop 主题创建器」技能来写。
 
 ## 与 Pi 及原插件的关系
 
