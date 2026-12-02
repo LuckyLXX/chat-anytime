@@ -40,7 +40,7 @@ describe("skillPathsFor", () => {
 describe("bundled skill assets (repo contract)", () => {
   const repoRoot = resolve(__dirname, "../..");
   const skillsRoot = join(repoRoot, "resources", "skills");
-  const bundledSlugs = ["automation", "chatanytime-config", "computer-use", "gallery-publish", "generative-ui", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
+  const bundledSlugs = ["automation", "chatanytime-config", "computer-use", "drawio", "gallery-publish", "generative-ui", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
 
   it("ships the bundled skill dirs with their runtime assets", () => {
     // 这些路径是发行契约：electron-builder 的 extraResources 把 resources/skills
@@ -65,6 +65,7 @@ describe("bundled skill assets (repo contract)", () => {
       expect(existsSync(join(skillsRoot, "pidesktop-theme-creator", asset)), `pidesktop-theme-creator/${asset} 缺失`).toBe(true);
     }
     expect(existsSync(join(skillsRoot, "generative-ui", "assets", "tailwindcss-browser.js")), "generative-ui/assets/tailwindcss-browser.js 缺失").toBe(true);
+    expect(existsSync(join(skillsRoot, "drawio", "scripts", "validate_drawio.mjs")), "drawio/scripts/validate_drawio.mjs 缺失").toBe(true);
     // `test/` 下不是 Skill 资产而是自检脚本，不能带第二个 SKILL.md（否则 skill 扫描会多发现一个）
     expect(existsSync(join(skillsRoot, "computer-use", "test", "SKILL.md"))).toBe(false);
   });
@@ -111,6 +112,7 @@ describe("bundled skill assets (repo contract)", () => {
     expect(bySlug.get("computer-use")?.name).toBe("电脑控制");
     expect(bySlug.get("chatanytime-config")?.name).toBe("ChatAnyTime 配置");
     expect(bySlug.get("gallery-publish")?.name).toBe("作品发布");
+    expect(bySlug.get("drawio")?.name).toBe("draw.io 流程图与架构图");
     expect(bySlug.get("pidesktop-theme-creator")?.name).toBe("pidesktop-theme-creator");
   });
 
