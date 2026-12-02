@@ -824,8 +824,10 @@ export function createHooksExtension(deps: HooksExtensionDeps): InlineExtension 
       /**
        * 把钩子文本注入对话尾部：官方为“不能插在 tool call 与 tool result 之间”而设的
        * 通道，流式中入队、turn_end 后 flush，模型在同一回合的下一轮就能看到；
-       * 同时落进会话历史、渲染成 callout，且不碰系统提示词与工具 schema（前缀缓存零影响）。
-       * triggerTurn:false 明确“不另起回合”。
+       * 落进会话历史但不碰系统提示词与工具 schema（前缀缓存零影响）。
+       * `display: false` 使其只进入模型上下文、不在聊天时间线里渲染成独立气泡——否则
+       * 中途插入的 extension 消息会把单次 AI 回复拦腰截断成两条气泡（钩子触发流水
+       * 已有 hook-run 在设置页展示）。triggerTurn:false 明确“不另起回合”。
        */
       function injectHookContext(entry: ConfiguredHook, event: HookRule["event"], text: string): string {
         const truncated = text.length > HOOK_CONTEXT_CAP;
@@ -833,7 +835,7 @@ export function createHooksExtension(deps: HooksExtensionDeps): InlineExtension 
           pi.sendMessage({
             customType: "pidesktop-hook-context",
             content: truncated ? `${text.slice(0, HOOK_CONTEXT_CAP)}…<截断>` : text,
-            display: true,
+            display: false,
             details: { rule: entry.name, event }
           }, { triggerTurn: false });
           return truncated ? "已注入对话（已截断）" : "已注入对话";

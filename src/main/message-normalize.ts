@@ -111,13 +111,18 @@ let visibleBaseCache = new WeakMap<AgentMessage[], VisibleBaseCache>();
 // 又是另一对象，但 timestamp/role/index 三者全帧一致，故用确定性 uuid
 // （message-identity.ts）；含自增序号的旧实现会让每帧 uuid 不同，渲染端
 // key 逐帧变化、气泡每帧重挂载闪烁。
+/** 判断 custom 消息是否应出现在时间线：钩子 additionalContext 只给模型看，兼容过滤历史 JSONL 里的 display:true。 */
+function isVisibleCustomMessage(message: RuntimeCustomMessage): boolean {
+  return Boolean(message.display) && message.customType !== "pidesktop-hook-context";
+}
+
 export function normalizeMessages(messages: AgentMessage[], streamingMessage?: AgentMessage): ChatMessage[] {
   // streaming 已混进 messages 且对象被原地修改时不能复用基线（内容会变但引用不变）。
   const streamingInsideMessages = Boolean(streamingMessage && messages.at(-1) === streamingMessage);
   let base = streamingInsideMessages ? undefined : visibleBaseCache.get(messages);
   if (base && (base.length !== messages.length || base.first !== messages[0] || base.last !== messages.at(-1))) base = undefined;
   if (!base) {
-    const visible = messages.filter((message) => message.role === "user" || message.role === "assistant" || (message.role === "custom" && (message as unknown as RuntimeCustomMessage).display));
+    const visible = messages.filter((message) => message.role === "user" || message.role === "assistant" || (message.role === "custom" && isVisibleCustomMessage(message as unknown as RuntimeCustomMessage)));
     base = { length: messages.length, first: messages[0], last: messages.at(-1), visible, normalized: normalizeVisible(visible) };
     if (!streamingInsideMessages) visibleBaseCache.set(messages, base);
   }

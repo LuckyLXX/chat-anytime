@@ -55,6 +55,14 @@ describe("normalizeMessages 身份缓存", () => {
     expect(result[1]?.uuid).toBe(`${6}-custom-1`); // hidden custom 不占 index
   });
 
+  it("钩子上下文（pidesktop-hook-context）即使历史记录为 display:true 也不渲染到时间线，保证连续 assistant 不被拆断", () => {
+    const legacyHookContext = { role: "custom", customType: "pidesktop-hook-context", content: "删除守卫：已放行删除 tmp-probe", display: true, details: { rule: "危险删除拦截", event: "tool_call" }, timestamp: 3 } as unknown as AgentMessage;
+    const teamCustom = { role: "custom", customType: "pidesktop-team-message", content: "成员来信", display: true, timestamp: 5 } as unknown as AgentMessage;
+    const result = normalizeMessages([user("修一下", 1), assistant("先改代码", 2), legacyHookContext, assistant("修好了", 4), teamCustom]);
+    expect(result.map((item) => item.role)).toEqual(["user", "assistant", "assistant", "extension"]);
+    expect(result[3]?.extension?.customType).toBe("pidesktop-team-message");
+  });
+
   it("归一化行为回归：文本块、streaming 标志、错误透出", () => {
     const failing = { role: "assistant", content: [{ type: "text", text: "半截" }], timestamp: 9, errorMessage: "超时" } as unknown as AgentMessage;
     const result = normalizeMessages([failing]);

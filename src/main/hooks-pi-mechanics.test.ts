@@ -201,7 +201,7 @@ describe("hook command output mechanics (real AgentSession)", () => {
     }
   });
 
-  it("pi.sendMessage(triggerTurn:false) 在 turn_end 后 flush，不落在 tool call 与 result 之间", async () => {
+  it("pi.sendMessage(triggerTurn:false, display:false) 在 turn_end 后 flush，不落在 tool call 与 result 之间且仍送达模型", async () => {
     const probe: Probe = { executed: [], endDetails: [], modelUserTexts: [] };
     const { session, faux } = await makeSession(probe, {
       onToolCall: (event, pi) => {
@@ -209,12 +209,17 @@ describe("hook command output mechanics (real AgentSession)", () => {
         pi.sendMessage({
           customType: "pidesktop-hook-context",
           content: "injected",
-          display: true,
+          display: false,
           details: { rule: "probe", event: "tool_call" }
         }, { triggerTurn: false });
       }
     });
     try {
+      const original = session.agent.streamFunction;
+      session.agent.streamFunction = ((model, context, options) => {
+        probe.modelUserTexts.push(JSON.stringify(context.messages));
+        return original(model, context, options);
+      }) as typeof session.agent.streamFunction;
       faux.setResponses([
         fauxAssistantMessage([fauxToolCall("probe_tool", { value: "v" })]),
         fauxAssistantMessage("done")
@@ -227,12 +232,14 @@ describe("hook command output mechanics (real AgentSession)", () => {
       expect(toolResult).toBeGreaterThanOrEqual(0);
       expect(injected).toBe(toolResult + 1); // 紧跟 tool result，且排在收尾 assistant 之前
       expect(kinds.at(-1)).toBe("assistant");
+      // display: false 只隐藏时间线气泡，不阻断内容送达模型上下文。
+      expect(probe.modelUserTexts.at(-1)).toContain("injected");
 
       const entry = session.sessionManager.getBranch().find((item) => item.type === "custom_message");
       expect(entry).toMatchObject({
         customType: "pidesktop-hook-context",
         content: "injected",
-        display: true,
+        display: false,
         details: { rule: "probe", event: "tool_call" }
       });
     } finally {

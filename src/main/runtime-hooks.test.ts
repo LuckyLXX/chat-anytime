@@ -505,7 +505,7 @@ describe("hook command output protocol (P4)", () => {
     expect(await lastRun(harness)).toMatchObject({ detail: expect.stringContaining("已改写用户输入") });
   });
 
-  it("injects additionalContext as a displayed hook-context message", async () => {
+  it("injects additionalContext as a hidden hook-context message so it reaches the model without splitting the reply bubble", async () => {
     const harness = createHarness([run("上下文补充", "turn_end", 'echo {"additionalContext":"look-here"}')]);
     harness.handlers.get("turn_end")?.({ message: { usage: {} }, toolResults: [] } as never);
     await wait(700);
@@ -513,7 +513,7 @@ describe("hook command output protocol (P4)", () => {
     expect(harness.sent[0]?.message).toMatchObject({
       customType: "pidesktop-hook-context",
       content: "look-here",
-      display: true,
+      display: false,
       details: { rule: "上下文补充", event: "turn_end" }
     });
     expect(harness.sent[0]?.options).toEqual({ triggerTurn: false });
