@@ -377,6 +377,48 @@
   footer .app { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   footer .app b { font-weight: 600; color: var(--muted); }
 
+  /* ---------- 底座能力扩展（待审批提醒 / AI 推送卡 / 底部工具抽屉） ---------- */
+  .pill.alert { background: color-mix(in srgb, var(--fail) 18%, transparent); color: var(--fail); cursor: pointer; font-weight: 600; }
+  .pill.alert:hover { background: color-mix(in srgb, var(--fail) 26%, transparent); }
+  .tabs { position: relative; z-index: 2; display: flex; gap: 4px; padding: 6px 12px 0; }
+  .tab-btn {
+    flex: 1 1 0; padding: 5px 8px; border-radius: 9px; border: 1px solid var(--stroke);
+    background: var(--glass-soft); color: var(--muted); font: inherit; font-size: 11px; font-weight: 600;
+    cursor: pointer; transition: all .14s ease;
+  }
+  .tab-btn.active { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 42%, var(--stroke)); }
+  .push-card { border-color: color-mix(in srgb, var(--accent) 38%, var(--stroke)); }
+  .push-pre {
+    margin: 0; padding: 8px; border-radius: 10px; background: var(--glass-soft);
+    border: 1px solid var(--stroke-soft); font: 11px/1.5 ui-monospace, Consolas, monospace;
+    white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto;
+  }
+  .tool-box { display: flex; flex-direction: column; gap: 8px; }
+  .tool-row { display: flex; gap: 6px; }
+  .tool-input {
+    flex: 1 1 auto; min-width: 0; padding: 6px 9px; border-radius: 9px;
+    border: 1px solid var(--stroke); background: var(--glass-strong); color: var(--text);
+    font: inherit; font-size: 11.5px;
+  }
+  .tool-input:focus { outline: none; border-color: var(--accent); }
+  .tool-textarea {
+    width: 100%; min-height: 58px; resize: vertical; padding: 7px 9px; border-radius: 9px;
+    border: 1px solid var(--stroke); background: var(--glass-strong); color: var(--text);
+    font: inherit; font-size: 11.5px;
+  }
+  .ai-out {
+    margin: 0; padding: 9px 10px; border-radius: 11px; background: var(--glass-soft);
+    border: 1px solid var(--stroke-soft); font-size: 11.5px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto;
+  }
+  .mem-item {
+    display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 11px;
+    background: var(--glass-soft); border: 1px solid var(--stroke-soft);
+  }
+  .mem-item-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; }
+  .mem-item-body { margin: 0; font-size: 11px; color: var(--muted); white-space: pre-wrap; }
+  .mem-item-meta { font-size: 10px; color: var(--faint); }
+
   @media (prefers-reduced-motion: reduce) {
     .blob { animation: none; }
     .card, .empty { animation: none; }
@@ -397,10 +439,17 @@
     <span class="dot pending" id="conn"></span>
     <strong>会话监控</strong>
     <span class="pill" id="count" hidden></span>
+    <button type="button" class="pill alert" id="alert-pill" hidden title="有待处理的审批或提问，点此回到主界面"></button>
     <span class="spacer"></span>
     <span class="meta" id="meta">连接中…</span>
     <button class="ghost" id="show-main" title="回到 ChatAnyTime 主界面">主界面</button>
   </header>
+
+  <nav class="tabs" aria-label="功能切换">
+    <button type="button" class="tab-btn active" data-tab="monitor">实时监控</button>
+    <button type="button" class="tab-btn" data-tab="ai">AI 速览</button>
+    <button type="button" class="tab-btn" data-tab="memory">记忆速查</button>
+  </nav>
 
   <div class="banner glass" id="banner" hidden></div>
   <main id="root"></main>
@@ -408,10 +457,11 @@
   <footer class="glass">
     <span class="app" id="app-info">—</span>
     <span class="spacer"></span>
-    <span>每 1 秒刷新</span>
+    <span id="conn-mode">SSE 实时推送</span>
   </footer>
 
-<script>
+<script type="module">
+import { pidesktop } from "./__pidesktop_sdk.js";
 (function () {
   "use strict";
 
@@ -426,7 +476,32 @@
   var meta = document.getElementById("meta");
   var conn = document.getElementById("conn");
   var count = document.getElementById("count");
+  var alertPill = document.getElementById("alert-pill");
   var appInfo = document.getElementById("app-info");
+  var connMode = document.getElementById("conn-mode");
+  var tabButtons = Array.from(document.querySelectorAll(".tab-btn"));
+
+  var activeTab = "monitor";
+  var pushedChannels = {};
+  var aiOutputText = "";
+  var aiRunning = false;
+  var aiAbort = null;
+  var aiModels = [];
+  var aiDefaultModel = "";
+  var aiDefaultThinking = "medium";
+  var aiSelectedModel = "";
+  var aiSelectedThinking = "";
+  var THINKING_LABELS = { off: "关闭思考", minimal: "极简", low: "低思考", medium: "中思考", high: "高思考", xhigh: "很高", max: "最高" };
+  try {
+    var savedAi = JSON.parse(localStorage.getItem("panel-session-status.ai.v1") || "{}");
+    if (typeof savedAi.model === "string") aiSelectedModel = savedAi.model;
+    if (typeof savedAi.thinkingLevel === "string") aiSelectedThinking = savedAi.thinkingLevel;
+  } catch (e) {}
+  var memoryQuery = "";
+  var memoryHits = [];
+  var memoryStatus = "";
+  var noteTitle = "";
+  var noteBody = "";
 
   var latest = null;
   var currentSignature = "";
@@ -853,10 +928,241 @@
     return busy;
   }
 
+  function renderPushCards() {
+    var keys = Object.keys(pushedChannels);
+    if (keys.length === 0) return;
+    var clearBtn = el("button", "ghost small", "清空推送");
+    clearBtn.type = "button";
+    clearBtn.addEventListener("click", function () {
+      pushedChannels = {};
+      render();
+    });
+    root.appendChild(sectionHead("AI 推送频道 · " + keys.length, clearBtn));
+    keys.sort(function (a, b) { return (pushedChannels[b].pushedAt || 0) - (pushedChannels[a].pushedAt || 0); });
+    for (var i = 0; i < keys.length; i += 1) {
+      var rec = pushedChannels[keys[i]];
+      var card = el("div", "card glass push-card");
+      var head = el("div", "card-head");
+      head.appendChild(el("span", "pill", rec.channel));
+      head.appendChild(el("span", "card-title", rec.summary || "来自主对话的实时推送"));
+      head.appendChild(el("span", "at", formatClock(rec.pushedAt || Date.now())));
+      card.appendChild(head);
+      var payloadText = typeof rec.data === "string" ? rec.data : JSON.stringify(rec.data, null, 2);
+      card.appendChild(el("pre", "push-pre", payloadText));
+      var sendBtn = el("button", "ghost small", "回传主会话继续聊");
+      sendBtn.type = "button";
+      (function (record, text) {
+        sendBtn.addEventListener("click", function () {
+          pidesktop.session.send({ text: "【来自会话监控面板推送：" + record.channel + "】\n" + text, mode: "insert" })
+            .catch(function (err) { banner.hidden = false; banner.textContent = err.message; });
+        });
+      })(rec, payloadText);
+      card.appendChild(sendBtn);
+      root.appendChild(card);
+    }
+  }
+
+  function renderAiTab() {
+    var card = el("div", "card glass tool-box");
+    card.appendChild(el("strong", null, "零 Key AI 进度摘要"));
+    card.appendChild(el("div", "mem-item-meta", "直接复用本机已配模型，无需填 Key；支持自选模型与思考等级。"));
+    var pickerRow = el("div", "tool-row");
+    var modelSelect = el("select", "tool-input");
+    modelSelect.title = "选择推理模型";
+    var optDefM = document.createElement("option");
+    optDefM.value = "";
+    optDefM.textContent = aiDefaultModel ? "默认模型（" + aiDefaultModel.split("/").pop() + "）" : "跟随默认模型";
+    modelSelect.appendChild(optDefM);
+    for (var mi = 0; mi < aiModels.length; mi += 1) {
+      var m = aiModels[mi];
+      var opt = document.createElement("option");
+      opt.value = m.ref;
+      opt.textContent = m.name + " (" + m.provider + ")";
+      modelSelect.appendChild(opt);
+    }
+    modelSelect.value = aiSelectedModel;
+    modelSelect.addEventListener("change", function () {
+      aiSelectedModel = modelSelect.value;
+      try { localStorage.setItem("panel-session-status.ai.v1", JSON.stringify({ model: aiSelectedModel, thinkingLevel: aiSelectedThinking })); } catch (e) {}
+      render();
+    });
+    var activeRef = aiSelectedModel || aiDefaultModel;
+    var activeMeta = aiModels.find(function (item) { return item.ref === activeRef; });
+    var levels = (activeMeta && activeMeta.thinkingLevels && activeMeta.thinkingLevels.length) ? activeMeta.thinkingLevels : ["off", "minimal", "low", "medium", "high"];
+    var thinkSelect = el("select", "tool-input");
+    thinkSelect.title = "选择思考等级";
+    thinkSelect.style.maxWidth = "128px";
+    var optDefT = document.createElement("option");
+    optDefT.value = "";
+    optDefT.textContent = "默认（" + (THINKING_LABELS[aiDefaultThinking] || aiDefaultThinking) + "）";
+    thinkSelect.appendChild(optDefT);
+    for (var ti = 0; ti < levels.length; ti += 1) {
+      var lv = levels[ti];
+      var tOpt = document.createElement("option");
+      tOpt.value = lv;
+      tOpt.textContent = THINKING_LABELS[lv] || lv;
+      thinkSelect.appendChild(tOpt);
+    }
+    thinkSelect.value = levels.indexOf(aiSelectedThinking) >= 0 ? aiSelectedThinking : "";
+    thinkSelect.addEventListener("change", function () {
+      aiSelectedThinking = thinkSelect.value;
+      try { localStorage.setItem("panel-session-status.ai.v1", JSON.stringify({ model: aiSelectedModel, thinkingLevel: aiSelectedThinking })); } catch (e) {}
+    });
+    pickerRow.appendChild(modelSelect);
+    pickerRow.appendChild(thinkSelect);
+    card.appendChild(pickerRow);
+
+    var row = el("div", "tool-row");
+    var runBtn = el("button", "ghost", aiRunning ? "停止生成" : "AI 总结当前状态");
+    runBtn.type = "button";
+    runBtn.addEventListener("click", function () {
+      if (aiRunning && aiAbort) { aiAbort.abort(); return; }
+      var busy = latest ? busySessions(latest) : [];
+      var summaryContext = JSON.stringify({
+        running: busy.map(function (s) { return { title: s.title, status: s.status, tools: (s.currentTools || []).map(function (t) { return t.name; }), todo: s.todoSummary }; }),
+        recentFinished: finished.slice(0, 6),
+        pendingPermissions: (latest && latest.pendingPermissions) || 0,
+        pendingQuestions: (latest && latest.pendingQuestions) || 0
+      }, null, 2);
+      aiRunning = true;
+      aiOutputText = "";
+      aiAbort = new AbortController();
+      render();
+      var req = {
+        systemPrompt: "你是桌面监控助手，请用精炼中文给出 3-5 条要点总结当前所有会话进展、阻塞风险与建议动作。",
+        prompt: "以下是当前 PiDesktop 会话实时状态：\n" + summaryContext,
+        signal: aiAbort.signal,
+        onDelta: function (chunk) {
+          aiOutputText += chunk;
+          var pre = root.querySelector(".ai-out");
+          if (pre) pre.textContent = aiOutputText;
+        }
+      };
+      if (aiSelectedModel) req.model = aiSelectedModel;
+      if (aiSelectedThinking) req.thinkingLevel = aiSelectedThinking;
+      pidesktop.ai.stream(req).then(function (done) {
+        if (!aiOutputText && done && done.text) aiOutputText = done.text;
+      }).catch(function (err) {
+        aiOutputText = (aiOutputText ? aiOutputText + "\n\n" : "") + "提示：" + (err && err.message ? err.message : String(err));
+      }).finally(function () {
+        aiRunning = false;
+        aiAbort = null;
+        render();
+      });
+    });
+    row.appendChild(runBtn);
+    if (aiOutputText && !aiRunning) {
+      var toChat = el("button", "ghost", "填入主会话");
+      toChat.type = "button";
+      toChat.addEventListener("click", function () {
+        pidesktop.session.send({ text: "基于当前会话监控摘要，请继续：\n" + aiOutputText, mode: "insert" })
+          .catch(function (err) { banner.hidden = false; banner.textContent = err.message; });
+      });
+      row.appendChild(toChat);
+    }
+    card.appendChild(row);
+    card.appendChild(el("pre", "ai-out", aiOutputText || "点击上方按钮，零配置调用平台模型生成实时进展简报。"));
+    root.appendChild(card);
+  }
+
+  function renderMemoryTab() {
+    var searchCard = el("div", "card glass tool-box");
+    searchCard.appendChild(el("strong", null, "长期记忆速查"));
+    var searchRow = el("div", "tool-row");
+    var input = el("input", "tool-input");
+    input.placeholder = "输入关键词检索项目库与助手记忆…";
+    input.value = memoryQuery;
+    input.addEventListener("input", function () { memoryQuery = input.value; });
+    var searchBtn = el("button", "ghost", "检索");
+    searchBtn.type = "button";
+    var doSearch = function () {
+      memoryStatus = "检索中…";
+      render();
+      pidesktop.memory.search({ query: memoryQuery, limit: 8 })
+        .then(function (res) {
+          memoryHits = (res && res.data && res.data.hits) || [];
+          memoryStatus = memoryHits.length > 0 ? "命中 " + memoryHits.length + " 条记忆" : "未命中相关记忆";
+          render();
+        })
+        .catch(function (err) {
+          memoryHits = [];
+          memoryStatus = "失败：" + (err && err.message ? err.message : String(err));
+          render();
+        });
+    };
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") doSearch(); });
+    searchBtn.addEventListener("click", doSearch);
+    searchRow.appendChild(input);
+    searchRow.appendChild(searchBtn);
+    searchCard.appendChild(searchRow);
+    if (memoryStatus) searchCard.appendChild(el("div", "mem-item-meta", memoryStatus));
+    for (var i = 0; i < memoryHits.length; i += 1) {
+      var entry = memoryHits[i].entry;
+      var item = el("div", "mem-item");
+      var head = el("div", "mem-item-head");
+      head.appendChild(el("span", "pill", entry.library === "project" ? "项目库" : "助手库"));
+      head.appendChild(el("span", null, entry.title));
+      item.appendChild(head);
+      item.appendChild(el("p", "mem-item-body", entry.body));
+      item.appendChild(el("div", "mem-item-meta", "[" + entry.kind + "] 依据：" + entry.evidence));
+      searchCard.appendChild(item);
+    }
+    root.appendChild(searchCard);
+
+    var saveCard = el("div", "card glass tool-box");
+    saveCard.appendChild(el("strong", null, "随手沉淀一条记忆"));
+    var titleInput = el("input", "tool-input");
+    titleInput.placeholder = "一句话结论（如：项目构建必须先跑 tsc）";
+    titleInput.value = noteTitle;
+    titleInput.addEventListener("input", function () { noteTitle = titleInput.value; });
+    var bodyInput = el("textarea", "tool-textarea");
+    bodyInput.placeholder = "补充关键细节或边界条件…";
+    bodyInput.value = noteBody;
+    bodyInput.addEventListener("input", function () { noteBody = bodyInput.value; });
+    var saveRow = el("div", "tool-row");
+    var saveBtn = el("button", "ghost", "写入项目记忆库");
+    saveBtn.type = "button";
+    saveBtn.addEventListener("click", function () {
+      if (!noteTitle.trim() || !noteBody.trim()) { memoryStatus = "请填写结论和细节"; render(); return; }
+      pidesktop.memory.save({
+        kind: "decision",
+        title: noteTitle.trim(),
+        body: noteBody.trim(),
+        evidence: "用户通过会话监控面板记录（" + new Date().toISOString().slice(0, 10) + "）"
+      }).then(function (res) {
+        if (res && res.data && res.data.saved) {
+          noteTitle = "";
+          noteBody = "";
+          memoryStatus = "已写入项目记忆库：" + res.data.entry.id;
+        } else {
+          memoryStatus = (res && res.data && res.data.reason) || "未写入（可能与既有记忆重复）";
+        }
+        render();
+      }).catch(function (err) {
+        memoryStatus = "写入失败：" + (err && err.message ? err.message : String(err));
+        render();
+      });
+    });
+    saveRow.appendChild(saveBtn);
+    saveCard.appendChild(titleInput);
+    saveCard.appendChild(bodyInput);
+    saveCard.appendChild(saveRow);
+    root.appendChild(saveCard);
+  }
+
   function render() {
     var data = latest;
     var scrollTop = root.scrollTop;
     root.textContent = "";
+    if (activeTab === "ai") {
+      renderAiTab();
+      return;
+    }
+    if (activeTab === "memory") {
+      renderMemoryTab();
+      return;
+    }
+    renderPushCards();
     if (!data) {
       root.appendChild(el("div", "empty", "等待状态数据…"));
       return;
@@ -888,7 +1194,7 @@
       for (var f = 0; f < finished.length; f += 1) root.appendChild(renderResult(finished[f]));
     }
 
-    if (busy.length === 0 && finished.length === 0) root.appendChild(renderEmpty());
+    if (busy.length === 0 && finished.length === 0 && Object.keys(pushedChannels).length === 0) root.appendChild(renderEmpty());
     root.scrollTop = scrollTop;
   }
 
@@ -899,6 +1205,17 @@
       count.textContent = n + " 运行中";
     } else {
       count.hidden = true;
+    }
+    var pendingPerm = (data && data.pendingPermissions) || 0;
+    var pendingQ = (data && data.pendingQuestions) || 0;
+    if (pendingPerm > 0 || pendingQ > 0) {
+      var parts = [];
+      if (pendingPerm > 0) parts.push(pendingPerm + " 待审批");
+      if (pendingQ > 0) parts.push(pendingQ + " 待回答");
+      alertPill.hidden = false;
+      alertPill.textContent = parts.join(" · ");
+    } else {
+      alertPill.hidden = true;
     }
   }
 
@@ -954,27 +1271,31 @@
     return parts.join("\n");
   }
 
+  function applyState(data) {
+    failures = 0;
+    setConnected(true);
+    trackFinished(data);
+    var next = signature(data);
+    var changed = next !== currentSignature;
+    latest = data;
+    currentSignature = next;
+    meta.textContent = formatClock(data.generatedAt || Date.now());
+    var app = data.app || {};
+    appInfo.textContent = [app.agentName, app.version ? "v" + app.version : ""].filter(Boolean).join(" · ") || "ChatAnyTime";
+    renderCount(data);
+    if (activeTab === "monitor") {
+      if (changed) render();
+      else tickElapsed();
+    }
+  }
+
   function poll() {
     fetch(ENDPOINT, { cache: "no-store" })
       .then(function (response) {
         if (!response.ok) throw new Error("HTTP " + response.status);
         return response.json();
       })
-      .then(function (data) {
-        failures = 0;
-        setConnected(true);
-        trackFinished(data);
-        var next = signature(data);
-        var changed = next !== currentSignature;
-        latest = data;
-        currentSignature = next;
-        meta.textContent = formatClock(data.generatedAt || Date.now());
-        var app = data.app || {};
-        appInfo.textContent = [app.agentName, app.version ? "v" + app.version : ""].filter(Boolean).join(" · ") || "ChatAnyTime";
-        renderCount(data);
-        if (changed) render();
-        else tickElapsed();
-      })
+      .then(applyState)
       .catch(function () {
         failures += 1;
         setConnected(false);
@@ -982,16 +1303,47 @@
       });
   }
 
-  document.getElementById("show-main").addEventListener("click", function () {
-    fetch(ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "show-main" })
-    }).catch(function () { /* 主界面打不开也不该让面板报错 */ });
+  function showMain() {
+    pidesktop.action("show-main").catch(function () { /* 主界面打不开也不该让面板报错 */ });
+  }
+
+  document.getElementById("show-main").addEventListener("click", showMain);
+  alertPill.addEventListener("click", showMain);
+  tabButtons.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      activeTab = btn.dataset.tab || "monitor";
+      tabButtons.forEach(function (other) { other.classList.toggle("active", other === btn); });
+      render();
+    });
   });
 
-  poll();
-  setInterval(poll, POLL_MS);
+  // 优先走 SSE 实时事件流（含 state 与 AI 反向 push），保留 1 秒计时器仅刷新工具耗时。
+  if (typeof EventSource !== "undefined") {
+    pidesktop.onState(applyState);
+    pidesktop.onPush(function (record) {
+      pushedChannels[record.channel || "default"] = record;
+      if (activeTab === "monitor") render();
+    });
+    pidesktop.getPushedState().then(function (snap) {
+      if (snap && snap.channels) {
+        pushedChannels = snap.channels;
+        if (activeTab === "monitor") render();
+      }
+    }).catch(function () {});
+    pidesktop.ai.models().then(function (res) {
+      if (res && res.ok && Array.isArray(res.models)) {
+        aiModels = res.models;
+        aiDefaultModel = res.defaultModel || "";
+        aiDefaultThinking = res.defaultThinkingLevel || "medium";
+        if (activeTab === "ai") render();
+      }
+    }).catch(function () {});
+    setInterval(tickElapsed, POLL_MS);
+  } else {
+    connMode.textContent = "每 1 秒刷新";
+    poll();
+    setInterval(poll, POLL_MS);
+  }
 })();
 </script>
 </body>

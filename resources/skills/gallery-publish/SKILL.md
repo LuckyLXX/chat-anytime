@@ -117,6 +117,52 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
 
 **安全边界**：面板页的代码等同**受信任的本地代码**——平台为它放宽跨域、它能读本机会话状态端点。因此面板入口只能是你自己（或用户审查过的）本地文件，不要把远程页面、第三方脚本、来路不明的 HTML 当面板入口发布。
 
+### 平台 AI 底座能力与零依赖 SDK（`./__pidesktop_sdk.js`）
+
+面板页无需配置 API Key 即可直接复用 PiDesktop 的平台能力。直接用 ES Module 引入平台虚拟脚本即可（也支持直接 `fetch` 对应虚拟端点）：
+
+```html
+<script type="module">
+  import { pidesktop } from "./__pidesktop_sdk.js";
+
+  // 1. 实时状态事件流（替代 setInterval 轮询；含 sessions / live / pendingPermissions / pendingQuestions）
+  const stop = pidesktop.onState((state) => {
+    console.log("待审批权限：", state.pendingPermissions, "运行中会话：", state.live.length);
+  });
+
+  // 2. 零 Key 流式 AI 推理（需发布时声明 capabilities: ["ai.complete"]）
+  //    可先用 pidesktop.ai.models() 获取本机已配模型与各自支持的思考等级（零 Key 暴露）
+  const catalog = await pidesktop.ai.models();
+  const result = await pidesktop.ai.stream({
+    model: catalog.defaultModel,          // 可选：指定 "provider/modelId"
+    thinkingLevel: "medium",              // 可选：off / minimal / low / medium / high / xhigh / max（自动按模型钳位）
+    systemPrompt: "你是精炼的中文润色助手",
+    prompt: "帮我润色这段话...",
+    onDelta: (chunk) => { outputEl.textContent += chunk; }
+  });
+
+  // 3. 把结果/任务派发回主会话（需发布时声明 capabilities: ["session.send"]）
+  await pidesktop.session.send({ text: "请基于以下结果继续分析...", mode: "insert" });
+
+  // 4. 读写长期记忆（需声明 capabilities: ["memory.read"] / ["memory.write"]）
+  const { data } = await pidesktop.memory.search({ query: "架构", limit: 8 });
+  await pidesktop.memory.save({ kind: "decision", title: "示例结论", body: "细节...", evidence: "2026-12-02 面板记录" });
+
+  // 5. 接收主对话 AI 通过 gallery_panel_push 反向推来的结构化数据（无需重写 HTML）
+  const latestPush = await pidesktop.getPushedState();
+  const stopPush = pidesktop.onPush((record) => {
+    console.log("收到 AI 推送：", record.channel, record.summary, record.data);
+  });
+</script>
+```
+
+能力授权与护栏口径：
+- **默认全关**：发布 `kind=panel` 时按需传 `capabilities: ["ai.complete", "session.send", "memory.read", "memory.write"]`（用户也能在作品墙卡片右上角「编辑」里随时开关）。
+- **`ai.complete`（`GET/POST ./__pidesktop_ai.json`）**：`GET`（`pidesktop.ai.models()`）返回本机已配可用模型、默认模型及各模型支持的思考等级；`POST` 支持 `model` 与 `thinkingLevel` 参数（自动按模型能力钳位，也可在作品墙「编辑」里为单个作品绑定默认模型与思考等级）。**API Key 始终留在平台进程内、绝不暴露给面板页面**；单作品内置并发上限（2 路）与频控（20 次/分钟），防止死循环烧额度。
+- **`session.send`（`POST ./__pidesktop_session.json`）**：支持 `mode: "insert"`（缺省，安全写入输入框）或 `"send"`（直接提交），可选 `newSession: true` 在作品工作区新开干净话题。
+- **`memory.read` / `memory.write`（`POST ./__pidesktop_memory.json`）**：复用 PiDesktop 双库 SQLite FTS5 检索与三道写入门禁（`kind` + 必填 `evidence` + 正文 ≤800 字 + 自动查重）；支持 `search` / `get` / `save`。
+- **`./__pidesktop_events`（SSE）与 `gallery_panel_push`**：所有面板默认可读 `state`（实时会话/待审批/待提问）与 `push`（接收主对话 AI 调用 `gallery_panel_push` 推来的结构化数据，并可通过 `GET ./__pidesktop_push.json` 读最近快照）。
+
 ## 七、封面（每个作品都要有）
 
 **2026-10-28 起，作品墙的每张卡片都必须有封面**；发布时平台按下面的顺序取图，第一个成功的胜出：

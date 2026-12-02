@@ -37,6 +37,7 @@
   }
   .handle .dot { width: 8px; height: 8px; border-radius: 50%; background: #4f6b63; }
   .handle .dot.busy { background: #e8a33d; }
+  .handle .dot.alert { background: #e55353; box-shadow: 0 0 0 3px rgba(229, 83, 83, .35); }
   .handle:hover .tab { color: #ffffff; border-color: #c93a50; }
 
   /* —— 展开态：完整面板 —— */
@@ -51,6 +52,12 @@
     background: rgba(234, 246, 239, .12); color: #eaf6ef; font-size: 12px;
   }
   .panel header button:hover { background: #c93a50; }
+  .tabs { display: flex; gap: 4px; padding: 8px 8px 0; }
+  .tabs button {
+    flex: 1; border: 1px solid rgba(234, 246, 239, .16); border-radius: 7px; padding: 4px 6px;
+    background: rgba(234, 246, 239, .06); color: #9fc3b2; font-size: 11.5px; cursor: pointer;
+  }
+  .tabs button.active { background: rgba(126, 214, 175, .2); color: #eaf6ef; border-color: rgba(126, 214, 175, .5); font-weight: 600; }
   .list { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
   .item { border-radius: 9px; background: rgba(234, 246, 239, .07); padding: 8px 10px; }
   .item .row { display: flex; align-items: center; gap: 6px; }
@@ -59,6 +66,12 @@
   .item.busy .state { color: #e8a33d; }
   .item .todo { margin: 4px 0 0; font-size: 11px; color: #9fc3b2; }
   .empty { color: #9fc3b2; text-align: center; margin-top: 24px; }
+  .field { width: 100%; box-sizing: border-box; border: 1px solid rgba(234, 246, 239, .2); border-radius: 8px; padding: 7px 8px; background: rgba(0, 0, 0, .25); color: #eaf6ef; font: inherit; font-size: 12px; }
+  .field-area { min-height: 76px; resize: vertical; }
+  .btn-row { display: flex; gap: 6px; }
+  .btn { flex: 1; border: 0; border-radius: 7px; padding: 6px 8px; cursor: pointer; background: rgba(126, 214, 175, .2); color: #eaf6ef; font-size: 11.5px; }
+  .btn:hover { background: rgba(126, 214, 175, .35); }
+  .out { margin: 0; padding: 8px; border-radius: 8px; background: rgba(0, 0, 0, .25); color: #d8efe4; font-size: 11.5px; white-space: pre-wrap; word-break: break-word; }
 
   /* 两态开关由 body[data-mode] 驱动 */
   body[data-mode="collapsed"] .handle { display: flex; }
@@ -67,25 +80,39 @@
 </head>
 <body>
   <div class="shell">
-    <div class="handle" id="handle"><span class="dot" id="dot"></span><span class="tab">会话速览</span></div>
+    <div class="handle" id="handle"><span class="dot" id="dot"></span><span class="tab">工作抽屉</span></div>
     <div class="panel">
       <header>
-        <strong>会话速览</strong>
+        <strong>工作抽屉</strong>
         <button id="collapse" type="button">收起</button>
         <button id="close" type="button">关闭</button>
       </header>
+      <div class="tabs">
+        <button type="button" class="active" data-tab="sessions">会话</button>
+        <button type="button" data-tab="ai">AI 速记</button>
+        <button type="button" data-tab="memory">记忆</button>
+      </div>
       <div class="list" id="list"></div>
     </div>
   </div>
-<script>
-  "use strict";
+<script type="module">
+  import { pidesktop } from "./__pidesktop_sdk.js";
+
   const list = document.getElementById("list");
   const dot = document.getElementById("dot");
-  const COLLAPSED_MAX = 60; // 窗口宽 <= 60px 视为收起态（把手厚 40，留了容差）
-
-  function post(action) {
-    fetch("./__pidesktop_state.json", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action }) }).catch(() => undefined);
-  }
+  const tabBtns = Array.from(document.querySelectorAll(".tabs button"));
+  const COLLAPSED_MAX = 60;
+  let activeTab = "sessions";
+  let lastState = null;
+  let latestPush = null;
+  let aiInput = "";
+  let aiResult = "";
+  let aiModels = [];
+  let aiSelectedModel = "";
+  let aiSelectedThinking = "";
+  let memQuery = "";
+  let memHits = [];
+  let memMsg = "";
 
   function applyMode() {
     document.body.dataset.mode = window.innerWidth <= COLLAPSED_MAX ? "collapsed" : "expanded";
@@ -93,21 +120,135 @@
   window.addEventListener("resize", applyMode);
   applyMode();
 
-  function text(parent, className, content) {
-    const node = document.createElement(className);
+  function text(parent, tag, content) {
+    const node = document.createElement(tag);
     node.textContent = content;
     parent.append(node);
     return node;
   }
 
-  function render(state) {
-    const live = state && Array.isArray(state.live) ? state.live : [];
-    const busy = live.filter((session) => session.busy);
-    dot.classList.toggle("busy", busy.length > 0);
+  function render() {
     list.replaceChildren();
+    if (activeTab === "ai") {
+      const pickerRow = document.createElement("div");
+      pickerRow.className = "btn-row";
+      const modelSel = document.createElement("select");
+      modelSel.className = "field";
+      const defM = document.createElement("option");
+      defM.value = ""; defM.textContent = "默认模型";
+      modelSel.append(defM);
+      for (const m of aiModels) {
+        const opt = document.createElement("option");
+        opt.value = m.ref; opt.textContent = `${m.name} (${m.provider})`;
+        modelSel.append(opt);
+      }
+      modelSel.value = aiSelectedModel;
+      modelSel.addEventListener("change", () => { aiSelectedModel = modelSel.value; render(); });
+      const thinkSel = document.createElement("select");
+      thinkSel.className = "field";
+      thinkSel.style.maxWidth = "96px";
+      const levels = aiModels.find((m) => m.ref === aiSelectedModel)?.thinkingLevels || ["off", "low", "medium", "high"];
+      const defT = document.createElement("option");
+      defT.value = ""; defT.textContent = "默认思考";
+      thinkSel.append(defT);
+      for (const lv of levels) {
+        const opt = document.createElement("option");
+        opt.value = lv; opt.textContent = lv;
+        thinkSel.append(opt);
+      }
+      thinkSel.value = levels.includes(aiSelectedThinking) ? aiSelectedThinking : "";
+      thinkSel.addEventListener("change", () => { aiSelectedThinking = thinkSel.value; });
+      pickerRow.append(modelSel, thinkSel);
+
+      const area = document.createElement("textarea");
+      area.className = "field field-area";
+      area.placeholder = "贴入一段文本：可一键零 Key AI 润色/总结，或直接派发到主会话…";
+      area.value = aiInput;
+      area.addEventListener("input", () => { aiInput = area.value; });
+      const row = document.createElement("div");
+      row.className = "btn-row";
+      const polishBtn = text(row, "button", "AI 精炼润色");
+      polishBtn.className = "btn"; polishBtn.type = "button";
+      const sendBtn = text(row, "button", "发到主会话");
+      sendBtn.className = "btn"; sendBtn.type = "button";
+      const out = text(list, "pre", aiResult || "结果会流式显示在这里。");
+      out.className = "out";
+      polishBtn.addEventListener("click", async () => {
+        if (!aiInput.trim()) return;
+        aiResult = "";
+        out.textContent = "思考中…";
+        try {
+          const done = await pidesktop.ai.stream({
+            ...(aiSelectedModel ? { model: aiSelectedModel } : {}),
+            ...(aiSelectedThinking ? { thinkingLevel: aiSelectedThinking } : {}),
+            systemPrompt: "你是精炼的中文编辑，请润色并提炼以下内容的要点。",
+            prompt: aiInput,
+            onDelta: (chunk) => { aiResult += chunk; out.textContent = aiResult; }
+          });
+          if (!aiResult && done?.text) { aiResult = done.text; out.textContent = aiResult; }
+        } catch (err) {
+          aiResult = err?.message || "调用失败";
+          out.textContent = aiResult;
+        }
+      });
+      sendBtn.addEventListener("click", async () => {
+        const content = (aiResult || aiInput).trim();
+        if (!content) return;
+        try {
+          await pidesktop.session.send({ text: content, mode: "insert" });
+          out.textContent = "已填入主会话输入框。";
+        } catch (err) {
+          out.textContent = err?.message || "派发失败";
+        }
+      });
+      list.replaceChildren(pickerRow, area, row, out);
+      return;
+    }
+
+    if (activeTab === "memory") {
+      const input = document.createElement("input");
+      input.className = "field";
+      input.placeholder = "搜索长期记忆关键词，回车查询…";
+      input.value = memQuery;
+      input.addEventListener("input", () => { memQuery = input.value; });
+      const btn = document.createElement("button");
+      btn.className = "btn"; btn.type = "button"; btn.textContent = "检索记忆";
+      const runSearch = async () => {
+        memMsg = "检索中…"; render();
+        try {
+          const res = await pidesktop.memory.search({ query: memQuery, limit: 6 });
+          memHits = res?.data?.hits || [];
+          memMsg = memHits.length ? `找到 ${memHits.length} 条记忆` : "没有匹配记录";
+        } catch (err) {
+          memHits = []; memMsg = err?.message || "查询失败";
+        }
+        render();
+      };
+      input.addEventListener("keydown", (e) => { if (e.key === "Enter") void runSearch(); });
+      btn.addEventListener("click", () => void runSearch());
+      list.append(input, btn);
+      if (memMsg) text(list, "div", memMsg).className = "todo";
+      for (const hit of memHits) {
+        const card = document.createElement("div");
+        card.className = "item";
+        text(card, "div", hit.entry.title).className = "name";
+        text(card, "div", hit.entry.body).className = "todo";
+        list.append(card);
+      }
+      return;
+    }
+
+    if (latestPush) {
+      const card = document.createElement("div");
+      card.className = "item busy";
+      text(card, "div", `AI 推送 · ${latestPush.channel}`).className = "state";
+      text(card, "div", latestPush.summary || (typeof latestPush.data === "string" ? latestPush.data : JSON.stringify(latestPush.data))).className = "todo";
+      list.append(card);
+    }
+
+    const live = lastState && Array.isArray(lastState.live) ? lastState.live : [];
     if (live.length === 0) {
-      text(list, "div", "").className = "empty";
-      list.firstChild.textContent = "（没有活着的会话）";
+      text(list, "div", "（没有活着的会话）").className = "empty";
       return;
     }
     for (const session of live) {
@@ -126,23 +267,42 @@
     }
   }
 
-  function refresh() {
-    fetch("./__pidesktop_state.json", { cache: "no-store" })
-      .then((response) => (response.ok ? response.json() : null))
-      .then(render)
-      .catch(() => {
-        list.replaceChildren();
-        const empty = text(list, "div", "（读不到会话状态）");
-        empty.className = "empty";
-      });
+  function onState(state) {
+    lastState = state;
+    const live = state && Array.isArray(state.live) ? state.live : [];
+    const busy = live.filter((session) => session.busy);
+    const hasAlert = (state?.pendingPermissions || 0) > 0 || (state?.pendingQuestions || 0) > 0;
+    dot.classList.toggle("alert", hasAlert);
+    dot.classList.toggle("busy", !hasAlert && busy.length > 0);
+    if (activeTab === "sessions") render();
   }
 
-  document.getElementById("handle").addEventListener("click", () => post("toggle"));
-  document.getElementById("collapse").addEventListener("click", () => post("toggle"));
-  document.getElementById("close").addEventListener("click", () => post("close"));
+  tabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      activeTab = btn.dataset.tab || "sessions";
+      tabBtns.forEach((other) => other.classList.toggle("active", other === btn));
+      render();
+    });
+  });
 
-  refresh();
-  window.setInterval(refresh, 5000);
+  document.getElementById("handle").addEventListener("click", () => void pidesktop.action("toggle").catch(() => undefined));
+  document.getElementById("collapse").addEventListener("click", () => void pidesktop.action("toggle").catch(() => undefined));
+  document.getElementById("close").addEventListener("click", () => void pidesktop.action("close").catch(() => undefined));
+
+  pidesktop.onState(onState);
+  pidesktop.onPush((record) => {
+    latestPush = record;
+    if (activeTab === "sessions") render();
+  });
+  void pidesktop.getPushedState().then((snap) => {
+    if (snap?.latest) { latestPush = snap.latest; if (activeTab === "sessions") render(); }
+  }).catch(() => undefined);
+  void pidesktop.ai.models().then((res) => {
+    if (res?.ok && Array.isArray(res.models)) {
+      aiModels = res.models;
+      if (activeTab === "ai") render();
+    }
+  }).catch(() => undefined);
 </script>
 </body>
 </html>

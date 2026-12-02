@@ -13,6 +13,46 @@
 
 import { layoutGraph } from "./graph.js";
 
+/** 面板底座 SDK（仅在 pidesktop-file:// 面板窗口内可用；直连 8791 时静默降级为 null）。 */
+let hostSdk = null;
+const AI_PREFS_KEY = "git-manager.ai-prefs.v1";
+const THINKING_LABEL = { off: "关闭思考", minimal: "极简思考", low: "低思考", medium: "中思考", high: "高思考", xhigh: "很高思考", max: "最高思考" };
+const aiState = {
+  running: false,
+  title: "",
+  text: "",
+  abort: null,
+  memoryHits: null,
+  memoryQuery: "",
+  pushed: null,
+  models: [],
+  defaultModel: "",
+  defaultThinkingLevel: "medium",
+  selectedModel: "",
+  selectedThinkingLevel: ""
+};
+function loadAiPrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AI_PREFS_KEY) || "{}");
+    if (typeof raw.model === "string") aiState.selectedModel = raw.model;
+    if (typeof raw.thinkingLevel === "string") aiState.selectedThinkingLevel = raw.thinkingLevel;
+  } catch { /* ignore */ }
+}
+function saveAiPrefs() {
+  try {
+    localStorage.setItem(AI_PREFS_KEY, JSON.stringify({ model: aiState.selectedModel, thinkingLevel: aiState.selectedThinkingLevel }));
+  } catch { /* ignore */ }
+}
+async function loadHostSdk() {
+  if (location.protocol !== "pidesktop-file:") return null;
+  try {
+    const mod = await import("./__pidesktop_sdk.js");
+    return mod?.pidesktop ?? null;
+  } catch {
+    return null;
+  }
+}
+
 const BRIDGE_PORT = 8791;
 /**
  * 面板页（pidesktop-file://）连本地桥；由桥自己 serve 时同源直连（开发 / 降级通道）。
@@ -772,7 +812,11 @@ function renderDetail() {
       head.append(body);
     }
   }
+  if (hostSdk) {
+    head.append(buildCommitAiBar(detail));
+  }
   dom.detailPane.append(head);
+  appendHostPanels();
 
   const sectionHead = el("div", "section-head");
   sectionHead.append(el("h3", undefined, `${detail.stats.files} 个文件变更`));
@@ -1113,7 +1157,297 @@ function renderStatusOverview(status) {
   note.append(el("span", "recent-text", "这个作品是只读的：不做暂存、提交、丢弃改动"));
   box.append(note);
 
+  if (hostSdk && total > 0) {
+    box.append(buildStatusAiBar(status));
+  }
+
   dom.detailPane.append(box);
+  appendHostPanels();
+}
+
+// —— PiDesktop 底座能力（AI 审查 / 提交说明 / 记忆联动 / 主会话派发 / AI 反向推送） ——
+
+function buildAiModelPickers() {
+  const wrap = el("div", "ai-pickers");
+  const modelSelect = document.createElement("select");
+  modelSelect.className = "ai-select";
+  modelSelect.title = "选择零 Key 推理模型（不选则用默认）";
+  const defaultOpt = document.createElement("option");
+  defaultOpt.value = "";
+  defaultOpt.textContent = aiState.defaultModel ? `默认模型（${aiState.defaultModel.split("/").pop()}）` : "跟随默认模型";
+  modelSelect.append(defaultOpt);
+  for (const m of aiState.models) {
+    const opt = document.createElement("option");
+    opt.value = m.ref;
+    opt.textContent = `${m.name} (${m.provider})`;
+    modelSelect.append(opt);
+  }
+  modelSelect.value = aiState.selectedModel;
+  modelSelect.addEventListener("change", () => {
+    aiState.selectedModel = modelSelect.value;
+    saveAiPrefs();
+    renderDetail();
+  });
+
+  const activeRef = aiState.selectedModel || aiState.defaultModel;
+  const activeMeta = aiState.models.find((m) => m.ref === activeRef);
+  const levels = activeMeta?.thinkingLevels?.length ? activeMeta.thinkingLevels : ["off", "minimal", "low", "medium", "high"];
+  const thinkSelect = document.createElement("select");
+  thinkSelect.className = "ai-select";
+  thinkSelect.title = "选择思考等级";
+  const defaultThinkOpt = document.createElement("option");
+  defaultThinkOpt.value = "";
+  defaultThinkOpt.textContent = `默认思考（${THINKING_LABEL[aiState.defaultThinkingLevel] || aiState.defaultThinkingLevel}）`;
+  thinkSelect.append(defaultThinkOpt);
+  for (const lv of levels) {
+    const opt = document.createElement("option");
+    opt.value = lv;
+    opt.textContent = THINKING_LABEL[lv] || lv;
+    thinkSelect.append(opt);
+  }
+  thinkSelect.value = levels.includes(aiState.selectedThinkingLevel) ? aiState.selectedThinkingLevel : "";
+  thinkSelect.addEventListener("change", () => {
+    aiState.selectedThinkingLevel = thinkSelect.value;
+    saveAiPrefs();
+  });
+  wrap.append(modelSelect, thinkSelect);
+  return wrap;
+}
+
+function buildCommitAiBar(detail) {
+  const bar = el("div", "ai-actions");
+  const reviewBtn = chipButton(aiState.running ? "停止 AI 审查" : "AI 审查此提交", () => void runCommitReview(detail), {
+    title: "零 Key 调用 PiDesktop 已配模型审查本次变更"
+  });
+  reviewBtn.classList.add("is-ai");
+  const sendBtn = chipButton("发到主会话分析", () => void sendCommitToSession(detail), {
+    title: "把提交 SHA、变更文件与审查结果填入 PiDesktop 主会话输入框"
+  });
+  const memBtn = chipButton("查相关记忆", () => void searchCommitMemories(detail), {
+    title: "按变更文件路径与关键词检索项目长期记忆"
+  });
+  const saveBtn = chipButton("沉淀为项目记忆", () => void saveCommitMemory(detail), {
+    title: "将本次提交要点或审查结论写入项目记忆库"
+  });
+  bar.append(reviewBtn, sendBtn, memBtn, saveBtn, buildAiModelPickers());
+  return bar;
+}
+
+function buildStatusAiBar(status) {
+  const bar = el("div", "ai-actions");
+  const msgBtn = chipButton(aiState.running ? "停止生成" : "AI 生成提交说明", () => void runCommitMessageDraft(status), {
+    title: "基于当前工作区变更文件零 Key 生成规范 Commit Message"
+  });
+  msgBtn.classList.add("is-ai");
+  const sendBtn = chipButton("把变更发到主会话", () => void sendStatusToSession(status), {
+    title: "将当前工作区改动清单发送到 PiDesktop 主会话"
+  });
+  bar.append(msgBtn, sendBtn, buildAiModelPickers());
+  return bar;
+}
+
+function appendHostPanels() {
+  if (aiState.pushed) {
+    const rec = aiState.pushed;
+    const card = el("div", "ai-panel is-push");
+    const head = el("div", "ai-panel-head");
+    head.append(el("strong", undefined, `AI 反向推送 · ${rec.channel}`));
+    if (rec.summary) head.append(el("span", "ai-panel-sub", rec.summary));
+    const headActions = el("div", "ai-panel-tools");
+    const targetSha = rec.data && typeof rec.data === "object" && typeof rec.data.sha === "string" ? rec.data.sha : undefined;
+    if (targetSha) {
+      headActions.append(chipButton(`查看 ${targetSha.slice(0, 7)}`, () => void selectCommit(targetSha)));
+    }
+    headActions.append(chipButton("收起", () => { aiState.pushed = null; renderDetail(); }));
+    head.append(headActions);
+    const body = el("pre", "ai-panel-body", typeof rec.data === "string" ? rec.data : JSON.stringify(rec.data, null, 2));
+    card.append(head, body);
+    dom.detailPane.prepend(card);
+  }
+  if (aiState.text || aiState.running) {
+    const card = el("div", "ai-panel");
+    const head = el("div", "ai-panel-head");
+    head.append(el("strong", undefined, aiState.title || "AI 分析"));
+    const tools = el("div", "ai-panel-tools");
+    if (aiState.text && !aiState.running) {
+      tools.append(chipButton("复制", () => copyText(aiState.text)));
+      tools.append(chipButton("清空", () => { aiState.text = ""; aiState.title = ""; renderDetail(); }));
+    }
+    head.append(tools);
+    const body = el("pre", "ai-panel-body", aiState.text || "正在分析…");
+    body.id = "gitAiStreamOut";
+    card.append(head, body);
+    dom.detailPane.append(card);
+  }
+  if (aiState.memoryHits) {
+    const card = el("div", "ai-panel");
+    const head = el("div", "ai-panel-head");
+    head.append(el("strong", undefined, `相关长期记忆（${aiState.memoryHits.length}）`));
+    if (aiState.memoryQuery) head.append(el("span", "ai-panel-sub", aiState.memoryQuery));
+    const tools = el("div", "ai-panel-tools");
+    tools.append(chipButton("关闭", () => { aiState.memoryHits = null; renderDetail(); }));
+    head.append(tools);
+    card.append(head);
+    if (aiState.memoryHits.length === 0) {
+      card.append(el("div", "ai-panel-empty", "当前工作区记忆库未命中与此次改动相关的条目。"));
+    } else {
+      const ul = el("div", "ai-mem-list");
+      for (const hit of aiState.memoryHits) {
+        const row = el("div", "ai-mem-item");
+        row.append(el("div", "ai-mem-title", `[${hit.entry.kind}] ${hit.entry.title}`));
+        row.append(el("div", "ai-mem-body", hit.entry.body));
+        ul.append(row);
+      }
+      card.append(ul);
+    }
+    dom.detailPane.append(card);
+  }
+}
+
+async function runCommitReview(detail) {
+  if (!hostSdk) return;
+  if (aiState.running && aiState.abort) {
+    aiState.abort.abort();
+    return;
+  }
+  const filesText = detail.files.slice(0, 30).map((f) => `${f.status} ${f.path} (+${f.add}/-${f.del})`).join("\n");
+  const patchSnippet = state.patch?.text ? `\n\n当前展开文件的补丁片段：\n${state.patch.text.slice(0, 6000)}` : "";
+  aiState.running = true;
+  aiState.title = `AI 审查 · ${detail.commit.shortSha}`;
+  aiState.text = "";
+  aiState.abort = new AbortController();
+  renderDetail();
+  try {
+    const done = await hostSdk.ai.stream({
+      ...(aiState.selectedModel ? { model: aiState.selectedModel } : {}),
+      ...(aiState.selectedThinkingLevel ? { thinkingLevel: aiState.selectedThinkingLevel } : {}),
+      systemPrompt: "你是资深代码审查工程师。请用中文分点输出：1) 变更摘要；2) 潜在风险与边界问题；3) 可落地的改进建议。简洁直接。",
+      prompt: `仓库：${state.repo?.root ?? ""}\n提交：${detail.commit.sha}\n标题：${detail.commit.subject}\n作者：${detail.commit.author}\n统计：${detail.stats.files} 文件 (+${detail.stats.add}/-${detail.stats.del})\n\n变更文件：\n${filesText}${patchSnippet}`,
+      signal: aiState.abort.signal,
+      onDelta: (chunk) => {
+        aiState.text += chunk;
+        const out = document.getElementById("gitAiStreamOut");
+        if (out) out.textContent = aiState.text;
+      }
+    });
+    if (!aiState.text && done?.text) aiState.text = done.text;
+    if (done?.model) aiState.title = `AI 审查 · ${detail.commit.shortSha}（${done.model.split("/").pop()}${done.thinkingLevel ? ` · ${done.thinkingLevel}` : ""}）`;
+  } catch (error) {
+    toast(error?.message || "AI 审查失败（请在作品编辑中开启 AI 对话推理能力）");
+  } finally {
+    aiState.running = false;
+    aiState.abort = null;
+    renderDetail();
+  }
+}
+
+async function runCommitMessageDraft(status) {
+  if (!hostSdk) return;
+  if (aiState.running && aiState.abort) {
+    aiState.abort.abort();
+    return;
+  }
+  const list = [
+    ...(status.staged || []).map((f) => `[staged ${f.status}] ${f.path}`),
+    ...(status.unstaged || []).map((f) => `[unstaged ${f.status}] ${f.path}`),
+    ...(status.untracked || []).map((f) => `[untracked] ${f.path}`)
+  ].slice(0, 60).join("\n");
+  aiState.running = true;
+  aiState.title = "AI 提交说明建议";
+  aiState.text = "";
+  aiState.abort = new AbortController();
+  renderDetail();
+  try {
+    const done = await hostSdk.ai.stream({
+      ...(aiState.selectedModel ? { model: aiState.selectedModel } : {}),
+      ...(aiState.selectedThinkingLevel ? { thinkingLevel: aiState.selectedThinkingLevel } : {}),
+      systemPrompt: "请根据改动文件清单给出 2 条 Conventional Commits 风格的中文提交信息建议（标题 + 简短要点）。",
+      prompt: `仓库：${state.repo?.root ?? ""}\n分支：${status.branch || "HEAD"}\n改动文件：\n${list}`,
+      signal: aiState.abort.signal,
+      onDelta: (chunk) => {
+        aiState.text += chunk;
+        const out = document.getElementById("gitAiStreamOut");
+        if (out) out.textContent = aiState.text;
+      }
+    });
+    if (!aiState.text && done?.text) aiState.text = done.text;
+  } catch (error) {
+    toast(error?.message || "AI 生成失败");
+  } finally {
+    aiState.running = false;
+    aiState.abort = null;
+    renderDetail();
+  }
+}
+
+async function sendCommitToSession(detail) {
+  if (!hostSdk) return;
+  const files = detail.files.slice(0, 20).map((f) => `- ${f.status} ${f.path} (+${f.add}/-${f.del})`).join("\n");
+  const reviewPart = aiState.text ? `\n\n面板初审意见：\n${aiState.text}` : "";
+  try {
+    await hostSdk.session.send({
+      text: `请帮我深入分析这个提交：\n仓库：${state.repo?.root ?? ""}\n提交：${detail.commit.shortSha} ${detail.commit.subject}\n文件：\n${files}${reviewPart}`,
+      mode: "insert"
+    });
+    toast("已填入 PiDesktop 主会话输入框");
+  } catch (error) {
+    toast(error?.message || "发送失败（请在作品编辑中开启「向主会话派发」）");
+  }
+}
+
+async function sendStatusToSession(status) {
+  if (!hostSdk) return;
+  const files = [
+    ...(status.staged || []).map((f) => `- [staged] ${f.path}`),
+    ...(status.unstaged || []).map((f) => `- [unstaged] ${f.path}`),
+    ...(status.untracked || []).map((f) => `- [untracked] ${f.path}`)
+  ].slice(0, 30).join("\n");
+  try {
+    await hostSdk.session.send({
+      text: `请帮我检查当前工作区改动：\n仓库：${state.repo?.root ?? ""}\n分支：${status.branch || "HEAD"}\n${files}`,
+      mode: "insert"
+    });
+    toast("已填入 PiDesktop 主会话输入框");
+  } catch (error) {
+    toast(error?.message || "发送失败");
+  }
+}
+
+async function searchCommitMemories(detail) {
+  if (!hostSdk) return;
+  const firstFile = detail.files[0]?.path;
+  const query = detail.commit.subject.slice(0, 40);
+  try {
+    const res = await hostSdk.memory.search({
+      ...(firstFile ? { anchor: firstFile } : {}),
+      query,
+      limit: 6
+    });
+    aiState.memoryHits = res?.data?.hits ?? [];
+    aiState.memoryQuery = firstFile ? `锚点 ${firstFile}` : query;
+    renderDetail();
+  } catch (error) {
+    toast(error?.message || "读取记忆失败（请在作品编辑中开启「读取长期记忆」）");
+  }
+}
+
+async function saveCommitMemory(detail) {
+  if (!hostSdk) return;
+  const anchors = detail.files.slice(0, 4).map((f) => f.path);
+  const body = (aiState.text || `${detail.commit.subject}（涉及 ${detail.stats.files} 个文件，+${detail.stats.add}/-${detail.stats.del}）`).slice(0, 760);
+  try {
+    const res = await hostSdk.memory.save({
+      kind: "decision",
+      title: `提交要点：${detail.commit.subject}`.slice(0, 80),
+      body,
+      evidence: `git commit ${detail.commit.shortSha} (${detail.commit.author})`,
+      anchors
+    });
+    if (res?.data?.saved) toast(`已沉淀到项目记忆库（${res.data.entry.id}）`);
+    else toast(res?.data?.reason || "未写入（可能已有相似记忆）");
+  } catch (error) {
+    toast(error?.message || "写入记忆失败（请在作品编辑中开启「写入长期记忆」）");
+  }
 }
 
 // —— 动作 ——
@@ -1476,6 +1810,30 @@ async function boot() {
   renderRepoState();
   renderRepoMenu();
   renderDetail();
+
+  hostSdk = await loadHostSdk();
+  if (hostSdk) {
+    loadAiPrefs();
+    void hostSdk.ai.models().then((res) => {
+      if (res?.ok && Array.isArray(res.models)) {
+        aiState.models = res.models;
+        aiState.defaultModel = res.defaultModel || "";
+        aiState.defaultThinkingLevel = res.defaultThinkingLevel || "medium";
+        renderDetail();
+      }
+    }).catch(() => undefined);
+    hostSdk.onPush((record) => {
+      aiState.pushed = record;
+      renderDetail();
+      toast(`收到 AI 推送（${record.channel}）`);
+    });
+    void hostSdk.getPushedState().then((snap) => {
+      if (snap?.latest) {
+        aiState.pushed = snap.latest;
+        renderDetail();
+      }
+    }).catch(() => undefined);
+  }
 
   const online = await probeBridge();
   if (!online) {

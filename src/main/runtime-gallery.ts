@@ -12,13 +12,17 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import type { GalleryApp, GalleryDraft, GalleryKind } from "../shared/protocol.js";
 import {
+  GALLERY_CAPABILITY_LABELS,
   GALLERY_KIND_LABELS,
   galleryPanelServicePairError,
+  normalizeGalleryCapabilities,
   normalizeGalleryPanelOptions,
   type GalleryCoverSource,
   type GalleryPanelOptions,
   type GalleryRunMode
 } from "../shared/gallery.js";
+import { PANEL_PUSH_MAX_BYTES } from "../shared/panel.js";
+import { normalizeThinkingLevel } from "../shared/thinking-levels.js";
 
 /** 发布结果（utility 发布实现回给工具的唯一形状）。 */
 export interface GalleryPublishOutcome {
@@ -40,6 +44,8 @@ export interface GalleryToolContext {
   publish: (draft: GalleryDraft) => Promise<GalleryPublishOutcome>;
   /** 当前作品清单（回执里给数量，让模型知道池子里有什么）。 */
   list: () => GalleryApp[];
+  /** 向指定面板作品反向推送结构化数据（主进程缓存并经 SSE 广播给活面板）。 */
+  pushPanel?: (input: { appId: string; channel: string; data: unknown; summary?: string; open?: boolean }) => void;
 }
 
 const KINDS: readonly GalleryKind[] = ["file", "server", "panel"];
@@ -100,6 +106,13 @@ export function validatePublishInput(raw: unknown): GalleryDraft {
     // 窗口偏好：非法值直接丢掉（走缺省）而不是报错——作品能发布比参数完美重要。
     const panel: GalleryPanelOptions | undefined = normalizeGalleryPanelOptions(input.panel);
     if (panel) draft.panel = panel;
+    if (Array.isArray(input.capabilities)) {
+      draft.capabilities = normalizeGalleryCapabilities(input.capabilities) ?? [];
+    }
+    const aiModel = text(input.aiModel);
+    if (aiModel) draft.aiModel = aiModel;
+    const aiThinkingLevel = normalizeThinkingLevel(typeof input.aiThinkingLevel === "string" ? input.aiThinkingLevel.trim().toLowerCase() : input.aiThinkingLevel);
+    if (aiThinkingLevel) draft.aiThinkingLevel = aiThinkingLevel;
   }
   return draft;
 }
@@ -133,6 +146,9 @@ export function publishReceipt(input: PublishReceiptInput): string {
       : "发布结果：原条目已就地更新（作品 ID / 创建时间不变；面板的固定 origin 与 localStorage 也跟旧数据一致）。"
   ];
   if (input.serviceNote) lines.push(input.serviceNote);
+  if (app.capabilities && app.capabilities.length > 0) {
+    lines.push(`已授权底座能力：${app.capabilities.map((cap) => `${GALLERY_CAPABILITY_LABELS[cap]}（${cap}）`).join("、")}。`);
+  }
   if (input.coverNote) lines.push(input.coverNote);
   lines.push(`作品池现有 ${total} 个，可在顶栏「作品」下拉或空会话的作品墙里运行/继续开发。`);
   return lines.join("\n");
@@ -177,6 +193,9 @@ export function buildGalleryTools(ctx: GalleryToolContext): ToolDefinition[] {
         url: Type.Optional(Type.String({ description: "kind=server：服务地址（也用于探活）；kind=panel：探活地址——须与 command 成对" })),
         runMode: Type.Optional(Type.String({ description: "kind=server：page（缺省，就绪后打开页面）/ background（纯后台服务：反代 / API / 给别的程序用，只起进程不打开页面）" })),
         panel: Type.Optional(Type.Object({ width: Type.Optional(Type.Number()), height: Type.Optional(Type.Number()), alwaysOnTop: Type.Optional(Type.Boolean()), mode: Type.Optional(Type.String({ description: "窗口形态：window（缺省，系统边框窗口）| pet（桌宠，透明无边框固定尺寸）| drawer（贴边抽屉）" })), edge: Type.Optional(Type.String({ description: "drawer 专用：贴哪条边 left/right/top/bottom，缺省 right" })) }, { description: "kind=panel：窗口形态与尺寸（可选）" })),
+        capabilities: Type.Optional(Type.Array(Type.String(), { description: "kind=panel：申请的平台底座能力（可选，如 [\"ai.complete\", \"session.send\", \"memory.read\", \"memory.write\"]）；详见 gallery-publish skill" })),
+        aiModel: Type.Optional(Type.String({ description: "kind=panel：作品级默认 AI 模型（可选，provider/modelId）" })),
+        aiThinkingLevel: Type.Optional(Type.String({ description: "kind=panel：作品级默认思考等级（可选，off/minimal/low/medium/high/xhigh/max）" })),
         cover: Type.Optional(Type.String({ description: "封面图片的工作区相对路径（png/jpg/webp/gif/svg，建议 16:10）；不填则自动截图，拿不到画面时生成占位封面" })),
         description: Type.Optional(Type.String({ description: "一句话说明这个作品是什么" })),
         tags: Type.Optional(Type.Array(Type.String(), { description: "可选标签" }))
@@ -187,6 +206,49 @@ export function buildGalleryTools(ctx: GalleryToolContext): ToolDefinition[] {
         return {
           content: [{ type: "text" as const, text: publishReceipt({ app, created, total: ctx.list().length, coverNote, ...(serviceNote ? { serviceNote } : {}) }) }],
           details: { id: app.id, title: app.title, kind: app.kind, entry: app.entry, created, coverSource: coverSource ?? app.coverSource }
+        };
+      }
+    }),
+    defineTool({
+      name: "gallery_panel_push",
+      label: "推送数据到面板",
+      description: "向已发布的面板作品（kind=panel）反向推送结构化 JSON 数据，实时刷新面板 UI（经 ./__pidesktop_events 的 push 事件推送，并缓存供 ./__pidesktop_push.json 读取）。",
+      promptSnippet: "gallery_panel_push: 向面板作品实时推送结构化数据（无需重写 HTML）",
+      parameters: Type.Object({
+        target: Type.String({ description: "目标面板作品的 id 或精确标题" }),
+        data: Type.Any({ description: "任意可 JSON 序列化的结构化数据（≤64 KB）" }),
+        channel: Type.Optional(Type.String({ description: "频道名（缺省 default，如 review / tasks / bubble / metrics）" })),
+        summary: Type.Optional(Type.String({ description: "一句话摘要（可选，便于面板提示）" })),
+        open: Type.Optional(Type.Boolean({ description: "若面板未打开是否顺带打开窗口（缺省 false）" }))
+      }),
+      execute: async (_id, params) => {
+        if (!ctx.pushPanel) throw new Error("当前环境不支持向面板推送数据");
+        const query = typeof params?.target === "string" ? params.target.trim() : "";
+        const panels = ctx.list().filter((item) => item.kind === "panel");
+        const app = panels.find((item) => item.id === query) ?? panels.find((item) => item.title === query);
+        if (!app) {
+          const hint = panels.length > 0
+            ? `可用面板：${panels.slice(0, 8).map((item) => `${item.title}（${item.id}）`).join("、")}`
+            : "当前作品墙里还没有面板作品";
+          throw new Error(`找不到目标面板「${query}」。${hint}`);
+        }
+        const channel = typeof params?.channel === "string" && params.channel.trim() ? params.channel.trim().slice(0, 64) : "default";
+        const summary = typeof params?.summary === "string" && params.summary.trim() ? params.summary.trim().slice(0, 240) : undefined;
+        const serialized = JSON.stringify(params?.data ?? null);
+        if (serialized === undefined) throw new Error("data 必须可序列化为 JSON");
+        if (Buffer.byteLength(serialized, "utf8") > PANEL_PUSH_MAX_BYTES) {
+          throw new Error(`推送数据过大（上限 ${Math.round(PANEL_PUSH_MAX_BYTES / 1024)} KB）`);
+        }
+        ctx.pushPanel({
+          appId: app.id,
+          channel,
+          data: JSON.parse(serialized) as unknown,
+          ...(summary ? { summary } : {}),
+          ...(params?.open === true ? { open: true } : {})
+        });
+        return {
+          content: [{ type: "text" as const, text: `已向面板「${app.title}」（${app.id}）的频道「${channel}」推送数据${summary ? `：${summary}` : ""}。` }],
+          details: { id: app.id, title: app.title, channel, ...(summary ? { summary } : {}), open: params?.open === true }
         };
       }
     })

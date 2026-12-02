@@ -17,6 +17,8 @@
  */
 
 import { panelDevHint } from "./panel.js";
+import type { ThinkingLevel } from "./protocol.js";
+import { normalizeThinkingLevel } from "./thinking-levels.js";
 
 /**
  * 作品类型：
@@ -25,6 +27,47 @@ import { panelDevHint } from "./panel.js";
  * - panel：入口网页被开成独立小窗口（面板），脱离主界面存活，可读会话状态端点。
  */
 export type GalleryKind = "file" | "server" | "panel";
+
+/**
+ * 作品可申请的平台底座能力（仅 panel 生效，默认全关 = 零额外权限）。
+ *
+ * - `ai.complete`：通过 `./__pidesktop_ai.json` 调用本机已配置的模型进行对话/流式推理（密钥留在主进程/utility，作品永不接触 Key；带并发与频控护栏）。
+ * - `session.send`：通过 `./__pidesktop_session.json` 把文本/上下文发送到主界面会话输入框或发起新话题。
+ * - `memory.read`：通过 `./__pidesktop_memory.json` 检索/读取项目记忆库与助手记忆库。
+ * - `memory.write`：通过 `./__pidesktop_memory.json` 写入/更新原子长期记忆（复用 SQLite 三道门禁）。
+ */
+export type GalleryCapability = "ai.complete" | "session.send" | "memory.read" | "memory.write";
+
+export const GALLERY_CAPABILITIES: readonly GalleryCapability[] = ["ai.complete", "session.send", "memory.read", "memory.write"];
+
+export const GALLERY_CAPABILITY_LABELS: Record<GalleryCapability, string> = {
+  "ai.complete": "AI 对话推理",
+  "session.send": "向主会话派发",
+  "memory.read": "读取长期记忆",
+  "memory.write": "写入长期记忆"
+};
+
+export const GALLERY_CAPABILITY_DESCRIPTIONS: Record<GalleryCapability, string> = {
+  "ai.complete": "允许面板零 Key 复用本机已配模型进行推理与流式生成（带并发与频率限流）",
+  "session.send": "允许面板将内容写入主界面会话输入框或派发到新话题",
+  "memory.read": "允许面板检索当前项目记忆库与助手长期记忆库（只读）",
+  "memory.write": "允许面板向项目库或助手库沉淀原子记忆（受查重、来源依据与字数门禁约束）"
+};
+
+/** 读/写侧能力白名单归一化：去重、丢掉非法值；全空返回 undefined。 */
+export function normalizeGalleryCapabilities(value: unknown): GalleryCapability[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<GalleryCapability>();
+  const out: GalleryCapability[] = [];
+  for (const item of value) {
+    if (typeof item !== "string") continue;
+    const cap = item.trim() as GalleryCapability;
+    if (!(GALLERY_CAPABILITIES as readonly string[]).includes(cap) || seen.has(cap)) continue;
+    seen.add(cap);
+    out.push(cap);
+  }
+  return out.length > 0 ? out : undefined;
+}
 
 /**
  * 服务型作品「进程起来之后去哪」（2026-11-12，用户提出「服务型作品不该在标签页里跑」）：
@@ -116,6 +159,12 @@ export interface GalleryApp {
   runMode?: GalleryRunMode;
   /** kind=panel：独立窗口的尺寸与置顶偏好（非法值在读侧夹取/丢弃）。 */
   panel?: GalleryPanelOptions;
+  /** kind=panel：显式授权的平台底座能力（缺省空 = 不开放 AI/会话写能力）。 */
+  capabilities?: GalleryCapability[];
+  /** kind=panel：默认 AI 推理模型（"provider/modelId"；省略 = 跟随当前主会话/助手默认模型）。 */
+  aiModel?: string;
+  /** kind=panel：默认 AI 思考等级（省略 = 跟随当前会话思考等级）。 */
+  aiThinkingLevel?: ThinkingLevel;
   /** 缩略图文件名（位于全局 thumbs 目录内，与条目同生共死）。 */
   thumb?: string;
   /** 封面的来源（仅在有 thumb 时有意义；读侧白名单归一化，发布回执与调试用）。 */
@@ -158,6 +207,12 @@ export interface GalleryDraft {
   runMode?: GalleryRunMode;
   /** kind=panel：窗口偏好。 */
   panel?: GalleryPanelOptions;
+  /** kind=panel：申请的平台底座能力（如 ["ai.complete", "session.send"]）。 */
+  capabilities?: GalleryCapability[];
+  /** kind=panel：作品级默认 AI 模型（"provider/modelId"）。 */
+  aiModel?: string;
+  /** kind=panel：作品级默认 AI 思考等级。 */
+  aiThinkingLevel?: ThinkingLevel;
   description?: string;
   tags?: string[];
   workspace?: string;
@@ -434,6 +489,12 @@ export function normalizeGalleryApp(value: unknown): GalleryApp | undefined {
   if (kind === "panel") {
     const panel = normalizeGalleryPanelOptions(record.panel);
     if (panel) app.panel = panel;
+    const capabilities = normalizeGalleryCapabilities(record.capabilities);
+    if (capabilities) app.capabilities = capabilities;
+    const aiModel = trimmed(record.aiModel);
+    if (aiModel) app.aiModel = aiModel;
+    const aiThinkingLevel = normalizeThinkingLevel(record.aiThinkingLevel);
+    if (aiThinkingLevel) app.aiThinkingLevel = aiThinkingLevel;
   }
   const thumb = trimmed(record.thumb);
   if (thumb) app.thumb = thumb;
@@ -740,6 +801,18 @@ export function resolveGalleryPublish(input: {
     // 面板尺寸/形态是显示偏好：本次没给就沿用旧值（丢了会跳回缺省尺寸）。
     const panel = normalizeGalleryPanelOptions(input.draft.panel) ?? target?.panel;
     if (panel) app.panel = panel;
+    // 底座能力授权：显式传了数组（含空数组）按新值覆盖，未传则沿用旧值。
+    if (input.draft.capabilities !== undefined) {
+      app.capabilities = normalizeGalleryCapabilities(input.draft.capabilities);
+    } else if (target?.capabilities) {
+      app.capabilities = target.capabilities;
+    }
+    const aiModel = input.draft.aiModel !== undefined ? trimmed(input.draft.aiModel) : target?.aiModel;
+    if (aiModel) app.aiModel = aiModel;
+    const aiThinkingLevel = input.draft.aiThinkingLevel !== undefined
+      ? normalizeThinkingLevel(input.draft.aiThinkingLevel)
+      : target?.aiThinkingLevel;
+    if (aiThinkingLevel) app.aiThinkingLevel = aiThinkingLevel;
   }
   if (kind === "server") {
     // server 不强制成对：只给命令（无地址）也是合法登记；省略则沿用旧值。
@@ -1214,13 +1287,19 @@ export function composeGalleryDevMessage(app: GalleryApp): string {
     lines.push(`数据 origin：pidesktop-file://w-${app.id}（固定：由作品 ID 决定，localStorage / IndexedDB 按作品隔离且跨启动保留；更换作品 ID 会使原数据不可见）`);
     // 服务归属说清楚（平台托管 / 外部复用 / 没有本地服务）——本次整改的核心之一。
     lines.push(galleryServiceNote(app));
+    if (app.capabilities && app.capabilities.length > 0) {
+      lines.push(`已授权底座能力：${app.capabilities.map((cap) => `${GALLERY_CAPABILITY_LABELS[cap]}（${cap}）`).join("、")}（重新发布时请保留 capabilities 字段，以免丢失授权）`);
+    }
     lines.push(panelDevHint());
   }
   // 示例使用合法 JSON，模型可以直接复用；引号、路径和命令由 JSON.stringify 转义。
-  const republishExample: Record<string, string> = { appId: app.id, title: app.title, kind: app.kind, path: app.entry };
+  const republishExample: Record<string, unknown> = { appId: app.id, title: app.title, kind: app.kind, path: app.entry };
   if (app.kind === "panel" && galleryServiceOwnership(app) === "platform") {
     republishExample.command = app.command!;
     republishExample.url = app.url!;
+  }
+  if (app.kind === "panel" && app.capabilities && app.capabilities.length > 0) {
+    republishExample.capabilities = app.capabilities;
   }
   if (app.kind === "panel" && galleryServiceOwnership(app) === "none") {
     lines.push("这个面板不启用平台托管的本地服务，重新发布时 command / url 都不要带。");

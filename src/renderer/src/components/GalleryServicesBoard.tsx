@@ -1,5 +1,5 @@
-import { ExternalLink, RotateCw, Server, Square, TerminalSquare } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { Check, Copy, ExternalLink, RotateCw, Server, Square, TerminalSquare } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   GALLERY_SERVICE_STATUS_LABELS,
   galleryServiceLive,
@@ -47,6 +47,8 @@ export interface GalleryServicesBoardProps {
   /** 停止进程树；已结束的记录会被移出看板（按钮文案是「移出」）。 */
   onStop(service: GalleryServiceRecord): void;
   onRestart(service: GalleryServiceRecord): void;
+  /** 多服务在跑时一键全停（可选）。 */
+  onStopAll?(): void;
 }
 
 function ServiceRow({ service, now, expanded, onToggleLog, onOpenPage, onStop, onRestart }: {
@@ -59,6 +61,23 @@ function ServiceRow({ service, now, expanded, onToggleLog, onOpenPage, onStop, o
   onRestart(): void;
 }): ReactNode {
   const live = galleryServiceLive(service);
+  const [copied, setCopied] = useState(false);
+  const logRef = useRef<HTMLPreElement>(null);
+
+  // 展开日志时自动跟随新输出滚到底部（用户看启动报错不必每次手动拉滚动条）。
+  useEffect(() => {
+    if (!expanded || !logRef.current) return;
+    logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [expanded, service.log]);
+
+  const copyLog = (): void => {
+    const content = service.log?.trim();
+    if (!content || typeof navigator === "undefined" || !navigator.clipboard) return;
+    void navigator.clipboard.writeText(content).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    }).catch(() => undefined);
+  };
   return (
     <li className={`gallery-service-row${live ? " is-live" : " is-dead"}`} data-gallery-service-id={service.id} data-service-status={service.status}>
       <div className="gallery-service-line">
@@ -104,14 +123,22 @@ function ServiceRow({ service, now, expanded, onToggleLog, onOpenPage, onStop, o
       {expanded && (
         <div className="gallery-service-log-panel">
           {service.note && <p className="gallery-service-note">{service.note}</p>}
-          <pre className="gallery-service-log" data-control="gallery-service-log-body">{service.log?.trim() ? service.log : "（还没有输出）"}</pre>
+          <div className="gallery-service-log-head">
+            <span>输出尾部</span>
+            {service.log?.trim() && (
+              <button type="button" className="gallery-service-log-copy" title="复制日志" onClick={copyLog}>
+                {copied ? <><Check size={11} />已复制</> : <><Copy size={11} />复制日志</>}
+              </button>
+            )}
+          </div>
+          <pre ref={logRef} className="gallery-service-log" data-control="gallery-service-log-body">{service.log?.trim() ? service.log : "（还没有输出）"}</pre>
         </div>
       )}
     </li>
   );
 }
 
-export function GalleryServicesBoard({ services, onOpenPage, onStop, onRestart }: GalleryServicesBoardProps): ReactNode {
+export function GalleryServicesBoard({ services, onOpenPage, onStop, onRestart, onStopAll }: GalleryServicesBoardProps): ReactNode {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [now, setNow] = useState(() => Date.now());
   const live = services.filter(galleryServiceLive);
@@ -136,6 +163,11 @@ export function GalleryServicesBoard({ services, onOpenPage, onStop, onRestart }
           {live.length > 0 ? `${live.length} 个在后台` : "没有在跑的"}
           {dead.length > 0 ? ` · ${dead.length} 个已结束` : ""}
         </span>
+        {live.length > 1 && onStopAll && (
+          <button type="button" className="gallery-services-stop-all" title="停止全部正在运行的后台服务" onClick={onStopAll}>
+            <Square size={10} />全部停止
+          </button>
+        )}
         {/* 一句话写清所有权与去重口径（2026-11-16 / 11-25）：关页面不停 / 关面板只停平台为它启动的那个 / 外部服务不接管也不受影响 / 同一作品只留最近一次记录。
             刻意写成单个字符串——JSX 多行文本会在换行处插入空格，读起来会多出莫名其妙的分隔。 */}
         <small className="gallery-services-hint">{"后台进程：关掉页面不会停；面板作品关窗时，平台会异步停掉它为这个面板启动的服务；地址已可达的外部服务平台不接管、也不受影响；应用退出时全部停止；同一作品只保留最近一次运行的记录。"}</small>

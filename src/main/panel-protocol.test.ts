@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PANEL_MEASURE_HTML, PanelProtocolRoute, type PanelProtocolEndpoint } from "./panel-protocol.js";
 import { panelWorkHost, panelWorkUrl } from "../shared/protocol.js";
-import { PANEL_MEASURE_PAGE, PANEL_STATE_ENDPOINT, type PanelRequest } from "../shared/panel.js";
+import { PANEL_AI_ENDPOINT, PANEL_EVENTS_ENDPOINT, PANEL_MEASURE_PAGE, PANEL_MEMORY_ENDPOINT, PANEL_PUSH_ENDPOINT, PANEL_SDK_ENDPOINT, PANEL_SDK_SOURCE, PANEL_SESSION_ENDPOINT, PANEL_STATE_ENDPOINT, type PanelPushRecord, type PanelRequest } from "../shared/panel.js";
+import { PanelBridgeError, PanelPushStore } from "./panel-ai-bridge.js";
 
 /**
  * 面板协议路由（2026-10-10 根因修复）。
@@ -188,5 +189,152 @@ describe("PanelProtocolRoute 与 theme / preview 两条既有通路互不干扰"
     expect((await get("pidesktop-file://theme/current/a.png")).status).toBe(404);
     expect((await get("pidesktop-file://preview/D%3A%2Fws/a.png")).status).toBe(404);
     // 404 而 500/200 才是关键：说明它既没误挂载也没抛错
+  });
+});
+
+describe("PanelProtocolRoute Phase 2 底座端点（SDK / SSE / AI / 会话派发）", () => {
+  it("提供零依赖 ES Module SDK（./__pidesktop_sdk.js）", async () => {
+    const root = await workspace();
+    const route = routeWith();
+    const host = route.mount({ appId: "g-sdk", workspace: root });
+    const res = await route.handle(new Request(panelWorkUrl(host, `sub/${PANEL_SDK_ENDPOINT}`)));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("javascript");
+    expect(await res.text()).toBe(PANEL_SDK_SOURCE);
+  });
+
+  it("SSE 事件流（./__pidesktop_events）首帧推送当前状态，后续实时推送，unmount 自动关闭流", async () => {
+    const root = await workspace();
+    let emit: ((payload: unknown) => void) | undefined;
+    const route = new PanelProtocolRoute({
+      state: () => ({ activeSessionId: "s1", pendingPermissions: 0 }),
+      action: () => false,
+      subscribeState: (listener) => {
+        emit = listener;
+        return () => { emit = undefined; };
+      }
+    });
+    const host = route.mount({ appId: "g-sse", workspace: root });
+    const res = await route.handle(new Request(panelWorkUrl(host, PANEL_EVENTS_ENDPOINT)));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    const reader = res.body!.getReader();
+    const decoder = new TextDecoder();
+    const first = await reader.read();
+    expect(decoder.decode(first.value)).toContain('"activeSessionId":"s1"');
+    emit?.({ activeSessionId: "s2", pendingPermissions: 1 });
+    const second = await reader.read();
+    expect(decoder.decode(second.value)).toContain('"pendingPermissions":1');
+    route.unmount("g-sse");
+    const ended = await reader.read();
+    expect(ended.done).toBe(true);
+    expect(emit).toBeUndefined();
+  });
+
+  it("AI 与会话派发端点校验请求体并把 PanelBridgeError 转为对应 HTTP 状态码", async () => {
+    const root = await workspace();
+    const route = new PanelProtocolRoute({
+      state: () => null,
+      action: () => false,
+      aiModels: (ctx) => {
+        if (ctx.appId === "g-denied") throw new PanelBridgeError(403, "未授权模型目录");
+        return new Response(JSON.stringify({ ok: true, defaultModel: "openai/gpt-5", defaultThinkingLevel: "medium", models: [] }), {
+          headers: { "Content-Type": "application/json" }
+        });
+      },
+      aiComplete: async (req, ctx) => {
+        if (ctx.appId === "g-denied") throw new PanelBridgeError(403, "未授权");
+        return new Response(JSON.stringify({ ok: true, text: `echo:${req.messages[0]!.content}` }), {
+          headers: { "Content-Type": "application/json" }
+        });
+      },
+      dispatchSession: (req, ctx) => {
+        if (ctx.appId === "g-denied") throw new PanelBridgeError(403, "未授权派发");
+        return new Response(JSON.stringify({ ok: true, mode: req.mode }), {
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+    });
+    const deniedHost = route.mount({ appId: "g-denied", workspace: root });
+    const okHost = route.mount({ appId: "g-ok", workspace: root });
+    // GET 模型目录：未授权 403 / 正常 200 / HEAD 空 body
+    expect((await route.handle(new Request(panelWorkUrl(deniedHost, PANEL_AI_ENDPOINT)))).status).toBe(403);
+    const okModels = await route.handle(new Request(panelWorkUrl(okHost, PANEL_AI_ENDPOINT)));
+    expect(okModels.status).toBe(200);
+    expect(await okModels.json()).toMatchObject({ ok: true, defaultModel: "openai/gpt-5", defaultThinkingLevel: "medium" });
+    const headModels = await route.handle(new Request(panelWorkUrl(okHost, PANEL_AI_ENDPOINT), { method: "HEAD" }));
+    expect(headModels.status).toBe(200);
+    expect(await headModels.text()).toBe("");
+    // 非法 JSON → 400
+    const badJson = await route.handle(new Request(panelWorkUrl(okHost, PANEL_AI_ENDPOINT), { method: "POST", body: "{oops" }));
+    expect(badJson.status).toBe(400);
+    // 缺权限 → 403
+    const deniedAi = await route.handle(new Request(panelWorkUrl(deniedHost, PANEL_AI_ENDPOINT), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "hi" })
+    }));
+    expect(deniedAi.status).toBe(403);
+    // 正常调用 → 200
+    const okAi = await route.handle(new Request(panelWorkUrl(okHost, PANEL_AI_ENDPOINT), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: "hello" })
+    }));
+    expect(okAi.status).toBe(200);
+    expect(await okAi.json()).toEqual({ ok: true, text: "echo:hello" });
+    // 会话派发 403 vs 200
+    const deniedSession = await route.handle(new Request(panelWorkUrl(deniedHost, PANEL_SESSION_ENDPOINT), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "hello" })
+    }));
+    expect(deniedSession.status).toBe(403);
+    const okSession = await route.handle(new Request(panelWorkUrl(okHost, PANEL_SESSION_ENDPOINT), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: "hello", mode: "send" })
+    }));
+    expect(okSession.status).toBe(200);
+    expect(await okSession.json()).toEqual({ ok: true, mode: "send" });
+  });
+
+  it("记忆桥接端点（__pidesktop_memory.json）与 AI 反向推送（__pidesktop_push.json + SSE push 事件）", async () => {
+    const root = await workspace();
+    const pushStore = new PanelPushStore();
+    const route = new PanelProtocolRoute({
+      state: () => ({ activeSessionId: "s1" }),
+      action: () => false,
+      subscribePush: (appId, listener) => pushStore.subscribe(appId, listener),
+      pushedState: (appId) => pushStore.snapshot(appId),
+      memoryRequest: async (req) => new Response(JSON.stringify({ ok: true, data: { action: req.action } }), {
+        headers: { "Content-Type": "application/json" }
+      })
+    });
+    const host = route.mount({ appId: "g-bidir", workspace: root });
+    // 记忆端点
+    const memRes = await route.handle(new Request(panelWorkUrl(host, PANEL_MEMORY_ENDPOINT), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "search", query: "架构" })
+    }));
+    expect(memRes.status).toBe(200);
+    expect(await memRes.json()).toEqual({ ok: true, data: { action: "search" } });
+    // SSE 监听 event: push
+    const sse = await route.handle(new Request(panelWorkUrl(host, PANEL_EVENTS_ENDPOINT)));
+    const reader = sse.body!.getReader();
+    const decoder = new TextDecoder();
+    await reader.read(); // 初始 state 帧
+    const pushed: PanelPushRecord = pushStore.push("g-bidir", { channel: "tasks", summary: "新增 2 项", data: ["t1", "t2"] });
+    const pushChunk = await reader.read();
+    const text = decoder.decode(pushChunk.value);
+    expect(text).toContain("event: push");
+    expect(text).toContain('"channel":"tasks"');
+    expect(text).toContain(`"seq":${pushed.seq}`);
+    // 快照端点 GET ./__pidesktop_push.json
+    const snapRes = await route.handle(new Request(panelWorkUrl(host, PANEL_PUSH_ENDPOINT)));
+    expect(snapRes.status).toBe(200);
+    expect(await snapRes.json()).toMatchObject({ ok: true, latest: { channel: "tasks", summary: "新增 2 项" } });
+    route.unmount("g-bidir");
   });
 });

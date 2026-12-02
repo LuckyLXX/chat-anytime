@@ -16,11 +16,13 @@
 import type { PanelStatePayload, RuntimeMessage } from "../shared/protocol.js";
 
 export interface PanelStateCache {
-  /** 喂一条运行时推送；只认 active 通道（state / state.patch / 定向增量与恢复帧）
-   *  与 `sessions.live`，其余忽略。 */
+  /** 喂一条运行时推送；只认 active 通道（state / state.patch / 定向增量与恢复帧）、
+   *  `sessions.live` 以及权限/提问挂起状态变化，其余忽略。 */
   ingest(message: RuntimeMessage): void;
   /** 当前载荷（没有数据时返回空列表，绝不抛错——面板必须能显示「暂无运行中会话」）。 */
   snapshot(): PanelStatePayload;
+  /** 订阅状态变更（供 SSE `./__pidesktop_events` 使用）；返回退订函数。 */
+  subscribe(listener: (payload: PanelStatePayload) => void): () => void;
 }
 
 /**
@@ -36,22 +38,59 @@ export const MAX_PANEL_SESSIONS = 40;
  * `scope` 每次快照时求值，因此助手切换、工作区切换会立刻反映到面板上，
  * 不需要任何失效逻辑。
  */
-export function createPanelStateCache(scope: () => PanelStatePayload["app"]): PanelStateCache {
+export function createPanelStateCache(
+  scope: () => PanelStatePayload["app"],
+  pending?: () => { permissions: number; questions: number }
+): PanelStateCache {
   let sessions: PanelStatePayload["sessions"] = [];
   let live: PanelStatePayload["live"] = [];
   let activeSessionId: string | undefined;
+  const listeners = new Set<(payload: PanelStatePayload) => void>();
+
+  const buildSnapshot = (): PanelStatePayload => {
+    const counts = pending?.();
+    return {
+      generatedAt: Date.now(),
+      ...(activeSessionId ? { activeSessionId } : {}),
+      app: scope(),
+      sessions,
+      live,
+      ...(counts ? { pendingPermissions: counts.permissions, pendingQuestions: counts.questions } : {})
+    };
+  };
+
+  const notify = (): void => {
+    if (listeners.size === 0) return;
+    const payload = buildSnapshot();
+    for (const listener of listeners) {
+      try {
+        listener(payload);
+      } catch {
+        // 单个面板订阅异常不影响其它订阅方
+      }
+    }
+  };
 
   return {
     ingest(message: RuntimeMessage): void {
       if (message.type === "state") {
         sessions = message.snapshot.sessions.slice(0, MAX_PANEL_SESSIONS);
         activeSessionId = message.snapshot.sessionId;
+        notify();
         return;
       }
       // 增量帧：只有变化时才携带 sessions / sessionId，未携带就保持缓存。
       if (message.type === "state.patch") {
-        if (message.snapshot.sessions) sessions = message.snapshot.sessions.slice(0, MAX_PANEL_SESSIONS);
-        if ("sessionId" in message.snapshot) activeSessionId = message.snapshot.sessionId;
+        let changed = false;
+        if (message.snapshot.sessions) {
+          sessions = message.snapshot.sessions.slice(0, MAX_PANEL_SESSIONS);
+          changed = true;
+        }
+        if ("sessionId" in message.snapshot) {
+          activeSessionId = message.snapshot.sessionId;
+          changed = true;
+        }
+        if (changed) notify();
         return;
       }
       // 切回旧会话（A→B→A）的定向增量帧：active id 一定跟着帧走，否则面板会
@@ -59,23 +98,32 @@ export function createPanelStateCache(scope: () => PanelStatePayload["app"]): Pa
       if (message.type === "state.resume.patch") {
         activeSessionId = message.sessionId;
         if (message.snapshot.sessions) sessions = message.snapshot.sessions.slice(0, MAX_PANEL_SESSIONS);
+        notify();
         return;
       }
       // 定向全量恢复帧：与 state 同义（都是当前 active 的全量），active id 照帧更新。
       if (message.type === "state.recovery") {
         activeSessionId = message.snapshot.sessionId;
         sessions = message.snapshot.sessions.slice(0, MAX_PANEL_SESSIONS);
+        notify();
         return;
       }
-      if (message.type === "sessions.live") live = message.sessions;
+      if (message.type === "sessions.live") {
+        live = message.sessions;
+        notify();
+        return;
+      }
+      if (message.type === "permission" || message.type === "permission.dismiss" || message.type === "question" || message.type === "question.dismiss") {
+        notify();
+      }
     },
     snapshot(): PanelStatePayload {
-      return {
-        generatedAt: Date.now(),
-        ...(activeSessionId ? { activeSessionId } : {}),
-        app: scope(),
-        sessions,
-        live
+      return buildSnapshot();
+    },
+    subscribe(listener: (payload: PanelStatePayload) => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
       };
     }
   };

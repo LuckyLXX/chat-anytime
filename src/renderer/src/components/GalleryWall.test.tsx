@@ -238,4 +238,37 @@ describe("运行中的服务看板（2026-11-12：服务进程改到主进程后
     const idle = renderToStaticMarkup(<GalleryMenu apps={apps} onRun={noop} onDevelop={noop} onOpenWall={noop} onPublish={noop} />);
     expect(idle).not.toContain("gallery-toggle-dot");
   });
+
+  it("作品墙渲染搜索筛选栏、标签胶囊、置顶标记与面板底座能力标记", () => {
+    const richApp: GalleryApp = {
+      ...apps[2]!,
+      id: "g-ai",
+      order: 0,
+      tags: ["效率", "润色"],
+      capabilities: ["ai.complete", "session.send"]
+    };
+    const markup = renderToStaticMarkup(
+      <GalleryWall
+        apps={[richApp]}
+        workspace="D:/ws"
+        startingAppIds={new Set(["g-ai"])}
+        onRun={noop}
+        onDevelop={noop}
+        onPublish={noop}
+        onRemove={noop}
+        onReveal={noop}
+        onData={noop}
+        onEdit={noop}
+        onTogglePin={noop}
+        {...wallChrome}
+      />
+    );
+    expect(markup).toContain("gallery-wall-toolbar");
+    expect(markup).toContain("搜索作品名");
+    expect(markup).toContain("#效率");
+    expect(markup).toContain("#润色");
+    expect(markup).toContain("is-pinned");
+    expect(markup).toContain("底座能力 · AI 对话推理 / 向主会话派发");
+    expect(markup).toContain("启动中…");
+  });
 });

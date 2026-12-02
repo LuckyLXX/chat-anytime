@@ -810,3 +810,33 @@ button.stat-card:hover { border-color: var(--border-strong); background: var(--s
   .topbar, .list-head, .section-head, .status-group-head, .repo-menu, .filter-menu, .toast, .detail-pane { backdrop-filter: none; }
   .topbar, .detail-pane { background: var(--surface-1); }
 }
+
+/* —— PiDesktop AI 底座扩展（审查 / 记忆 / 反向推送） —— */
+.ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.ai-actions .chip.is-ai { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ai-pickers { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-left: auto; }
+.ai-select {
+  height: 24px; max-width: 170px; padding: 0 7px; border: 1px solid var(--border);
+  border-radius: 999px; background: var(--surface-3); color: var(--text);
+  font: 10.5px var(--mono); cursor: pointer;
+}
+.ai-select:hover { border-color: var(--border-strong); }
+.ai-panel {
+  margin: 12px 16px; padding: 11px 13px; border: 1px solid var(--border-strong);
+  border-radius: 10px; background: var(--surface-2); display: grid; gap: 8px;
+}
+.ai-panel.is-push { border-color: var(--accent-line); background: var(--accent-soft); }
+.ai-panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ai-panel-head strong { font-size: 12px; color: var(--text); }
+.ai-panel-sub { font-size: 11px; color: var(--muted); }
+.ai-panel-tools { margin-left: auto; display: flex; gap: 6px; }
+.ai-panel-body {
+  margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--surface-1);
+  border: 1px solid var(--border); color: var(--text); font: 11.5px/1.6 var(--mono);
+  white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto;
+}
+.ai-panel-empty { font-size: 11.5px; color: var(--muted); }
+.ai-mem-list { display: grid; gap: 6px; }
+.ai-mem-item { padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border); background: var(--surface-1); }
+.ai-mem-title { font-size: 11.5px; font-weight: 600; color: var(--text); }
+.ai-mem-body { margin-top: 3px; font-size: 11px; color: var(--muted); white-space: pre-wrap; }

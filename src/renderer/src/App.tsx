@@ -92,6 +92,7 @@ import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
 import { PersonalTopbarActions } from "./components/PersonalTopbarActions";
 import { PersonalSettings } from "./PersonalSettings";
 import {
+  classifyPersonalDrawerState,
   PERSONAL_BUILTIN_AGENT_ID,
   personalChannelEnabled,
   resolvePersonalAvatar,
@@ -106,11 +107,11 @@ import { compactPath, type Artifact } from "./lib/content";
 import { composePickMessage } from "./lib/browser-pick";
 import { composePreviewSelectionMessage, type PreviewSelection } from "./lib/preview-selection";
 import { sendPreviewSelectionToSession } from "./lib/preview-selection-send";
-import { composeGalleryDevMessage, galleryRunPlan, galleryServiceLive, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
+import { composeGalleryDevMessage, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
 import { GalleryMenu } from "./components/GalleryMenu";
 import { GalleryWall } from "./components/GalleryWall";
-import { GalleryDataDialog, GalleryPublishDialog, GalleryWallDialog } from "./components/GalleryDialogs";
+import { GalleryDataDialog, GalleryEditDialog, GalleryPublishDialog, GalleryRemoveDialog, GalleryWallDialog } from "./components/GalleryDialogs";
 import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
 import { SessionSearchResults } from "./components/SessionSearchResults";
@@ -724,7 +725,20 @@ export function App(): ReactNode {
   const personalPrimaryStatus = personalPrimaryChannel
     ? imStatus?.channels.find((item) => item.channelId === personalPrimaryChannel.id)
     : undefined;
-  const personalPendingApprovalCount = permissions.filter((item) => Boolean(item.principal.dispatch)).length;
+  const personalStatus = useDesktopStore((state) => state.personalStatus);
+  const personalDrawerModel = useMemo(
+    () => classifyPersonalDrawerState({
+      queue: automationQueue,
+      runs: automationRuns,
+      permissions,
+      personalStatus,
+      imSettings: settings.im,
+      imStatus,
+      personal: personalSettings
+    }),
+    [automationQueue, automationRuns, permissions, personalStatus, settings.im, imStatus, personalSettings]
+  );
+  const personalPendingApprovalCount = personalDrawerModel.approvals.length;
   const activeSessionSummary = useMemo(
     () => sessionSummaries.find((item) => item.id === activeSessionId),
     [sessionSummaries, activeSessionId]
@@ -1172,6 +1186,16 @@ export function App(): ReactNode {
   const openPreviewTargetRef = useRef<(target: PreviewTarget, id?: string) => void>(() => {});
   // 连点运行不能跨越探活/开窗时序，避免重复打开或让旧关闭事件干扰新服务。
   const galleryRunsRef = useRef(new Set<string>());
+  const [startingGalleryIds, setStartingGalleryIds] = useState<ReadonlySet<string>>(() => new Set());
+  const setGalleryStarting = useCallback((appId: string, starting: boolean): void => {
+    setStartingGalleryIds((current) => {
+      if (starting === current.has(appId)) return current;
+      const next = new Set(current);
+      if (starting) next.add(appId);
+      else next.delete(appId);
+      return next;
+    });
+  }, []);
 
   /** 开浏览器标签并记一次运行（网页作品、服务型作品与看板的「打开页面」共用这条尾巴）。 */
   const openGalleryBrowserTab = useCallback(async (app: Pick<GalleryApp, "id" | "title">, url: string): Promise<void> => {
@@ -1276,6 +1300,12 @@ export function App(): ReactNode {
     }
   }, []);
 
+  const stopAllGalleryServices = useCallback(async (): Promise<void> => {
+    const live = galleryServices.filter(galleryServiceLive);
+    if (live.length === 0) return;
+    await Promise.all(live.map((service) => window.piDesktop.galleryServiceStop(service.id).catch(() => false)));
+  }, [galleryServices]);
+
   const restartGalleryService = useCallback(async (service: GalleryServiceRecord): Promise<void> => {
     try {
       const result = await window.piDesktop.galleryServiceRestart(service.id);
@@ -1302,6 +1332,7 @@ export function App(): ReactNode {
       return;
     }
     galleryRunsRef.current.add(app.id);
+    setGalleryStarting(app.id, true);
     try {
       // 带命令的服务一律交主进程协调复用与外部探活；渲染端抢先探活会绕过停止闸门。
       const reachable = app.url && !app.command ? (await window.piDesktop.galleryAwaitService({ url: app.url })).ok : false;
@@ -1392,8 +1423,9 @@ export function App(): ReactNode {
       galleryRunFailed(error instanceof Error ? error.message : "运行作品失败");
     } finally {
       galleryRunsRef.current.delete(app.id);
+      setGalleryStarting(app.id, false);
     }
-  }, [openGalleryBrowserTab, startGalleryService, openGalleryPanel, galleryRunFailed]);
+  }, [openGalleryBrowserTab, startGalleryService, openGalleryPanel, galleryRunFailed, setGalleryStarting]);
 
   /**
    * 「继续开发」：把作品上下文写进 composer。
@@ -1469,6 +1501,55 @@ export function App(): ReactNode {
     })();
   }, [focusedPaneId, activeSessionId, activeWorkspace, splitTree, settings, activeAgentId]);
 
+  // —— 面板作品向主会话派发内容（session.send 能力）——
+  const dispatchFromPanelRef = useRef<(payload: { appId: string; title: string; workspace: string; request: { text: string; mode: "insert" | "send"; newSession?: boolean } }) => void>(() => {});
+  dispatchFromPanelRef.current = ({ title, workspace: panelWorkspace, request }) => {
+    void (async () => {
+      try {
+        let sessionId = focusedPaneId ?? activeSessionId;
+        const needNew = request.newSession === true || !sessionId;
+        if (needNew) {
+          const targetWorkspace = panelWorkspace || activeWorkspace;
+          if (!targetWorkspace) throw new Error("请先打开一个工作区");
+          if (!(await window.piDesktop.workspaceDirectoryExists(targetWorkspace))) {
+            throw new Error(`工作区目录不存在：${targetWorkspace}`);
+          }
+          const controller = new AbortController();
+          sessionId = await requestGallerySession({
+            workspace: targetWorkspace,
+            agentId: pickTopicAgentId(settings, activeAgentId),
+            requestId: crypto.randomUUID(),
+            signal: controller.signal,
+            timeoutMs: GALLERY_DEV_INJECT_TIMEOUT_MS,
+            send: (command) => window.piDesktop.send(command),
+            subscribe: (listener) => window.piDesktop.onRuntimeMessage(listener)
+          });
+        }
+        if (!sessionId) throw new Error("没有可用的目标会话");
+        if (request.mode === "send") {
+          await sendPreviewSelectionToSession(window.piDesktop, sessionId, request.text);
+          setGalleryToast(`已收到面板「${title}」派发的任务并提交到会话`);
+        } else {
+          const controller = new AbortController();
+          await insertGalleryDevelopmentText({
+            sessionId,
+            text: request.text,
+            signal: controller.signal,
+            timeoutMs: GALLERY_DEV_INJECT_TIMEOUT_MS,
+            retryMs: GALLERY_DEV_INJECT_RETRY_MS,
+            getComposer: (target) => composerBridge.current.get(target)
+          });
+          setGalleryToast(`面板「${title}」已将内容填入输入框`);
+        }
+      } catch (error) {
+        setMessageActionError(`接收面板「${title}」内容失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+  };
+  useEffect(() => window.piDesktop.onRuntimeMessage((message) => {
+    if (message.type === "panel.session.dispatch") dispatchFromPanelRef.current(message);
+  }), []);
+
   /** 「打开所在文件夹」：文件作品选中入口文件、目录作品进入目录（与文件树右键同语义）。 */
   const revealGalleryApp = useCallback(async (app: GalleryApp): Promise<void> => {
     try {
@@ -1484,11 +1565,29 @@ export function App(): ReactNode {
   const publishGalleryDraft = useCallback(async (draft: GalleryDraft): Promise<void> => {
     await window.piDesktop.send({ type: "gallery.publish", draft });
   }, []);
-  const removeGalleryApp = useCallback(async (app: GalleryApp): Promise<void> => {
+  const updateGalleryApp = useCallback(async (app: GalleryApp, patch: Partial<GalleryApp>, cover?: string): Promise<void> => {
+    await window.piDesktop.send({ type: "gallery.update", id: app.id, patch, ...(cover ? { cover } : {}) }).catch((error) => {
+      setMessageActionError(error instanceof Error ? error.message : "更新作品失败");
+    });
+  }, []);
+  const togglePinGalleryApp = useCallback((app: GalleryApp): void => {
+    if (app.order !== undefined) {
+      void updateGalleryApp(app, { order: undefined });
+      return;
+    }
+    const pinnedOrders = galleryApps.map((item) => item.order).filter((value): value is number => value !== undefined);
+    const nextOrder = pinnedOrders.length > 0 ? Math.min(...pinnedOrders) - 1 : 0;
+    void updateGalleryApp(app, { order: nextOrder });
+  }, [galleryApps, updateGalleryApp]);
+  const removeGalleryAppConfirmed = useCallback(async (app: GalleryApp, options: { stopServices: boolean }): Promise<void> => {
+    if (options.stopServices) {
+      const live = galleryServices.filter((service) => service.appId === app.id && galleryServiceLive(service));
+      await Promise.all(live.map((service) => window.piDesktop.galleryServiceStop(service.id).catch(() => false)));
+    }
     await window.piDesktop.send({ type: "gallery.remove", id: app.id }).catch((error) => {
       setMessageActionError(error instanceof Error ? error.message : "移除作品失败");
     });
-  }, []);
+  }, [galleryServices]);
   /** 「登记新作品」对话框的开合（顶栏下拉 / 作品墙 / 空态三处入口共用）。 */
   const [galleryDraftOpen, setGalleryDraftOpen] = useState(false);
   /** 登记对话框的预填（文件树/预览面板发起时带上入口路径与名称）。 */
@@ -1501,23 +1600,31 @@ export function App(): ReactNode {
   const [galleryWallOpen, setGalleryWallOpen] = useState(false);
   /** 「作品数据…」对话框的目标作品（面板数据在 Chromium profile 内，只能从作品墙看/清）。 */
   const [galleryDataApp, setGalleryDataApp] = useState<GalleryApp>();
+  /** 「编辑作品」对话框的目标作品（走 gallery.update，支持跨工作区编辑）。 */
+  const [galleryEditingApp, setGalleryEditingApp] = useState<GalleryApp>();
+  /** 「移除作品」二次确认目标（防误点垃圾桶清空面板数据）。 */
+  const [galleryRemovingApp, setGalleryRemovingApp] = useState<GalleryApp>();
   /** 空态作品墙（landing）：与弹窗共用同一份渲染，只是容器不同。 */
   const renderGalleryLanding = useCallback((): ReactNode => (
     <GalleryWall
       apps={galleryApps}
       workspace={activeWorkspace}
       services={galleryServices}
+      startingAppIds={startingGalleryIds}
       onRun={(app) => void runGalleryApp(app)}
       onDevelop={developGalleryApp}
       onPublish={openGalleryDraft}
-      onRemove={(app) => void removeGalleryApp(app)}
+      onRemove={setGalleryRemovingApp}
       onReveal={(app) => void revealGalleryApp(app)}
       onData={setGalleryDataApp}
+      onEdit={setGalleryEditingApp}
+      onTogglePin={togglePinGalleryApp}
       onOpenServicePage={openGalleryServicePage}
       onStopService={(service) => void stopGalleryService(service)}
       onRestartService={(service) => void restartGalleryService(service)}
+      onStopAllServices={() => void stopAllGalleryServices()}
     />
-  ), [galleryApps, galleryServices, activeWorkspace, runGalleryApp, developGalleryApp, removeGalleryApp, revealGalleryApp, openGalleryDraft, openGalleryServicePage, stopGalleryService, restartGalleryService]);
+  ), [galleryApps, galleryServices, startingGalleryIds, activeWorkspace, runGalleryApp, developGalleryApp, revealGalleryApp, openGalleryDraft, togglePinGalleryApp, openGalleryServicePage, stopGalleryService, restartGalleryService, stopAllGalleryServices]);
   /**
    * 空态首页是否注入作品墙（通用设置 →「界面」的开关，缺省展示）。
    *
@@ -2589,13 +2696,43 @@ export function App(): ReactNode {
       setPreviewEditorStates((prev) => ({ ...prev, [tabId]: { ...(prev[tabId] ?? defaultEditorState()), externalConflict: false } }));
     }
   }
-  // 当 edit/write 工具改动了正在编辑的 markdown 文件：本地无未保存改动→自动刷新；
+  // 当 edit/write 工具改动了正在预览的 markdown / drawio 文件：本地无未保存改动→自动刷新；
   // 有未保存改动→置冲突提示，等用户在编辑器内选择保留本地或加载 AI 版本。
+  // 当本会话新增写入了 .drawio 文件且尚未在侧边栏打开：自动展开右侧预览面板实现实时渲染。
+  const autoOpenedDrawioExecutionsRef = useRef<Set<string>>(new Set());
+  const autoDrawioSessionRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const executions = useDesktopStore.getState().snapshot.executions;
+    // 切换会话或首次挂载：把历史已完成执行记为已处理，避免把旧会话里的 .drawio 弹出来。
+    if (autoDrawioSessionRef.current !== activeSessionId) {
+      autoDrawioSessionRef.current = activeSessionId;
+      autoOpenedDrawioExecutionsRef.current = new Set(
+        executions.filter((e) => e.status === "completed").map((e) => e.id)
+      );
+      return;
+    }
+    if (!lastChangedExecutionId) return;
+    const latestExec = [...executions].reverse().find((e) => e.id === lastChangedExecutionId && e.status === "completed" && e.changedFile);
+    if (!latestExec?.changedFile) return;
+    const rel = latestExec.changedFile.relativePath;
+    const lowerRel = rel.toLowerCase();
+    const isDrawio = lowerRel.endsWith(".drawio") || lowerRel.endsWith(".drawio.xml");
+    if (isDrawio && !autoOpenedDrawioExecutionsRef.current.has(latestExec.id)) {
+      autoOpenedDrawioExecutionsRef.current.add(latestExec.id);
+      const alreadyOpen = previewRef.current?.tabs.some(
+        (tab) => tab.target.type === "file" && tab.target.file.relativePath.toLowerCase() === lowerRel
+      );
+      if (!alreadyOpen) {
+        void openFilePreview(rel, activeWorkspace);
+      }
+    }
+  }, [lastChangedExecutionId, activeSessionId, activeWorkspace, openFilePreview]);
+
   useEffect(() => {
     if (!preview) return;
     const executions = useDesktopStore.getState().snapshot.executions;
     for (const tab of preview.tabs) {
-      if (tab.target.type !== "file" || tab.target.file.kind !== "markdown") continue;
+      if (tab.target.type !== "file" || (tab.target.file.kind !== "markdown" && tab.target.file.kind !== "drawio")) continue;
       const relativePath = tab.target.file.relativePath.toLowerCase();
       const exec = [...executions].reverse().find((e) => e.status === "completed" && e.changedFile && e.changedFile.relativePath.toLowerCase() === relativePath);
       if (!exec || editorSyncedExecutionsRef.current[tab.id] === exec.id) continue;
@@ -3153,7 +3290,7 @@ export function App(): ReactNode {
   // 有对话框/全屏预览时直接动作一律不触发：用户在权限卡、提问面板或作品墙里按 Ctrl+N，
   // 不该在背后开一个话题。设置是开关语义，戴着设置窗再按 Ctrl+, 应该把它收起。
   const shortcutBlockedRef = useRef(false);
-  shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || previewFullscreen || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
+  shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || Boolean(galleryEditingApp) || Boolean(galleryRemovingApp) || previewFullscreen || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
   const shortcutActionsRef = useRef({ newSession: (): void => undefined, browser: (): void => undefined, openSettings: (): void => undefined });
@@ -3301,6 +3438,19 @@ export function App(): ReactNode {
       searchOnly: true,
       disabled: current,
       run: () => saveTheme(option.value)
+    });
+  }
+
+  for (const app of galleryApps) {
+    paletteActions.push({
+      id: `gallery.run.${app.id}`,
+      title: `运行作品：${app.title}`,
+      group: "作品墙",
+      keywords: `gallery 作品 ${GALLERY_KIND_LABELS[app.kind]} ${app.title} ${app.description ?? ""} ${(app.tags ?? []).join(" ")} ${app.entry}`,
+      hint: `${GALLERY_KIND_LABELS[app.kind]} · ${workspaceLabel(app.workspace)}`,
+      searchOnly: true,
+      icon: LayoutGrid,
+      run: () => void runGalleryApp(app)
     });
   }
 
@@ -3537,8 +3687,8 @@ export function App(): ReactNode {
                     }
                   }}
                   drawerOpen={personalDrawerOpen}
-                  drawerAttentionCount={automationQueue.active.length + personalPendingApprovalCount}
-                  drawerAttentionWarning={personalPendingApprovalCount > 0}
+                  drawerAttentionCount={personalDrawerModel.needsMeCount > 0 ? personalDrawerModel.needsMeCount : automationQueue.active.length}
+                  drawerAttentionWarning={personalDrawerModel.needsMeCount > 0 || personalDrawerModel.healthIssues.length > 0}
                   onToggleDrawer={() => {
                     if (previewOpened) {
                       setPreviewOpened(false);
@@ -3751,7 +3901,7 @@ export function App(): ReactNode {
                   <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />
                   <ExitWrap exiting={previewPresence.exiting}>
                     {preview && preview.tabs.length > 0 ? (
-                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && (activePreviewTab.target.type === "file" && activePreviewTab.target.file.kind === "markdown") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
                     ) : (
                       <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
                     )}
@@ -3763,6 +3913,10 @@ export function App(): ReactNode {
                   queue={automationQueue}
                   runs={automationRuns}
                   permissions={permissions}
+                  personalStatus={personalStatus}
+                  imSettings={settings.im}
+                  imStatus={imStatus}
+                  personal={personalSettings}
                   backgroundBrowsers={backgroundBrowserSessions}
                   onOpenBackgroundBrowser={openBackgroundBrowserTab}
                   onOpenImSettings={() => openSettingsOn("im")}
@@ -3808,7 +3962,7 @@ export function App(): ReactNode {
           {previewVisible && preview && <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />}
 
           {previewVisible && <ExitWrap exiting={previewPresence.exiting}>{preview && preview.tabs.length > 0 ? (
-            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && (activePreviewTab.target.type === "file" && activePreviewTab.target.file.kind === "markdown") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
           ) : (
             <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
           )}</ExitWrap>}
@@ -3857,23 +4011,48 @@ export function App(): ReactNode {
           apps={galleryApps}
           workspace={activeWorkspace}
           services={galleryServices}
-          onRun={(app) => { setGalleryWallOpen(false); void runGalleryApp(app); }}
+          startingAppIds={startingGalleryIds}
+          onRun={(app) => {
+            // 纯后台服务不打开页面：留在弹窗里方便直接盯「运行中的服务」看板的启动进度与日志。
+            if (!(app.kind === "server" && galleryRunMode(app) === "background")) setGalleryWallOpen(false);
+            void runGalleryApp(app);
+          }}
           onDevelop={(app) => { setGalleryWallOpen(false); developGalleryApp(app); }}
-          onRemove={(app) => void removeGalleryApp(app)}
+          onRemove={setGalleryRemovingApp}
           onReveal={(app) => void revealGalleryApp(app)}
           onData={(app) => { setGalleryWallOpen(false); setGalleryDataApp(app); }}
+          onEdit={(app) => setGalleryEditingApp(app)}
+          onTogglePin={togglePinGalleryApp}
           onPublish={() => { setGalleryWallOpen(false); openGalleryDraft(); }}
           onOpenServicePage={openGalleryServicePage}
           onStopService={(service) => void stopGalleryService(service)}
           onRestartService={(service) => void restartGalleryService(service)}
+          onStopAllServices={() => void stopAllGalleryServices()}
           onClose={() => setGalleryWallOpen(false)}
         />
       )}
       {galleryDataApp && <GalleryDataDialog app={galleryDataApp} onClose={() => setGalleryDataApp(undefined)} />}
+      {galleryEditingApp && (
+        <GalleryEditDialog
+          app={galleryEditingApp}
+          models={models}
+          onSubmit={(patch, cover) => { void updateGalleryApp(galleryEditingApp, patch, cover); }}
+          onClose={() => setGalleryEditingApp(undefined)}
+        />
+      )}
+      {galleryRemovingApp && (
+        <GalleryRemoveDialog
+          app={galleryRemovingApp}
+          liveServicesCount={galleryServices.filter((service) => service.appId === galleryRemovingApp.id && galleryServiceLive(service)).length}
+          onConfirm={(options) => { void removeGalleryAppConfirmed(galleryRemovingApp, options); }}
+          onClose={() => setGalleryRemovingApp(undefined)}
+        />
+      )}
       {galleryDraftOpen && (
         <GalleryPublishDialog
           initial={galleryDraftInitial}
           workspace={activeWorkspace}
+          models={models}
           onSubmit={(draft) => { void publishGalleryDraft(draft).catch((error) => setMessageActionError(error instanceof Error ? error.message : "发布失败")); }}
           onClose={() => { setGalleryDraftOpen(false); setGalleryDraftInitial(undefined); }}
         />

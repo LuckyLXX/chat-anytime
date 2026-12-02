@@ -28,14 +28,54 @@ import { createReadStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
-import { PANEL_ACTION_MAX_BYTES, PANEL_MEASURE_PAGE, isPanelMeasurePath, isPanelStatePath, parsePanelRequest, type PanelRequest } from "../shared/panel.js";
+import {
+  PANEL_ACTION_MAX_BYTES,
+  PANEL_AI_MAX_BYTES,
+  PANEL_MEASURE_PAGE,
+  PANEL_MEMORY_MAX_BYTES,
+  PANEL_SDK_SOURCE,
+  PANEL_SESSION_MAX_BYTES,
+  isPanelAiPath,
+  isPanelEventsPath,
+  isPanelMeasurePath,
+  isPanelMemoryPath,
+  isPanelPushPath,
+  isPanelSdkPath,
+  isPanelSessionPath,
+  isPanelStatePath,
+  parsePanelAiRequest,
+  parsePanelMemoryRequest,
+  parsePanelRequest,
+  parsePanelSessionDispatchRequest,
+  type PanelAiRequest,
+  type PanelMemoryRequest,
+  type PanelPushRecord,
+  type PanelPushSnapshot,
+  type PanelRequest,
+  type PanelSessionDispatchRequest
+} from "../shared/panel.js";
 import { parsePanelWorkUrl, panelWorkHost } from "../shared/protocol.js";
+import { PanelBridgeError } from "./panel-ai-bridge.js";
 import { pathIsWithin, staticMimeType } from "./static-assets.js";
 
-/** 面板端点（状态读 / 白名单动作写）。与静态服务的 `StaticServerEndpoint` 同契约，此处只保留差异：定位信息是 appId。 */
+/** 面板端点（状态读 / 白名单动作写 / 可选实时事件流 / AI 推理 / 会话派发 / 长期记忆 / AI 反向推送）。 */
 export interface PanelProtocolEndpoint {
   state(): unknown;
   action(request: PanelRequest, context: { appId: string }): boolean;
+  /** 可选实时状态订阅（SSE `./__pidesktop_events` 用）。 */
+  subscribeState?(listener: (payload: unknown) => void): () => void;
+  /** 可选 AI 反向推送订阅（SSE `./__pidesktop_events` 的 `event: push` 用）。 */
+  subscribePush?(appId: string, listener: (record: PanelPushRecord) => void): () => void;
+  /** 可选读取某面板收到的最新推送快照（GET `./__pidesktop_push.json` 用）。 */
+  pushedState?(appId: string): PanelPushSnapshot;
+  /** 可选读取本机可用模型与思考等级列表（GET `./__pidesktop_ai.json` 用）。 */
+  aiModels?(context: { appId: string }): Response;
+  /** 可选零 Key AI 推理桥（POST `./__pidesktop_ai.json` 用）。 */
+  aiComplete?(request: PanelAiRequest, context: { appId: string; signal?: AbortSignal }): Promise<Response>;
+  /** 可选向主会话派发（POST `./__pidesktop_session.json` 用）。 */
+  dispatchSession?(request: PanelSessionDispatchRequest, context: { appId: string }): Response;
+  /** 可选长期记忆读写桥（POST `./__pidesktop_memory.json` 用）。 */
+  memoryRequest?(request: PanelMemoryRequest, context: { appId: string; workspace: string; signal?: AbortSignal }): Promise<Response>;
 }
 
 export interface PanelMount {
@@ -99,6 +139,8 @@ export const PANEL_MEASURE_HTML = `<!doctype html>\n<html><head><meta charset="u
 export class PanelProtocolRoute {
   /** host → 挂载（host 由作品 id 唯一决定，见 shared/protocol.ts 的 panelWorkHost）。 */
   private readonly mounts = new Map<string, PanelMount>();
+  /** 活着的 SSE 事件流清理函数（按 appId 归组，关窗/销毁时统一关闭）。 */
+  private readonly eventStreams = new Map<string, Set<() => void>>();
 
   constructor(private readonly endpoint: PanelProtocolEndpoint) {}
 
@@ -112,6 +154,11 @@ export class PanelProtocolRoute {
   /** 摘除挂载（窗口关闭 / 控制器 dispose）。重复摘除是 no-op。 */
   unmount(appId: string): void {
     this.mounts.delete(panelWorkHost(appId));
+    const closers = this.eventStreams.get(appId);
+    if (closers) {
+      this.eventStreams.delete(appId);
+      for (const close of closers) close();
+    }
   }
 
   /** 这个 webContents 对应的作品还在挂载中吗（调试与测试用）。 */
@@ -121,6 +168,10 @@ export class PanelProtocolRoute {
 
   dispose(): void {
     this.mounts.clear();
+    for (const closers of this.eventStreams.values()) {
+      for (const close of closers) close();
+    }
+    this.eventStreams.clear();
   }
 
   /** 协议请求入口。任何情况下都返回 Response（绝不抛错，否则那个请求会挂死）。 */
@@ -131,13 +182,142 @@ export class PanelProtocolRoute {
       const mount = this.mounts.get(parsed.host);
       if (!mount) return errorResponse(404, "面板未挂载（窗口已关闭或地址已过期）");
       if (isPanelStatePath(parsed.relativePath)) return await this.handleEndpoint(request, mount);
+      if (isPanelEventsPath(parsed.relativePath)) return this.handleEvents(request, mount);
+      if (isPanelAiPath(parsed.relativePath)) return await this.handleAi(request, mount);
+      if (isPanelSessionPath(parsed.relativePath)) return await this.handleSession(request, mount);
+      if (isPanelMemoryPath(parsed.relativePath)) return await this.handleMemory(request, mount);
+      if (isPanelPushPath(parsed.relativePath)) return this.handlePushSnapshot(request, mount);
+      if (isPanelSdkPath(parsed.relativePath)) return this.handleSdk(request);
       if (isPanelMeasurePath(parsed.relativePath)) {
         return new Response(PANEL_MEASURE_HTML, { headers: htmlHeaders() });
       }
       return await this.serveFile(mount, parsed.relativePath);
     } catch (error) {
+      if (error instanceof PanelBridgeError) {
+        return jsonErrorResponse(error.status, error.message, error.retryAfterSec);
+      }
       return errorResponse(500, `面板请求失败：${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  /** 零依赖 ES Module SDK（`./__pidesktop_sdk.js`）。 */
+  private handleSdk(request: Request): Response {
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD") return errorResponse(405, "该地址只接受 GET");
+    return new Response(method === "HEAD" ? undefined : PANEL_SDK_SOURCE, {
+      headers: {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+      }
+    });
+  }
+
+  /** SSE 实时状态事件流（`./__pidesktop_events`）：连上即推首帧，之后按状态变更推送。 */
+  private handleEvents(request: Request, mount: PanelMount): Response {
+    const method = request.method.toUpperCase();
+    if (method !== "GET") return errorResponse(405, "事件流只接受 GET");
+    const encoder = new TextEncoder();
+    let cleanup = (): void => {};
+    const stream = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        let closed = false;
+        let unsubscribeState: (() => void) | undefined;
+        let unsubscribePush: (() => void) | undefined;
+        let keepalive: ReturnType<typeof setInterval> | undefined;
+        const closeStream = (): void => {
+          if (closed) return;
+          closed = true;
+          if (keepalive) clearInterval(keepalive);
+          unsubscribeState?.();
+          unsubscribePush?.();
+          request.signal?.removeEventListener("abort", closeStream);
+          const group = this.eventStreams.get(mount.appId);
+          group?.delete(closeStream);
+          if (group && group.size === 0) this.eventStreams.delete(mount.appId);
+          try { controller.close(); } catch { /* already closed */ }
+        };
+        cleanup = closeStream;
+        const pushEvent = (eventName: string, payload: unknown): void => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload ?? null)}\n\n`));
+          } catch {
+            closeStream();
+          }
+        };
+        const group = this.eventStreams.get(mount.appId) ?? new Set<() => void>();
+        group.add(closeStream);
+        this.eventStreams.set(mount.appId, group);
+        request.signal?.addEventListener("abort", closeStream, { once: true });
+        pushEvent("state", this.endpoint.state());
+        unsubscribeState = this.endpoint.subscribeState?.((payload) => pushEvent("state", payload));
+        unsubscribePush = this.endpoint.subscribePush?.(mount.appId, (record) => pushEvent("push", record));
+        keepalive = setInterval(() => {
+          if (closed) return;
+          try { controller.enqueue(encoder.encode(": ping\n\n")); } catch { closeStream(); }
+        }, 25_000);
+      },
+      cancel: () => {
+        cleanup();
+      }
+    });
+    return new Response(stream, {
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff"
+      }
+    });
+  }
+
+  /** 零 Key AI 推理与模型目录端点（`GET/POST ./__pidesktop_ai.json`）。 */
+  private async handleAi(request: Request, mount: PanelMount): Promise<Response> {
+    const method = request.method.toUpperCase();
+    if (method === "GET" || method === "HEAD") {
+      if (!this.endpoint.aiModels) return jsonErrorResponse(503, "AI 模型目录当前不可用");
+      const res = this.endpoint.aiModels({ appId: mount.appId });
+      return method === "HEAD" ? new Response(undefined, { status: res.status, headers: res.headers }) : res;
+    }
+    if (method !== "POST") return jsonErrorResponse(405, "AI 端点只接受 GET/POST");
+    if (!this.endpoint.aiComplete) return jsonErrorResponse(503, "AI 底座服务当前不可用");
+    const parsedBody = await readJsonBody(request, PANEL_AI_MAX_BYTES);
+    if (!parsedBody.ok) return jsonErrorResponse(parsedBody.status, parsedBody.message);
+    const validated = parsePanelAiRequest(parsedBody.value);
+    if (!validated.ok) return jsonErrorResponse(400, validated.message);
+    return await this.endpoint.aiComplete(validated.request, { appId: mount.appId, signal: request.signal });
+  }
+
+  /** 向主会话派发端点（`POST ./__pidesktop_session.json`）。 */
+  private async handleSession(request: Request, mount: PanelMount): Promise<Response> {
+    if (request.method.toUpperCase() !== "POST") return jsonErrorResponse(405, "会话派发端点只接受 POST");
+    if (!this.endpoint.dispatchSession) return jsonErrorResponse(503, "会话派发能力当前不可用");
+    const parsedBody = await readJsonBody(request, PANEL_SESSION_MAX_BYTES);
+    if (!parsedBody.ok) return jsonErrorResponse(parsedBody.status, parsedBody.message);
+    const validated = parsePanelSessionDispatchRequest(parsedBody.value);
+    if (!validated.ok) return jsonErrorResponse(400, validated.message);
+    return this.endpoint.dispatchSession(validated.request, { appId: mount.appId });
+  }
+
+  /** 长期记忆读写桥接端点（`POST ./__pidesktop_memory.json`）。 */
+  private async handleMemory(request: Request, mount: PanelMount): Promise<Response> {
+    if (request.method.toUpperCase() !== "POST") return jsonErrorResponse(405, "记忆端点只接受 POST");
+    if (!this.endpoint.memoryRequest) return jsonErrorResponse(503, "长期记忆桥接当前不可用");
+    const parsedBody = await readJsonBody(request, PANEL_MEMORY_MAX_BYTES);
+    if (!parsedBody.ok) return jsonErrorResponse(parsedBody.status, parsedBody.message);
+    const validated = parsePanelMemoryRequest(parsedBody.value);
+    if (!validated.ok) return jsonErrorResponse(400, validated.message);
+    return await this.endpoint.memoryRequest(validated.request, { appId: mount.appId, workspace: mount.workspace, signal: request.signal });
+  }
+
+  /** 读取 AI 反向推送到本面板的最新快照（`GET ./__pidesktop_push.json`）。 */
+  private handlePushSnapshot(request: Request, mount: PanelMount): Response {
+    const method = request.method.toUpperCase();
+    if (method !== "GET" && method !== "HEAD") return jsonErrorResponse(405, "该地址只接受 GET");
+    const snapshot: PanelPushSnapshot = this.endpoint.pushedState?.(mount.appId) ?? { appId: mount.appId, channels: {} };
+    return new Response(method === "HEAD" ? undefined : JSON.stringify({ ok: true, ...snapshot }), {
+      headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }
+    });
   }
 
   /** 虚拟端点：GET/HEAD 读状态，POST 跑白名单动作，其余方法 405。 */
@@ -202,4 +382,30 @@ function htmlHeaders(): Record<string, string> {
 
 function errorResponse(status: number, message: string): Response {
   return new Response(message, { status, headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+function jsonErrorResponse(status: number, message: string, retryAfterSec?: number): Response {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff"
+  };
+  if (retryAfterSec !== undefined) headers["Retry-After"] = String(retryAfterSec);
+  return new Response(JSON.stringify({ ok: false, error: message }), { status, headers });
+}
+
+async function readJsonBody(request: Request, maxBytes: number): Promise<{ ok: true; value: unknown } | { ok: false; status: number; message: string }> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    return { ok: false, status: 413, message: "请求体过大" };
+  }
+  const raw = await request.text().catch(() => "");
+  if (Buffer.byteLength(raw, "utf8") > maxBytes) {
+    return { ok: false, status: 413, message: "请求体过大" };
+  }
+  try {
+    return { ok: true, value: raw ? JSON.parse(raw) : undefined };
+  } catch {
+    return { ok: false, status: 400, message: "请求体不是合法 JSON" };
+  }
 }

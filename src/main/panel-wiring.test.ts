@@ -318,4 +318,18 @@ describe("作品数据（面板专属）：量测 / 清空 / 删除清理", () =
     expect(dialogs).toContain("window.piDesktop.galleryDataMeasure(app.id)");
     expect(dialogs).toContain("window.piDesktop.galleryDataClear(app.id)");
   });
+
+  it("gallery.apps 推送同步更新 latestResources 并触发面板清理（防止删除面板后不关窗/不清数据/重载回退）", () => {
+    expect(main).toContain('if (message.type === "gallery.apps" && latestResources) {');
+    expect(main).toContain("pruneRemovedPanelWorks(latestResources, nextResources);");
+  });
+
+  it("panel.ai.event 只在主进程拦截，不转发给渲染端；关窗与退出都做清理", () => {
+    expect(main).toContain('if (message.type === "panel.ai.event") {');
+    expect(main).toContain("panelAiBridge.handleEvent(message);");
+    expect(main).toContain("panelAiBridge.cancelApp(appId);");
+    expect(main).toContain("panelAiBridge.dispose();");
+    expect(runtime).toContain('if (event.data.type === "panel.ai.request")');
+    expect(runtime).toContain('if (event.data.type === "panel.ai.cancel")');
+  });
 });

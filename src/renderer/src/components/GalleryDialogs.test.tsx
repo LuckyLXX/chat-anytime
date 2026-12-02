@@ -2,8 +2,9 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { GalleryDraft, GalleryKind } from "../../../shared/gallery";
-import { GalleryPublishDialog } from "./GalleryDialogs";
+import type { GalleryApp, GalleryDraft, GalleryKind } from "../../../shared/gallery";
+import type { ModelOption } from "../../../shared/protocol";
+import { GalleryEditDialog, GalleryPublishDialog, GalleryRemoveDialog } from "./GalleryDialogs";
 
 /**
  * 「登记新作品」对话框的行为测试（2026-11-16 整改）。
@@ -169,5 +170,145 @@ describe("path / entry 术语", () => {
     const draft = onSubmit.mock.calls[0]![0] as GalleryDraft;
     expect(draft.kind).toBe("server");
     expect(draft.entry).toBeUndefined();
+  });
+});
+
+describe("第一期与第二期弹窗增强（小桌宠尺寸 / 标签 / 能力授权 / 编辑与删除确认）", () => {
+  it("面板宽高下限对齐 shared 的 140×120（桌宠不再被原生表单校验拦住），并支持标签与底座能力勾选", () => {
+    const onSubmit = renderDialog({ kind: "panel", path: "panels/pet/index.html", title: "小桌宠" });
+    const widthInput = field("窗口宽（可选）")!;
+    const heightInput = field("窗口高（可选）")!;
+    expect(widthInput.min).toBe("140");
+    expect(heightInput.min).toBe("120");
+    typeInto(widthInput, "160");
+    typeInto(heightInput, "140");
+    typeInto(field("标签（可选）")!, "桌宠, AI, 效率");
+    // 勾选 AI 对话推理能力
+    const aiCheckbox = Array.from(container.querySelectorAll<HTMLInputElement>(".gallery-cap-option input[type=\"checkbox\"]"))[0]!;
+    act(() => { aiCheckbox.click(); });
+    submitForm();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]![0]).toMatchObject({
+      title: "小桌宠",
+      kind: "panel",
+      tags: ["桌宠", "AI", "效率"],
+      panel: { width: 160, height: 140 },
+      capabilities: ["ai.complete"]
+    });
+  });
+
+  it("GalleryEditDialog 可编辑标题、标签与面板能力开关并回传 gallery.update patch", () => {
+    const app: GalleryApp = {
+      id: "g-edit",
+      title: "旧标题",
+      kind: "panel",
+      workspace: "D:/ws",
+      entry: "panels/tool/index.html",
+      tags: ["旧标签"],
+      capabilities: ["ai.complete"],
+      createdAt: 1,
+      updatedAt: 2
+    };
+    const onSubmit = vi.fn();
+    act(() => root.render(<GalleryEditDialog app={app} onSubmit={onSubmit} onClose={() => {}} />));
+    typeInto(field("作品名")!, "新标题");
+    typeInto(field("标签（可选）")!, "工具, 润色");
+    // 开启第二个能力（session.send）
+    const boxes = Array.from(container.querySelectorAll<HTMLInputElement>(".gallery-cap-option input[type=\"checkbox\"]"));
+    expect(boxes[0]!.checked).toBe(true);
+    expect(boxes[1]!.checked).toBe(false);
+    act(() => { boxes[1]!.click(); });
+    submitForm();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]![0]).toMatchObject({
+      title: "新标题",
+      tags: ["工具", "润色"],
+      capabilities: ["ai.complete", "session.send"]
+    });
+  });
+
+  it("GalleryRemoveDialog 对面板作品给出清数据警告，对运行中服务提供同时停止复选框", () => {
+    const app: GalleryApp = {
+      id: "g-rm",
+      title: "监控面板",
+      kind: "panel",
+      workspace: "D:/ws",
+      entry: "panels/mon/index.html",
+      createdAt: 1,
+      updatedAt: 2
+    };
+    const onConfirm = vi.fn();
+    act(() => root.render(<GalleryRemoveDialog app={app} liveServicesCount={1} onConfirm={onConfirm} onClose={() => {}} />));
+    expect(container.textContent).toContain("永久清空其隔离存储");
+    expect(container.textContent).toContain("同时停止该作品正在运行的后台服务（1 个）");
+    const confirmBtn = container.querySelector(".danger-button") as HTMLButtonElement;
+    act(() => { confirmBtn.click(); });
+    expect(onConfirm).toHaveBeenCalledWith({ stopServices: true });
+  });
+
+  it("勾选 ai.complete 后支持配置作品默认模型与思考等级（按模型能力收窄等级选项）", () => {
+    const models: ModelOption[] = [
+      {
+        provider: "openai",
+        id: "gpt-5",
+        name: "GPT-5",
+        reasoning: true,
+        input: ["text", "image"],
+        imageInput: true,
+        contextWindow: 128000,
+        maxTokens: 16384,
+        configured: true,
+        enabled: true,
+        thinkingLevelMap: { minimal: null, low: "low", medium: "medium", high: "high" }
+      },
+      {
+        provider: "openai",
+        id: "gpt-4o-mini",
+        name: "GPT-4o mini",
+        reasoning: false,
+        input: ["text", "image"],
+        imageInput: true,
+        contextWindow: 128000,
+        maxTokens: 4096,
+        configured: true,
+        enabled: true
+      }
+    ];
+    const onSubmit = vi.fn();
+    act(() => root.render(
+      <GalleryPublishDialog
+        initial={{ kind: "panel", path: "panels/ai/index.html", title: "AI 小工具" }}
+        workspace="D:/ws"
+        models={models}
+        onSubmit={onSubmit}
+        onClose={() => {}}
+      />
+    ));
+    // 未勾选 ai.complete 时不显示默认模型配置
+    expect(container.querySelector(".gallery-ai-defaults")).toBeNull();
+    const aiCheckbox = Array.from(container.querySelectorAll<HTMLInputElement>(".gallery-cap-option input[type=\"checkbox\"]"))[0]!;
+    act(() => { aiCheckbox.click(); });
+    const defaultsBox = container.querySelector(".gallery-ai-defaults")!;
+    expect(defaultsBox).not.toBeNull();
+    const [modelSelect, thinkingSelect] = Array.from(defaultsBox.querySelectorAll<HTMLSelectElement>("select"));
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(modelSelect, "openai/gpt-5");
+      modelSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    // gpt-5 的 thinkingLevelMap 只含 low/medium/high（外加默认 + off）
+    const thinkingValues = Array.from(thinkingSelect!.options).map((opt) => opt.value);
+    expect(thinkingValues).toEqual(["", "off", "low", "medium", "high"]);
+    act(() => {
+      setter.call(thinkingSelect, "high");
+      thinkingSelect!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    submitForm();
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]![0]).toMatchObject({
+      capabilities: ["ai.complete"],
+      aiModel: "openai/gpt-5",
+      aiThinkingLevel: "high"
+    });
   });
 });

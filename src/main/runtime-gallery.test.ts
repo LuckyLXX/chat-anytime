@@ -198,11 +198,40 @@ describe("buildGalleryTools 契约", () => {
     expect(result.details).toMatchObject({ id: "g1", kind: "panel", created: false, entry: "panels/status/index.html" });
   });
 
-  it("只暴露一个 gallery_publish，且工具名符合 OpenAI 兼容的下划线命名", async () => {
+  it("暴露 gallery_publish 与 gallery_panel_push，且工具名符合 OpenAI 兼容的下划线命名", async () => {
     const { buildGalleryTools } = await import("./runtime-gallery.js");
     const tools = buildGalleryTools(context());
-    expect(tools.map((tool) => tool.name)).toEqual(["gallery_publish"]);
+    expect(tools.map((tool) => tool.name)).toEqual(["gallery_publish", "gallery_panel_push"]);
     // 点号会被 DeepSeek 之类的 OpenAI 兼容服务拒绝（tools[].function.name 只允许 ^[a-zA-Z0-9_-]+$）
     for (const tool of tools) expect(tool.name).toMatch(/^[a-zA-Z0-9_-]+$/u);
+  });
+
+  it("gallery_panel_push 按 id 或标题定位面板并校验载荷大小", async () => {
+    const { buildGalleryTools } = await import("./runtime-gallery.js");
+    const pushed: Array<{ appId: string; channel: string; data: unknown; summary?: string; open?: boolean }> = [];
+    const panelApp = { id: "g-panel", title: "会话监控", kind: "panel" as const, workspace: "D:/ws", entry: "p/index.html", createdAt: 1, updatedAt: 1 };
+    const tools = buildGalleryTools({
+      publish: context().publish,
+      list: () => [panelApp],
+      pushPanel: (input) => pushed.push(input)
+    });
+    const pushTool = tools[1]!;
+    const res = await pushTool.execute("t2", {
+      target: "会话监控",
+      channel: "review",
+      summary: "本次审查发现 2 个风险",
+      data: { score: 92, items: ["a", "b"] },
+      open: true
+    } as never, undefined, undefined, undefined as never);
+    expect(pushed).toEqual([{
+      appId: "g-panel",
+      channel: "review",
+      summary: "本次审查发现 2 个风险",
+      data: { score: 92, items: ["a", "b"] },
+      open: true
+    }]);
+    expect(res.content[0]!.type === "text" ? res.content[0]!.text : "").toContain("会话监控");
+    await expect(pushTool.execute("t3", { target: "不存在的面板", data: {} } as never, undefined, undefined, undefined as never)).rejects.toThrow(/找不到目标面板/u);
+    await expect(pushTool.execute("t4", { target: "g-panel", data: "x".repeat(70_000) } as never, undefined, undefined, undefined as never)).rejects.toThrow(/过大/u);
   });
 });
