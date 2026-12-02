@@ -23,10 +23,12 @@ import type {
   ModelOption,
   PersonalDispatchRoute,
   PersonalModeSettings,
+  PersonalProactiveMode,
   ProviderOption,
   ThinkingLevel
 } from "../../shared/protocol";
 import {
+  effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
   normalizePersonalWorkspaceKey,
   personalChannelEnabled,
@@ -60,6 +62,7 @@ interface PersonalRouteDraft {
   agentId: string;
   note: string;
   accessMode: string;
+  worktreeIsolation: boolean;
 }
 
 interface PersonalDraft {
@@ -75,6 +78,7 @@ interface PersonalDraft {
   /** 是否启用对外单一 IM 通道（缺省 true；false = 仅桌面端运行）。 */
   channelEnabled: boolean;
   workerAccessMode: AccessMode;
+  proactiveMode: PersonalProactiveMode;
   routes: PersonalRouteDraft[];
   allowedAgentIds: string[];
 }
@@ -86,10 +90,16 @@ const DIV_MODE_OPTIONS: Array<{ value: DivBubbleMode; label: string }> = [
 ];
 
 const WORKER_ACCESS_OPTIONS: Array<{ value: AccessMode; label: string; desc: string }> = [
-  { value: "workspace", label: "工作区访问 + 审批回传（推荐）", desc: "工作区内编辑文件自动放行；命令、越界路径与浏览器/SSH 回传总控单一 Bot 审批" },
+  { value: "workspace", label: "工作区访问 + 审批回传（推荐）", desc: "工作区内编辑文件自动放行；命令、越界路径与浏览器/SSH 回传总控单一 Bot 审批（总控派单只可降权不可提权）" },
   { value: "ask", label: "每次询问", desc: "所有写操作与命令均挂起并回传至桌面端与外部单一 Bot 先到先得审批" },
   { value: "full", label: "完全访问（无人值守）", desc: "后台助手在目标工作区全自动执行，适合高度信任的仓库与定时/夜间派单" },
   { value: "read-only", label: "只读模式", desc: "仅允许调研、检索、分析与汇报，禁止改写工作区文件或执行副作用命令" }
+];
+
+const PROACTIVE_MODE_OPTIONS: Array<{ value: PersonalProactiveMode; label: string; desc: string }> = [
+  { value: "auto", label: "自动执行（auto）", desc: "绑定总控的定时巡检与主动派单按计划直接入队执行" },
+  { value: "observe", label: "影子演练（observe · 推荐）", desc: "触发时不立即执行，先在任务流抽屉生成「拟派单建议卡」，由你一键批准后再执行" },
+  { value: "off", label: "关闭主动触发（off）", desc: "仅响应你主动发出的显式指令，跳过定时巡检与主动派单" }
 ];
 
 function channelLabel(channel: ImChannelConfig): string {
@@ -124,7 +134,8 @@ function routesToDraft(routes?: PersonalDispatchRoute[]): PersonalRouteDraft[] {
     workspace: route.workspace,
     agentId: route.agentId ?? "",
     note: route.note ?? "",
-    accessMode: route.accessMode ?? ""
+    accessMode: route.accessMode ?? "",
+    worktreeIsolation: route.worktreeIsolation === true
   }));
 }
 
@@ -141,7 +152,8 @@ function draftToRoutes(routes: PersonalRouteDraft[]): PersonalDispatchRoute[] {
       workspace,
       ...(item.agentId.trim() ? { agentId: item.agentId.trim() } : {}),
       ...(item.note.trim() ? { note: item.note.trim() } : {}),
-      ...(item.accessMode ? { accessMode: item.accessMode as AccessMode } : {})
+      ...(item.accessMode ? { accessMode: item.accessMode as AccessMode } : {}),
+      ...(item.worktreeIsolation ? { worktreeIsolation: true } : {})
     });
   }
   return list;
@@ -160,6 +172,7 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     primaryChannelId: personal?.primaryChannelId ?? "",
     channelEnabled: personalChannelEnabled(personal),
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
+    proactiveMode: effectivePersonalProactiveMode(personal),
     routes: routesToDraft(personal?.routes),
     allowedAgentIds: [...(personal?.allowedAgentIds ?? [])]
   };
@@ -216,6 +229,7 @@ export function PersonalSettings({
     primaryChannelId: personal?.primaryChannelId ?? "",
     channelEnabled: personalChannelEnabled(personal),
     workerAccessMode: personal?.workerAccessMode ?? "",
+    proactiveMode: effectivePersonalProactiveMode(personal),
     routes: personal?.routes ?? [],
     allowedAgentIds: personal?.allowedAgentIds ?? []
   });
@@ -261,6 +275,7 @@ export function PersonalSettings({
       // 关闭态才落字段；开启态不写（缺省即启用，旧配置行为不变）。
       ...(draft.channelEnabled ? {} : { channelEnabled: false }),
       workerAccessMode: draft.workerAccessMode,
+      ...(draft.proactiveMode !== "auto" ? { proactiveMode: draft.proactiveMode } : {}),
       ...(normalizedRoutes.length > 0 ? { routes: normalizedRoutes } : {}),
       ...(draft.allowedAgentIds.length > 0 ? { allowedAgentIds: draft.allowedAgentIds } : {}),
       ...(personal?.mainSessionPath ? { mainSessionPath: personal.mainSessionPath } : {})
@@ -291,7 +306,8 @@ export function PersonalSettings({
           workspace: preset?.workspace ?? "",
           agentId: "",
           note: "",
-          accessMode: ""
+          accessMode: "",
+          worktreeIsolation: false
         }
       ]
     }));
@@ -372,6 +388,11 @@ export function PersonalSettings({
     }
   }
 
+  const isDirty = useMemo(() => {
+    const baseline = draftFromSettings(personal);
+    return JSON.stringify(draft) !== JSON.stringify(baseline);
+  }, [draft, personal]);
+
   return (
     <div className="personal-settings" data-pane="personal-settings">
       <header className="personal-settings-bar">
@@ -383,6 +404,7 @@ export function PersonalSettings({
               <em className={`personal-settings-state${personalEnabled ? " is-on" : ""}`}>
                 {personalEnabled ? "总控模式运行中" : "工作台模式"}
               </em>
+              {isDirty && <em className="personal-settings-dirty">未保存修改</em>}
             </strong>
             <small>{previewTagline}</small>
           </div>
@@ -656,7 +678,7 @@ export function PersonalSettings({
                           />
                         </label>
                         <label className="agent-field">
-                          <span>专属权限覆盖</span>
+                          <span>专属权限上限</span>
                           <select
                             value={route.accessMode}
                             onChange={(event) => updateRoute(route.id, { accessMode: event.target.value })}
@@ -669,6 +691,14 @@ export function PersonalSettings({
                           </select>
                         </label>
                       </div>
+                      <label className="personal-route-worktree-toggle">
+                        <input
+                          type="checkbox"
+                          checked={route.worktreeIsolation}
+                          onChange={(event) => updateRoute(route.id, { worktreeIsolation: event.target.checked })}
+                        />
+                        <span>启用 Git Worktree 并行隔离（同仓库多个写任务可在独立目录与临时分支并行执行）</span>
+                      </label>
                     </div>
                   ))}
                 </div>
@@ -815,6 +845,35 @@ export function PersonalSettings({
                   </button>
                 );
               })}
+            </div>
+
+            <div className="personal-proactive-block">
+              <div className="personal-scope-head">
+                <span className="personal-scope-title">
+                  <Sparkles size={13} />
+                  <span>主动巡检与派单策略（Observe → Auto）</span>
+                </span>
+              </div>
+              <div className="personal-proactive-grid" role="radiogroup" aria-label="主动巡检与派单策略">
+                {PROACTIVE_MODE_OPTIONS.map((option) => {
+                  const selected = draft.proactiveMode === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`personal-access-option${selected ? " is-selected" : ""}`}
+                      onClick={() => setDraft((cur) => ({ ...cur, proactiveMode: option.value }))}
+                    >
+                      <span className="personal-access-option-head">
+                        <strong>{option.label}</strong>
+                      </span>
+                      <small>{option.desc}</small>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="personal-settings-thread-row">

@@ -15,7 +15,7 @@ import type {
 } from "../shared/protocol.js";
 import { formatAutomationSchedule } from "../shared/automation.js";
 import { isValidCron } from "../shared/automation-cron.js";
-import { normalizePersonalWorkspaceKey, PERSONAL_BUILTIN_AGENT_ID } from "../shared/personal.js";
+import { accessModeExceedsCeiling, normalizePersonalWorkspaceKey, PERSONAL_BUILTIN_AGENT_ID } from "../shared/personal.js";
 
 const ACCESS_MODES: readonly AccessMode[] = ["read-only", "ask", "workspace", "full"];
 
@@ -78,7 +78,7 @@ export interface AutomationToolContext {
   /** 手动运行一次（经调度器入队或直接执行）。 */
   runTaskNow: (id: string) => Promise<{ ok: boolean; message?: string }>;
   /** 立即或延时派发一条一次性后台工作台任务（跨角色/跨工作区）。 */
-  dispatchTask?: (input: AutomationDispatchInput) => { task: AutomationTask; queue: AutomationQueueState };
+  dispatchTask?: (input: AutomationDispatchInput) => { task: AutomationTask; queue: AutomationQueueState; proposed?: { id: string; mode: "observe" | "off" } };
   /** 查询当前调度器活跃与排队状态。 */
   getQueueState?: () => AutomationQueueState;
   /** 查询近期运行记录（可按 taskId 筛选）。 */
@@ -94,14 +94,54 @@ export interface AutomationToolContext {
    * - 禁止缺省 workspace 或落到 personal-home；
    * - 禁止省略 agentId 或派给内置总控自己；
    * - 若配置了 allowedAgentIds 白名单，拒绝白名单外的助手；
-   * - 未显式传 accessMode 时可按命中路由继承项目专属权限。
+   * - 权限上限硬约束：目标工作区命中路由专属权限或全局默认权限即作为上限，只能降权（如 read-only）、禁止模型参数提权；
+   * - 可选继承命中路由的 Git Worktree 隔离标记。
    */
   personalDispatchGuard?: () => {
     homeDir: string;
     personalAgentId: string;
     allowedAgentIds?: string[];
     routeAccessModeFor?: (workspace: string) => AccessMode | undefined;
+    routeWorktreeFor?: (workspace: string) => boolean | undefined;
   };
+}
+
+function parseExplicitAccessMode(raw: unknown): AccessMode | undefined {
+  return ACCESS_MODES.includes(raw as AccessMode) ? (raw as AccessMode) : undefined;
+}
+
+/** 校验 Personal 模式下的工作区、助手白名单与权限上限（`task_dispatch` 与后台 `automation_create` 共用）。 */
+function enforcePersonalBackgroundGuard(
+  raw: Record<string, unknown>,
+  guard: NonNullable<ReturnType<NonNullable<AutomationToolContext["personalDispatchGuard"]>>>,
+  defaultCeiling: AccessMode
+): { ceilingMode: AccessMode; worktreeIsolation?: boolean } {
+  const explicitWorkspace = trimmedString(raw.workspace);
+  if (!explicitWorkspace) {
+    throw new Error("个人总控派单必须明确指定目标工作区 workspace（不能留空或落到 personal-home）。请先调用 roster_list 查看项目路由表与已知工作区，或向用户确认目标项目路径。");
+  }
+  const homeKey = normalizePersonalWorkspaceKey(guard.homeDir);
+  const wsKey = normalizePersonalWorkspaceKey(explicitWorkspace);
+  if (wsKey === homeKey || wsKey.startsWith(`${homeKey}/`)) {
+    throw new Error("禁止把后台任务派发到 personal-home 目录。请先调用 roster_list 选择真实的业务工作区路径，或向用户确认目标项目目录。");
+  }
+  const explicitAgentId = trimmedString(raw.agentId);
+  if (!explicitAgentId) {
+    throw new Error("个人总控派单必须明确指定执行助手 agentId（不能省略或回落到总控自身）。请先调用 roster_list 选择合适的专业助手。");
+  }
+  if (explicitAgentId === PERSONAL_BUILTIN_AGENT_ID) {
+    throw new Error(`不能将后台任务派给个人总控自身（${PERSONAL_BUILTIN_AGENT_ID} 无本地执行工具）。请先调用 roster_list 选择专业助手。`);
+  }
+  if (guard.allowedAgentIds && guard.allowedAgentIds.length > 0 && !guard.allowedAgentIds.includes(explicitAgentId)) {
+    throw new Error(`助手「${explicitAgentId}」不在当前个人总控允许调度的助手范围内（允许：${guard.allowedAgentIds.join(", ")}）。请先调用 roster_list 选择范围内助手或在「设置 → 个人总控」调整白名单。`);
+  }
+  const ceilingMode = guard.routeAccessModeFor?.(explicitWorkspace) ?? defaultCeiling;
+  const requestedMode = parseExplicitAccessMode(raw.accessMode);
+  if (requestedMode && accessModeExceedsCeiling(requestedMode, ceilingMode)) {
+    throw new Error(`权限越界：目标工作区允许上限为 ${ceilingMode}，禁止以 ${requestedMode} 派发（总控只允许在上限内降权，如需提权请由用户在「设置 → 个人总控」调整上限）。`);
+  }
+  const worktreeIsolation = guard.routeWorktreeFor?.(explicitWorkspace) === true ? true : undefined;
+  return { ceilingMode, worktreeIsolation };
 }
 
 function normalizeAccessMode(raw: unknown, fallback: AccessMode = "full"): AccessMode {
@@ -194,7 +234,7 @@ export function validateScheduleInput(raw: unknown): AutomationSchedule {
   return { kind: "at", scheduledAt };
 }
 
-export function validateCreateInput(raw: unknown): AutomationCreateInput {
+export function validateCreateInput(raw: unknown, defaultAccessMode: AccessMode = "full"): AutomationCreateInput {
   const input = (raw ?? {}) as Record<string, unknown>;
   const name = trimmedString(input.name);
   const prompt = trimmedString(input.prompt);
@@ -217,7 +257,7 @@ export function validateCreateInput(raw: unknown): AutomationCreateInput {
     ...(trimmedString(input.agentId) ? { agentId: trimmedString(input.agentId) } : {}),
     ...(parseModel(input.model) ? { model: parseModel(input.model) } : {}),
     ...(trimmedString(input.workspace) ? { workspace: trimmedString(input.workspace) } : {}),
-    accessMode: normalizeAccessMode(input.accessMode),
+    accessMode: normalizeAccessMode(input.accessMode, defaultAccessMode),
     ...(trimmedString(input.skillName) ? { skillName: trimmedString(input.skillName) } : {}),
     ...(trimmedString(input.subagentName) ? { subagentName: trimmedString(input.subagentName) } : {}),
     ...(input.teamMode === true ? { teamMode: true } : {}),
@@ -283,6 +323,11 @@ export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, 
       : (() => { throw new Error("delay_seconds 必须是非负整数（秒）"); })();
   const timeoutMinutes = parseOptionalTimeout(input.timeoutMinutes);
   const maxRetries = parseOptionalRetries(input.maxRetries);
+  const rawRoutingNote = trimmedString(input.routing_note ?? input.routingNote);
+  if (rawRoutingNote.length > 160) {
+    throw new Error("routing_note 过长（最多 160 字）：只写简短路由背景或显式约束，不要替后台助手写实现方案。");
+  }
+  const proactive = input.proactive === true ? true : undefined;
   return {
     name,
     prompt,
@@ -295,7 +340,9 @@ export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, 
     ...(input.teamMode === true ? { teamMode: true } : {}),
     ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
     ...(maxRetries !== undefined ? { maxRetries } : {}),
-    ...(delaySeconds && delaySeconds > 0 ? { delaySeconds } : {})
+    ...(delaySeconds && delaySeconds > 0 ? { delaySeconds } : {}),
+    ...(rawRoutingNote ? { routingNote: rawRoutingNote } : {}),
+    ...(proactive ? { proactive } : {})
   };
 }
 
@@ -350,7 +397,14 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         misfirePolicy: Type.Optional(Type.String({ description: "skip（错过跳过，默认）| catchup（4 小时内开机补跑）" }))
       }),
       execute: async (_id, params) => {
-        const input = validateCreateInput(params);
+        const raw = (params ?? {}) as Record<string, unknown>;
+        const guard = ctx.personalDispatchGuard?.();
+        let defaultAccessMode: AccessMode = "full";
+        if (guard && raw.target === "background") {
+          const baseCeiling = ctx.defaultDispatchAccessMode ? ctx.defaultDispatchAccessMode() : "workspace";
+          defaultAccessMode = enforcePersonalBackgroundGuard(raw, guard, baseCeiling).ceilingMode;
+        }
+        const input = validateCreateInput(params, defaultAccessMode);
         const { model: requestedModel, ...rest } = input;
         const model = requestedModel && ctx.modelAvailable && !ctx.modelAvailable(requestedModel.provider, requestedModel.id) ? undefined : requestedModel;
         const { task, tasks } = ctx.addTask({ ...rest, ...(model ? { model } : {}) });
@@ -404,6 +458,15 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         if (!id) throw new Error("任务 id 不能为空");
         if (!ctx.updateTask) throw new Error("当前会话不支持修改定时任务");
         const patch = validateUpdateInput(params);
+        const guard = ctx.personalDispatchGuard?.();
+        if (guard && patch.accessMode) {
+          const existing = ctx.listTasks().find((item) => item.id === id);
+          const baseCeiling = ctx.defaultDispatchAccessMode ? ctx.defaultDispatchAccessMode() : "workspace";
+          const ceiling = existing?.workspace ? (guard.routeAccessModeFor?.(existing.workspace) ?? baseCeiling) : baseCeiling;
+          if (accessModeExceedsCeiling(patch.accessMode, ceiling)) {
+            throw new Error(`权限越界：当前任务权限上限为 ${ceiling}，禁止提权至 ${patch.accessMode}。`);
+          }
+        }
         const result = ctx.updateTask(id, patch);
         if (!result) throw new Error(`未找到任务 ${id}`);
         return {
@@ -461,11 +524,13 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
       promptSnippet: "task_dispatch: 向工作台派发独立后台任务（支持跨角色/工作区/团队模式）",
       parameters: Type.Object({
         name: Type.String({ description: "任务名称（简短清晰）" }),
-        prompt: Type.String({ description: "完整自洽的任务说明与期望产出" }),
+        prompt: Type.String({ description: "原样保留用户原始诉求与显式约束（勿由总控脑补实现方案或验收清单）" }),
         workspace: Type.Optional(Type.String({ description: "目标工作区绝对路径；缺省使用当前会话工作区" })),
         agentId: Type.Optional(Type.String({ description: "目标执行角色 id；缺省使用当前角色" })),
         model: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() }, { description: "可选模型覆盖" })),
-        accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full（后台默认 full）" })),
+        accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full（总控模式下只可降权，不可超过路由/全局上限）" })),
+        routing_note: Type.Optional(Type.String({ description: "可选路由背景/约束（≤160字，不写实现方案）" })),
+        proactive: Type.Optional(Type.Boolean({ description: "是否为主动建议派单（观察模式下会先转建议卡待人工确认）" })),
         skillName: Type.Optional(Type.String({ description: "可选绑定技能名" })),
         subagentName: Type.Optional(Type.String({ description: "可选绑定子智能体名" })),
         teamMode: Type.Optional(Type.Boolean({ description: "是否启用团队模式（默认 false）" })),
@@ -479,35 +544,38 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         const guard = ctx.personalDispatchGuard?.();
         let defaultMode = ctx.defaultDispatchAccessMode ? ctx.defaultDispatchAccessMode() : "full";
         let fallbackWorkspace = ctx.getSession().workspace;
+        let worktreeIsolation: boolean | undefined;
         if (guard) {
-          const explicitWorkspace = trimmedString(raw.workspace);
-          if (!explicitWorkspace) {
-            throw new Error("个人总控派单必须明确指定目标工作区 workspace（不能留空或落到 personal-home）。请先调用 roster_list 查看项目路由表与已知工作区，或向用户确认目标项目路径。");
-          }
-          const homeKey = normalizePersonalWorkspaceKey(guard.homeDir);
-          const wsKey = normalizePersonalWorkspaceKey(explicitWorkspace);
-          if (wsKey === homeKey || wsKey.startsWith(`${homeKey}/`)) {
-            throw new Error("禁止把后台任务派发到 personal-home 目录。请先调用 roster_list 选择真实的业务工作区路径，或向用户确认目标项目目录。");
-          }
-          const explicitAgentId = trimmedString(raw.agentId);
-          if (!explicitAgentId) {
-            throw new Error("个人总控派单必须明确指定执行助手 agentId（不能省略或回落到总控自身）。请先调用 roster_list 选择合适的专业助手。");
-          }
-          if (explicitAgentId === PERSONAL_BUILTIN_AGENT_ID) {
-            throw new Error(`不能将后台任务派给个人总控自身（${PERSONAL_BUILTIN_AGENT_ID} 无本地执行工具）。请先调用 roster_list 选择专业助手。`);
-          }
-          if (guard.allowedAgentIds && guard.allowedAgentIds.length > 0 && !guard.allowedAgentIds.includes(explicitAgentId)) {
-            throw new Error(`助手「${explicitAgentId}」不在当前个人总控允许调度的助手范围内（允许：${guard.allowedAgentIds.join(", ")}）。请先调用 roster_list 选择范围内助手或在「设置 → 个人总控」调整白名单。`);
-          }
+          const checked = enforcePersonalBackgroundGuard(raw, guard, defaultMode);
+          defaultMode = checked.ceilingMode;
+          worktreeIsolation = checked.worktreeIsolation;
           fallbackWorkspace = undefined;
-          const routeMode = guard.routeAccessModeFor?.(explicitWorkspace);
-          if (routeMode) defaultMode = routeMode;
         }
         const input = validateDispatchInput(params, fallbackWorkspace, defaultMode);
         const { model: requestedModel, ...rest } = input;
         const model = requestedModel && ctx.modelAvailable && !ctx.modelAvailable(requestedModel.provider, requestedModel.id) ? undefined : requestedModel;
         const replyTo = ctx.dispatchReplyTo?.();
-        const { task, queue } = ctx.dispatchTask({ ...rest, ...(model ? { model } : {}), ...(replyTo ? { replyTo } : {}) });
+        const { task, queue, proposed } = ctx.dispatchTask({
+          ...rest,
+          ...(model ? { model } : {}),
+          ...(worktreeIsolation ? { worktreeIsolation: true } : {}),
+          ...(replyTo ? { replyTo } : {})
+        });
+        if (proposed) {
+          const text = proposed.mode === "off"
+            ? `当前主动派单模式为 off，已忽略主动任务「${task.name}」。`
+            : `当前处于观察模式（observe），已将主动任务「${task.name}」登记为拟派单建议卡（#${proposed.id}），等待用户在抽屉一键批准后执行。`;
+          return {
+            content: [{ type: "text" as const, text }],
+            details: {
+              id: proposed.id,
+              name: task.name,
+              active: queue.active.length,
+              queued: queue.queued.length,
+              proposed: proposed.mode as "observe" | "off" | undefined
+            }
+          };
+        }
         const inActive = queue.active.some((item) => item.taskId === task.id);
         const queuedEntry = queue.queued.find((item) => item.taskId === task.id);
         const stateText = input.delaySeconds
@@ -519,7 +587,13 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
               : "已提交到工作台";
         return {
           content: [{ type: "text" as const, text: `已派发后台任务 #${task.id}「${task.name}」：${stateText}（当前活跃 ${queue.active.length}，排队 ${queue.queued.length}）。` }],
-          details: { id: task.id, name: task.name, active: queue.active.length, queued: queue.queued.length }
+          details: {
+            id: task.id,
+            name: task.name,
+            active: queue.active.length,
+            queued: queue.queued.length,
+            proposed: undefined as "observe" | "off" | undefined
+          }
         };
       }
     }),

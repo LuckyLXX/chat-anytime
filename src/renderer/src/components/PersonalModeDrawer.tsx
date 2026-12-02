@@ -3,14 +3,21 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Bot,
+  Check,
   CheckCircle2,
   CircleStop,
   ExternalLink,
   Folder,
+  GitBranch,
   Globe2,
+  HelpCircle,
   LoaderCircle,
+  Pause,
+  Play,
   Radio,
+  RefreshCw,
   RotateCcw,
+  Sparkles,
   X,
   XCircle
 } from "lucide-react";
@@ -20,11 +27,16 @@ import type {
   AutomationQueueState,
   AutomationRunRecord,
   BrowserBackgroundSessionInfo,
+  ImSettings,
+  ImStatus,
   PermissionDecision,
-  PermissionRequest
+  PermissionRequest,
+  PersonalModeSettings,
+  PersonalRuntimeStatus
 } from "../../../shared/protocol";
 import { toolLabel } from "../../../shared/locale";
 import { plainTextAutomationPreview } from "../../../shared/automation";
+import { classifyPersonalDrawerState } from "../../../shared/personal";
 import { useDesktopStore } from "../store";
 
 interface PersonalModeDrawerProps {
@@ -32,6 +44,10 @@ interface PersonalModeDrawerProps {
   queue: AutomationQueueState;
   runs: AutomationRunRecord[];
   permissions: PermissionRequest[];
+  personalStatus?: PersonalRuntimeStatus;
+  imSettings?: ImSettings;
+  imStatus?: ImStatus;
+  personal?: PersonalModeSettings;
   backgroundBrowsers?: BrowserBackgroundSessionInfo[];
   onOpenBackgroundBrowser?: (tabId: string) => void;
   onOpenImSettings: () => void;
@@ -56,11 +72,23 @@ function formatDuration(ms: number): string {
   return rest > 0 ? `${min}m ${rest}s` : `${min}m`;
 }
 
+function failureBadgeText(run: AutomationRunRecord): string {
+  if (run.interrupted) return "重启中断";
+  if (run.workerOutcome === "blocked") return "受阻";
+  if (run.workerOutcome === "partial") return "半成品";
+  if (run.workerOutcome === "handback") return "退单重路由";
+  return "执行失败";
+}
+
 export function PersonalModeDrawer({
   activeSessionId,
   queue,
   runs,
   permissions,
+  personalStatus,
+  imSettings,
+  imStatus,
+  personal,
   backgroundBrowsers = [],
   onOpenBackgroundBrowser,
   onOpenImSettings,
@@ -72,10 +100,19 @@ export function PersonalModeDrawer({
 }: PersonalModeDrawerProps): ReactNode {
   const [reworkRunId, setReworkRunId] = useState<string | undefined>(undefined);
   const [reworkText, setReworkText] = useState("");
+  const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | undefined>(undefined);
 
-  const recentRuns = runs.filter((run) => run.status !== "skipped").slice(0, 10);
-  const dispatchPermissions = permissions.filter((item) => Boolean(item.principal.dispatch));
+  const model = classifyPersonalDrawerState({
+    queue,
+    runs,
+    permissions,
+    personalStatus,
+    imSettings,
+    imStatus,
+    personal
+  });
+  const paused = personalStatus?.paused === true || queue.paused === true;
   const browserBySession = new Map(backgroundBrowsers.map((entry) => [entry.sessionKey, entry]));
 
   async function resolvePermission(requestId: string, decision: PermissionDecision): Promise<void> {
@@ -106,6 +143,72 @@ export function PersonalModeDrawer({
     }
   }
 
+  async function togglePaused(): Promise<void> {
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({ type: "personal.pause", paused: !paused });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "切换调度暂停状态失败");
+    }
+  }
+
+  async function retryCallbacks(): Promise<void> {
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({ type: "personal.callbacks.retry" });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "重发后台回报失败");
+    }
+  }
+
+  async function resolveProposal(id: string, action: "approve" | "dismiss"): Promise<void> {
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({ type: "personal.proposal.resolve", id, action });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "处理拟派单建议失败");
+    }
+  }
+
+  async function answerQuestion(item: { id: string; taskId: string; runId?: string }, answer: string): Promise<void> {
+    const clean = answer.trim();
+    if (!clean) return;
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({
+        type: "personal.question.answer",
+        taskId: item.taskId,
+        ...(item.runId ? { runId: item.runId } : {}),
+        answer: clean
+      });
+      setQuestionDrafts((cur) => {
+        const next = { ...cur };
+        delete next[item.id];
+        return next;
+      });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "提交拍板答复失败");
+    }
+  }
+
+  async function retryRun(runId: string): Promise<void> {
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({ type: "automation.run.retry", runId });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "重试任务失败");
+    }
+  }
+
+  async function approveRun(runId: string): Promise<void> {
+    setActionError(undefined);
+    try {
+      await window.piDesktop.send({ type: "automation.run.review", runId, reviewState: "approved" });
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "归档记录失败");
+    }
+  }
+
   async function submitRework(runId: string): Promise<void> {
     const feedback = reworkText.trim();
     if (!feedback) return;
@@ -119,18 +222,153 @@ export function PersonalModeDrawer({
     }
   }
 
+  function renderRunCard(run: AutomationRunRecord, mode: "failure" | "review" | "archived"): ReactNode {
+    const isReworking = reworkRunId === run.id;
+    const isCurrent = Boolean(run.sessionId && activeSessionId && run.sessionId === activeSessionId);
+    const summary = run.handbackReason?.trim()
+      || run.error?.trim()
+      || (run.preview ? plainTextAutomationPreview(run.preview, 140) : "");
+    return (
+      <div
+        key={run.id}
+        className={`personal-run-card status-${run.status}${mode === "failure" ? " is-attention" : mode === "review" ? " is-review" : ""} is-clickable${isCurrent ? " is-current" : ""}`}
+        role="button"
+        tabIndex={0}
+        title="点击切换到该任务的实际对话"
+        onClick={() => onOpenRun(run.id)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            onOpenRun(run.id);
+          }
+        }}
+      >
+        <div className="personal-task-head">
+          <span className="personal-task-name">
+            {mode === "failure"
+              ? <XCircle size={13} className="tone-error" />
+              : run.status === "ok"
+                ? <CheckCircle2 size={13} className="tone-ok" />
+                : run.status === "aborted"
+                  ? <CircleStop size={13} className="tone-muted" />
+                  : <XCircle size={13} className="tone-error" />}
+            {run.taskName}
+          </span>
+          <span className={`personal-run-duration${isCurrent ? " is-current" : ""}`}>
+            {isCurrent ? "查看中" : mode === "failure" ? failureBadgeText(run) : formatDuration(run.durationMs)}
+          </span>
+        </div>
+        <div className="personal-task-meta">
+          <span>{run.agentName}</span>
+          {run.workspace && <><span>·</span><span><Folder size={11} />{workspaceBasename(run.workspace)}</span></>}
+          {run.worktreeBranch && <><span>·</span><span><GitBranch size={11} />{run.worktreeBranch}</span></>}
+          {run.changedFiles && run.changedFiles.length > 0 && <><span>·</span><span>改动 {run.changedFiles.length} 文件</span></>}
+          {run.round && run.round > 1 && <><span>·</span><span>第 {run.round} 轮</span></>}
+        </div>
+        {summary ? <p className="personal-run-preview">{summary}</p> : null}
+        <div className="personal-run-actions" onClick={(event) => event.stopPropagation()}>
+          {mode === "failure" && (
+            <button
+              type="button"
+              className="text-action-button is-primary"
+              onClick={() => void retryRun(run.id)}
+            >
+              <RefreshCw size={12} />
+              <span>重试</span>
+            </button>
+          )}
+          {mode === "review" && (
+            <button
+              type="button"
+              className="text-action-button is-primary"
+              onClick={() => void approveRun(run.id)}
+            >
+              <Check size={12} />
+              <span>通过</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-action-button"
+            onClick={() => {
+              setReworkRunId(isReworking ? undefined : run.id);
+              setReworkText("");
+            }}
+          >
+            <RotateCcw size={12} />
+            <span>追问续跑</span>
+          </button>
+          {mode === "failure" ? (
+            <button
+              type="button"
+              className="text-action-button"
+              onClick={() => void approveRun(run.id)}
+            >
+              <Check size={12} />
+              <span>忽略</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="text-action-button"
+              onClick={() => onOpenRunInWorkbench(run.id)}
+            >
+              <ExternalLink size={12} />
+              <span>工作台打开</span>
+            </button>
+          )}
+        </div>
+        {isReworking && (
+          <div className="personal-rework-form" onClick={(event) => event.stopPropagation()}>
+            <input
+              type="text"
+              value={reworkText}
+              onChange={(event) => setReworkText(event.target.value)}
+              placeholder="输入补充修改意见，高优先级唤醒原工作区会话…"
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.shiftKey) {
+                  event.preventDefault();
+                  void submitRework(run.id);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="primary-button compact-button"
+              disabled={!reworkText.trim()}
+              onClick={() => void submitRework(run.id)}
+            >
+              派回
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <aside className="personal-drawer" data-pane="personal-drawer" aria-label="Personal Agent 后台任务流">
       <header className="personal-drawer-head">
         <div className="personal-drawer-title">
           <Bot size={15} />
           <strong>后台任务流</strong>
+          {model.needsMeCount > 0 && <span className="personal-badge warning">{model.needsMeCount} 需处理</span>}
           {queue.active.length > 0 && <span className="personal-badge running">{queue.active.length} 运行中</span>}
-          {dispatchPermissions.length > 0 && <span className="personal-badge warning">{dispatchPermissions.length} 待审批</span>}
         </div>
-        <button type="button" className="icon-button compact-icon" title="收起任务流" aria-label="收起任务流" onClick={onClose}>
-          <X size={15} />
-        </button>
+        <div className="personal-drawer-head-actions">
+          <button
+            type="button"
+            className={`icon-button compact-icon${paused ? " is-active-warn" : ""}`}
+            title={paused ? "恢复后台任务调度" : "暂停后台任务调度（不打断运行中任务）"}
+            aria-label={paused ? "恢复后台任务调度" : "暂停后台任务调度"}
+            onClick={() => void togglePaused()}
+          >
+            {paused ? <Play size={14} /> : <Pause size={14} />}
+          </button>
+          <button type="button" className="icon-button compact-icon" title="收起任务流" aria-label="收起任务流" onClick={onClose}>
+            <X size={15} />
+          </button>
+        </div>
       </header>
 
       <div className="personal-drawer-body">
@@ -141,15 +379,38 @@ export function PersonalModeDrawer({
           </div>
         )}
 
-        {/* 后台工作区权限待审批（桌面与飞书先到先得） */}
-        {dispatchPermissions.length > 0 && (
-          <section className="personal-section">
-            <div className="personal-section-title">
+        {/* Quiet-by-default 异常健康条：健康时不占任何空间 */}
+        {model.healthIssues.length > 0 && (
+          <section className="personal-health-list" aria-label="系统健康提示">
+            {model.healthIssues.map((issue) => (
+              <div key={issue.id} className={`personal-health-bar is-${issue.severity}`}>
+                <div className="personal-health-copy">
+                  <strong>{issue.label}</strong>
+                  <small>{issue.detail}</small>
+                </div>
+                {issue.action === "resume-scheduler" && (
+                  <button type="button" className="secondary-button compact-button" onClick={() => void togglePaused()}>恢复</button>
+                )}
+                {issue.action === "retry-callbacks" && (
+                  <button type="button" className="secondary-button compact-button" onClick={() => void retryCallbacks()}>重发</button>
+                )}
+                {issue.action === "open-im" && (
+                  <button type="button" className="secondary-button compact-button" onClick={onOpenImSettings}>查看</button>
+                )}
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* 需我处理（Needs Me）置顶区：待审批 → 待拍板 → 观察建议 → 失败/受阻 → 待验收 */}
+        {model.needsMeCount > 0 && (
+          <section className="personal-section" aria-label="需我处理">
+            <div className="personal-section-title is-needs-me">
               <AlertTriangle size={13} />
-              <span>后台待审批（{dispatchPermissions.length}）</span>
+              <span>需我处理（{model.needsMeCount}）</span>
             </div>
             <div className="personal-card-list">
-              {dispatchPermissions.map((req) => {
+              {model.approvals.map((req) => {
                 const dispatch = req.principal.dispatch!;
                 return (
                   <div key={req.id} className="personal-approval-card">
@@ -168,6 +429,77 @@ export function PersonalModeDrawer({
                   </div>
                 );
               })}
+
+              {model.questions.map((item) => {
+                const draftVal = questionDrafts[item.id] ?? "";
+                return (
+                  <div key={item.id} className="personal-question-card">
+                    <div className="personal-approval-head">
+                      <strong><HelpCircle size={12} /> {item.taskName}</strong>
+                      <span className="personal-ws-chip">{item.agentName}</span>
+                    </div>
+                    <div className="personal-approval-sub">{item.question}</div>
+                    {item.options && item.options.length > 0 && (
+                      <div className="personal-question-options">
+                        {item.options.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            className="secondary-button compact-button"
+                            onClick={() => void answerQuestion(item, opt)}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className="personal-rework-form">
+                      <input
+                        type="text"
+                        value={draftVal}
+                        onChange={(event) => setQuestionDrafts((cur) => ({ ...cur, [item.id]: event.target.value }))}
+                        placeholder="输入拍板答复，直接回传后台助手…"
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && !event.shiftKey) {
+                            event.preventDefault();
+                            void answerQuestion(item, draftVal);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="primary-button compact-button"
+                        disabled={!draftVal.trim()}
+                        onClick={() => void answerQuestion(item, draftVal)}
+                      >
+                        答复
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {model.proposals.map((prop) => (
+                <div key={prop.id} className="personal-proposal-card">
+                  <div className="personal-approval-head">
+                    <strong><Sparkles size={12} /> {prop.name}</strong>
+                    <span className="personal-ws-chip">观察建议 · {workspaceBasename(prop.workspace)}</span>
+                  </div>
+                  <div className="personal-task-meta">
+                    <span>{prop.agentName || prop.agentId}</span>
+                    <span>·</span>
+                    <span>权限 {prop.accessMode}</span>
+                  </div>
+                  <p className="personal-run-preview">{prop.reason || prop.prompt}</p>
+                  <div className="personal-approval-actions">
+                    <button type="button" className="secondary-button compact-button" onClick={() => void resolveProposal(prop.id, "dismiss")}>忽略</button>
+                    <button type="button" className="primary-button compact-button" onClick={() => void resolveProposal(prop.id, "approve")}>批准执行</button>
+                  </div>
+                </div>
+              ))}
+
+              {model.failures.map((run) => renderRunCard(run, "failure"))}
+              {model.reviews.map((run) => renderRunCard(run, "review"))}
             </div>
           </section>
         )}
@@ -221,6 +553,8 @@ export function PersonalModeDrawer({
                       <span>{item.agentName}</span>
                       <span>·</span>
                       <span><Folder size={11} />{workspaceBasename(item.workspace)}</span>
+                      {item.readOnly && <><span>·</span><span>只读并发</span></>}
+                      {item.worktreeBranch && <><span>·</span><span><GitBranch size={11} />{item.worktreeBranch}</span></>}
                       <span>·</span>
                       <span>{formatDuration(Date.now() - item.startedAt)}</span>
                     </div>
@@ -262,6 +596,7 @@ export function PersonalModeDrawer({
                     <div className="personal-task-head">
                       <span className="personal-task-name">{item.taskName}</span>
                       <div className="personal-task-head-actions">
+                        {item.priority === "high" && <span className="personal-priority-chip">优先</span>}
                         {hasSession && <span className="personal-open-hint">{isCurrent ? "查看中" : "查看原会话"}</span>}
                         <button
                           type="button"
@@ -289,111 +624,23 @@ export function PersonalModeDrawer({
           )}
         </section>
 
-        {/* 近期后台交付 */}
+        {/* 近期已归档交付 */}
         <section className="personal-section">
           <div className="personal-section-title">
-            <span>近期交付（{recentRuns.length}）</span>
+            <span>近期交付（{model.recentArchived.length}）</span>
           </div>
-          {recentRuns.length === 0 ? (
-            <div className="personal-empty">还没有后台交付记录。</div>
+          {model.recentArchived.length === 0 ? (
+            <div className="personal-empty">还没有已归档的后台交付记录。</div>
           ) : (
             <div className="personal-card-list">
-              {recentRuns.map((run) => {
-                const isReworking = reworkRunId === run.id;
-                const isCurrent = Boolean(run.sessionId && activeSessionId && run.sessionId === activeSessionId);
-                return (
-                  <div
-                    key={run.id}
-                    className={`personal-run-card status-${run.status} is-clickable${isCurrent ? " is-current" : ""}`}
-                    role="button"
-                    tabIndex={0}
-                    title="点击切换到该任务的实际对话"
-                    onClick={() => onOpenRun(run.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === " ") {
-                        event.preventDefault();
-                        onOpenRun(run.id);
-                      }
-                    }}
-                  >
-                    <div className="personal-task-head">
-                      <span className="personal-task-name">
-                        {run.status === "ok"
-                          ? <CheckCircle2 size={13} className="tone-ok" />
-                          : run.status === "aborted"
-                            ? <CircleStop size={13} className="tone-muted" />
-                            : <XCircle size={13} className="tone-error" />}
-                        {run.taskName}
-                      </span>
-                      <span className={`personal-run-duration${isCurrent ? " is-current" : ""}`}>
-                        {isCurrent ? "查看中" : formatDuration(run.durationMs)}
-                      </span>
-                    </div>
-                    <div className="personal-task-meta">
-                      <span>{run.agentName}</span>
-                      {run.workspace && <><span>·</span><span><Folder size={11} />{workspaceBasename(run.workspace)}</span></>}
-                      {run.changedFiles && run.changedFiles.length > 0 && <><span>·</span><span>改动 {run.changedFiles.length} 文件</span></>}
-                    </div>
-                    {(() => {
-                      const summary = run.error?.trim() || (run.preview ? plainTextAutomationPreview(run.preview, 140) : "");
-                      return summary ? <p className="personal-run-preview">{summary}</p> : null;
-                    })()}
-                    <div className="personal-run-actions" onClick={(event) => event.stopPropagation()}>
-                      <button
-                        type="button"
-                        className="text-action-button"
-                        onClick={() => {
-                          setReworkRunId(isReworking ? undefined : run.id);
-                          setReworkText("");
-                        }}
-                      >
-                        <RotateCcw size={12} />
-                        <span>追问续跑</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="text-action-button"
-                        onClick={() => onOpenRunInWorkbench(run.id)}
-                      >
-                        <ExternalLink size={12} />
-                        <span>工作台打开</span>
-                      </button>
-                    </div>
-                    {isReworking && (
-                      <div className="personal-rework-form" onClick={(event) => event.stopPropagation()}>
-                        <input
-                          type="text"
-                          value={reworkText}
-                          onChange={(event) => setReworkText(event.target.value)}
-                          placeholder="输入补充修改意见，直接唤醒原工作区会话…"
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && !event.shiftKey) {
-                              event.preventDefault();
-                              void submitRework(run.id);
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="primary-button compact-button"
-                          disabled={!reworkText.trim()}
-                          onClick={() => void submitRework(run.id)}
-                        >
-                          派回
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {model.recentArchived.map((run) => renderRunCard(run, "archived"))}
             </div>
           )}
         </section>
       </div>
 
       {/* 页脚只放**顶栏没有的**入口：总控配置已经固定在总控顶栏（唯一注册点见
-          components/PersonalTopbarActions.tsx），这里再画一个就会同屏出现两个同名按钮
-          —— 抽屉默认是打开的（PersonalModeDrawer 之前就是这么撞车的）。 */}
+          components/PersonalTopbarActions.tsx），这里再画一个就会同屏出现两个同名按钮。 */}
       <footer className="personal-drawer-foot">
         <button type="button" className="personal-drawer-foot-btn" onClick={onOpenImSettings}>
           <Radio size={13} />

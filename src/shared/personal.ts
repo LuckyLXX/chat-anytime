@@ -2,11 +2,19 @@ import { normalizeAvatarDataUrl } from "./avatar.js";
 import type {
   AccessMode,
   AgentProfile,
+  AutomationQueueState,
+  AutomationRunRecord,
   DivBubbleMode,
   ImChannelConfig,
   ImSettings,
+  ImStatus,
+  PermissionRequest,
   PersonalDispatchRoute,
   PersonalModeSettings,
+  PersonalObserveProposal,
+  PersonalProactiveMode,
+  PersonalRuntimeStatus,
+  PersonalWorkerOutcome,
   ThinkingLevel
 } from "./protocol.js";
 import { THINKING_LEVELS } from "./thinking-levels.js";
@@ -38,6 +46,33 @@ export const PERSONAL_DEFAULT_WORKER_ACCESS_MODE: AccessMode = "workspace";
 
 const VALID_ACCESS_MODES: readonly AccessMode[] = ["read-only", "ask", "workspace", "full"];
 const VALID_DIV_MODES: readonly DivBubbleMode[] = ["off", "auto", "always"];
+const VALID_PROACTIVE_MODES: readonly PersonalProactiveMode[] = ["off", "observe", "auto"];
+
+/** 权限严格偏序（数值越大权限越高）：宿主强约束下，模型派单只能降权、不可越过路由/全局上限提权。 */
+export const PERSONAL_ACCESS_MODE_RANK: Readonly<Record<AccessMode, number>> = {
+  "read-only": 0,
+  ask: 1,
+  workspace: 2,
+  full: 3
+};
+
+/** 判断请求的权限是否高于宿主允许上限（true = 越界提权，应由宿主拒绝）。 */
+export function accessModeExceedsCeiling(requested: AccessMode, ceiling: AccessMode): boolean {
+  return PERSONAL_ACCESS_MODE_RANK[requested] > PERSONAL_ACCESS_MODE_RANK[ceiling];
+}
+
+/** 将可选请求权限钳制在上限之内（缺省直接返回上限）。 */
+export function clampAccessModeToCeiling(requested: AccessMode | undefined, ceiling: AccessMode): AccessMode {
+  if (!requested) return ceiling;
+  return accessModeExceedsCeiling(requested, ceiling) ? ceiling : requested;
+}
+
+/** 读取 Personal 模式下生效的主动巡检/拟派单模式（缺省 `"auto"` 兼容旧配置）。 */
+export function effectivePersonalProactiveMode(personal?: PersonalModeSettings): PersonalProactiveMode {
+  return personal?.proactiveMode && VALID_PROACTIVE_MODES.includes(personal.proactiveMode)
+    ? personal.proactiveMode
+    : "auto";
+}
 
 function trimmed(value: unknown): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
@@ -91,6 +126,7 @@ function normalizePersonalRoutes(value: unknown): PersonalDispatchRoute[] | unde
     const accessMode = VALID_ACCESS_MODES.includes(raw.accessMode as AccessMode)
       ? (raw.accessMode as AccessMode)
       : undefined;
+    const worktreeIsolation = raw.worktreeIsolation === true ? true : undefined;
     routes.push({
       id,
       name,
@@ -98,7 +134,8 @@ function normalizePersonalRoutes(value: unknown): PersonalDispatchRoute[] | unde
       workspace,
       ...(agentId && agentId !== PERSONAL_BUILTIN_AGENT_ID ? { agentId } : {}),
       ...(note ? { note } : {}),
-      ...(accessMode ? { accessMode } : {})
+      ...(accessMode ? { accessMode } : {}),
+      ...(worktreeIsolation ? { worktreeIsolation } : {})
     });
     if (routes.length >= 64) break;
   }
@@ -150,6 +187,9 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   const workerAccessMode = VALID_ACCESS_MODES.includes(raw.workerAccessMode as AccessMode)
     ? (raw.workerAccessMode as AccessMode)
     : undefined;
+  const proactiveMode = VALID_PROACTIVE_MODES.includes(raw.proactiveMode as PersonalProactiveMode)
+    ? (raw.proactiveMode as PersonalProactiveMode)
+    : undefined;
   const routes = normalizePersonalRoutes(raw.routes);
   const allowedAgentIds = normalizeAllowedAgentIds(raw.allowedAgentIds);
   const mainSessionPath = trimmed(raw.mainSessionPath);
@@ -166,6 +206,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && !primaryChannelId
     && channelEnabled !== false
     && !workerAccessMode
+    && !proactiveMode
     && !routes
     && !allowedAgentIds
     && !mainSessionPath
@@ -185,6 +226,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(primaryChannelId ? { primaryChannelId } : {}),
     ...(channelEnabled === false ? { channelEnabled: false } : {}),
     ...(workerAccessMode ? { workerAccessMode } : {}),
+    ...(proactiveMode ? { proactiveMode } : {}),
     ...(routes ? { routes } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
     ...(mainSessionPath ? { mainSessionPath } : {})
@@ -337,11 +379,11 @@ export function parsePersonalTaskCallbackText(text: string): ParsedPersonalTaskC
   let statusLabel = "已完成";
   let round: number | undefined;
 
-  const headerMatch = headerRest.match(/^(.*?)\s*[（(](已完成|已中止|执行失败)(?:\s*·\s*第\s*(\d+)\s*轮)?[）)]\s*$/u);
+  const headerMatch = headerRest.match(/^(.*?)\s*[（(](已完成|已中止|执行失败|待拍板|半成品|受阻|退单重路由|无需改动)(?:\s*·\s*第\s*(\d+)\s*轮)?[）)]\s*$/u);
   if (headerMatch) {
     taskName = (headerMatch[1] ?? "").trim() || headerRest;
     statusLabel = headerMatch[2] ?? "已完成";
-    status = statusLabel === "执行失败" ? "error" : statusLabel === "已中止" ? "aborted" : "ok";
+    status = statusLabel === "执行失败" || statusLabel === "受阻" ? "error" : statusLabel === "已中止" ? "aborted" : "ok";
     if (headerMatch[3]) {
       const parsedRound = Number(headerMatch[3]);
       if (Number.isFinite(parsedRound) && parsedRound > 1) round = parsedRound;
@@ -475,4 +517,182 @@ export function resolvePersonalPrimaryChannel(
   return channels.find((channel) => channel.enabled && channel.kind === "feishu")
     ?? channels.find((channel) => channel.enabled)
     ?? channels[0];
+}
+
+/** 异常健康条条目（Quiet by default：系统健康时数组为空，不占空间）。 */
+export interface PersonalHealthIssue {
+  id: string;
+  severity: "warn" | "error";
+  label: string;
+  detail: string;
+  action?: "open-im" | "retry-callbacks" | "resume-scheduler";
+}
+
+/**
+ * PersonalModeDrawer 的互斥分类视图模型（借鉴 dsh-superagent「以需我处理为中心」的状态机）：
+ * 顶栏警告徽标与抽屉置顶区共用同一口径，彻底区分「需人拍板/处理」与「后台静默执行」。
+ */
+export interface PersonalDrawerClassification {
+  /** 1) 待审批（权限门）。 */
+  approvals: PermissionRequest[];
+  /** 2) 待拍板提问（运行中或已结算但带有未决 humanQuestion）。 */
+  questions: Array<{
+    kind: "active" | "run";
+    id: string;
+    taskId: string;
+    taskName: string;
+    agentName: string;
+    workspace?: string;
+    question: string;
+    options?: string[];
+    sessionId?: string;
+    runId?: string;
+  }>;
+  /** 3) 观察模式拟派单建议卡（等待一键批准执行或忽略）。 */
+  proposals: PersonalObserveProposal[];
+  /** 4) 失败 / 重启中断 / 受阻 / 半成品 / 退单待处理运行（可直接一键重试或忽略）。 */
+  failures: AutomationRunRecord[];
+  /** 5) 有代码改动待验收交付（status=ok, reviewState=pending, changedFiles>0）。 */
+  reviews: AutomationRunRecord[];
+  /** 其余近期已归档/无待办记录（最多 10 条）。 */
+  recentArchived: AutomationRunRecord[];
+  /** 真正需要人工处理的互斥总数（顶栏警告红点唯一口径）。 */
+  needsMeCount: number;
+  /** Quiet-by-default 异常健康提示（健康时为空）。 */
+  healthIssues: PersonalHealthIssue[];
+}
+
+export function isPersonalRunNeedingDecision(run: AutomationRunRecord): boolean {
+  if (run.reviewState === "approved" || run.reviewState === "reworked") return false;
+  return Boolean(run.humanQuestion?.trim());
+}
+
+export function isPersonalRunNeedingRecovery(run: AutomationRunRecord): boolean {
+  if (run.reviewState === "approved" || run.reviewState === "reworked") return false;
+  if (run.status === "skipped" || run.status === "delivered") return false;
+  if (isPersonalRunNeedingDecision(run)) return false;
+  if (run.status === "error" || run.interrupted) return true;
+  const outcome: PersonalWorkerOutcome | undefined = run.workerOutcome;
+  return outcome === "blocked" || outcome === "partial" || outcome === "handback";
+}
+
+export function isPersonalRunNeedingReview(run: AutomationRunRecord): boolean {
+  if (run.status !== "ok") return false;
+  if (run.reviewState === "approved" || run.reviewState === "reworked") return false;
+  if (run.workerOutcome === "dropped" || isPersonalRunNeedingDecision(run) || isPersonalRunNeedingRecovery(run)) return false;
+  return Boolean(run.changedFiles && run.changedFiles.length > 0);
+}
+
+/** 统一计算 PersonalModeDrawer 与顶栏的「需我处理」分类与系统健康条。 */
+export function classifyPersonalDrawerState(input: {
+  queue: AutomationQueueState;
+  runs: readonly AutomationRunRecord[];
+  permissions: readonly PermissionRequest[];
+  personalStatus?: PersonalRuntimeStatus;
+  imSettings?: ImSettings;
+  imStatus?: ImStatus;
+  personal?: PersonalModeSettings;
+}): PersonalDrawerClassification {
+  const approvals = input.permissions.filter((item) => Boolean(item.principal.dispatch));
+  const questions: PersonalDrawerClassification["questions"] = [];
+  const seenQuestionTaskIds = new Set<string>();
+
+  for (const active of input.queue.active) {
+    if (!active.humanQuestion?.trim()) continue;
+    seenQuestionTaskIds.add(active.taskId);
+    questions.push({
+      kind: "active",
+      id: `active:${active.taskId}`,
+      taskId: active.taskId,
+      taskName: active.taskName,
+      agentName: active.agentName,
+      workspace: active.workspace,
+      question: active.humanQuestion.trim(),
+      ...(active.questionOptions?.length ? { options: active.questionOptions } : {}),
+      ...(active.sessionId ? { sessionId: active.sessionId } : {})
+    });
+  }
+
+  const failures: AutomationRunRecord[] = [];
+  const reviews: AutomationRunRecord[] = [];
+  const recentArchived: AutomationRunRecord[] = [];
+
+  for (const run of input.runs) {
+    if (run.status === "skipped") continue;
+    if (isPersonalRunNeedingDecision(run) && !seenQuestionTaskIds.has(run.taskId)) {
+      seenQuestionTaskIds.add(run.taskId);
+      questions.push({
+        kind: "run",
+        id: `run:${run.id}`,
+        taskId: run.taskId,
+        taskName: run.taskName,
+        agentName: run.agentName,
+        workspace: run.workspace,
+        question: run.humanQuestion!.trim(),
+        ...(run.questionOptions?.length ? { options: run.questionOptions } : {}),
+        ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+        runId: run.id
+      });
+      continue;
+    }
+    if (isPersonalRunNeedingRecovery(run)) {
+      failures.push(run);
+      continue;
+    }
+    if (isPersonalRunNeedingReview(run)) {
+      reviews.push(run);
+      continue;
+    }
+    if (recentArchived.length < 10) recentArchived.push(run);
+  }
+
+  const proposals = [...(input.personalStatus?.observeProposals ?? [])];
+  const healthIssues: PersonalHealthIssue[] = [];
+  const paused = input.personalStatus?.paused === true || input.queue.paused === true;
+  if (paused) {
+    healthIssues.push({
+      id: "scheduler-paused",
+      severity: "warn",
+      label: "后台调度已暂停",
+      detail: "排队任务与新派单暂不启动，运行中任务不受影响",
+      action: "resume-scheduler"
+    });
+  }
+  const failedCallbacks = input.personalStatus?.failedCallbackCount ?? 0;
+  if (failedCallbacks > 0) {
+    healthIssues.push({
+      id: "failed-callbacks",
+      severity: "error",
+      label: `${failedCallbacks} 条后台回报未送达`,
+      detail: "多次投递主线或 IM 通道失败，可一键重发",
+      action: "retry-callbacks"
+    });
+  }
+  if (input.personal?.enabled && personalChannelEnabled(input.personal) && input.imSettings?.enabled) {
+    const primary = resolvePersonalPrimaryChannel(input.imSettings, input.personal);
+    if (primary && primary.enabled) {
+      const chStatus = input.imStatus?.channels.find((item) => item.channelId === primary.id);
+      if (chStatus && chStatus.state === "error") {
+        healthIssues.push({
+          id: `im-${primary.id}`,
+          severity: "error",
+          label: `主通道「${primary.label || primary.id}」连接异常`,
+          detail: chStatus.message || "外部 IM 推送与手机审批暂不可用",
+          action: "open-im"
+        });
+      }
+    }
+  }
+
+  const needsMeCount = approvals.length + questions.length + proposals.length + failures.length + reviews.length;
+  return {
+    approvals,
+    questions,
+    proposals,
+    failures,
+    reviews,
+    recentArchived,
+    needsMeCount,
+    healthIssues
+  };
 }

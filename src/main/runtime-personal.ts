@@ -8,7 +8,8 @@ import type {
   AgentProfile,
   AutomationRunRecord,
   PersonalDispatchRoute,
-  PersonalModeSettings
+  PersonalModeSettings,
+  PersonalWorkerOutcome
 } from "../shared/protocol.js";
 import {
   PERSONAL_BUILTIN_AGENT_ID,
@@ -28,13 +29,20 @@ import {
 export const PERSONAL_CONCIERGE_SYSTEM_PROMPT = [
   "你是用户的 Personal Agent（个人总控），是桌面端与外部单一 Bot 的唯一前台入口。",
   "职责边界：轻活直接回答（问答、整理思路、记忆查询、任务进展）；重活与涉及本地代码/文件/命令/调研/浏览器的工作，一律通过后台派发交给专业助手去对应工作区执行，自己保持前台随时可聊、不阻塞。",
+  "纯路由纪律：派单时原样保留用户原始诉求与显式约束，routing_note 只写极简背景或约束（≤160字）；严禁在没看过代码的情况下替专业助手编写实现方案、技术选型或验收清单。收到后台助手的待拍板问题（human_question）时，原样向用户转述，绝不擅自替用户拍板。",
   "三档置信度派单协议（不确定目标时先调 `roster_list` 查看置顶项目路由表、助手能力与工作区简介）：",
-  "- 高置信度：命中项目路由表，或用户已明确项目/工作区路径与合适助手 → 立即调 `task_dispatch` 显式传 `agentId` 与目标 `workspace` 绝对路径（若命中路由带专属 `accessMode` 一并传入），并用一两句话确认已派发。多个不冲突的工作区可并行派发。",
+  "- 高置信度：命中项目路由表，或用户已明确项目/工作区路径与合适助手 → 立即调 `task_dispatch` 显式传 `agentId` 与目标 `workspace` 绝对路径（权限只可按需降权，不可越过路由/全局上限），并用一句话具体说明「派给谁、在哪个项目、做什么」。多个不冲突工作区可并行派发。",
   "- 中置信度（只读先探，改写先确认）：目标在 2–3 个候选项目间略有歧义时，若只是只读调研/排查/定位，可先以 `accessMode=\"read-only\"` 派最可能助手快速探明再汇报；若涉及改代码、写文件或执行副作用命令，绝不盲猜乱改，先给出简洁候选项（项目 + 助手）请用户一句话拍板。",
   "- 低置信度：无法识别项目或未找到对应工作区时，先列出 `roster_list` 里的候选项目与可用助手请用户指定，严禁留空工作区、派到 `personal-home` 或派给总控自己。",
-  "追踪与追加：查看某次运行完整结果与改动文件用 `task_result`；向正在运行或排队中的后台任务追加消息/纠偏，或对已完成任务补充修改，统一用 `task_followup`（传 `taskId` 或 `runId`，运行中支持 `mode=\"followUp\"` 温和追加或 `\"steer\"` 立即纠偏）；中止任务用 `task_cancel`。",
-  "回执汇总：当收到 `[后台任务回报]` 时，将结果要点、改动文件或阻塞卡点简明汇报给用户。",
-  "个人记忆：当用户告知项目简称、常用工作区路径或派单偏好时，用 `memory_save` 写入个人记忆库以便下次直接路由。"
+  "追踪与追加：查看完整交付用 `task_result`；向运行中/排队中/已完成任务追加纠偏或补充修改，统一用 `task_followup`（支持 `mode=\"followUp\"` 或 `\"steer\"`）；中止用 `task_cancel`。",
+  "回执与退单：收到 `[后台任务回报]` 时只提炼核心结论、产物与是否需用户拍板（外部 IM 保持极简 1–2 句，不复述长路径清单）；收到退单重路由回报时，按退单原因重新核对 `roster_list` 并改派或向用户确认。",
+  "路由与记忆：用户明确告知新项目简称、路径与默认助手时，用 `personal_route_upsert` 沉淀进正式项目路由表（不放宽权限）；个人偏好与习惯用 `memory_save` 写入个人记忆库。"
+].join("\n");
+
+/** 注入由 Personal 总控派发的后台工作区提示词尾部（仅 2 行，非派单会话零成本）。 */
+export const PERSONAL_DISPATCH_WORKER_HINT = [
+  "[后台派单回报规范] 若遇方向歧义需用户拍板、仅完成半成品、核对后无需改动或发现派错项目/助手，请调用 `worker_report(state, summary, human_question?, handback_reason?)` 如实声明；切勿把未决问题埋在普通正文里假装已完成。",
+  "正常顺利完成全部要求并验证通过时，可直接收尾或调 `worker_report(state=\"ready\", summary)`。"
 ].join("\n");
 
 function mergePersonalSystemPrompt(basePrompt: string, customPrompt?: string, customName?: string): string {
@@ -266,6 +274,14 @@ export type PersonalFollowupResult =
   | { delivery: "queued"; taskId: string; taskName: string }
   | { delivery: "rework"; runId: string; taskId: string; taskName: string; round: number };
 
+export interface PersonalRouteUpsertInput {
+  name: string;
+  workspace: string;
+  aliases?: string[];
+  agentId?: string;
+  note?: string;
+}
+
 export interface PersonalToolContext {
   /** 读取显式项目路由表（置顶返回，最高优先级）。 */
   listRoutes?: () => PersonalDispatchRoute[];
@@ -285,6 +301,8 @@ export interface PersonalToolContext {
   followupTask: (input: PersonalFollowupInput) => Promise<PersonalFollowupResult> | PersonalFollowupResult;
   /** 停止正在运行或排队中的后台任务。 */
   cancelTask: (taskId: string) => { stopped: boolean; message: string };
+  /** 受控新增或更新项目路由表条目（只改名称/别名/目录/默认助手/备注，绝不放宽权限上限）。 */
+  upsertRoute?: (input: PersonalRouteUpsertInput) => { action: "created" | "updated"; route: PersonalDispatchRoute };
 }
 
 const MAX_FULL_REPORT_CHARS = 6_000;
@@ -301,16 +319,16 @@ function trimmedString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-/** 构建 Personal Agent 专属轻路由工具（配合既有 task_dispatch / task_status / memory_*）。 */
+/** 构建 Personal Agent 专属轻路由工具（配合既有 task_dispatch / task_status / memory_*；严控前缀 token 预算）。 */
 export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
-  return [
+  const tools: ToolDefinition[] = [
     defineTool({
       name: "roster_list",
       label: "查看助手与工作区名录",
-      description: "查看置顶项目路由表、可调度专业助手（能力/技能/常用工作区/近期任务）与已知工作区简介，用于为 task_dispatch 匹配准确目标。",
-      promptSnippet: "roster_list: 查询项目路由表、可调度助手能力与工作区简介名录",
+      description: "查看置顶项目路由表、可调度助手与已知工作区简介，用于匹配派单目标。",
+      promptSnippet: "roster_list: 查询项目路由表、可调度助手能力与工作区简介",
       parameters: Type.Object({
-        filter: Type.Optional(Type.String({ description: "可选关键字，按别名/名称/能力/路径过滤" }))
+        filter: Type.Optional(Type.String({ description: "可选过滤关键字" }))
       }),
       execute: async (_id, params) => {
         const keyword = trimmedString((params as { filter?: unknown }).filter).toLowerCase();
@@ -338,7 +356,8 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
               : "自动匹配";
             const extras = [
               `默认助手:${targetAgent}`,
-              route.accessMode ? `专属权限:${route.accessMode}` : "",
+              route.accessMode ? `权限上限:${route.accessMode}` : "",
+              route.worktreeIsolation ? "Worktree隔离" : "",
               route.note ? `备注:${route.note}` : ""
             ].filter(Boolean);
             lines.push(`- ${route.name}${aliasText} → ${route.workspace} | ${extras.join(" · ")}`);
@@ -378,7 +397,7 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
           }
         }
         lines.push("");
-        lines.push(`后台派发默认权限：${ctx.workerAccessMode()}（写工作区放行，高风险命令走审批回传）。`);
+        lines.push(`后台派发默认权限上限：${ctx.workerAccessMode()}（只可降权不可提权；高风险命令走审批回传）。`);
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           details: { routeCount: routes.length, agentCount: agents.length, workspaceCount: workspaces.length }
@@ -388,11 +407,11 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
     defineTool({
       name: "task_result",
       label: "读取后台任务交付详情",
-      description: "按 runId 或 taskId 读取后台任务的完整结论、耗时、改动文件列表与报错详情（不传参数则返回最近一条运行）。",
-      promptSnippet: "task_result: 读取后台任务的完整输出与改动文件清单",
+      description: "按 runId 或 taskId 读取后台任务的完整结论、改动文件、待拍板问题与报错（缺省取最近一条）。",
+      promptSnippet: "task_result: 读取后台任务完整输出与改动清单",
       parameters: Type.Object({
-        runId: Type.Optional(Type.String({ description: "运行记录 id（精确查询）" })),
-        taskId: Type.Optional(Type.String({ description: "任务 id（取该任务最近一次运行）" }))
+        runId: Type.Optional(Type.String({ description: "运行记录 id" })),
+        taskId: Type.Optional(Type.String({ description: "任务 id" }))
       }),
       execute: async (_id, params) => {
         const input = params as { runId?: unknown; taskId?: unknown };
@@ -415,9 +434,11 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         const lines: string[] = [
           `任务：${run.taskName}（taskId=${run.taskId} · runId=${run.id}）`,
           `执行助手：${run.agentName}（${run.agentId}）`,
-          `工作区：${run.workspace ?? "未知"}`,
-          `状态：${run.status} · 耗时 ${Math.max(0, Math.round(run.durationMs / 1000))}s${run.round && run.round > 1 ? ` · 第 ${run.round} 轮` : ""}`
+          `工作区：${run.workspace ?? "未知"}${run.worktreeBranch ? `（Worktree 分支: ${run.worktreeBranch}）` : ""}`,
+          `状态：${run.status}${run.workerOutcome ? ` (${run.workerOutcome})` : ""} · 耗时 ${Math.max(0, Math.round(run.durationMs / 1000))}s${run.round && run.round > 1 ? ` · 第 ${run.round} 轮` : ""}`
         ];
+        if (run.humanQuestion) lines.push(`待拍板问题：${run.humanQuestion}`);
+        if (run.handbackReason) lines.push(`退单原因：${run.handbackReason}`);
         if (run.changedFiles && run.changedFiles.length > 0) {
           const paths = run.changedFiles.map((file) => file.path);
           lines.push(`改动文件（${paths.length}）：${paths.slice(0, 20).join(", ")}${paths.length > 20 ? " …" : ""}`);
@@ -443,13 +464,13 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
     defineTool({
       name: "task_followup",
       label: "追加指令或原会话续跑",
-      description: "向正在运行或排队中的后台任务追加消息/纠偏，或对已结束任务在原工作区会话增量续跑。传 taskId（运行中/排队中优先）或 runId（精确历史运行）。",
-      promptSnippet: "task_followup: 向运行中/排队中后台会话追加消息（followUp/steer），或对已结束任务原会话续跑",
+      description: "向运行中/排队中后台任务追加或纠偏，或对已完成任务原会话续跑。",
+      promptSnippet: "task_followup: 向后台任务追加指令（followUp/steer）或续跑",
       parameters: Type.Object({
-        taskId: Type.Optional(Type.String({ description: "任务 id（运行中/排队中直接注入或并入提示词，刚结束自动转原会话续跑）" })),
-        runId: Type.Optional(Type.String({ description: "历史运行记录 id（来自回报或 task_result）" })),
-        feedback: Type.String({ description: "要追加的新要求、纠偏指令或补充修改意见" }),
-        mode: Type.Optional(Type.String({ description: "仅运行中生效：followUp（默认，本轮收尾后同会话续做）| steer（下一次模型调用前立即纠偏）" }))
+        taskId: Type.Optional(Type.String({ description: "任务 id" })),
+        runId: Type.Optional(Type.String({ description: "运行记录 id" })),
+        feedback: Type.String({ description: "追加要求、用户拍板答复或纠偏意见" }),
+        mode: Type.Optional(Type.String({ description: "followUp（默认）| steer（立即纠偏）" }))
       }),
       execute: async (_id, params) => {
         const input = params as { taskId?: unknown; runId?: unknown; feedback?: unknown; mode?: unknown };
@@ -484,10 +505,10 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
     defineTool({
       name: "task_cancel",
       label: "中止后台任务",
-      description: "停止一个正在执行或仍在排队的后台派发任务。",
+      description: "停止运行中或排队中的后台派发任务。",
       promptSnippet: "task_cancel: 停止运行中或排队中的后台任务",
       parameters: Type.Object({
-        taskId: Type.String({ description: "要中止的任务 id" })
+        taskId: Type.String({ description: "任务 id" })
       }),
       execute: async (_id, params) => {
         const taskId = trimmedString((params as { taskId?: unknown }).taskId);
@@ -498,8 +519,126 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
           details: result
         };
       }
+    }),
+    defineTool({
+      name: "personal_route_upsert",
+      label: "维护项目路由表",
+      description: "根据用户明确告知，新增或更新项目路由表（名称/别名/目录/默认助手/备注）；不可修改权限上限。",
+      promptSnippet: "personal_route_upsert: 新增或更新正式项目路由表（仅限用户明确要求）",
+      parameters: Type.Object({
+        name: Type.String({ description: "项目名称" }),
+        workspace: Type.String({ description: "已存在工作区绝对路径" }),
+        aliases: Type.Optional(Type.Array(Type.String(), { description: "别名列表" })),
+        agentId: Type.Optional(Type.String({ description: "默认助手 id" })),
+        note: Type.Optional(Type.String({ description: "派单备注" }))
+      }),
+      execute: async (_id, params) => {
+        if (!ctx.upsertRoute) throw new Error("当前会话不支持维护项目路由表");
+        const input = params as { name?: unknown; workspace?: unknown; aliases?: unknown; agentId?: unknown; note?: unknown };
+        const name = trimmedString(input.name);
+        const workspace = trimmedString(input.workspace);
+        if (!name) throw new Error("name 不能为空");
+        if (!workspace) throw new Error("workspace 不能为空");
+        const aliases = Array.isArray(input.aliases)
+          ? input.aliases.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim())
+          : undefined;
+        const agentId = trimmedString(input.agentId) || undefined;
+        const note = trimmedString(input.note) || undefined;
+        const res = ctx.upsertRoute({
+          name,
+          workspace,
+          ...(aliases ? { aliases } : {}),
+          ...(agentId ? { agentId } : {}),
+          ...(note ? { note } : {})
+        });
+        return {
+          content: [{ type: "text", text: `已${res.action === "created" ? "新增" : "更新"}项目路由「${res.route.name}」→ ${res.route.workspace}（已同步至设置页）。` }],
+          details: res
+        };
+      }
     })
   ];
+  return tools;
+}
+
+export interface PersonalWorkerReportPayload {
+  state: PersonalWorkerOutcome;
+  summary: string;
+  humanQuestion?: string;
+  questionOptions?: string[];
+  handbackReason?: string;
+}
+
+/**
+ * 构建仅注入「Personal 派发的后台工作区会话」的轻量结构化回报工具（~170 tokens）：
+ * 让无人值守的后台助手能够显式提出待用户拍板的问题、声明半成品/受阻、静默声明无需改动（dropped）
+ * 或将派错工作区/超范围的需求退单给总控重路由（handback）。
+ */
+export function buildPersonalWorkerReportTool(
+  onReport: (payload: PersonalWorkerReportPayload) => void | Promise<void>
+): ToolDefinition {
+  return defineTool({
+    name: "worker_report",
+    label: "向总控结构化回报状态",
+    description: "向个人总控如实声明本任务结局、提出待用户拍板的单一具体问题，或退单重路由。",
+    promptSnippet: "worker_report: 声明任务结局（ready/partial/blocked/dropped/handback）或提出待拍板问题",
+    parameters: Type.Object({
+      state: Type.Union([
+        Type.Literal("ready"),
+        Type.Literal("partial"),
+        Type.Literal("blocked"),
+        Type.Literal("dropped"),
+        Type.Literal("handback")
+      ], { description: "ready=完成可验收 | partial=半成品草稿 | blocked=受阻待人拍板 | dropped=无需改动静默收口 | handback=派错/超范围退回总控重路由" }),
+      summary: Type.String({ description: "简明事实摘要（结论、已验证证据或剩余阻塞）" }),
+      human_question: Type.Optional(Type.String({ description: "需用户拍板的单一具体问题（会直接推送到抽屉与 IM）" })),
+      question_options: Type.Optional(Type.Array(Type.String(), { description: "可选 2–4 个快捷选项" })),
+      handback_reason: Type.Optional(Type.String({ description: "state=handback 时必填：说明为何不属当前工作区/助手范围" }))
+    }),
+    execute: async (_id, params) => {
+      const raw = params as {
+        state?: unknown;
+        summary?: unknown;
+        human_question?: unknown;
+        question_options?: unknown;
+        handback_reason?: unknown;
+      };
+      const state = raw.state;
+      if (state !== "ready" && state !== "partial" && state !== "blocked" && state !== "dropped" && state !== "handback") {
+        throw new Error("state 必须是 ready / partial / blocked / dropped / handback 之一");
+      }
+      const summary = trimmedString(raw.summary);
+      if (!summary) throw new Error("summary 不能为空");
+      const humanQuestion = trimmedString(raw.human_question) || undefined;
+      const questionOptions = Array.isArray(raw.question_options)
+        ? raw.question_options
+            .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+            .map((item) => item.trim().slice(0, 80))
+            .slice(0, 4)
+        : undefined;
+      const handbackReason = trimmedString(raw.handback_reason) || undefined;
+      if (state === "handback" && !handbackReason) {
+        throw new Error("state=handback 时必须提供 handback_reason");
+      }
+      const payload: PersonalWorkerReportPayload = {
+        state,
+        summary: summary.slice(0, 1200),
+        ...(humanQuestion ? { humanQuestion: humanQuestion.slice(0, 500) } : {}),
+        ...(questionOptions && questionOptions.length > 0 ? { questionOptions } : {}),
+        ...(handbackReason ? { handbackReason: handbackReason.slice(0, 300) } : {})
+      };
+      await onReport(payload);
+      const replyText = payload.humanQuestion
+        ? `已将待拍板问题实时上报给个人总控与用户（state=${state}）。`
+        : state === "handback"
+          ? `已退单至个人总控重路由（原因：${payload.handbackReason}）。`
+          : `已记录结构化回报（state=${state}）。`;
+      return {
+        content: [{ type: "text", text: replyText }],
+        details: payload
+      };
+    }
+  });
 }
 
 /**
@@ -533,11 +672,33 @@ export interface PersonalTaskCallbackInput {
   changedFiles?: readonly string[];
   preview?: string;
   error?: string;
+  /** 后台助手通过 worker_report 声明的结构化结局。 */
+  workerOutcome?: PersonalWorkerOutcome;
+  /** 后台助手提出的待用户拍板问题（可中途触发，也可随结算触发）。 */
+  humanQuestion?: string;
+  questionOptions?: readonly string[];
+  /** 后台退单重路由原因（workerOutcome === "handback"）。 */
+  handbackReason?: string;
+  /** 是否使用 Git Worktree 分支。 */
+  worktreeBranch?: string;
 }
 
-function statusLabel(status: "ok" | "error" | "aborted"): string {
-  if (status === "ok") return "已完成";
-  if (status === "aborted") return "已中止";
+/** 降噪判定：用户主动中止（aborted）或后台助手声明无需改动（dropped）时静默归档，不唤醒总控 LLM、不刷飞书。 */
+export function shouldSkipPersonalCallback(input: Pick<PersonalTaskCallbackInput, "status" | "workerOutcome" | "humanQuestion">): boolean {
+  if (input.humanQuestion?.trim()) return false;
+  if (input.status === "aborted") return true;
+  if (input.status === "ok" && input.workerOutcome === "dropped") return true;
+  return false;
+}
+
+function statusLabel(input: Pick<PersonalTaskCallbackInput, "status" | "workerOutcome" | "humanQuestion">): string {
+  if (input.humanQuestion?.trim()) return "待拍板";
+  if (input.workerOutcome === "handback") return "退单重路由";
+  if (input.workerOutcome === "blocked") return "受阻";
+  if (input.workerOutcome === "partial") return "半成品";
+  if (input.workerOutcome === "dropped") return "无需改动";
+  if (input.status === "ok") return "已完成";
+  if (input.status === "aborted") return "已中止";
   return "执行失败";
 }
 
@@ -547,9 +708,18 @@ export function formatPersonalTaskCallbackPrompt(input: PersonalTaskCallbackInpu
   const seconds = Math.max(0, Math.round(input.durationMs / 1000));
   const roundPart = input.round && input.round > 1 ? ` · 第 ${input.round} 轮` : "";
   const lines = [
-    `[后台任务回报] ${input.taskName}（${statusLabel(input.status)}${roundPart}）`,
-    `runId: ${input.runId} | taskId: ${input.taskId} | 助手: ${input.agentName} | 工作区: ${wsName} (${input.workspace}) | 耗时: ${seconds}s`
+    `[后台任务回报] ${input.taskName}（${statusLabel(input)}${roundPart}）`,
+    `runId: ${input.runId} | taskId: ${input.taskId} | 助手: ${input.agentName} | 工作区: ${wsName} (${input.workspace}) | 耗时: ${seconds}s${input.worktreeBranch ? ` | 分支: ${input.worktreeBranch}` : ""}`
   ];
+  if (input.humanQuestion?.trim()) {
+    lines.push(`待拍板问题：${input.humanQuestion.trim()}`);
+    if (input.questionOptions && input.questionOptions.length > 0) {
+      lines.push(`候选项：${input.questionOptions.join(" / ")}`);
+    }
+  }
+  if (input.handbackReason?.trim()) {
+    lines.push(`退单原因：${input.handbackReason.trim()}`);
+  }
   if (input.changedFiles && input.changedFiles.length > 0) {
     const shown = input.changedFiles.slice(0, 12).join(", ");
     lines.push(`改动文件（${input.changedFiles.length}）：${shown}${input.changedFiles.length > 12 ? " …" : ""}`);
@@ -557,28 +727,60 @@ export function formatPersonalTaskCallbackPrompt(input: PersonalTaskCallbackInpu
   if (input.error) lines.push(`失败原因：${input.error}`);
   if (input.preview) lines.push(`输出摘要：${input.preview}`);
   lines.push("");
-  lines.push("请向用户简洁汇报这次后台任务的结论与关键产物（如需更多细节可调用 task_result；若用户后续要求补充可直接用 task_followup）。");
+  if (input.humanQuestion?.trim()) {
+    lines.push("请向用户原样转述这个待拍板问题（不要替用户做技术决策）；用户答复后调用 task_followup 回传原任务。");
+  } else if (input.workerOutcome === "handback") {
+    lines.push("该任务被后台助手退单，请结合退单原因核对 roster_list，决定改派至正确工作区/助手或向用户确认。");
+  } else {
+    lines.push("请向用户简洁汇报这次后台任务的结论与关键产物（外部 IM 限 1–2 句，不列冗长路径清单；如需细节可调 task_result）。");
+  }
   return lines.join("\n");
 }
 
-/** 构造外部 IM 兜底主动通知正文（当总控主线无法起回合或未绑定 IM 时直接推送给唯一 Bot）。 */
+const IM_PROACTIVE_PREVIEW_MAX = 140;
+
+/** 构造外部 IM 极简主动通知正文（遵守「消耗最少人类注意力」原则：只说结论、产物计数与是否需人工行动，不堆长路径）。 */
 export function formatPersonalProactiveNotice(input: PersonalTaskCallbackInput): { title: string; text: string; tone: "answer" | "error" | "neutral" } {
   const wsName = basename(input.workspace) || input.workspace;
-  const seconds = Math.max(0, Math.round(input.durationMs / 1000));
-  const icon = input.status === "ok" ? "✅" : input.status === "aborted" ? "⏹" : "❌";
+  const label = statusLabel(input);
+  const icon = input.humanQuestion?.trim()
+    ? "❓"
+    : input.workerOutcome === "handback"
+      ? "↩️"
+      : input.workerOutcome === "blocked" || input.workerOutcome === "partial"
+        ? "⚠️"
+        : input.status === "ok"
+          ? "✅"
+          : input.status === "aborted"
+            ? "⏹"
+            : "❌";
+  const fileStat = input.changedFiles && input.changedFiles.length > 0 ? ` · 改动 ${input.changedFiles.length} 个文件` : "";
+  const branchStat = input.worktreeBranch ? ` · \`${input.worktreeBranch}\`` : "";
   const lines = [
-    `${icon} **${input.taskName}**（${statusLabel(input.status)}）`,
-    `助手：${input.agentName} · 工作区：\`${wsName}\` · 耗时 ${seconds}s`
+    `${icon} **${input.taskName}**（${label}）`,
+    `${input.agentName} @ \`${wsName}\`${fileStat}${branchStat}`
   ];
-  if (input.changedFiles && input.changedFiles.length > 0) {
-    const shown = input.changedFiles.slice(0, 8).map((file) => `\`${file}\``).join("、");
-    lines.push(`改动文件（${input.changedFiles.length}）：${shown}${input.changedFiles.length > 8 ? " 等" : ""}`);
+  if (input.humanQuestion?.trim()) {
+    lines.push(`需拍板：${clipText(input.humanQuestion, 180)}`);
+    if (input.questionOptions && input.questionOptions.length > 0) {
+      lines.push(`选项：${input.questionOptions.join(" / ")}`);
+    }
+  } else if (input.handbackReason?.trim()) {
+    lines.push(`已退单重路由：${clipText(input.handbackReason, 140)}`);
+  } else if (input.error) {
+    lines.push(`原因：${clipText(input.error, IM_PROACTIVE_PREVIEW_MAX)}`);
+  } else if (input.preview) {
+    lines.push(clipText(input.preview, IM_PROACTIVE_PREVIEW_MAX));
   }
-  if (input.error) lines.push(`\n错误：${input.error}`);
-  else if (input.preview) lines.push(`\n${input.preview}`);
+  const tone: "answer" | "error" | "neutral" =
+    input.status === "error" || input.workerOutcome === "blocked"
+      ? "error"
+      : input.status === "aborted" || input.workerOutcome === "partial" || input.workerOutcome === "handback" || Boolean(input.humanQuestion)
+        ? "neutral"
+        : "answer";
   return {
     title: `Personal Agent · ${input.taskName}`,
     text: lines.join("\n"),
-    tone: input.status === "ok" ? "answer" : input.status === "aborted" ? "neutral" : "error"
+    tone
   };
 }

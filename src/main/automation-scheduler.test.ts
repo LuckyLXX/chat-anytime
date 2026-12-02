@@ -454,4 +454,75 @@ describe("automation scheduler concurrency, workspace lock, dispatch and catchup
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(prompts.d2).toContain("顺便补一份单测");
   });
+
+  it("allows concurrent read-only tasks on the same workspace while serializing write tasks, and isolates worktree tasks", async () => {
+    const started: string[] = [];
+    const gates = new Map<string, () => void>();
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [],
+      getMaxConcurrent: () => 3,
+      runTask: (task) => new Promise<void>((resolve) => {
+        started.push(task.id);
+        gates.set(task.id, resolve);
+      })
+    });
+
+    scheduler.enqueue(wsTask("r1", "D:\\repo-a", { accessMode: "read-only" }), "dispatch");
+    scheduler.enqueue(wsTask("r2", "D:\\repo-a", { accessMode: "read-only" }), "dispatch");
+    scheduler.enqueue(wsTask("w1", "D:\\repo-a", { accessMode: "workspace" }), "dispatch");
+    // 两路只读同工作区可共享并行，写任务 w1 需等待只读释放。
+    expect(started).toEqual(["r1", "r2"]);
+
+    gates.get("r1")!();
+    gates.get("r2")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["r1", "r2", "w1"]);
+
+    // 启用 worktreeIsolation 的写任务不与同仓库普通写任务冲突，可并行启动。
+    scheduler.enqueue(wsTask("wt1", "D:\\repo-a", { accessMode: "workspace", worktreeIsolation: true }), "dispatch");
+    expect(started).toEqual(["r1", "r2", "w1", "wt1"]);
+
+    gates.get("w1")!();
+    gates.get("wt1")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scheduler.draining()).toBe(false);
+  });
+
+  it("gives high-priority user followups a +1 interactive slot and respects global pause/resume", async () => {
+    const started: string[] = [];
+    const gates = new Map<string, () => void>();
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [],
+      getMaxConcurrent: () => 1,
+      runTask: (task) => new Promise<void>((resolve) => {
+        started.push(task.id);
+        gates.set(task.id, resolve);
+      })
+    });
+
+    scheduler.enqueue(wsTask("bg-1", "D:\\repo-a"), "dispatch");
+    scheduler.enqueue(wsTask("bg-2", "D:\\repo-b"), "dispatch");
+    expect(started).toEqual(["bg-1"]);
+
+    // 高优先级追问在 maxConcurrent=1 满载时可动用 +1 交互槽位立即启动！
+    scheduler.enqueue(wsTask("rework-1", "D:\\repo-c"), "manual", { priority: "high" });
+    expect(started).toEqual(["bg-1", "rework-1"]);
+
+    // 暂停调度：已运行的不中断，新入队与排队中的暂不启动。
+    scheduler.setPaused(true);
+    expect(scheduler.snapshot().paused).toBe(true);
+    expect(scheduler.snapshot().queued[0]?.waitingFor).toBe("调度已暂停");
+    gates.get("bg-1")!();
+    gates.get("rework-1")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["bg-1", "rework-1"]);
+
+    // 恢复调度后立刻拉起排队任务。
+    scheduler.setPaused(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["bg-1", "rework-1", "bg-2"]);
+    gates.get("bg-2")!();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scheduler.draining()).toBe(false);
+  });
 });

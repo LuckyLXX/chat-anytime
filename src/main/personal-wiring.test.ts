@@ -295,15 +295,24 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(index).toContain('case "personal.save":');
     expect(index).toContain('if (command.type === "personal.save")');
     expect(index).toContain('if (message.type === "personal.mainSession")');
+    expect(index).toContain('if (message.type === "personal.routeUpsert")');
   });
 
-  it("utility 接入轻路由工具集、共享主线、回执回流、权限转发与智能派单护栏", () => {
+  it("utility 接入轻路由工具集、共享主线、回执回流、权限转发、可靠性存储与观察模式", () => {
     expect(runtime).toContain("runtimePersonal.personalSessionToolNames");
     expect(runtime).toContain("async function ensurePersonalMainSession(");
     expect(runtime).toContain("async function deliverPersonalTaskCallback(");
     expect(runtime).toContain('case "personal.save":');
     expect(runtime).toContain('case "personal.newSession":');
     expect(runtime).toContain('case "personal.focusMain":');
+    expect(runtime).toContain('case "personal.pause":');
+    expect(runtime).toContain('case "personal.callbacks.retry":');
+    expect(runtime).toContain('case "personal.proposal.resolve":');
+    expect(runtime).toContain('case "personal.question.answer":');
+    expect(runtime).toContain('case "automation.run.retry":');
+    expect(runtime).toContain("buildPersonalWorkerReportTool");
+    expect(runtime).toContain("createPersonalReliabilityStore");
+    expect(runtime).toContain("preparePersonalWorktree");
     expect(runtime).toContain("automationRunSessions.get(command.taskId)");
     expect(runtime).toContain("live.session.prompt(injectedText, { streamingBehavior: mode })");
     expect(runtime).toContain("automationScheduler.appendQueuedPrompt(");
@@ -317,9 +326,11 @@ describe("Personal Agent 跨进程接线契约", () => {
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {
     expect(store).toContain('case "personal.settings":');
+    expect(store).toContain('case "personal.status":');
     expect(store).toContain("request.principal.dispatch?.replySessionId === sessionId");
     expect(app).toContain("<PersonalModeDrawer");
     expect(app).toContain("<PersonalSettings");
+    expect(app).toContain("classifyPersonalDrawerState(");
     expect(app).toContain("personalSessionsForView(");
     expect(app).toContain("personal-session-list");
     expect(app).toContain("hideAutomationOriginBanner={!isViewingPersonalMain}");

@@ -21,6 +21,7 @@ import type {
   MemoryOverview,
   ModelOption,
   PermissionRequest,
+  PersonalRuntimeStatus,
   ProviderOption,
   ProviderSettings,
   QuestionRequest,
@@ -623,6 +624,8 @@ interface DesktopState {
   automationConfig: AutomationConfig;
   /** 自动化调度器实时队列状态（活跃运行 + 排队等待）。 */
   automationQueue: AutomationQueueState;
+  /** 个人总控运行态（暂停态 / 未送达回报数 / 观察模式待批准建议）。 */
+  personalStatus: PersonalRuntimeStatus;
   /** 工作台内就地预览的运行转写缓存：key = runId 或 sessionId。 */
   automationTranscripts: Record<string, { messages: ChatMessage[]; live?: boolean }>;
   /** 运行转写读取错误：key = runId 或 sessionId。 */
@@ -934,6 +937,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   automationRuns: [],
   automationConfig: { ...DEFAULT_AUTOMATION_CONFIG },
   automationQueue: { active: [], queued: [] },
+  personalStatus: { paused: false, failedCallbackCount: 0, observeProposals: [] },
   automationTranscripts: {},
   automationTranscriptErrors: {},
   automationSeenAttentionAt: (() => {
@@ -996,6 +1000,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       automationRuns: bootstrap.resources?.automationRuns ?? [],
       automationConfig: bootstrap.resources?.automationConfig ?? get().automationConfig,
       automationQueue: bootstrap.resources?.automationQueue ?? get().automationQueue,
+      personalStatus: bootstrap.resources?.personalStatus ?? get().personalStatus,
       // 作品清单必须从 bootstrap 水合一帧：utility 的启动推送早于本订阅（main 先
       // fork runtime 再建窗口），只靠推送则冷启动后作品墙一直空到下一次变更。
       galleryApps: bootstrap.resources?.gallery ?? get().galleryApps,
@@ -1221,6 +1226,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           resources: message.resources,
           ...(message.resources.automationConfig ? { automationConfig: message.resources.automationConfig } : {}),
           ...(message.resources.automationQueue ? { automationQueue: message.resources.automationQueue } : {}),
+          ...(message.resources.personalStatus ? { personalStatus: message.resources.personalStatus } : {}),
           ...(state.automation.length === 0 && message.resources.automation.length > 0 ? { automation: message.resources.automation } : {}),
           ...(state.automationRuns.length === 0 && message.resources.automationRuns.length > 0 ? { automationRuns: message.resources.automationRuns } : {})
         }));
@@ -1509,6 +1515,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           else delete next.personal;
           return { settings: next };
         });
+        break;
+      case "personal.status":
+        set({ personalStatus: message.status });
         break;
       case "im.save-result": {
         const channel = message.channel;

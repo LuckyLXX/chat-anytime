@@ -616,8 +616,12 @@ export class ImGateway {
       });
   }
 
-  /** Personal 后台任务结算后的主动推送（不依赖当前是否正在等待回复）。 */
-  private async handleProactive(message: Extract<RuntimeMessage, { type: "im.proactive" }>): Promise<void> {
+  /** Personal 后台任务结算后的主动推送（不依赖当前是否正在等待回复；带瞬时失败退避重试，防飞书限流丢通知）。 */
+  private async handleProactive(
+    message: Extract<RuntimeMessage, { type: "im.proactive" }>,
+    attempt = 1
+  ): Promise<void> {
+    if (this.disposed) return;
     const conversation = (message.sessionKey ? this.conversations.get(message.sessionKey) : undefined)
       ?? (message.sessionId ? this.conversationBySessionId(message.sessionId) : undefined)
       ?? this.findPersonalPrimaryConversation();
@@ -629,8 +633,19 @@ export class ImGateway {
     const template = message.tone === "error" ? "red" : message.tone === "neutral" ? "grey" : "green";
     const card = buildImAnswerCard(answerChunks(text)[0] ?? text, { title: message.title || "Personal Agent · 任务回报", template });
     const sent = await this.sendCardSafe(channel, conversation, card);
-    if (!sent) {
-      await this.replyText(conversation, `${message.title ? `【${message.title}】\n` : ""}${text}`);
+    if (sent) return;
+    const fallbackText = `${message.title ? `【${message.title}】\n` : ""}${text}`;
+    const textResult = await channel.api.sendText(conversation.chatId, fallbackText).catch(() => ({ ok: false as const, message: "发送异常" }));
+    if (textResult.ok) return;
+    if (attempt < 3 && !this.disposed) {
+      const delayMs = 5_000 * 3 ** (attempt - 1);
+      this.log("warn", `Personal 主动推送失败（第 ${attempt} 次），${Math.round(delayMs / 1000)}s 后重试：${textResult.message}`);
+      const handle = this.schedule(() => {
+        if (!this.disposed) void this.handleProactive(message, attempt + 1);
+      }, delayMs);
+      void handle;
+    } else {
+      this.log("warn", `Personal 主动推送多次失败已放弃：${textResult.message}`);
     }
   }
 

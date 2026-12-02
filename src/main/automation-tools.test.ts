@@ -228,5 +228,23 @@ describe("buildAutomationTools", () => {
     const ok = await call({ name: "查支付报错", prompt: "只读排查", workspace: "D:/work/pay-svc", agentId: "coder" });
     expect(ok.details.id).toBe("dispatch-1");
     expect(ctx.listTasks()[0]?.accessMode).toBe("read-only");
+
+    // 权限上限硬护栏：命中 read-only 路由时禁止提权至 workspace/full；命中全局 workspace 上限时禁止提权至 full，允许降权至 read-only。
+    await expect(call({ name: "越权改支付", prompt: "改代码", workspace: "D:/work/pay-svc", agentId: "coder", accessMode: "workspace" })).rejects.toThrow("权限越界");
+    await expect(call({ name: "越权全放行", prompt: "改代码", workspace: "D:/work/other-svc", agentId: "coder", accessMode: "full" })).rejects.toThrow("权限越界");
+    const downgraded = await call({ name: "只读探查", prompt: "排查日志", workspace: "D:/work/other-svc", agentId: "coder", accessMode: "read-only" });
+    expect(downgraded.details.id).toBe("dispatch-2");
+    expect(ctx.listTasks()[1]?.accessMode).toBe("read-only");
+
+    // routing_note 长度受控（防总控脑补长篇实现方案）。
+    await expect(call({ name: "超长备注", prompt: "改按钮", workspace: "D:/work/other-svc", agentId: "coder", routing_note: "x".repeat(161) })).rejects.toThrow("routing_note 过长");
+
+    // automation_create 在 Personal 模式下创建 background 任务同样受护栏与权限上限约束。
+    const createCall = async (params: unknown) =>
+      (tools.find((tool) => tool.name === "automation_create") as unknown as { execute: (id: string, params: unknown) => Promise<{ details: Record<string, unknown> }> }).execute("call", params);
+    await expect(createCall({ name: "绕过护栏", cron: "0 9 * * *", prompt: "跑", target: "background", workspace: "D:/work/pay-svc", agentId: "coder", accessMode: "full" })).rejects.toThrow("权限越界");
+    const bgCron = await createCall({ name: "合规巡检", cron: "0 9 * * *", prompt: "巡检", target: "background", workspace: "D:/work/pay-svc", agentId: "coder" });
+    expect(bgCron.details.id).toBeDefined();
+    expect(ctx.listTasks().find((t) => t.name === "合规巡检")?.accessMode).toBe("read-only");
   });
 });

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  accessModeExceedsCeiling,
+  clampAccessModeToCeiling,
+  classifyPersonalDrawerState,
   decodeGitOctalEscapes,
+  effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
@@ -235,5 +239,62 @@ describe("shared/personal", () => {
     expect(formatCallbackDurationSeconds(45)).toBe("45s");
     expect(formatCallbackDurationSeconds(965)).toBe("16m05s");
     expect(formatCallbackDurationSeconds(3720)).toBe("1h02m");
+  });
+
+  it("enforces access mode ceiling ordering and normalizes proactiveMode & worktreeIsolation", () => {
+    expect(accessModeExceedsCeiling("full", "workspace")).toBe(true);
+    expect(accessModeExceedsCeiling("workspace", "read-only")).toBe(true);
+    expect(accessModeExceedsCeiling("read-only", "workspace")).toBe(false);
+    expect(accessModeExceedsCeiling("workspace", "workspace")).toBe(false);
+    expect(clampAccessModeToCeiling("full", "ask")).toBe("ask");
+    expect(clampAccessModeToCeiling("read-only", "workspace")).toBe("read-only");
+    expect(clampAccessModeToCeiling(undefined, "workspace")).toBe("workspace");
+
+    const normalized = normalizePersonalSettings({
+      enabled: true,
+      proactiveMode: "observe",
+      routes: [{ id: "r1", name: "Core", aliases: ["c"], workspace: "D:/core", worktreeIsolation: true }]
+    });
+    expect(normalized?.proactiveMode).toBe("observe");
+    expect(effectivePersonalProactiveMode(normalized)).toBe("observe");
+    expect(effectivePersonalProactiveMode(undefined)).toBe("auto");
+    expect(normalized?.routes?.[0]?.worktreeIsolation).toBe(true);
+  });
+
+  it("classifies PersonalModeDrawer items into mutually exclusive Needs-Me buckets and quiet-by-default health issues", () => {
+    const healthy = classifyPersonalDrawerState({
+      queue: { active: [{ taskId: "t-run", taskName: "正在跑", agentId: "coder", agentName: "代码助手", trigger: "dispatch", startedAt: 1, attempt: 1, maxAttempts: 1 }], queued: [] },
+      runs: [
+        { id: "r-drop", taskId: "t-drop", taskName: "核对无事", agentId: "coder", agentName: "代码助手", sessionId: "s-drop", startedAt: 1, durationMs: 1000, status: "ok", trigger: "dispatch", workerOutcome: "dropped", reviewState: "approved" }
+      ],
+      permissions: []
+    });
+    expect(healthy.needsMeCount).toBe(0);
+    expect(healthy.healthIssues).toEqual([]);
+    expect(healthy.recentArchived).toHaveLength(1);
+
+    const busy = classifyPersonalDrawerState({
+      queue: {
+        active: [{ taskId: "t-q", taskName: "前端改造", agentId: "coder", agentName: "代码助手", trigger: "dispatch", startedAt: 1, attempt: 1, maxAttempts: 1, humanQuestion: "按钮颜色选蓝还是绿？", questionOptions: ["蓝", "绿"] }],
+        queued: [],
+        paused: true
+      },
+      runs: [
+        { id: "r-fail", taskId: "t-fail", taskName: "编译失败", agentId: "coder", agentName: "代码助手", sessionId: "s-fail", startedAt: 2, durationMs: 1000, status: "error", trigger: "dispatch", interrupted: true, reviewState: "pending" },
+        { id: "r-rev", taskId: "t-rev", taskName: "修样式", agentId: "coder", agentName: "代码助手", sessionId: "s-rev", startedAt: 3, durationMs: 1000, status: "ok", trigger: "dispatch", reviewState: "pending", changedFiles: [{ path: "a.css", status: "modified" }] }
+      ],
+      permissions: [],
+      personalStatus: {
+        paused: true,
+        failedCallbackCount: 2,
+        observeProposals: [{ id: "p-1", name: "巡检建议", prompt: "跑一次", workspace: "D:/repo", agentId: "coder", accessMode: "read-only", source: "cron", createdAt: 1 }]
+      }
+    });
+    expect(busy.questions).toHaveLength(1);
+    expect(busy.proposals).toHaveLength(1);
+    expect(busy.failures).toHaveLength(1);
+    expect(busy.reviews).toHaveLength(1);
+    expect(busy.needsMeCount).toBe(4);
+    expect(busy.healthIssues.map((h) => h.id)).toEqual(["scheduler-paused", "failed-callbacks"]);
   });
 });

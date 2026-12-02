@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildPersonalTools,
+  buildPersonalWorkerReportTool,
   createPersonalConciergeAgent,
   formatPersonalProactiveNotice,
   formatPersonalTaskCallbackPrompt,
@@ -11,6 +12,7 @@ import {
   PERSONAL_CONCIERGE_SYSTEM_PROMPT,
   personalSessionToolNames,
   resolvePersonalAgent,
+  shouldSkipPersonalCallback,
   summarizeAgentCapabilities
 } from "./runtime-personal.js";
 import type { AgentProfile, AutomationRunRecord } from "../shared/protocol.js";
@@ -269,5 +271,44 @@ describe("runtime-personal", () => {
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("中置信度");
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("低置信度");
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain('accessMode="read-only"');
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("纯路由纪律");
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("personal_route_upsert");
+  });
+
+  it("supports worker_report structured outcomes, callback noise suppression, and concise IM notices", async () => {
+    const reports: unknown[] = [];
+    const tool = buildPersonalWorkerReportTool((payload) => { reports.push(payload); });
+    expect(estimateToolTokens(tool)).toBeLessThan(320);
+
+    const exec = (params: Record<string, unknown>) =>
+      (tool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>)("w1", params);
+
+    await expect(exec({ state: "handback", summary: "派错仓库" })).rejects.toThrow("handback_reason");
+    const qRes = await exec({ state: "blocked", summary: "发现两种配色方案", human_question: "弹窗背景选浅色还是深色？", question_options: ["浅色", "深色"] });
+    expect(qRes.content[0]!.text).toContain("待拍板问题");
+    expect(reports).toHaveLength(1);
+
+    expect(shouldSkipPersonalCallback({ status: "aborted" })).toBe(true);
+    expect(shouldSkipPersonalCallback({ status: "ok", workerOutcome: "dropped" })).toBe(true);
+    expect(shouldSkipPersonalCallback({ status: "ok", workerOutcome: "blocked", humanQuestion: "选 A 还是 B？" })).toBe(false);
+    expect(shouldSkipPersonalCallback({ status: "ok" })).toBe(false);
+
+    const qNotice = formatPersonalProactiveNotice({
+      runId: "r-q",
+      taskId: "t-q",
+      taskName: "改按钮样式",
+      agentName: "前端助手",
+      workspace: "D:/repo/web",
+      status: "ok",
+      durationMs: 12_000,
+      changedFiles: ["src/a.tsx", "src/b.tsx"],
+      workerOutcome: "blocked",
+      humanQuestion: "确认改主按钮还是次按钮？",
+      questionOptions: ["主按钮", "次按钮"]
+    });
+    expect(qNotice.text).toContain("待拍板");
+    expect(qNotice.text).toContain("改动 2 个文件");
+    expect(qNotice.text).not.toContain("src/a.tsx");
+    expect(qNotice.text).toContain("确认改主按钮还是次按钮？");
   });
 });

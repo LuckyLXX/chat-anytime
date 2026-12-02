@@ -4,7 +4,7 @@ import { readFile, readdir, realpath, rm, stat, unlink, writeFile } from "node:f
 import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from "node:path";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Api, UserMessage, ImageContent, Model, Context, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, UserMessage, ImageContent, Model, Context, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   createCodemodeExtension,
@@ -112,7 +112,8 @@ import {
   loadGalleryRepairingIds,
   persistGallery,
   pruneGalleryThumbs,
-  realPathInsideWorkspace
+  realPathInsideWorkspace,
+  removeGalleryThumb
 } from "./gallery-store.js";
 import {
   galleryAbsolutePath,
@@ -148,7 +149,7 @@ import { readTeamMode, writeTeamMode } from "./team-mode-store.js";
 import type { TeamService } from "./team-contract.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
 import { readSubagents, saveSubagent, deleteSubagent, saveSubagentBackendOverride, saveSubagentModelOverride, saveSubagentThinkingOverride } from "./subagents-store.js";
-import type { SubagentDefinition, SubagentScope, DelegationProgress, SlashInvocation } from "../shared/protocol.js";
+import type { PanelAiRequest, PanelMemoryRequest, SubagentDefinition, SubagentScope, DelegationProgress, SlashInvocation } from "../shared/protocol.js";
 import type { SkillStoreResult } from "../shared/skill-store.js";
 import { SKILL_STORE_BASE_URL } from "../shared/skill-store.js";
 import { buildSkillsSystemPromptBlock, setSkillEnabled, type DiscoveredSkill } from "./skill-catalog.js";
@@ -175,6 +176,7 @@ import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionS
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary, isPersonalSessionSummary } from "../shared/session-origin.js";
 import { IM_DEFAULT_APPROVAL_TIMEOUT_MS } from "../shared/im.js";
 import {
+  effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
@@ -184,6 +186,13 @@ import {
   PERSONAL_HOME_DIR_NAME
 } from "../shared/personal.js";
 import * as runtimePersonal from "./runtime-personal.js";
+import {
+  createPersonalReliabilityStore,
+  isTransientAutomationError,
+  transientTaskBackoffMs,
+  type PersonalReliabilityStore
+} from "./personal-reliability.js";
+import { preparePersonalWorktree } from "./personal-worktree.js";
 import { planSessionOpen } from "./session-open-plan.js";
 import { SessionManagerCache } from "./session-manager-cache.js";
 import { SessionOpenCoordinator, sessionOpenPathKey, type SessionOpenIntentTicket } from "./session-open-coordinator.js";
@@ -197,9 +206,17 @@ import {
   type PersistedSessionEntry,
   type PersistedSessionMessage
 } from "./session-history.js";
-import { changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, isArtifactProducingTool } from "./workspace-preview.js";
+import { changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, filterExistingWorkspacePaths, isArtifactProducingTool, pruneExecutionMissingFiles } from "./workspace-preview.js";
 import { createToolAudit } from "./tool-audit.js";
 import { createShellNormalizeExtension } from "./runtime-shell-normalize.js";
+import {
+  clearFileFreshnessTracking,
+  createFileFreshnessExtension,
+  createFileFreshnessState,
+  recordUserFileEdit,
+  sameWorkspacePath,
+  type FileFreshnessState
+} from "./runtime-file-freshness.js";
 import { collectUsageStats, createUsageStatsCache } from "./usage-stats.js";
 import * as runtimeTodoTools from "./runtime-todo-tools.js";
 import { runVerifyCommand } from "./todo-verify.js";
@@ -213,11 +230,12 @@ import {
   type SessionTextIndex
 } from "./session-text-index.js";
 import * as runtimeMemoryTools from "./runtime-memory-tools.js";
-import { MEMORY_SNAPSHOT_AGENT_CHARS, MEMORY_SNAPSHOT_BUDGET_CHARS, MEMORY_SNAPSHOT_PROJECT_CHARS } from "../shared/memory.js";
+import { MEMORY_KINDS, MEMORY_SNAPSHOT_AGENT_CHARS, MEMORY_SNAPSHOT_BUDGET_CHARS, MEMORY_SNAPSHOT_PROJECT_CHARS, type MemoryKind } from "../shared/memory.js";
 import {
   agentMemoryDbPathFor,
   createMemoryStore,
   listStoredMemoryAgentIds,
+  searchAcrossMemoryStores,
   workspaceMemoryDbPathFor,
   type MemoryStore
 } from "./memory-store.js";
@@ -314,9 +332,22 @@ interface AutomationReworkContext {
   sessionId?: string;
   feedback: string;
   round: number;
+  isRetry?: boolean;
+  worktreePath?: string;
+  worktreeBranch?: string;
 }
 const automationReworkContexts = new Map<string, AutomationReworkContext>();
-/** 自动化调度器（支持有限并发 + 工作区互斥 + 显式派发）。 */
+/** 后台派发任务的最新结构化回报（键为 task.id，任务结算时消费并清理）。 */
+const automationWorkerReports = new Map<string, runtimePersonal.PersonalWorkerReportPayload>();
+/** 后台派发任务已创建的 Git Worktree 快照（键为 task.id）。 */
+const automationActiveWorktrees = new Map<string, { path: string; branch?: string }>();
+/** 已中途推过一次的待拍板问题去重集合（taskId:question）。 */
+const deliveredMidTaskQuestions = new Set<string>();
+/** Personal 运行态持久化可靠性存储（暂停态 / 活跃中断登记 / rework 持久化 / 回报 Outbox / 观察建议）。 */
+let personalReliability: PersonalReliabilityStore | undefined;
+let callbackOutboxTimer: ReturnType<typeof setInterval> | undefined;
+let callbackOutboxPumping = false;
+/** 自动化调度器（支持有限并发 + 工作区读写锁 + 优先槽位 + 显式派发）。 */
 let automationScheduler: AutomationScheduler | undefined;
 let apiKeys: Record<string, string> = {};
 /** TypeSafe（Jev）密钥在 apiKeys 里的条目名（与 main 侧 credentials.json 的键一致）。 */
@@ -372,6 +403,8 @@ interface SessionRuntimeRecord {
   personalMode?: boolean;
   /** Personal 后台派发任务的权限转发元信息（带 replyTo 的后台工作区会话持有）。 */
   dispatchPermission?: ExecutionPrincipal["dispatch"];
+  /** Personal 后台派发任务的结构化回报回调（可变绑定，原会话续跑/重试时无缝切换至新一轮）。 */
+  onWorkerReport?: (payload: runtimePersonal.PersonalWorkerReportPayload) => void | Promise<void>;
   /** 工作区目录缺失时的只读原因（activate 与写入入口每 10s 重查）。 */
   readOnlyReason?: string;
   /** Agent profile captured at creation — background sessions never re-read globals. */
@@ -386,6 +419,8 @@ interface SessionRuntimeRecord {
   todoPace: runtimeTodoTools.TodoPaceTracker;
   /** 计划模式状态（会话级，磁盘恢复；narrate 驱动一次性 context 注入）。 */
   planState: runtimePlanTools.PlanModeState;
+  /** 文件新鲜度状态（会话级）：追踪本会话读/写版本与侧边栏用户手动编辑，防旧上下文覆盖。 */
+  fileFreshness: FileFreshnessState;
   /**
    * 电脑控制模式（会话级，磁盘恢复）：决定 computer_* 工具是否进活动工具集。
    * 冻结在会话维度，前缀缓存整段有效；新会话默认不开。
@@ -422,6 +457,8 @@ interface SessionRuntimeRecord {
   computerTools: ToolDefinition[];
   automationTools: ToolDefinition[];
   personalTools: ToolDefinition[];
+  /** Personal 后台派发会话专属的轻量结构化回报工具（仅派单会话非空，普通会话零成本）。 */
+  workerReportTools: ToolDefinition[];
   /** 作品发布工具（gallery_publish）；单个轻量定义，无条件激活。 */
   galleryTools: ToolDefinition[];
   /** Jev 快速决策通路（browser_jev_run，实验性、缺省关闭）。 */
@@ -1383,8 +1420,13 @@ async function refreshMcpCatalog(): Promise<void> {
 function emitResourceCatalog(): void {
   post({
     type: "resources",
-    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), gallery: galleryApps })
+    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalReliability ? { personalStatus: personalReliability.getStatus() } : {}), gallery: galleryApps })
   });
+}
+
+function emitPersonalStatus(): void {
+  if (!personalReliability) return;
+  post({ type: "personal.status", status: personalReliability.getStatus() });
 }
 
 function emitTodos(): void {
@@ -1619,12 +1661,14 @@ function emitAutomationConfig(): void {
 /** 构建调度器实时队列快照（补充角色显示名、当前会话 id、尝试次数）。 */
 function buildAutomationQueueState(): AutomationQueueState {
   const snap = automationScheduler?.snapshot();
-  if (!snap) return { active: [], queued: [] };
+  if (!snap) return { active: [], queued: [], ...(personalReliability?.getState().paused ? { paused: true } : {}) };
   const agentName = (agentId: string): string => settings?.agents.find((item) => item.id === agentId)?.name ?? agentId;
   return {
     active: snap.active.map((entry) => {
       const attemptInfo = automationRunAttempts.get(entry.task.id);
       const rework = automationReworkContexts.get(entry.task.id);
+      const report = automationWorkerReports.get(entry.task.id);
+      const wt = automationActiveWorktrees.get(entry.task.id);
       const sessionId = automationRunSessions.get(entry.task.id) ?? rework?.sessionId ?? entry.task.sessionId;
       return {
         taskId: entry.task.id,
@@ -1639,7 +1683,11 @@ function buildAutomationQueueState(): AutomationQueueState {
         maxAttempts: attemptInfo?.maxAttempts ?? 1,
         ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
         ...(entry.task.teamMode ? { teamMode: true } : {}),
-        ...(entry.task.skillName ? { skillName: entry.task.skillName } : {})
+        ...(entry.task.skillName ? { skillName: entry.task.skillName } : {}),
+        ...(report?.humanQuestion ? { humanQuestion: report.humanQuestion } : {}),
+        ...(report?.questionOptions?.length ? { questionOptions: report.questionOptions } : {}),
+        ...(wt?.branch ? { worktreeBranch: wt.branch } : {}),
+        ...(entry.readOnly ? { readOnly: true } : {})
       };
     }),
     queued: snap.queued.map((entry) => {
@@ -1655,9 +1703,11 @@ function buildAutomationQueueState(): AutomationQueueState {
         trigger: entry.trigger,
         enqueuedAt: entry.enqueuedAt,
         waitingFor: entry.waitingFor,
-        ...(rework ? { round: rework.round, feedback: rework.feedback } : {})
+        ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
+        ...(entry.priority === "high" ? { priority: "high" as const } : {})
       };
-    })
+    }),
+    ...(snap.paused ? { paused: true } : {})
   };
 }
 
@@ -1825,10 +1875,13 @@ function buildAutomationEffectivePrompt(task: AutomationTask, record: SessionRun
   }
   if (task.skillName?.trim()) {
     try {
-      return runtimeSkillPrompt(task.skillName.trim(), prompt, record);
+      prompt = runtimeSkillPrompt(task.skillName.trim(), prompt, record);
     } catch (error) {
       void post({ type: "log", level: "warn", message: `自动化任务「${task.name}」绑定的技能「${task.skillName}」展开失败，已按原提示词执行：${errorText(error)}` });
     }
+  }
+  if (task.replyTo) {
+    prompt = `${prompt}\n\n${runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT}`;
   }
   return prompt;
 }
@@ -1888,13 +1941,15 @@ async function reopenAutomationSessionById(
   sessionDir: string,
   modelRef: { provider: string; id: string } | undefined,
   dispatchPermission?: ExecutionPrincipal["dispatch"],
-  permissionTimeoutMs?: number
+  permissionTimeoutMs?: number,
+  onWorkerReport?: SessionRuntimeRecord["onWorkerReport"]
 ): Promise<SessionRuntimeRecord | undefined> {
   const live = liveSessions.get(targetSessionId);
   if (live) {
     if (resolve(live.workspace).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
     if (runActive(live)) return undefined;
     live.dispatchPermission = dispatchPermission;
+    if (onWorkerReport) live.onWorkerReport = onWorkerReport;
     return live;
   }
   const file = await findSessionFileById([sessionDir], targetSessionId);
@@ -1913,7 +1968,8 @@ async function reopenAutomationSessionById(
     sessionOrigin: { kind: "automation", taskId: task.id, taskName: task.name },
     inheritTeamMode: task.teamMode === true,
     ...(dispatchPermission ? { dispatchPermission } : {}),
-    ...(permissionTimeoutMs !== undefined ? { permissionTimeoutMs } : {})
+    ...(permissionTimeoutMs !== undefined ? { permissionTimeoutMs } : {}),
+    ...(onWorkerReport ? { onWorkerReport } : {})
   });
   return liveSessions.get(targetSessionId);
 }
@@ -1931,12 +1987,12 @@ async function runAutomationTask(task: AutomationTask, trigger: AutomationTrigge
 async function runBackgroundAutomationTask(task: AutomationTask, trigger: AutomationTrigger): Promise<void> {
   if (!modelRuntime) throw new Error("模型运行时不可用，无法运行定时任务");
   if (task.workspaceIssue) throw new Error(`定时任务「${task.name}」${task.workspaceIssue}`);
-  const runWorkspace = task.workspace && isAbsolute(task.workspace) ? resolve(task.workspace) : undefined;
-  if (!runWorkspace) throw new Error(`定时任务「${task.name}」未绑定有效工作区，请重新选择工作区`);
+  const initialWorkspace = task.workspace && isAbsolute(task.workspace) ? resolve(task.workspace) : undefined;
+  if (!initialWorkspace) throw new Error(`定时任务「${task.name}」未绑定有效工作区，请重新选择工作区`);
   try {
-    if (!statSync(runWorkspace).isDirectory()) throw new Error("不是目录");
+    if (!statSync(initialWorkspace).isDirectory()) throw new Error("不是目录");
   } catch {
-    throw new Error(`定时任务「${task.name}」的工作区不存在：${runWorkspace}`);
+    throw new Error(`定时任务「${task.name}」的工作区不存在：${initialWorkspace}`);
   }
   let runAgent: AgentProfile;
   if (task.agentId) {
@@ -1946,6 +2002,53 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   } else {
     runAgent = currentAgent ?? activeAgent();
   }
+
+  // 主动模式门禁（针对绑定到个人总控的周期定时任务）：off 静默跳过，observe 转为拟派单建议卡待一键确认。
+  if (trigger === "cron" && task.reportToPersonal && settings?.personal?.enabled) {
+    const proactiveMode = effectivePersonalProactiveMode(settings.personal);
+    if (proactiveMode === "off") {
+      recordSkippedRun(task, "个人总控主动模式已关闭（off）", Date.now());
+      return;
+    }
+    if (proactiveMode === "observe") {
+      personalReliability?.addObserveProposal({
+        name: task.name,
+        prompt: task.prompt,
+        workspace: initialWorkspace,
+        agentId: runAgent.id,
+        agentName: runAgent.name,
+        accessMode: task.accessMode,
+        reason: "定时巡检触发（观察模式待确认）",
+        source: "cron",
+        sourceTaskId: task.id
+      });
+      emitPersonalStatus();
+      recordSkippedRun(task, "观察模式（observe）：已登记为拟派单建议卡待批准", Date.now());
+      return;
+    }
+  }
+
+  const rework = automationReworkContexts.get(task.id);
+  const recordTaskId = rework?.originalTaskId ?? task.id;
+  let runWorkspace = initialWorkspace;
+  let activeWorktree: { path: string; branch?: string } | undefined;
+  if (rework?.worktreePath || (task.worktreeIsolation && task.accessMode !== "read-only")) {
+    const prepared = await preparePersonalWorktree({
+      agentDir: getAgentDir(),
+      workspace: initialWorkspace,
+      taskId: recordTaskId,
+      ...(rework?.worktreePath ? { existingWorktreePath: rework.worktreePath } : {}),
+      ...(rework?.worktreeBranch ? { existingWorktreeBranch: rework.worktreeBranch } : {})
+    });
+    runWorkspace = prepared.workspace;
+    if (prepared.worktreePath) {
+      activeWorktree = { path: prepared.worktreePath, ...(prepared.worktreeBranch ? { branch: prepared.worktreeBranch } : {}) };
+      automationActiveWorktrees.set(task.id, activeWorktree);
+    } else if (prepared.fallbackReason) {
+      void post({ type: "log", level: "warn", message: `任务「${task.name}」Worktree 隔离降级：${prepared.fallbackReason}` });
+    }
+  }
+
   const boundSubagent = resolveTaskSubagent(task, runWorkspace);
   const subagentModel = boundSubagent?.model
     && modelRuntime.getModel(boundSubagent.model.provider, boundSubagent.model.id)
@@ -1955,10 +2058,13 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   const modelRef = task.model && modelRuntime.getModel(task.model.provider, task.model.id) && isModelEnabled(task.model.provider, task.model.id, settings?.providers)
     ? task.model
     : (subagentModel ?? runAgent.defaultModel ?? settings?.model);
-  const rework = automationReworkContexts.get(task.id);
-  const recordTaskId = rework?.originalTaskId ?? task.id;
   const sessionDir = agentWorkspaceSessionDir(getAgentDir(), runAgent.id, runWorkspace);
+  const effectiveReplyTo: AutomationReplyTarget | undefined = task.replyTo
+    ?? (task.reportToPersonal && settings?.personal?.enabled
+      ? { sessionId: "personal-main", source: "personal" }
+      : undefined);
   const maxAttempts = 1 + Math.min(3, Math.max(0, task.maxRetries ?? 0));
+  const transientBudget = effectiveReplyTo ? 2 : 0;
   const timeoutMinutes = task.timeoutMinutes !== undefined ? task.timeoutMinutes : automationConfig.defaultTimeoutMinutes;
   const timeoutMs = timeoutMinutes > 0 ? timeoutMinutes * 60_000 : 0;
   const startedAt = Date.now();
@@ -1977,8 +2083,54 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     : undefined;
   const dispatchPermissionTimeoutMs = dispatchPermission ? IM_DEFAULT_APPROVAL_TIMEOUT_MS : undefined;
 
+  const onWorkerReport: SessionRuntimeRecord["onWorkerReport"] | undefined = effectiveReplyTo
+    ? (payload) => {
+        automationWorkerReports.set(task.id, payload);
+        emitAutomationQueue();
+        if (payload.humanQuestion?.trim()) {
+          const dedupeKey = `${recordTaskId}:${payload.humanQuestion.trim()}`;
+          if (!deliveredMidTaskQuestions.has(dedupeKey)) {
+            deliveredMidTaskQuestions.add(dedupeKey);
+            if (deliveredMidTaskQuestions.size > 200) {
+              const first = deliveredMidTaskQuestions.values().next().value;
+              if (first) deliveredMidTaskQuestions.delete(first);
+            }
+            enqueuePersonalCallback(effectiveReplyTo, {
+              runId: `question-${recordTaskId}-${Date.now()}`,
+              taskId: recordTaskId,
+              taskName: task.name,
+              agentName: runAgent.name,
+              workspace: runWorkspace,
+              status: "ok",
+              durationMs: Date.now() - startedAt,
+              ...(rework ? { round: rework.round } : {}),
+              workerOutcome: payload.state,
+              humanQuestion: payload.humanQuestion,
+              ...(payload.questionOptions ? { questionOptions: payload.questionOptions } : {}),
+              ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
+              preview: payload.summary
+            });
+          }
+        }
+      }
+    : undefined;
+
   if (task.accessMode !== "full" && !dispatchPermission) {
     post({ type: "log", level: "warn", message: `自动化任务「${task.name}」使用受限权限 ${task.accessMode}，无人值守下遇权限确认会挂起，建议改为完全访问。` });
+  }
+  if (effectiveReplyTo) {
+    personalReliability?.markActiveDispatch({
+      taskId: recordTaskId,
+      taskName: task.name,
+      agentId: runAgent.id,
+      agentName: runAgent.name,
+      workspace: runWorkspace,
+      ...(rework?.sessionId ? { sessionId: rework.sessionId } : {}),
+      startedAt,
+      ...(rework ? { round: rework.round } : {}),
+      ...(activeWorktree?.path ? { worktreePath: activeWorktree.path } : {}),
+      ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {})
+    });
   }
   post({ type: "automation-run", id: recordTaskId, status: "running", taskName: task.name });
 
@@ -1988,27 +2140,34 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   let finalError: string | undefined;
   let finalAttempt = 1;
   let finalTimedOut = false;
+  let transientRetriesUsed = 0;
+  let reusedTransientRecord: SessionRuntimeRecord | undefined;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+  for (let attempt = 1; ; attempt += 1) {
     finalAttempt = attempt;
-    automationRunAttempts.set(task.id, { attempt, maxAttempts });
-    let record: SessionRuntimeRecord | undefined;
-    let sessionId = "";
+    automationRunAttempts.set(task.id, { attempt, maxAttempts: Math.max(maxAttempts, attempt) });
+    let record: SessionRuntimeRecord | undefined = reusedTransientRecord;
+    reusedTransientRecord = undefined;
+    let sessionId = record?.session.sessionId ?? "";
     let timedOut = false;
     let outcome: "ok" | "error" | "aborted" = "ok";
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const isTransientContinuation = Boolean(record);
 
     try {
-      if (rework?.sessionId && attempt === 1) {
+      if (!record && rework?.sessionId && attempt === 1) {
         try {
-          record = await reopenAutomationSessionById(rework.sessionId, { ...task, id: recordTaskId }, runAgent, runWorkspace, sessionDir, modelRef, dispatchPermission, dispatchPermissionTimeoutMs);
+          record = await reopenAutomationSessionById(rework.sessionId, { ...task, id: recordTaskId }, runAgent, runWorkspace, sessionDir, modelRef, dispatchPermission, dispatchPermissionTimeoutMs, onWorkerReport);
         } catch (error) {
           void post({ type: "log", level: "warn", message: `打回续跑恢复原会话失败，将新建会话继续执行：${errorText(error)}` });
         }
-      } else if (task.sessionPolicy === "daily" && attempt === 1) {
+      } else if (!record && task.sessionPolicy === "daily" && attempt === 1) {
         try {
           record = await reuseDailyAutomationSession(task, runAgent, runWorkspace, sessionDir, modelRef);
-          if (record) record.dispatchPermission = dispatchPermission;
+          if (record) {
+            record.dispatchPermission = dispatchPermission;
+            record.onWorkerReport = onWorkerReport;
+          }
         } catch (error) {
           void post({ type: "log", level: "warn", message: `复用当日自动化会话失败，将新建会话：${errorText(error)}` });
         }
@@ -2027,7 +2186,8 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
           sessionOrigin: { kind: "automation", taskId: recordTaskId, taskName: task.name },
           inheritTeamMode: task.teamMode === true,
           ...(dispatchPermission ? { dispatchPermission } : {}),
-          ...(dispatchPermissionTimeoutMs !== undefined ? { permissionTimeoutMs: dispatchPermissionTimeoutMs } : {})
+          ...(dispatchPermissionTimeoutMs !== undefined ? { permissionTimeoutMs: dispatchPermissionTimeoutMs } : {}),
+          ...(onWorkerReport ? { onWorkerReport } : {})
         });
         record = liveSessions.get(sessionId);
         if (!record) throw new Error("自动化会话创建失败");
@@ -2041,17 +2201,19 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         }
       } else {
         sessionId = record.session.sessionId;
+        if (onWorkerReport) record.onWorkerReport = onWorkerReport;
         if (task.teamMode === true && !record.teamMode.enabled) setTeamMode(record, true);
       }
 
       finalSessionId = sessionId;
+      if (effectiveReplyTo) personalReliability?.updateActiveDispatchSession(recordTaskId, sessionId);
       if (!record.session.model) throw new Error("无法为任务解析模型，请检查该任务的模型配置");
       automationRunSessions.set(task.id, sessionId);
       ensureSessionInList(record);
       record.busy = true;
       record.status = rework
-        ? `打回修改第 ${rework.round} 轮：${task.name}`
-        : attempt > 1 ? `自动化任务：${task.name}（重试 ${attempt}/${maxAttempts}）` : `自动化任务：${task.name}`;
+        ? `${rework.isRetry ? "恢复重试" : "打回修改"}第 ${rework.round} 轮：${task.name}`
+        : attempt > 1 ? `自动化任务：${task.name}（重试 ${attempt}）` : `自动化任务：${task.name}`;
       record.runStatus = "running";
       record.abortRequested = false;
       patchSessionRunStatus(record);
@@ -2070,9 +2232,13 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         timeoutHandle.unref?.();
       }
 
-      const effectivePrompt = rework
-        ? `[工作台验收打回 · 第 ${rework.round} 轮修改意见]\n${rework.feedback}\n\n请基于当前会话已完成的上下文直接落实修改并验证，最后用简短要点总结本次改动。`
-        : buildAutomationEffectivePrompt(task, record, boundSubagent);
+      const effectivePrompt = isTransientContinuation
+        ? "[瞬时异常恢复继续]\n上一轮因网络或模型服务瞬时波动中断。请先核对当前目录与 git 状态确认已完成部分，避免重复外部副作用，然后继续完成剩余工作并验证。"
+        : rework?.isRetry
+          ? `[任务恢复重试 · 第 ${rework.round} 轮]\n上次任务因中断或失败未完成。请先检查当前目录、git status/diff 与已有进度，避免重复已完成操作，继续落实原始目标并验证。\n${rework.feedback ? `补充说明：${rework.feedback}\n` : ""}\n${effectiveReplyTo ? runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT : ""}`.trim()
+          : rework
+            ? `[工作台验收打回 · 第 ${rework.round} 轮修改意见]\n${rework.feedback}\n\n请基于当前会话已完成的上下文直接落实修改并验证，最后用简短要点总结本次改动。${effectiveReplyTo ? `\n\n${runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT}` : ""}`
+            : buildAutomationEffectivePrompt(task, record, boundSubagent);
       await record.session.prompt(effectivePrompt);
 
       const messages = record.session.state.messages;
@@ -2110,14 +2276,25 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       scheduleSessionsRefresh();
     }
 
-    const canRetry = outcome === "error" && !timedOut && !record?.abortRequested && attempt < maxAttempts;
-    if (!canRetry) break;
-    void post({ type: "log", level: "info", message: `自动化任务「${task.name}」第 ${attempt} 次运行失败，5 秒后自动重试（${attempt + 1}/${maxAttempts}）：${finalError ?? "未知错误"}` });
-    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    const canExplicitRetry = outcome === "error" && !timedOut && !record?.abortRequested && attempt < maxAttempts;
+    const canTransientRetry = outcome === "error" && !timedOut && !record?.abortRequested && !canExplicitRetry && transientRetriesUsed < transientBudget && isTransientAutomationError(finalError);
+    if (!canExplicitRetry && !canTransientRetry) break;
+    if (canTransientRetry) {
+      transientRetriesUsed += 1;
+      if (record && liveSessions.has(record.session.sessionId)) reusedTransientRecord = record;
+    }
+    const backoffMs = canTransientRetry ? transientTaskBackoffMs(transientRetriesUsed) : 5_000;
+    void post({ type: "log", level: "info", message: `自动化任务「${task.name}」第 ${attempt} 次运行失败，${Math.round(backoffMs / 1000)} 秒后${reusedTransientRecord ? "在原会话" : ""}自动重试：${finalError ?? "未知错误"}` });
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, backoffMs));
   }
 
+  const workerReport = automationWorkerReports.get(task.id);
+  automationWorkerReports.delete(task.id);
+  automationActiveWorktrees.delete(task.id);
+  personalReliability?.clearActiveDispatch(recordTaskId);
   automationRunAttempts.delete(task.id);
   automationReworkContexts.delete(task.id);
+  personalReliability?.deleteReworkContext(task.id);
   const changedFiles = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
   const runId = randomUUID();
   const recordedSessionId = finalSessionId || randomUUID();
@@ -2128,16 +2305,20 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     changedFileCount: changedFiles.length,
     taskKind: task.kind
   });
-  const effectiveReplyTo: AutomationReplyTarget | undefined = task.replyTo
-    ?? (task.reportToPersonal && settings?.personal?.enabled
-      ? { sessionId: "personal-main", source: "personal" }
-      : undefined);
-  // 结算降噪：
-  // 1) silent 自维护任务成功即静默归档（仅失败/中止冒泡进「需处理」）；
-  // 2) 由 Personal 总控派发且无文件改动的只读/核对任务，结算即向主线回报，无需在工作台二次点验收；
+  // 结算降噪与真实状态门禁：
+  // 0) 后台助手声明 blocked / partial / handback 或提出待拍板 humanQuestion → 绝不自动通过，必须进入「需我处理」；
+  // 1) 后台助手声明 dropped（核对无需改动）或 silent 自维护成功 → 静默自动归档；
+  // 2) 由 Personal 总控派发且无文件改动的只读/核对任务（无未决问题/阻塞）→ 结算即向主线回报，无需在工作台二次点验收；
   // 3) briefing 新一期简报成功落盘后，同规则此前未读的旧简报自动归档，不堆积多天红点。
-  const autoApproved = finalOutcome === "ok" && (
-    effectivePolicy === "silent"
+  const workerNeedsAttention = Boolean(
+    workerReport?.humanQuestion?.trim()
+    || workerReport?.state === "blocked"
+    || workerReport?.state === "partial"
+    || workerReport?.state === "handback"
+  );
+  const autoApproved = finalOutcome === "ok" && !workerNeedsAttention && (
+    workerReport?.state === "dropped"
+    || effectivePolicy === "silent"
     || (Boolean(effectiveReplyTo) && changedFiles.length === 0 && effectivePolicy !== "briefing")
   );
   if (finalOutcome === "ok" && effectivePolicy === "briefing") {
@@ -2151,6 +2332,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       });
     }
   }
+  const mergedPreview = workerReport?.summary ? truncatePreview(workerReport.summary) : finalPreview;
   automationRuns = appendAutomationRun(getAgentDir(), {
     id: runId,
     taskId: recordTaskId,
@@ -2169,12 +2351,18 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     ...(effectiveReplyTo ? { reportedToPersonal: true } : {}),
     ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
     ...(changedFiles.length > 0 ? { changedFiles } : {}),
+    ...(workerReport?.state ? { workerOutcome: workerReport.state } : {}),
+    ...(workerReport?.humanQuestion ? { humanQuestion: workerReport.humanQuestion } : {}),
+    ...(workerReport?.questionOptions?.length ? { questionOptions: workerReport.questionOptions } : {}),
+    ...(workerReport?.handbackReason ? { handbackReason: workerReport.handbackReason } : {}),
+    ...(activeWorktree?.path ? { worktreePath: activeWorktree.path } : {}),
+    ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
     ...(modelRef ? { modelId: modelRef.id } : {}),
     ...(task.skillName ? { skillName: task.skillName } : {}),
     ...(task.teamMode ? { teamMode: true } : {}),
     ...(finalAttempt > 1 ? { attempt: finalAttempt } : {}),
     ...(finalTimedOut ? { timedOut: true } : {}),
-    ...(finalPreview ? { preview: finalPreview } : {}),
+    ...(mergedPreview ? { preview: mergedPreview } : {}),
     ...(finalError ? { error: finalError } : {})
   });
   emitAutomationRuns();
@@ -2182,14 +2370,14 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     afterAutomationRun(
       recordTaskId,
       runAgent.id,
-      { sessionId: recordedSessionId, startedAt, status: finalOutcome, ...(finalPreview ? { preview: finalPreview } : {}), ...(finalError ? { error: finalError } : {}) },
+      { sessionId: recordedSessionId, startedAt, status: finalOutcome, ...(mergedPreview ? { preview: mergedPreview } : {}), ...(finalError ? { error: finalError } : {}) },
       { completeOneShot: shouldCompleteOneShot, completedAt: Date.now() }
     );
   }
   post({ type: "automation-run", id: recordTaskId, status: finalOutcome, taskName: task.name, runId, ...(finalError ? { message: finalError } : {}) });
   emitAutomationQueue();
   if (effectiveReplyTo) {
-    void deliverPersonalTaskCallback(effectiveReplyTo, {
+    const callbackPayload: runtimePersonal.PersonalTaskCallbackInput = {
       runId,
       taskId: recordTaskId,
       taskName: task.name,
@@ -2199,11 +2387,17 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       durationMs: Date.now() - startedAt,
       ...(rework ? { round: rework.round } : {}),
       ...(changedFiles.length > 0 ? { changedFiles: changedFiles.map((file) => file.path) } : {}),
-      ...(finalPreview ? { preview: finalPreview } : {}),
+      ...(workerReport?.state ? { workerOutcome: workerReport.state } : {}),
+      ...(workerReport?.humanQuestion ? { humanQuestion: workerReport.humanQuestion } : {}),
+      ...(workerReport?.questionOptions?.length ? { questionOptions: workerReport.questionOptions } : {}),
+      ...(workerReport?.handbackReason ? { handbackReason: workerReport.handbackReason } : {}),
+      ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
+      ...(mergedPreview ? { preview: mergedPreview } : {}),
       ...(finalError ? { error: finalError } : {})
-    }).catch((error) => {
-      void post({ type: "log", level: "warn", message: `Personal 后台任务回执投递失败：${errorText(error)}` });
-    });
+    };
+    if (!runtimePersonal.shouldSkipPersonalCallback(callbackPayload)) {
+      enqueuePersonalCallback(effectiveReplyTo, callbackPayload);
+    }
   }
 }
 
@@ -2409,12 +2603,14 @@ async function handoffPlanToNewSession(input: {
 }
 
 /** 创建并立即或延时派发一条工作台一次性后台任务（工作台快速派发与 AI `task_dispatch` 共用）。 */
-function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?: string): { task: AutomationTask; queue: AutomationQueueState } {
+function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?: string): { task: AutomationTask; queue: AutomationQueueState; proposed?: { id: string; mode: "observe" | "off" } } {
   const name = input.name.trim();
-  const prompt = input.prompt.trim();
+  const basePrompt = input.prompt.trim();
+  const routingNote = input.routingNote?.trim();
+  const prompt = routingNote ? `[路由备注（仅背景与约束）] ${routingNote}\n\n${basePrompt}` : basePrompt;
   const targetWorkspace = input.workspace?.trim() ? resolve(input.workspace.trim()) : "";
   if (!name) throw new Error("任务名称不能为空");
-  if (!prompt) throw new Error("任务提示词不能为空");
+  if (!basePrompt) throw new Error("任务提示词不能为空");
   if (!targetWorkspace) throw new Error("派发后台任务需要有效的工作区路径");
   try {
     if (!statSync(targetWorkspace).isDirectory()) throw new Error("不是目录");
@@ -2431,6 +2627,41 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
   const schedule = delaySeconds > 0
     ? { kind: "after" as const, afterSeconds: delaySeconds, scheduledAt: now + delaySeconds * 1_000 }
     : { kind: "at" as const, scheduledAt: now };
+
+  // 主动派单门禁（proactive: true）：off 忽略，observe 记录为拟派单建议卡供一键批准。
+  if (input.proactive && settings?.personal?.enabled) {
+    const proactiveMode = effectivePersonalProactiveMode(settings.personal);
+    if (proactiveMode === "off" || proactiveMode === "observe") {
+      const stubTask: AutomationTask = {
+        id: `proposal-${randomUUID().slice(0, 8)}`,
+        name,
+        kind: "dispatch",
+        schedule,
+        prompt,
+        agentId: resolvedAgent.id,
+        workspace: targetWorkspace,
+        accessMode: input.accessMode ?? effectivePersonalWorkerAccessMode(settings.personal),
+        enabled: false,
+        createdAt: now
+      };
+      if (proactiveMode === "observe" && personalReliability) {
+        const proposal = personalReliability.addObserveProposal({
+          name,
+          prompt,
+          workspace: targetWorkspace,
+          agentId: resolvedAgent.id,
+          agentName: resolvedAgent.name,
+          accessMode: stubTask.accessMode,
+          ...(routingNote ? { reason: routingNote } : {}),
+          source: "proactive"
+        });
+        emitPersonalStatus();
+        return { task: stubTask, queue: buildAutomationQueueState(), proposed: { id: proposal.id, mode: "observe" } };
+      }
+      return { task: stubTask, queue: buildAutomationQueueState(), proposed: { id: stubTask.id, mode: "off" } };
+    }
+  }
+
   const raw = {
     name,
     kind: "dispatch" as const,
@@ -2446,6 +2677,7 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
     ...(input.timeoutMinutes !== undefined ? { timeoutMinutes: input.timeoutMinutes } : {}),
     ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
     ...(input.replyTo ? { replyTo: input.replyTo } : {}),
+    ...(input.worktreeIsolation === true ? { worktreeIsolation: true } : {}),
     enabled: true,
     createdAt: now
   };
@@ -2465,11 +2697,12 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
   return { task, queue: buildAutomationQueueState() };
 }
 
-/** 看板验收打回续跑：把原记录标为 reworked，并在原后台会话中携带修改意见重新入队执行新一轮。 */
+/** 看板验收打回续跑 / 一键重试恢复：把原记录标为 reworked，并以高优先级插队（享 +1 交互槽位）在原后台会话续跑。 */
 function rejectAndReworkAutomationRun(
   runId: string,
   feedback: string,
-  replyToOverride?: AutomationReplyTarget
+  replyToOverride?: AutomationReplyTarget,
+  options: { isRetry?: boolean } = {}
 ): { runId: string; taskId: string; taskName: string; round: number } {
   const trimmed = feedback.trim();
   if (!trimmed) throw new Error("请填写打回修改意见");
@@ -2490,13 +2723,13 @@ function rejectAndReworkAutomationRun(
   const nextRound = (run.round ?? 1) + 1;
   const reworkTaskId = `rework:${run.id}:${nextRound}`;
   const now = Date.now();
-  const effectiveReplyTo = replyToOverride ?? linkedTask?.replyTo;
+  const effectiveReplyTo = replyToOverride ?? linkedTask?.replyTo ?? (run.reportedToPersonal && settings?.personal?.enabled ? { sessionId: "personal-main", source: "personal" as const } : undefined);
   const reworkTask: AutomationTask = {
     id: reworkTaskId,
     name: run.taskName,
     kind: "dispatch",
     schedule: { kind: "at", scheduledAt: now },
-    prompt: trimmed,
+    prompt: options.isRetry && linkedTask?.prompt ? linkedTask.prompt : trimmed,
     agentId: resolvedAgent.id,
     workspace: resolve(targetWorkspace),
     ...(linkedTask?.model ? { model: linkedTask.model } : {}),
@@ -2504,6 +2737,7 @@ function rejectAndReworkAutomationRun(
     ...(run.teamMode || linkedTask?.teamMode ? { teamMode: true } : {}),
     ...(linkedTask?.timeoutMinutes !== undefined ? { timeoutMinutes: linkedTask.timeoutMinutes } : {}),
     ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
+    ...(run.worktreePath || linkedTask?.worktreeIsolation ? { worktreeIsolation: true } : {}),
     enabled: true,
     createdAt: now
   };
@@ -2515,18 +2749,32 @@ function rejectAndReworkAutomationRun(
   });
   emitAutomationRuns();
 
-  automationReworkContexts.set(reworkTaskId, {
+  const ctxEntry: AutomationReworkContext = {
     sourceRunId: run.id,
     originalTaskId: run.taskId,
     sessionId: run.sessionId,
     feedback: trimmed,
-    round: nextRound
+    round: nextRound,
+    ...(options.isRetry ? { isRetry: true } : {}),
+    ...(run.worktreePath ? { worktreePath: run.worktreePath } : {}),
+    ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {})
+  };
+  automationReworkContexts.set(reworkTaskId, ctxEntry);
+  personalReliability?.saveReworkContext({
+    reworkTaskId,
+    sourceRunId: run.id,
+    originalTaskId: run.taskId,
+    ...(run.sessionId ? { sessionId: run.sessionId } : {}),
+    feedback: trimmed,
+    round: nextRound,
+    createdAt: now
   });
 
   if (automationScheduler) {
-    const queued = automationScheduler.enqueue(reworkTask, "manual");
+    const queued = automationScheduler.enqueue(reworkTask, "manual", { priority: "high" });
     if (!queued.accepted) {
       automationReworkContexts.delete(reworkTaskId);
+      personalReliability?.deleteReworkContext(reworkTaskId);
       automationRuns = updateAutomationRun(getAgentDir(), run.id, { reviewState: "pending" });
       emitAutomationRuns();
       throw new Error(queued.reason ?? "任务已在排队中");
@@ -2537,6 +2785,18 @@ function rejectAndReworkAutomationRun(
     });
   }
   return { runId: run.id, taskId: run.taskId, taskName: run.taskName, round: nextRound };
+}
+
+/** 一键重试失败/重启中断/受阻的后台任务（带 recovery note 恢复原会话并按高优先级插队）。 */
+function retryAutomationRun(runId: string): { runId: string; taskId: string; taskName: string; round: number } {
+  const run = automationRuns.find((candidate) => candidate.id === runId);
+  if (!run) throw new Error("运行记录不存在（可能已被裁剪）");
+  const recoveryHint = run.interrupted
+    ? "应用重启导致上一轮中断，请先检查目录与 git 现状，继续完成剩余工作"
+    : run.error
+      ? `上一轮执行失败（${run.error.slice(0, 120)}），请核对现状并重试完成`
+      : "请核对当前工作区进展并重试完成任务";
+  return rejectAndReworkAutomationRun(runId, recoveryHint, undefined, { isRetry: true });
 }
 
 /** 绑定到某 Agent 的自动化工具上下文（会话内 automation_* / task_* 工具用）。 */
@@ -2673,7 +2933,8 @@ function automationToolContextFor(
             homeDir: personalHomeDir(),
             personalAgentId: agentId,
             ...(settings?.personal?.allowedAgentIds?.length ? { allowedAgentIds: settings.personal.allowedAgentIds } : {}),
-            routeAccessModeFor: (targetWorkspace) => findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.accessMode
+            routeAccessModeFor: (targetWorkspace) => findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.accessMode,
+            routeWorktreeFor: (targetWorkspace) => findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.worktreeIsolation
           })
         }
       : {})
@@ -2880,9 +3141,58 @@ function personalToolContextFor(
         return { stopped: true, message: `已请求停止后台任务 #${taskId}。` };
       }
       if (cancelledQueued) {
+        automationReworkContexts.delete(taskId);
+        personalReliability?.deleteReworkContext(taskId);
         return { stopped: true, message: `已将排队中的后台任务 #${taskId} 移出队列。` };
       }
       return { stopped: false, message: `后台任务 #${taskId} 当前未在运行或排队中。` };
+    },
+    upsertRoute: (input) => {
+      const resolvedWs = resolve(input.workspace.trim());
+      const wsKey = normalizePersonalWorkspaceKey(resolvedWs);
+      if (wsKey === homeKey || wsKey.startsWith(`${homeKey}/`)) {
+        throw new Error("不能将 personal-home 目录登记为业务项目路由");
+      }
+      try {
+        if (!statSync(resolvedWs).isDirectory()) throw new Error("不是目录");
+      } catch {
+        throw new Error(`工作区目录不存在：${resolvedWs}`);
+      }
+      let targetAgentId = input.agentId?.trim();
+      if (targetAgentId) {
+        if (targetAgentId === PERSONAL_BUILTIN_AGENT_ID) {
+          throw new Error("默认派发助手不能指定为个人总控自身");
+        }
+        const allowed = filterPersonalDispatchAgents(settings?.agents ?? [], settings?.personal);
+        if (!allowed.some((candidate) => candidate.id === targetAgentId)) {
+          throw new Error(`助手「${targetAgentId}」不存在或不在可调度白名单内`);
+        }
+      } else {
+        targetAgentId = undefined;
+      }
+      const existingRoutes = settings?.personal?.routes ?? [];
+      const existing = existingRoutes.find((item) => normalizePersonalWorkspaceKey(item.workspace) === wsKey);
+      const mergedAliases = input.aliases ?? existing?.aliases ?? [];
+      const route = {
+        id: existing?.id ?? `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: input.name.trim(),
+        aliases: mergedAliases,
+        workspace: resolvedWs,
+        ...(targetAgentId ? { agentId: targetAgentId } : {}),
+        ...(input.note?.trim() ? { note: input.note.trim() } : {}),
+        // 严守宿主权限上限边界：工具永远不能改动或放宽既有路由的 accessMode / worktreeIsolation。
+        ...(existing?.accessMode ? { accessMode: existing.accessMode } : {}),
+        ...(existing?.worktreeIsolation ? { worktreeIsolation: true } : {})
+      };
+      if (settings) {
+        const currentPersonal = settings.personal ?? { enabled: true };
+        const nextRoutes = existing
+          ? existingRoutes.map((item) => (item.id === existing.id ? route : item))
+          : [...existingRoutes, route];
+        settings.personal = normalizePersonalSettings({ ...currentPersonal, routes: nextRoutes });
+      }
+      post({ type: "personal.routeUpsert", route });
+      return { action: existing ? "updated" : "created", route };
     }
   };
 }
@@ -2971,11 +3281,50 @@ async function ensurePersonalMainSession(options: {
   return created;
 }
 
+/** 先落盘进持久化 Outbox 再投递回报，保证网络/主线异常可退避重试不丢消息。 */
+function enqueuePersonalCallback(
+  replyTo: AutomationReplyTarget,
+  payload: runtimePersonal.PersonalTaskCallbackInput
+): void {
+  if (!personalReliability) {
+    void deliverPersonalTaskCallback(replyTo, payload).catch((error) => {
+      void post({ type: "log", level: "warn", message: `Personal 后台任务回执投递失败：${errorText(error)}` });
+    });
+    return;
+  }
+  personalReliability.enqueueCallback(replyTo, payload);
+  emitPersonalStatus();
+  void pumpPersonalCallbackOutbox();
+}
+
+/** 串行排空到期的持久化回报 Outbox（失败指数退避，超过阈值在抽屉冒泡告警）。 */
+async function pumpPersonalCallbackOutbox(): Promise<void> {
+  if (!personalReliability || callbackOutboxPumping) return;
+  const due = personalReliability.dueCallbacks(Date.now());
+  if (due.length === 0) return;
+  callbackOutboxPumping = true;
+  try {
+    for (const item of due) {
+      try {
+        await deliverPersonalTaskCallback(item.replyTo, item.payload);
+        personalReliability.markCallbackDelivered(item.id);
+      } catch (error) {
+        const msg = errorText(error);
+        personalReliability.markCallbackFailed(item.id, msg);
+        void post({ type: "log", level: "warn", message: `Personal 后台任务回执投递失败（已入重试队列）：${msg}` });
+      }
+    }
+  } finally {
+    callbackOutboxPumping = false;
+    emitPersonalStatus();
+  }
+}
+
 /**
  * 后台派发任务结算后的闭环回流：
  * - 优先把结构化 `[后台任务回报]` 注入 Personal 主线会话，由总控综合后汇报（若主线已绑定 IM，
  *   `imTurnEnd` 自动同步到唯一对外 Bot，避免重复刷屏）；
- * - 若主线尚未绑定 IM（桌面端发起但开启了单一 Bot）或主线无可用模型，兜底发一条 `im.proactive` 推送。
+ * - 若主线尚未绑定 IM（桌面端发起但开启了单一 Bot）或主线无可用模型，兜底发一条极简 `im.proactive` 推送。
  */
 async function deliverPersonalTaskCallback(
   replyTo: AutomationReplyTarget,
@@ -4118,12 +4467,16 @@ async function publishGalleryApp(draft: GalleryDraft, workspaceRoot: string | un
   galleryApps = upserted.list;
 
   // 封面：显式 cover → 入口图/截图 → 占位（失败不阻断发布，沿用旧封面）。
+  const previousThumb = resolution.target?.thumb;
   const cover = await generateGalleryCover(upserted.app, draft.cover, root);
   if (cover.thumb) {
     galleryApps = upsertGalleryApp(galleryApps, { ...upserted.app, thumb: cover.thumb, coverSource: cover.source }).list;
   }
 
   galleryApps = persistGallery(galleryFilePath(), galleryApps, galleryThumbsPath());
+  if (cover.thumb && previousThumb && previousThumb !== cover.thumb) {
+    removeGalleryThumb(galleryThumbsPath(), previousThumb);
+  }
   emitGallery();
   const published = galleryApps.find((candidate) => candidate.id === upserted.app.id) ?? upserted.app;
   // 回执说清封面结果：占位/失败要告诉用户「怎样更新成真实画面」。
@@ -4522,7 +4875,7 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
   if (record.personalMode) {
     return runtimePersonal.personalSessionToolNames({
       personalTools: record.personalTools,
@@ -4579,6 +4932,8 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
       ? record.computerTools.map((tool) => tool.name)
       : []),
     ...record.automationTools.map((tool) => tool.name),
+    // Personal 后台派发会话专属的结构化回报工具（仅派单会话非空，普通会话零前缀成本）。
+    ...record.workerReportTools.map((tool) => tool.name),
     // 团队工具只在开了团队模式的会话里激活（9 个 schema 实测 ≈1.1K tokens/请求；
     // 工具定义注册常驻、激活按会话冻结，关掉时零前缀成本）。
     ...(record.teamMode.enabled ? record.teamTools.map((tool) => tool.name) : []),
@@ -5043,6 +5398,8 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       record.speedStep = undefined;
       record.speedLive = undefined;
       refreshContextBreakdown(record);
+      // 回合定稿后复核交付产物：中途新建、收尾前又被删掉的临时文件从交付面板剔除。
+      void pruneMissingDeliverables(record);
       // busy/状态变了就是生命周期帧，必须立即刷（几十毫秒的收尾窗口也要如实推送）。
       lifecycle = true;
       break;
@@ -5265,6 +5622,49 @@ function backfillRestoredArtifacts(record: SessionRuntimeRecord): void {
   for (const execution of producing) {
     void collectProducedArtifacts(workspace, execution.name, execution.args, execution.output, execution.startedAt)
       .then((artifacts) => applyArtifactBackfill(record, execution.id, artifacts));
+  }
+}
+
+/**
+ * 复核会话执行记录里的交付产物是否仍存在于磁盘（回合结束 / 历史会话恢复后调用）：
+ * 剔除已被删除的临时文件（如探针脚本、临时 HTML），仅更新确实存在缺失路径的执行记录，
+ * 避免交付产物面板展示点开即报“文件不存在”的失效入口。
+ */
+async function pruneMissingDeliverables(record: SessionRuntimeRecord): Promise<void> {
+  const workspace = record.workspace;
+  if (!workspace || record.executions.size === 0) return;
+  const sessionId = record.session.sessionId;
+  const candidates: string[] = [];
+  for (const execution of record.executions.values()) {
+    if (execution.status !== "completed") continue;
+    if (execution.changedFile) candidates.push(execution.changedFile.relativePath);
+    if (execution.changedFiles) {
+      for (const file of execution.changedFiles) candidates.push(file.relativePath);
+    }
+  }
+  if (candidates.length === 0) return;
+  const existing = await filterExistingWorkspacePaths(workspace, candidates);
+  if (!existing) return;
+  if (liveSessions.get(sessionId) !== record) return;
+  const missing = new Set<string>();
+  for (const relativePath of candidates) {
+    if (!existing.has(relativePath)) missing.add(relativePath);
+  }
+  if (missing.size === 0) return;
+  let changed = false;
+  for (const [id, execution] of record.executions.entries()) {
+    if (execution.status !== "completed") continue;
+    const pruned = pruneExecutionMissingFiles(execution, missing);
+    if (pruned !== execution) {
+      record.executions.set(id, pruned);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  if (record === activeRuntime) {
+    emitState();
+  } else if (renderedSessions.has(sessionId)) {
+    schedulePaneEmit(record, true);
   }
 }
 
@@ -5765,7 +6165,7 @@ function isUnstartedRecord(record: SessionRuntimeRecord): boolean {
  * - otherwise (explicit sessionManager, or agent.save's config-apply rebuild)
  *   the record is rebuilt over the same history.
  */
-async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
+async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; onWorkerReport?: SessionRuntimeRecord["onWorkerReport"]; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
   if (!modelRuntime || options.isCancelled?.()) return;
   // noGenerationGuard（后台自动化会话）：不参与全局代际竞争，避免与用户
   // 的新建/切会话管线互相作废（reviewer P1-2）；它捕获自己的 record 上下文。
@@ -5989,6 +6389,12 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       // 留一个）。这里在 tool_call 阶段把它换成 /dev/null / $null。排在权限门
       // 之前，权限卡展示的才是真正要执行的命令。
       createShellNormalizeExtension(),
+      // 文件新鲜度守卫：排在权限门与 checkpoint 之前，已过期的 write/edit 直接拦截并要求先 read，
+      // 不打扰用户弹无意义的权限确认、也不产生无效快照；同时在下次新提问尾部挂一次性编辑提醒。
+      createFileFreshnessExtension({
+        workspace: () => recordWorkspace,
+        state: () => recordBox?.fileFreshness
+      }),
       runtimePermissions.createPermissionExtension(permissionDeps, (api) => {
         // Rebound on every session creation; the captured API drives the MCP
         // (MCP hot reload moved to Pi registerMcpServer — see mcp-bridge.)
@@ -6275,6 +6681,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const personalTools = runtimePersonal.buildPersonalTools(
     personalToolContextFor(recordAgent.id, automationSessionInfo, () => recordBox?.im?.sessionKey)
   );
+  const workerReportTools: ToolDefinition[] = options.onWorkerReport
+    ? [runtimePersonal.buildPersonalWorkerReportTool((payload) => recordBox?.onWorkerReport?.(payload))]
+    : [];
   // 电脑控制工具：高频「感知→行动」循环结构化（computer_windows/screenshot/
   // click/type/press），执行层 spawn Python 复用 computer-use skill 的
   // ljqCtrl.py（工具与 skill 共享同一份实现；skill 保留长尾操作如 UIA/找图）。
@@ -6295,7 +6704,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 发布是写入动作，权限走 write 风险轴（已加进 toolRisk 白名单）。
   const galleryTools = runtimeGallery.buildGalleryTools({
     publish: (draft) => publishGalleryApp(draft, recordWorkspace || undefined),
-    list: () => galleryApps
+    list: () => galleryApps,
+    pushPanel: (input) => post({ type: "panel.push", ...input })
   });
   // Jev 快速决策通路（实验性，缺省关闭）：循环在工具层，每一步通过既有 browser RPC
   // 落到主进程的 CDP 控制器（jevObserve/jevAct/jevReset），因此不碰任何现有 browser_* 行为。
@@ -6346,7 +6756,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 需要 Lead 的 AgentSession 才能构造（记录装配后回填）。
   const teamRef: { runtime?: TeamRuntime } = {};
   const teamTools = buildTeamTools(teamRef);
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...personalTools, ...galleryTools, ...jevTools, ...teamTools];
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...personalTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -6415,6 +6825,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     ...(options.im ? { im: { ...options.im } } : {}),
     ...(options.personalMode ? { personalMode: true } : {}),
     ...(options.dispatchPermission ? { dispatchPermission: options.dispatchPermission } : {}),
+    ...(options.onWorkerReport ? { onWorkerReport: options.onWorkerReport } : {}),
     readOnlyReason: readOnlyReasonFor(recordWorkspace),
     agent: recordAgent,
     busy: false,
@@ -6425,6 +6836,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     todoStore: recordTodoStore,
     todoPace: recordTodoPace,
     planState: recordPlanState,
+    fileFreshness: createFileFreshnessState(),
     computerMode: recordComputerMode,
     teamMode: recordTeamMode,
     teamTools,
@@ -6444,6 +6856,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     computerTools,
     automationTools,
     personalTools,
+    workerReportTools,
     galleryTools,
     jevTools,
     jevGlobalEnabled: () => settings?.jev?.enabled === true,
@@ -6679,6 +7092,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 之后一律由工具事件驱动（applyToolSetChange），不再有任何固定延时猜测。
   applyToolSetChange(record);
   scheduleLiveEmit(true);
+  // 历史会话恢复后同步清理已被删除的交付产物（与 backfillRestoredArtifacts 同为异步回填）。
+  void pruneMissingDeliverables(record);
   // 恢复同 id 重建前的格子绑定（见 rebuildPaneBinding）：pending 先恢复，
   // 让下面的「启动恢复分屏格子」逻辑照常把它转成 rendered。
   if (rebuildPaneBinding?.pending) pendingWatchSessions.add(result.session.sessionId);
@@ -6820,10 +7235,66 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   visionModel = resolveVisionModel(settings.vision, modelRuntime, (model) => hasImageInput(model));
   await refreshCatalog();
   automationConfig = readAutomationConfig(getAgentDir());
-  // 自动化定时任务调度器：支持有限并发 + 工作区互斥 + 显式派发 + 错过补跑。
+  automationRuns = readAutomationRuns(getAgentDir());
+  automationTasks = readAllAutomations(getAgentDir());
+  personalReliability = createPersonalReliabilityStore(getAgentDir());
+  // 启动中断恢复：把上次进程意外退出时仍在执行的后台派发任务显式记为「中断待恢复」，
+  // 同时停用其一次性派单触发器防 `scheduler.start()` 盲目重跑重复副作用；用户可在抽屉一键重试恢复原会话。
+  const interruptedDispatches = personalReliability.drainInterruptedDispatches();
+  if (interruptedDispatches.length > 0) {
+    const now = Date.now();
+    for (const item of interruptedDispatches) {
+      automationRuns = appendAutomationRun(getAgentDir(), {
+        id: randomUUID(),
+        taskId: item.taskId,
+        taskName: item.taskName,
+        agentId: item.agentId,
+        agentName: item.agentName,
+        sessionId: item.sessionId || randomUUID(),
+        startedAt: item.startedAt,
+        durationMs: Math.max(0, now - item.startedAt),
+        status: "error",
+        deliveryMode: "background",
+        trigger: "dispatch",
+        workspace: item.workspace,
+        reviewState: "pending",
+        completionPolicy: "review",
+        reportedToPersonal: true,
+        interrupted: true,
+        ...(item.round ? { round: item.round } : {}),
+        ...(item.worktreePath ? { worktreePath: item.worktreePath } : {}),
+        ...(item.worktreeBranch ? { worktreeBranch: item.worktreeBranch } : {}),
+        error: "应用重启导致后台任务中断，点击「重试」可在原会话核对现状后继续"
+      });
+      const existingTask = automationTasks.find((candidate) => candidate.id === item.taskId);
+      if (existingTask && existingTask.schedule.kind !== "cron" && !existingTask.completedAt) {
+        recordAutomationRun(
+          automationStorePath(existingTask.agentId),
+          existingTask.id,
+          { sessionId: item.sessionId || "interrupted", startedAt: item.startedAt, status: "error", error: "应用重启导致后台任务中断" },
+          { completeOneShot: true, completedAt: now }
+        );
+      }
+    }
+    emitAutomationRuns();
+  }
+  // 恢复重启前仍在排队未执行的 rework 上下文：将对应原记录还原为待处理，避免追问静默蒸发。
+  const staleReworks = personalReliability.listReworkContexts();
+  if (staleReworks.length > 0) {
+    for (const rw of staleReworks) {
+      personalReliability.deleteReworkContext(rw.reworkTaskId);
+      const sourceRun = automationRuns.find((run) => run.id === rw.sourceRunId);
+      if (sourceRun && sourceRun.reviewState === "reworked") {
+        automationRuns = updateAutomationRun(getAgentDir(), rw.sourceRunId, { reviewState: "pending", feedback: rw.feedback });
+      }
+    }
+    emitAutomationRuns();
+  }
+  // 自动化定时任务调度器：支持有限并发 + 工作区读写锁 + 优先槽位 + 全局暂停 + 显式派发 + 错过补跑。
   automationScheduler = createAutomationScheduler({
     getTasks: () => readAllAutomations(getAgentDir()),
     getMaxConcurrent: () => automationConfig.maxConcurrent,
+    isPaused: () => personalReliability?.getState().paused === true,
     runTask: (task, trigger) => runAutomationTask(task, trigger),
     onError: (message) => void post({ type: "log", level: "warn", message: `自动化任务错误：${message}` }),
     onSkip: (task, reason, at) => recordSkippedRun(task, reason, at),
@@ -6832,6 +7303,12 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
     hasRunSince: (taskId, since) => automationRuns.some((run) => run.taskId === taskId && run.status !== "skipped" && run.startedAt >= since)
   });
   automationScheduler.start();
+  if (callbackOutboxTimer) clearInterval(callbackOutboxTimer);
+  callbackOutboxTimer = setInterval(() => {
+    if (personalReliability?.dueCallbacks().length) void pumpPersonalCallbackOutbox();
+  }, 5_000);
+  callbackOutboxTimer.unref?.();
+  emitPersonalStatus();
   // 启动错过扫描：一次性的可观测性补位（「昨天没跑」现在能在运行记录里看到原因）。
   automationScheduler.reportMissed();
   refreshAutomation();
@@ -8317,6 +8794,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const filePath = checkpointPathFor(join(getAgentDir(), "chatanytime-sessions", record.agent.id), sessionId);
       const entries = await readCheckpoints(filePath);
       const results = await rollbackPlan(record.workspace, command.targets, entries);
+      for (const item of results) {
+        if (item.action === "restored") recordUserFileEdit(record.fileFreshness, record.workspace, item.relativePath);
+        else if (item.action === "deleted") clearFileFreshnessTracking(record.fileFreshness, record.workspace, item.relativePath);
+      }
       // 给每个成功结果回填它的调用 id：渲染端据此把对应产物行标记为已回滚。
       const callIdsByPath = new Map(command.targets.map((target) => [target.relativePath, target.toolCallIds]));
       const annotated = results.map((result) => result.action === "skipped" ? result : { ...result, toolCallIds: callIdsByPath.get(result.relativePath) ?? [] });
@@ -8407,6 +8888,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const rework = automationReworkContexts.get(command.taskId);
       if (cancelled && rework) {
         automationReworkContexts.delete(command.taskId);
+        personalReliability?.deleteReworkContext(command.taskId);
         automationRuns = updateAutomationRun(getAgentDir(), rework.sourceRunId, { reviewState: "pending" });
         emitAutomationRuns();
       }
@@ -8433,6 +8915,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     }
     case "automation.run.reject": {
       rejectAndReworkAutomationRun(command.runId, command.feedback);
+      break;
+    }
+    case "automation.run.retry": {
+      retryAutomationRun(command.runId);
       break;
     }
     case "automation.config.save": {
@@ -9130,6 +9616,13 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "ui.themeContext":
       uiThemeContext = normalizeUiThemeContext(command.context);
       break;
+    case "workspace.fileEdited":
+      for (const record of liveSessions.values()) {
+        if (sameWorkspacePath(record.workspace, command.workspace)) {
+          recordUserFileEdit(record.fileFreshness, record.workspace!, command.relativePath);
+        }
+      }
+      break;
     case "settings.save": {
       if (!settings) break;
       // 总闸是否真的翻转：只有翻转才需要重算活动集（computer_* / jev 注入与否）。
@@ -9721,6 +10214,71 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       await ensurePersonalMainSession({ activate: true });
       break;
     }
+    case "personal.pause": {
+      personalReliability?.setPaused(command.paused);
+      automationScheduler?.setPaused(command.paused);
+      emitPersonalStatus();
+      emitAutomationQueue();
+      break;
+    }
+    case "personal.callbacks.retry": {
+      personalReliability?.resetFailedCallbacksForRetry(Date.now());
+      emitPersonalStatus();
+      await pumpPersonalCallbackOutbox();
+      break;
+    }
+    case "personal.proposal.resolve": {
+      const proposal = personalReliability?.getObserveProposal(command.id);
+      if (!proposal) break;
+      personalReliability?.removeObserveProposal(command.id);
+      emitPersonalStatus();
+      if (command.action === "approve") {
+        const livePersonal = [...liveSessions.values()].find((candidate) => candidate.personalMode);
+        const replyTo: AutomationReplyTarget = livePersonal
+          ? {
+              sessionId: livePersonal.session.sessionId,
+              ...(livePersonal.session.sessionManager.getSessionFile() ? { sessionPath: livePersonal.session.sessionManager.getSessionFile() } : {}),
+              agentId: livePersonal.agent.id,
+              ...(livePersonal.im?.sessionKey ? { imSessionKey: livePersonal.im.sessionKey } : {}),
+              source: "personal"
+            }
+          : { sessionId: "personal-main", source: "personal" };
+        const route = findPersonalRouteByWorkspace(settings?.personal?.routes, proposal.workspace);
+        dispatchAutomationTask({
+          name: proposal.name,
+          prompt: proposal.prompt,
+          workspace: proposal.workspace,
+          agentId: proposal.agentId,
+          accessMode: proposal.accessMode,
+          ...(route?.worktreeIsolation ? { worktreeIsolation: true } : {}),
+          replyTo
+        }, proposal.agentId);
+      }
+      break;
+    }
+    case "personal.question.answer": {
+      const answer = command.answer.trim();
+      if (!answer) break;
+      const activeSessionId = command.taskId ? automationRunSessions.get(command.taskId) : undefined;
+      const live = activeSessionId ? liveSessions.get(activeSessionId) : undefined;
+      if (command.taskId && live && runActive(live)) {
+        const currentReport = automationWorkerReports.get(command.taskId);
+        if (currentReport?.humanQuestion) {
+          automationWorkerReports.set(command.taskId, { ...currentReport, humanQuestion: undefined, questionOptions: undefined });
+          emitAutomationQueue();
+        }
+        await live.session.prompt(`[用户拍板答复]\n${answer}`, { streamingBehavior: "steer" });
+        emitState();
+        emitPaneStateFor(live);
+        break;
+      }
+      const targetRunId = command.runId
+        ?? (command.taskId ? automationRuns.find((run) => run.taskId === command.taskId && run.status !== "skipped")?.id : undefined);
+      if (targetRunId) {
+        rejectAndReworkAutomationRun(targetRunId, `[用户拍板答复]\n${answer}`);
+      }
+      break;
+    }
     case "im.prompt": {
       const record = liveSessions.get(command.sessionId);
       if (!record) {
@@ -9775,14 +10333,30 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const { list, removed } = removeGalleryApp(galleryApps, command.id);
       if (!removed) throw new Error("找不到该作品");
       galleryApps = persistGallery(galleryFilePath(), list, galleryThumbsPath());
+      removeGalleryThumb(galleryThumbsPath(), removed.thumb);
       emitGallery();
       break;
     }
     case "gallery.update": {
       const app = galleryApps.find((candidate) => candidate.id === command.id);
       if (!app) throw new Error("找不到该作品");
-      // patch 走同一套读侧归一化：非法字段被丢掉，绝不会把坏数据写进文件。
-      const merged = normalizeGalleryApp({ ...app, ...command.patch, id: app.id, kind: app.kind, workspace: app.workspace, createdAt: app.createdAt, updatedAt: Date.now() });
+      const patchKeys = Object.keys(command.patch ?? {});
+      const orderOnly = patchKeys.length === 1 && patchKeys[0] === "order" && !command.cover?.trim();
+      // patch 走同一套读侧归一化：非法字段被丢掉，绝不会把坏数据写进文件；
+      // 身份与入口保持不变（换入口走 gallery.publish），只改 order（置顶/取消置顶）不改 updatedAt。
+      const candidateRaw: Record<string, unknown> = {
+        ...app,
+        ...command.patch,
+        id: app.id,
+        kind: app.kind,
+        workspace: app.workspace,
+        entry: app.entry,
+        thumb: app.thumb,
+        coverSource: app.coverSource,
+        createdAt: app.createdAt,
+        updatedAt: orderOnly ? app.updatedAt : Date.now()
+      };
+      const merged = normalizeGalleryApp(candidateRaw);
       if (!merged) throw new Error("作品字段校验失败");
       // panel 的本地服务成对规则在「编辑登记信息」这条路上也要守：否则改一个字段
       // 就能造出「只给 command 」的面板，而它运行时只能直接开窗、服务永远起不来。
@@ -9790,19 +10364,261 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         const pairError = galleryPanelServicePairError(merged.command, merged.url);
         if (pairError) throw new Error(pairError);
       }
-      galleryApps = persistGallery(galleryFilePath(), upsertGalleryApp(galleryApps, merged).list, galleryThumbsPath());
+      let nextApp = merged;
+      let previousThumb: string | undefined;
+      if (command.cover?.trim()) {
+        await assertGalleryPathInside(app.workspace, command.cover, "封面图片");
+        const cover = await generateGalleryCover(merged, command.cover, app.workspace);
+        if (cover.thumb) {
+          previousThumb = app.thumb;
+          nextApp = { ...merged, thumb: cover.thumb, coverSource: cover.source };
+        } else if (cover.failure) {
+          post({ type: "gallery.notice", kind: "warn", message: `已更新作品「${merged.title}」，但封面未更新：${cover.failure}` });
+        }
+      }
+      // 直接按 id 替换而非 upsertGalleryApp：upsert 的 `{ ...existing, ...draft }` 会把显式清空的可选字段（order/description/tags/command/url/runMode）重新复活。
+      const replaced = sortGalleryApps(galleryApps.map((candidate) => (candidate.id === app.id ? nextApp : candidate)));
+      galleryApps = persistGallery(galleryFilePath(), replaced, galleryThumbsPath());
+      if (previousThumb && previousThumb !== nextApp.thumb) removeGalleryThumb(galleryThumbsPath(), previousThumb);
       emitGallery();
       break;
     }
     case "gallery.run": {
-      // 记录一次运行（lastRunAt + 重排）；真正的开标签在渲染端。
+      // 记录一次运行（只更新 lastRunAt，不覆盖 updatedAt，避免「最近运行」与「最近修改」混为一谈）。
       const app = galleryApps.find((candidate) => candidate.id === command.id);
       if (!app) throw new Error("找不到该作品");
-      const { list } = upsertGalleryApp(galleryApps, { ...app, lastRunAt: Date.now() });
-      galleryApps = persistGallery(galleryFilePath(), list, galleryThumbsPath());
+      const updated = sortGalleryApps(galleryApps.map((candidate) => (candidate.id === app.id ? { ...candidate, lastRunAt: Date.now() } : candidate)));
+      galleryApps = persistGallery(galleryFilePath(), updated, galleryThumbsPath());
       emitGallery();
       break;
     }
+  }
+}
+
+// —— 面板作品零 Key AI 推理桥（独立于会话串行队列，不阻塞主聊天）——
+const panelAiControllers = new Map<string, AbortController>();
+
+async function resolvePanelAiModel(requested?: string): Promise<Model<Api> | undefined> {
+  if (!modelRuntime) return undefined;
+  const pick = (candidate: Model<Api> | undefined): Model<Api> | undefined => {
+    if (!candidate) return undefined;
+    if (!modelRuntime!.hasConfiguredAuth(candidate.provider)) return undefined;
+    return applyModelOverrides(candidate);
+  };
+  const spec = requested?.trim();
+  if (spec) {
+    const slash = spec.indexOf("/");
+    if (slash > 0) {
+      const exact = pick(modelRuntime.getModel(spec.slice(0, slash), spec.slice(slash + 1)));
+      if (exact) return exact;
+    }
+    const available = await modelRuntime.getAvailable();
+    const byId = available.find((item) => item.id === spec || `${item.provider}/${item.id}` === spec);
+    if (byId) return pick(byId);
+    return undefined;
+  }
+  const active = pick(activeRuntime?.session.model);
+  if (active) return active;
+  const preferred = pickNewSessionModel(currentAgent?.defaultModel, settings?.model);
+  if (preferred) {
+    const resolved = pick(modelRuntime.getModel(preferred.provider, preferred.id));
+    if (resolved) return resolved;
+  }
+  const available = await modelRuntime.getAvailable();
+  return pick(available[0]);
+}
+
+async function handlePanelAiRequest(requestId: string, request: PanelAiRequest): Promise<void> {
+  const model = await resolvePanelAiModel(request.model);
+  if (!model || !modelRuntime) {
+    post({
+      type: "panel.ai.event",
+      requestId,
+      event: {
+        type: "error",
+        message: request.model
+          ? `找不到已配置鉴权的模型：${request.model}（请在设置 → 模型服务中检查）`
+          : "当前没有可用的已配置模型（请先在设置 → 模型服务中配置至少一个模型）"
+      }
+    });
+    return;
+  }
+  const controller = new AbortController();
+  panelAiControllers.set(requestId, controller);
+  const now = Date.now();
+  const messages: Context["messages"] = request.messages.map((msg, index) => {
+    if (msg.role === "user") {
+      return { role: "user", content: msg.content, timestamp: now + index } satisfies UserMessage;
+    }
+    return {
+      role: "assistant",
+      content: [{ type: "text", text: msg.content }],
+      api: model.api,
+      provider: model.provider,
+      model: model.id,
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop",
+      timestamp: now + index
+    } satisfies AssistantMessage;
+  });
+  const context: Context = {
+    ...(request.systemPrompt ? { systemPrompt: request.systemPrompt } : {}),
+    messages
+  };
+  const effectiveModel = applyModelOverrides(model) as Model<Api> & { thinkingLevelMap?: ThinkingLevelMap };
+  const availableThinking = supportedThinkingLevels(effectiveModel.thinkingLevelMap, effectiveModel.reasoning);
+  const requestedThinking = request.thinkingLevel ?? activeRuntime?.session.thinkingLevel ?? settings?.thinkingLevel ?? "medium";
+  const effectiveThinking = clampThinkingLevel(availableThinking, requestedThinking);
+  try {
+    const stream = modelRuntime.streamSimple(effectiveModel, context, {
+      signal: controller.signal,
+      ...(effectiveThinking !== "off" ? { reasoning: effectiveThinking } : {}),
+      ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
+      ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {})
+    });
+    let accumulated = "";
+    let emittedTerminal = false;
+    for await (const event of stream) {
+      if (controller.signal.aborted) break;
+      if (event.type === "text_delta") {
+        accumulated += event.delta;
+        post({ type: "panel.ai.event", requestId, event: { type: "delta", text: event.delta } });
+      } else if (event.type === "thinking_delta") {
+        post({ type: "panel.ai.event", requestId, event: { type: "thinking", text: event.delta } });
+      } else if (event.type === "done") {
+        const finalText = event.message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("") || accumulated;
+        const usage = event.message.usage ? { input: event.message.usage.input, output: event.message.usage.output } : undefined;
+        post({
+          type: "panel.ai.event",
+          requestId,
+          event: { type: "done", text: finalText, model: `${model.provider}/${model.id}`, thinkingLevel: effectiveThinking, ...(usage ? { usage } : {}) }
+        });
+        emittedTerminal = true;
+      } else if (event.type === "error") {
+        post({
+          type: "panel.ai.event",
+          requestId,
+          event: { type: "error", message: event.error.errorMessage || "模型推理失败" }
+        });
+        emittedTerminal = true;
+      }
+    }
+    if (!emittedTerminal && !controller.signal.aborted) {
+      post({
+        type: "panel.ai.event",
+        requestId,
+        event: { type: "done", text: accumulated, model: `${model.provider}/${model.id}`, thinkingLevel: effectiveThinking }
+      });
+    }
+  } catch (error) {
+    if (!controller.signal.aborted) {
+      post({ type: "panel.ai.event", requestId, event: { type: "error", message: errorText(error) } });
+    }
+  } finally {
+    panelAiControllers.delete(requestId);
+  }
+}
+
+/** 面板作品长期记忆桥接（复用项目库 + 助手库 SQLite 检索与三道写入门禁）。 */
+function handlePanelMemoryRequest(requestId: string, panelWorkspace: string, request: PanelMemoryRequest): void {
+  try {
+    if (settings?.memory?.enabled === false) {
+      post({ type: "panel.memory.result", requestId, ok: false, error: "长期记忆功能当前已停用（可在记忆面板重新开启）" });
+      return;
+    }
+    const agentId = currentAgent?.id ?? "default";
+    const agentStore = agentMemoryStoreFor(agentId);
+    const targetWorkspace = panelWorkspace.trim() || workspace;
+    const projectStore = targetWorkspace ? workspaceMemoryStoreFor(targetWorkspace) : undefined;
+    const allStores = projectStore ? [projectStore, agentStore] : [agentStore];
+
+    if (request.action === "search") {
+      const selectedStores = request.scope === "project"
+        ? (projectStore ? [projectStore] : [])
+        : request.scope === "agent"
+          ? [agentStore]
+          : allStores;
+      const kind = request.kind && (MEMORY_KINDS as readonly string[]).includes(request.kind)
+        ? (request.kind as MemoryKind)
+        : undefined;
+      if (request.kind && !kind) {
+        post({ type: "panel.memory.result", requestId, ok: false, error: `kind 必须是 ${MEMORY_KINDS.join(" / ")} 之一` });
+        return;
+      }
+      const hits = searchAcrossMemoryStores(selectedStores, {
+        ...(request.query ? { query: request.query } : {}),
+        ...(kind ? { kind } : {}),
+        ...(request.anchor ? { anchor: request.anchor } : {}),
+        ...(request.pinnedOnly ? { pinnedOnly: true } : {}),
+        ...(request.limit ? { limit: request.limit } : {})
+      });
+      post({
+        type: "panel.memory.result",
+        requestId,
+        ok: true,
+        data: {
+          hits: hits.map((hit) => ({ score: hit.score, entry: hit.entry })),
+          total: hits.length
+        }
+      });
+      return;
+    }
+
+    if (request.action === "get") {
+      const entries = [];
+      for (const id of request.ids) {
+        for (const store of allStores) {
+          const entry = store.get(id, { touch: true });
+          if (entry) {
+            entries.push(entry);
+            break;
+          }
+        }
+      }
+      post({ type: "panel.memory.result", requestId, ok: true, data: { entries } });
+      return;
+    }
+
+    // action === "save"
+    const kind = request.kind && (MEMORY_KINDS as readonly string[]).includes(request.kind)
+      ? (request.kind as MemoryKind)
+      : undefined;
+    if (request.kind && !kind) {
+      post({ type: "panel.memory.result", requestId, ok: false, error: `kind 必须是 ${MEMORY_KINDS.join(" / ")} 之一` });
+      return;
+    }
+    let targetStore: MemoryStore | undefined;
+    if (request.id) {
+      targetStore = allStores.find((store) => Boolean(store.get(request.id!)));
+      if (!targetStore) {
+        post({ type: "panel.memory.result", requestId, ok: false, error: `未找到记忆条目「${request.id}」` });
+        return;
+      }
+    } else if (request.supersedes) {
+      targetStore = allStores.find((store) => Boolean(store.get(request.supersedes!)));
+      if (!targetStore) {
+        post({ type: "panel.memory.result", requestId, ok: false, error: `要取代的旧记忆「${request.supersedes}」不存在` });
+        return;
+      }
+    } else {
+      targetStore = request.agentScoped || !projectStore ? agentStore : projectStore;
+    }
+    const outcome = targetStore.save({
+      ...(request.id ? { id: request.id } : {}),
+      ...(kind ? { kind } : {}),
+      ...(request.title !== undefined ? { title: request.title } : {}),
+      ...(request.body !== undefined ? { body: request.body } : {}),
+      ...(request.evidence !== undefined ? { evidence: request.evidence } : {}),
+      ...(request.rejected !== undefined ? { rejected: request.rejected } : {}),
+      ...(request.anchors ? { anchors: request.anchors } : {}),
+      ...(request.keywords ? { keywords: request.keywords } : {}),
+      ...(request.pinned !== undefined ? { pinned: request.pinned } : {}),
+      ...(request.supersedes ? { supersedes: request.supersedes } : {}),
+      ...(request.force ? { force: true } : {})
+    });
+    post({ type: "panel.memory.result", requestId, ok: true, data: outcome });
+  } catch (error) {
+    post({ type: "panel.memory.result", requestId, ok: false, error: errorText(error) });
   }
 }
 
@@ -9812,10 +10628,29 @@ let commandQueue = Promise.resolve();
 // （Electron 类型只声明了 message 事件，close 需按通用 EventEmitter 挂。）
 (parentPort as unknown as NodeJS.EventEmitter).on("close", () => {
   // utility 要退出：尽力停掉自己拉起的外部 CLI 进程（main 在 utility 退出时还会兜底回收）。
+  for (const controller of panelAiControllers.values()) controller.abort();
+  panelAiControllers.clear();
   codexBridge.shutdown();
   antigravityBridge.shutdown();
 });
 parentPort.on("message", (event: { data: RuntimeCommand }) => {
+  // 面板作品 AI 底座请求：并发执行、不入会话串行队列，避免阻塞主聊天。
+  if (event.data.type === "panel.ai.request") {
+    void handlePanelAiRequest(event.data.requestId, event.data.request);
+    return;
+  }
+  if (event.data.type === "panel.ai.cancel") {
+    const controller = panelAiControllers.get(event.data.requestId);
+    if (controller) {
+      controller.abort();
+      panelAiControllers.delete(event.data.requestId);
+    }
+    return;
+  }
+  if (event.data.type === "panel.memory.request") {
+    handlePanelMemoryRequest(event.data.requestId, event.data.workspace, event.data.request);
+    return;
+  }
   // 外部 CLI 进程桥的内部消息（启动回执 / stdio 事件）：必须最先消费，不入串行命令队列。
   if (codexBridge.handleMessage(event.data)) return;
   if (antigravityBridge.handleMessage(event.data)) return;

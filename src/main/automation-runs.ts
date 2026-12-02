@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { AutomationCompletionPolicy, AutomationDeliverableFile, AutomationReviewState, AutomationRunRecord } from "../shared/protocol.js";
+import type { AutomationCompletionPolicy, AutomationDeliverableFile, AutomationReviewState, AutomationRunRecord, PersonalWorkerOutcome } from "../shared/protocol.js";
 
 /**
  * 自动化运行历史持久化：全角色共用一份 append-only 事件流
@@ -51,6 +51,20 @@ function normalizeCompletionPolicy(raw: unknown): AutomationCompletionPolicy | u
   return undefined;
 }
 
+function normalizeWorkerOutcome(raw: unknown): PersonalWorkerOutcome | undefined {
+  if (raw === "ready" || raw === "partial" || raw === "blocked" || raw === "dropped" || raw === "handback") return raw;
+  return undefined;
+}
+
+function normalizeQuestionOptions(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options = raw
+    .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, 80))
+    .slice(0, 4);
+  return options.length > 0 ? options : undefined;
+}
+
 /**
  * 归一化一条运行记录：校验必填字段（id/taskId/taskName/agentId/agentName/
  * sessionId/startedAt/durationMs/status/trigger），非法即 undefined（调用方丢弃）。
@@ -71,6 +85,8 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
   const reviewState = normalizeReviewState(run.reviewState);
   const completionPolicy = normalizeCompletionPolicy(run.completionPolicy);
   const changedFiles = normalizeDeliverableFiles(run.changedFiles);
+  const workerOutcome = normalizeWorkerOutcome(run.workerOutcome);
+  const questionOptions = normalizeQuestionOptions(run.questionOptions);
   return {
     id: run.id,
     taskId: run.taskId,
@@ -97,6 +113,13 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
     ...(typeof run.round === "number" && Number.isFinite(run.round) && run.round > 1 ? { round: Math.round(run.round) } : {}),
     ...(str(run.feedback) ? { feedback: run.feedback.trim() } : {}),
     ...(changedFiles ? { changedFiles } : {}),
+    ...(workerOutcome ? { workerOutcome } : {}),
+    ...(str(run.humanQuestion) ? { humanQuestion: run.humanQuestion.trim() } : {}),
+    ...(questionOptions ? { questionOptions } : {}),
+    ...(str(run.handbackReason) ? { handbackReason: run.handbackReason.trim() } : {}),
+    ...(run.interrupted === true ? { interrupted: true } : {}),
+    ...(str(run.worktreePath) ? { worktreePath: run.worktreePath.trim() } : {}),
+    ...(str(run.worktreeBranch) ? { worktreeBranch: run.worktreeBranch.trim() } : {}),
     ...(str(run.preview) ? { preview: run.preview } : {}),
     ...(str(run.error) ? { error: run.error } : {})
   };

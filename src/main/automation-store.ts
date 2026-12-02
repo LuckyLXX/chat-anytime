@@ -129,6 +129,7 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
       ? task.completionPolicy
       : undefined;
   const reportToPersonal = task.reportToPersonal === true ? true : undefined;
+  const worktreeIsolation = task.worktreeIsolation === true ? true : undefined;
   let replyTo: AutomationReplyTarget | undefined;
   if (task.replyTo && typeof task.replyTo === "object") {
     const rawReply = task.replyTo as Record<string, unknown>;
@@ -174,6 +175,7 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
     ...(completionPolicy ? { completionPolicy } : {}),
     ...(reportToPersonal ? { reportToPersonal } : {}),
     ...(replyTo ? { replyTo } : {}),
+    ...(worktreeIsolation ? { worktreeIsolation } : {}),
     enabled,
     createdAt,
     ...(task.lastRun && typeof task.lastRun === "object"

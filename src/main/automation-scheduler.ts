@@ -4,21 +4,25 @@ import { cronMatches } from "../shared/automation-cron.js";
 /**
  * 自动化与工作台任务调度器（utility 进程内，零 Electron 依赖）。
  *
- * 2026-11-26 工作台升级：
+ * 2026-11-26 工作台升级 / 2026-12-01 Personal 调度增强：
  * - 支持有限并发（`getMaxConcurrent`，默认 1 兼容既有串行单测；运行时默认 2）；
- * - 同一任务与同一工作区（或同一关联会话）自动互斥串行，避免并行写同一仓库打架；
- * - 被工作区锁阻塞的排队项不堵死其他工作区任务（按可运行顺序挑选）；
+ * - 工作区读写锁：同工作区的只读（`read-only`）任务共享并发，写任务独占互斥；开启 `worktreeIsolation` 的任务使用独立锁键并行；
+ * - 人类交互优先槽位：`priority: "high"`（追问续跑/人工重试）插队到普通任务前，且在并发满时可使用 `maxConcurrent + 1` 预留槽位；
+ * - 支持全局暂停/恢复（冻结新排队任务启动，不中断运行中任务）；
  * - 支持显式 `enqueue`（快速派发/手动运行/AI 派单）与 `cancelQueued`（取消排队）；
  * - 支持 `misfirePolicy: "catchup"`（4 小时内错过的周期任务开机自动补跑一次）。
  */
 
 export type AutomationTrigger = "cron" | "manual" | "dispatch";
+export type SchedulerPriority = "high" | "normal";
 
 export interface SchedulerActiveEntry {
   task: AutomationTask;
   trigger: AutomationTrigger;
   startedAt: number;
   lockKey: string;
+  readOnly: boolean;
+  priority: SchedulerPriority;
 }
 
 export interface SchedulerQueuedEntry {
@@ -26,12 +30,15 @@ export interface SchedulerQueuedEntry {
   trigger: AutomationTrigger;
   enqueuedAt: number;
   lockKey: string;
+  readOnly: boolean;
+  priority: SchedulerPriority;
   waitingFor: string;
 }
 
 export interface SchedulerQueueSnapshot {
   active: SchedulerActiveEntry[];
   queued: SchedulerQueuedEntry[];
+  paused: boolean;
 }
 
 export interface AutomationSchedulerDeps {
@@ -49,6 +56,8 @@ export interface AutomationSchedulerDeps {
   hasRunSince?: (taskId: string, since: number) => boolean;
   /** 全局最大并发数（1–5；缺省 1，保持既有串行单测语义）。 */
   getMaxConcurrent?: () => number;
+  /** 是否处于全局暂停态（缺省 false）。 */
+  isPaused?: () => boolean;
   /** 活跃/排队集合变化时通知（供 pi-runtime 实时广播给工作台 UI）。 */
   onQueueChange?: (snapshot: SchedulerQueueSnapshot) => void;
 }
@@ -58,8 +67,12 @@ export interface AutomationScheduler {
   stop(): void;
   /** 立即执行一次匹配扫描（测试或手动触发用）。 */
   tick(now?: Date): void;
-  /** 显式入队一条任务（工作台快速派发 / 手动运行一次 / AI 派单）。 */
-  enqueue(task: AutomationTask, trigger?: AutomationTrigger): { accepted: boolean; reason?: string };
+  /** 显式入队一条任务（工作台快速派发 / 手动运行一次 / AI 派单 / 人工追问续跑）。 */
+  enqueue(task: AutomationTask, trigger?: AutomationTrigger, options?: { priority?: SchedulerPriority }): { accepted: boolean; reason?: string };
+  /** 暂停或恢复调度（暂停期间不启动新排队任务，不打断已运行任务）。 */
+  setPaused(paused: boolean): void;
+  /** 当前是否已暂停。 */
+  paused(): boolean;
   /** 取消尚在队列里等待执行的任务（已在运行中的不受影响）。 */
   cancelQueued(taskId: string): boolean;
   /** 向仍在队列等待启动的任务追加补充要求（并入待执行 prompt）；不在队列返回 undefined。 */
@@ -88,11 +101,17 @@ function minuteKey(date: Date): string {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}-${date.getHours()}-${date.getMinutes()}`;
 }
 
-/** 互斥锁键：同关联会话互斥、同工作区互斥，缺失工作区时按任务 id 互斥。 */
-export function automationLockKey(task: Pick<AutomationTask, "id" | "sessionId" | "workspace">): string {
+/** 是否为工作区只读共享锁任务（同工作区可多路只读并发，仅在存在活跃写任务时等待）。 */
+export function isReadOnlyWorkspaceTask(task: Pick<AutomationTask, "sessionId" | "workspace" | "accessMode" | "worktreeIsolation">): boolean {
+  return !task.sessionId && Boolean(task.workspace?.trim()) && task.accessMode === "read-only" && task.worktreeIsolation !== true;
+}
+
+/** 互斥锁键：同关联会话互斥、启用 Worktree 隔离按独立任务锁、其余同工作区读写锁互斥，缺失工作区时按任务 id 互斥。 */
+export function automationLockKey(task: Pick<AutomationTask, "id" | "sessionId" | "workspace" | "worktreeIsolation">): string {
   if (task.sessionId) return `session:${task.sessionId}`;
   const workspace = task.workspace?.trim();
   if (workspace) {
+    if (task.worktreeIsolation === true) return `worktree:${task.id}`;
     return `workspace:${workspace.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase()}`;
   }
   return `task:${task.id}`;
@@ -100,11 +119,16 @@ export function automationLockKey(task: Pick<AutomationTask, "id" | "sessionId" 
 
 export function createAutomationScheduler(deps: AutomationSchedulerDeps): AutomationScheduler {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let pausedLocal = false;
   const lastFiredMinute = new Map<string, string>();
   /** 已入队的一次性任务（键 taskId:scheduledAt）：防止执行期间跨 tick 重复入队；改期会生成新键。 */
   const firedOneShots = new Set<string>();
   const active = new Map<string, SchedulerActiveEntry>();
   const queue: SchedulerQueuedEntry[] = [];
+
+  function isPaused(): boolean {
+    return pausedLocal || deps.isPaused?.() === true;
+  }
 
   function maxConcurrent(): number {
     const raw = deps.getMaxConcurrent?.();
@@ -112,18 +136,27 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     return Math.min(5, Math.max(1, Math.round(raw)));
   }
 
-  function activeLockKeys(): Set<string> {
-    const keys = new Set<string>();
-    for (const entry of active.values()) keys.add(entry.lockKey);
-    return keys;
+  function hasLockConflict(entry: Pick<SchedulerQueuedEntry, "task" | "lockKey" | "readOnly">): boolean {
+    if (active.has(entry.task.id)) return true;
+    for (const running of active.values()) {
+      if (running.lockKey !== entry.lockKey) continue;
+      // 同工作区读写锁：只读任务之间可共享并发；写任务与任何读写任务互斥。
+      if (entry.lockKey.startsWith("workspace:") && entry.readOnly && running.readOnly) {
+        continue;
+      }
+      return true;
+    }
+    return false;
   }
 
   function refreshWaitingReasons(): void {
-    const locks = activeLockKeys();
+    const paused = isPaused();
     for (const entry of queue) {
-      if (active.has(entry.task.id)) {
+      if (paused) {
+        entry.waitingFor = "调度已暂停";
+      } else if (active.has(entry.task.id)) {
         entry.waitingFor = "同任务上一轮执行中";
-      } else if (locks.has(entry.lockKey)) {
+      } else if (hasLockConflict(entry)) {
         entry.waitingFor = entry.task.sessionId ? "关联会话执行中" : "同工作区执行中";
       } else {
         entry.waitingFor = "等待并发槽位";
@@ -135,7 +168,8 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     refreshWaitingReasons();
     return {
       active: [...active.values()].map((entry) => ({ ...entry })),
-      queued: queue.map((entry) => ({ ...entry }))
+      queued: queue.map((entry) => ({ ...entry })),
+      paused: isPaused()
     };
   }
 
@@ -143,19 +177,36 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     deps.onQueueChange?.(snapshot());
   }
 
+  function pushQueuedEntry(entry: SchedulerQueuedEntry): void {
+    if (entry.priority === "high") {
+      // 高优先级（人工追问/重试）排在已有高优先级项之后、所有普通任务之前。
+      const firstNormal = queue.findIndex((item) => item.priority !== "high");
+      if (firstNormal < 0) queue.push(entry);
+      else queue.splice(firstNormal, 0, entry);
+      return;
+    }
+    queue.push(entry);
+  }
+
   function pump(): void {
+    if (isPaused()) return;
     const limit = maxConcurrent();
     let changed = false;
-    while (active.size < limit && queue.length > 0) {
-      const locks = activeLockKeys();
-      const index = queue.findIndex((entry) => !active.has(entry.task.id) && !locks.has(entry.lockKey));
+    while (queue.length > 0) {
+      const index = queue.findIndex((entry) => {
+        if (hasLockConflict(entry)) return false;
+        const effectiveLimit = entry.priority === "high" ? limit + 1 : limit;
+        return active.size < effectiveLimit;
+      });
       if (index < 0) break;
       const entry = queue.splice(index, 1)[0]!;
       const activeEntry: SchedulerActiveEntry = {
         task: entry.task,
         trigger: entry.trigger,
         startedAt: Date.now(),
-        lockKey: entry.lockKey
+        lockKey: entry.lockKey,
+        readOnly: entry.readOnly,
+        priority: entry.priority
       };
       active.set(entry.task.id, activeEntry);
       changed = true;
@@ -174,23 +225,36 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     if (changed) notifyQueue();
   }
 
-  function enqueue(task: AutomationTask, trigger: AutomationTrigger = "manual"): { accepted: boolean; reason?: string } {
+  function enqueue(
+    task: AutomationTask,
+    trigger: AutomationTrigger = "manual",
+    options: { priority?: SchedulerPriority } = {}
+  ): { accepted: boolean; reason?: string } {
     if (queue.some((candidate) => candidate.task.id === task.id)) {
       return { accepted: false, reason: "该任务已在排队等待执行" };
     }
     if (task.schedule.kind !== "cron") {
       firedOneShots.add(`${task.id}:${task.schedule.scheduledAt}`);
     }
-    queue.push({
+    const priority: SchedulerPriority = options.priority === "high" ? "high" : "normal";
+    pushQueuedEntry({
       task,
       trigger,
       enqueuedAt: Date.now(),
       lockKey: automationLockKey(task),
+      readOnly: isReadOnlyWorkspaceTask(task),
+      priority,
       waitingFor: "等待调度"
     });
     pump();
     notifyQueue();
     return { accepted: true };
+  }
+
+  function setPaused(paused: boolean): void {
+    pausedLocal = paused;
+    if (!isPaused()) pump();
+    notifyQueue();
   }
 
   function cancelQueued(taskId: string): boolean {
@@ -227,11 +291,13 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
         if (firedOneShots.has(oneShotKey)) continue;
         if (active.has(task.id) || queue.some((candidate) => candidate.task.id === task.id)) continue;
         firedOneShots.add(oneShotKey);
-        queue.push({
+        pushQueuedEntry({
           task,
           trigger: task.kind === "dispatch" ? "dispatch" : "cron",
           enqueuedAt: nowMs,
           lockKey: automationLockKey(task),
+          readOnly: isReadOnlyWorkspaceTask(task),
+          priority: "normal",
           waitingFor: "等待调度"
         });
         enqueuedAny = true;
@@ -252,11 +318,13 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
       }
       if (!hit) continue;
       lastFiredMinute.set(task.id, key);
-      queue.push({
+      pushQueuedEntry({
         task,
         trigger: "cron",
         enqueuedAt: nowMs,
         lockKey: automationLockKey(task),
+        readOnly: isReadOnlyWorkspaceTask(task),
+        priority: "normal",
         waitingFor: "等待调度"
       });
       enqueuedAny = true;
@@ -334,6 +402,8 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     stop,
     tick,
     enqueue,
+    setPaused,
+    paused: isPaused,
     cancelQueued,
     appendQueuedPrompt,
     snapshot,
