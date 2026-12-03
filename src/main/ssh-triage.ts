@@ -64,12 +64,20 @@ import type { SshBackgroundCommandOptions, SshBackgroundCommandResult } from "./
 
 /** 采集通道注入签名（真实实现 = SshConnectionManager.runBackgroundCommand）。 */
 export type SshTriageExec = (hostId: string, command: string, options?: SshBackgroundCommandOptions) => Promise<SshBackgroundCommandResult>;
+/** 同主机多检查项连接复用签名（真实实现 = SshConnectionManager.withBackgroundSession）。 */
+export type SshTriageWithHostSession = (
+  hostId: string,
+  fn: (exec: (command: string, options?: SshBackgroundCommandOptions) => Promise<SshBackgroundCommandResult>) => Promise<void>,
+  options?: { signal?: AbortSignal }
+) => Promise<void>;
 
 export interface SshTriageManagerDeps {
   hostStore: Pick<SshHostStore, "get" | "list">;
   store: SshTriageStore;
   cards: SshTriageCardStore;
   exec: SshTriageExec;
+  /** 可选：同一台主机的多项检查复用单条 SSH 临时连接，免去每项重复握手。 */
+  withHostSession?: SshTriageWithHostSession;
   now?: () => number;
   /** 全局同时运行的主机数（缺省 SSH_TRIAGE_HOST_CONCURRENCY）。 */
   hostConcurrency?: number;
@@ -600,61 +608,68 @@ export class SshTriageManager {
       return;
     }
     const plans = batch.checks.map((request) => buildCheckPlan(request));
-    for (const [checkIndex, plan] of plans.entries()) {
-      const check = host.checks[checkIndex]!;
-      if (signal.aborted) {
-        this.markCheckSkipped(check, "已停止");
-        continue;
-      }
-      const logName = this.deps.store.logName(batch.id, hostIndex, checkIndex);
-      check.status = "running";
-      check.log = logName;
-      this.save(batch);
-      this.notify();
-      const startedAt = Date.now();
-      let result: SshBackgroundCommandResult;
-      try {
-        result = await this.deps.exec(host.snapshot.hostId, plan.command, {
-          timeoutMs: this.checkTimeoutMs,
-          signal,
-          maxOutputChars: CHECK_OUTPUT_LIMIT_CHARS,
-          // 边收边落盘：崩溃/断电时当前项的部分输出还在（启动归档只补状态，不补字节）。
-          onChunk: (chunk) => {
-            this.deps.store.appendLog(batch.id, logName, chunk);
-            this.notify();
-          }
-        });
-      } catch (error) {
-        result = { ok: false, failure: "unknown", message: messageOf(error), stdout: "", stderr: "", exitCode: null };
-      }
-      if (this.disposed) return;
-      const outcome = plan.interpret(result);
-      check.status = outcome.status;
-      check.failure = outcome.failure;
-      check.reason = outcome.reason;
-      check.exitCode = outcome.exitCode;
-      check.durationMs = Date.now() - startedAt;
-      check.outputChars = outcome.output.length;
-      check.truncated = outcome.truncated || outcome.output.length > this.logLimitChars;
-      if (outcome.output) {
+    const runPlans = async (runExec: (command: string, options?: SshBackgroundCommandOptions) => Promise<SshBackgroundCommandResult>): Promise<void> => {
+      for (const [checkIndex, plan] of plans.entries()) {
+        const check = host.checks[checkIndex]!;
+        if (signal.aborted) {
+          this.markCheckSkipped(check, "已停止");
+          continue;
+        }
+        const logName = this.deps.store.logName(batch.id, hostIndex, checkIndex);
+        check.status = "running";
         check.log = logName;
-        this.deps.store.writeLog(batch.id, logName, outcome.output);
-      } else {
-        delete check.log;
-      }
-      host.checksDone = host.checks.filter((item) => item.status !== "pending" && item.status !== "running").length;
-      this.save(batch);
-      this.notify();
-      // 连接层失败：后面的检查没有意义，直接标未执行（用户看得到「卡在哪一步」）。
-      if (outcome.failure && CONNECTION_FAILURES.includes(outcome.failure)) {
-        for (let rest = checkIndex + 1; rest < plans.length; rest += 1) {
-          this.markCheckSkipped(host.checks[rest]!, outcome.failure === "stopped" ? "已停止" : `前置检查未完成（${outcome.reason ?? "采集失败"}）`);
+        this.save(batch);
+        this.notify();
+        const startedAt = Date.now();
+        let result: SshBackgroundCommandResult;
+        try {
+          result = await runExec(plan.command, {
+            timeoutMs: this.checkTimeoutMs,
+            signal,
+            maxOutputChars: CHECK_OUTPUT_LIMIT_CHARS,
+            // 边收边落盘：崩溃/断电时当前项的部分输出还在（启动归档只补状态，不补字节）。
+            onChunk: (chunk) => {
+              this.deps.store.appendLog(batch.id, logName, chunk);
+              this.notify();
+            }
+          });
+        } catch (error) {
+          result = { ok: false, failure: "unknown", message: messageOf(error), stdout: "", stderr: "", exitCode: null };
         }
-        if (LINK_FAILURES.includes(outcome.failure)) {
-          host.reason = "采集过程中连接中断（已保留已采集部分输出）";
+        if (this.disposed) return;
+        const outcome = plan.interpret(result);
+        check.status = outcome.status;
+        check.failure = outcome.failure;
+        check.reason = outcome.reason;
+        check.exitCode = outcome.exitCode;
+        check.durationMs = Date.now() - startedAt;
+        check.outputChars = outcome.output.length;
+        check.truncated = outcome.truncated || outcome.output.length > this.logLimitChars;
+        if (outcome.output) {
+          check.log = logName;
+          this.deps.store.writeLog(batch.id, logName, outcome.output);
+        } else {
+          delete check.log;
         }
-        break;
+        host.checksDone = host.checks.filter((item) => item.status !== "pending" && item.status !== "running").length;
+        this.save(batch);
+        this.notify();
+        // 连接层失败：后面的检查没有意义，直接标未执行（用户看得到「卡在哪一步」）。
+        if (outcome.failure && CONNECTION_FAILURES.includes(outcome.failure)) {
+          for (let rest = checkIndex + 1; rest < plans.length; rest += 1) {
+            this.markCheckSkipped(host.checks[rest]!, outcome.failure === "stopped" ? "已停止" : `前置检查未完成（${outcome.reason ?? "采集失败"}）`);
+          }
+          if (LINK_FAILURES.includes(outcome.failure)) {
+            host.reason = "采集过程中连接中断（已保留已采集部分输出）";
+          }
+          break;
+        }
       }
+    };
+    if (this.deps.withHostSession && plans.length > 1) {
+      await this.deps.withHostSession(host.snapshot.hostId, runPlans, { signal });
+    } else {
+      await runPlans((command, options) => this.deps.exec(host.snapshot.hostId, command, options));
     }
   }
 
@@ -831,6 +846,7 @@ export interface SshTriageRuntimeDeps {
   dir: string;
   hostStore: Pick<SshHostStore, "get" | "list">;
   exec: SshTriageExec;
+  withHostSession?: SshTriageWithHostSession;
   now?: () => number;
   hostConcurrency?: number;
   checkTimeoutMs?: number;
@@ -852,6 +868,7 @@ export function createSshTriageManager(deps: SshTriageRuntimeDeps): SshTriageMan
     store,
     cards,
     exec: deps.exec,
+    ...(deps.withHostSession ? { withHostSession: deps.withHostSession } : {}),
     ...(deps.now ? { now: deps.now } : {}),
     ...(deps.hostConcurrency !== undefined ? { hostConcurrency: deps.hostConcurrency } : {}),
     ...(deps.checkTimeoutMs !== undefined ? { checkTimeoutMs: deps.checkTimeoutMs } : {}),

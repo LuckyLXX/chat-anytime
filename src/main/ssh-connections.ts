@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 import type {
   SshAutomationRequest,
   SshAutomationData,
@@ -47,6 +50,8 @@ export interface SshClientLike {
   setNoDelay?(noDelay: boolean): unknown;
   end(): void;
   on(event: string, listener: (...args: never[]) => void): unknown;
+  off?(event: string, listener: (...args: never[]) => void): unknown;
+  removeListener?(event: string, listener: (...args: never[]) => void): unknown;
   shell(options: { term: string; cols: number; rows: number }, callback: (error: Error | undefined, stream: SshShellStreamLike) => void): void;
   /** 打开一条 exec 通道（连接测试用：不碰用户的 shell 会话）。 */
   exec?(command: string, callback: (error: Error | undefined, stream: SshExecStreamLike) => void): void;
@@ -59,6 +64,9 @@ export interface SshConnectOptionsLike {
   port: number;
   username: string;
   password?: string;
+  privateKey?: Buffer | string;
+  passphrase?: string;
+  agent?: string;
   tryKeyboard?: boolean;
   readyTimeout?: number;
   /** 返回 true 放行握手；返回 false 拒绝（TOFU 待确认/指纹不匹配）。 */
@@ -177,9 +185,34 @@ export interface SshConnectionsDeps {
 
 interface PendingExec {
   seq: number;
-  chunks: string[];
+  /** 有界尾部输出缓冲（保留适当余量供 stripAnsi 后仍有完整 EXEC_OUTPUT_LIMIT_CHARS）。 */
+  outputTail: string;
+  /** 仅用于跨 chunk 识别 OSC marker 的极小滚动窗口（O(1) 空间、O(N) 时间）。 */
+  scanTail: string;
   timer: ReturnType<typeof setTimeout>;
   resolve: (result: { exitCode: number | null; timedOut: boolean }) => void;
+}
+
+/** 解析后的连接凭据（统一密码 / 私钥 / SSH Agent 三种认证路径）。 */
+type ResolvedSshCredential =
+  | { kind: "password"; password: string }
+  | { kind: "privateKey"; privateKey: Buffer; passphrase?: string }
+  | { kind: "agent"; agent: string };
+
+/** 展开私钥路径里的 `~` 前缀（支持 `~/...` 与 Windows `~\...`）。 */
+export function expandHomePath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return join(homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+/** 解析当前平台的默认 SSH Agent 套接字路径（支持环境变量与 Windows OpenSSH Agent）。 */
+export function defaultSshAgentSocket(): string | undefined {
+  const envSock = process.env.SSH_AUTH_SOCK?.trim();
+  if (envSock) return envSock;
+  if (process.platform === "win32") return "\\\\.\\pipe\\openssh-ssh-agent";
+  return undefined;
 }
 
 /** 密码卡需要展示的主机身份（事件载荷，不含密码）。 */
@@ -217,7 +250,11 @@ interface ConnectionRecord {
   pendingExec?: PendingExec;
   /** SFTP 通道与传输服务：首次文件操作时懒建（不用文件功能的连接零开销）。 */
   sftp?: SshSftpTransferService;
+  /** 进行中的 SFTP 初始化 Promise（并发调用复用，防止重复打开多条通道）。 */
+  sftpInit?: Promise<SshSftpTransferService>;
   sftpChannel?: SshSftpLike;
+  /** 已取消的多文件传输批次 ID 集合（确保取消当前文件时中止同批剩余文件）。 */
+  cancelledBatches: Set<string>;
   /** 显示流净化器：剔除 marker 命令的字面回显（跨 chunk 安全）。 */
   echoFilter: (chunk: string) => string;
   disposeListeners(): void;
@@ -273,6 +310,10 @@ const EXEC_DEFAULT_TIMEOUT_MS = 60_000;
 const EXEC_MIN_TIMEOUT_MS = 1_000;
 const EXEC_MAX_TIMEOUT_MS = 600_000;
 export const EXEC_OUTPUT_LIMIT_CHARS = 8 * 1024;
+/** aiExec 原始带 ANSI 尾部缓冲上限（4x 净文本上限，避免长输出无界增长同时保留剥色余量）。 */
+const EXEC_RAW_TAIL_LIMIT_CHARS = EXEC_OUTPUT_LIMIT_CHARS * 4;
+/** marker 跨 chunk 扫描窗口上限（正常 marker 约 25 字符）。 */
+const MARKER_SCAN_LIMIT_CHARS = 256;
 /** 后台只读命令（triage 采集）的默认/可调预算：一条诊断命令不该比一次 exec 等更久。 */
 const BACKGROUND_EXEC_TIMEOUT_MS = 20_000;
 const BACKGROUND_EXEC_MIN_TIMEOUT_MS = 1_000;
@@ -536,6 +577,10 @@ export class SshConnectionManager {
    * 界面上手动输入。密码卡/人工连接的路径不写这张表。
    */
   private readonly aiPasswordRejections = new Map<string, string>();
+  /** 最近一次连接失败原因（terminalId → 文案），供 waitForConnected 返回真实报错。 */
+  private readonly lastConnectErrors = new Map<string, string>();
+  /** waitForConnected 的事件唤醒器（替代 100ms setInterval 轮询）。 */
+  private readonly connectWaiters = new Map<string, Set<() => void>>();
   private execSequence = 0;
   private readonly schedule: (callback: () => void) => () => void;
   private readonly scheduleImmediate: (callback: () => void) => () => void;
@@ -588,6 +633,13 @@ export class SshConnectionManager {
         // 主机没了，内存里的临时密码与待输入询问也一并作废（凭据不留在进程里等下次误用）。
         this.forgetHost(command.hostId);
         return { kind: "host-deleted" };
+      }
+      case "host.reset-fingerprint": {
+        const stored = this.deps.hostStore.get(command.hostId);
+        if (!stored) throw new Error("主机不存在或已删除");
+        const removed = this.deps.knownHosts.remove(stored.host, stored.port);
+        this.pendingTrust.delete(knownHostKey(stored.host, stored.port));
+        return { kind: "fingerprint-reset", removed };
       }
       case "group.save": {
         return { kind: "group-saved", group: this.deps.hostStore.saveGroup(command.group) };
@@ -647,17 +699,56 @@ export class SshConnectionManager {
       this.deps.publish(terminalId, pending);
       return { kind: "connect" };
     }
-    const password = this.resolvePassword(stored, supplied);
-    // 新一轮尝试：清掉上一轮的「AI 密码被拒」标记，不然新的等待会被旧错误立刻打断。
+    // 新一轮尝试：清掉上一轮的「AI 密码被拒」与失败记录，不然新的等待会被旧错误立刻打断。
     this.aiPasswordRejections.delete(terminalId);
-    if (password === undefined) {
+    this.lastConnectErrors.delete(terminalId);
+    const resolved = this.resolveCredential(stored, supplied);
+    if (resolved.kind === "missing-password") {
       this.publishPasswordRequired(terminalId, identityOf(stored), "missing");
       return { kind: "connect" };
     }
+    if (resolved.kind === "error") {
+      throw new Error(resolved.message);
+    }
 
     this.pendingPasswords.delete(terminalId);
-    this.beginConnection(terminalId, stored, cols, rows, trustFingerprint, password, options);
+    this.beginConnection(terminalId, stored, cols, rows, trustFingerprint, resolved.credential, options);
     return { kind: "connect" };
+  }
+
+  /**
+   * 统一解析主机的认证凭据（密码 / 私钥 / SSH Agent）。
+   * - `agent`：直连系统 SSH Agent，免密码卡；
+   * - `privateKey`：读私钥文件，附带可选 passphrase（无口令私钥直接放行）；
+   * - `password`（缺省）：走本次补传 > 进程临时缓存 > 落库密码，三者皆空返回 `missing-password`。
+   */
+  private resolveCredential(
+    stored: StoredSshHost,
+    supplied: { password?: string; rememberPassword?: boolean } = {}
+  ): { kind: "ok"; credential: ResolvedSshCredential } | { kind: "missing-password" } | { kind: "error"; message: string } {
+    if (stored.authType === "agent") {
+      const agent = defaultSshAgentSocket();
+      if (!agent) return { kind: "error", message: "未检测到本机 SSH Agent（请启动 ssh-agent 并配置 SSH_AUTH_SOCK 环境变量）" };
+      return { kind: "ok", credential: { kind: "agent", agent } };
+    }
+    if (stored.authType === "privateKey") {
+      const keyPath = stored.privateKeyPath?.trim();
+      if (!keyPath) return { kind: "error", message: "私钥认证未配置私钥文件路径，请编辑主机补全路径" };
+      let privateKey: Buffer;
+      try {
+        privateKey = readFileSync(expandHomePath(keyPath));
+      } catch (error) {
+        return { kind: "error", message: `无法读取 SSH 私钥文件（${keyPath}）：${errorMessageOf(error)}` };
+      }
+      const passphrase = this.resolvePassword(stored, supplied);
+      return {
+        kind: "ok",
+        credential: { kind: "privateKey", privateKey, ...(passphrase !== undefined ? { passphrase } : {}) }
+      };
+    }
+    const password = this.resolvePassword(stored, supplied);
+    if (password === undefined) return { kind: "missing-password" };
+    return { kind: "ok", credential: { kind: "password", password } };
   }
 
   /** 该主机当前是否有可用密码（落库的或本次运行的临时密码）。 */
@@ -716,18 +807,20 @@ export class SshConnectionManager {
     };
     this.pendingPasswords.set(terminalId, event);
     this.deps.publish(terminalId, event);
+    this.notifyConnectWaiters(terminalId);
   }
 
-  /** 真正的握手与 shell 开启（密码已定；不含「要密码」那条分支）。 */
+  /** 真正的握手与 shell 开启（凭据已定；不含「要密码」那条分支）。 */
   private beginConnection(
     terminalId: string,
     stored: StoredSshHost,
     cols: number,
     rows: number,
     trustFingerprint: boolean,
-    password: string,
+    credential: ResolvedSshCredential,
     options: { failFastOnAuthRejection?: boolean } = {}
   ): void {
+    const password = credential.kind === "password" ? credential.password : credential.kind === "privateKey" ? credential.passphrase : undefined;
     const hostId = stored.id;
     const known = this.deps.knownHosts.get(stored.host, stored.port);
     // 重连同 id（信任后重发 / 重新连接）：清掉旧探测记录，避免陈旧指纹误判。
@@ -743,6 +836,7 @@ export class SshConnectionManager {
       status: "connecting",
       scrollback: "",
       pending: "",
+      cancelledBatches: new Set(),
       echoFilter: createMarkerEchoFilter(),
       ...(options.failFastOnAuthRejection ? { failFastOnAuthRejection: true } : {}),
       disposeListeners: () => {}
@@ -750,13 +844,18 @@ export class SshConnectionManager {
     this.connections.set(terminalId, record);
     this.deps.publish(terminalId, { type: "status", terminalId, status: "connecting", detail: `${stored.username}@${stored.host}:${stored.port}` });
 
-    const listeners: Array<() => void> = [];
+    const listeners: Array<{ event: string; listener: (...args: never[]) => void }> = [];
     const on = (event: string, listener: (...args: never[]) => void): void => {
       record.client.on(event, listener);
-      listeners.push(() => record.client.on(event, () => {}));
+      listeners.push({ event, listener });
     };
     record.disposeListeners = () => {
-      for (const dispose of listeners) dispose();
+      for (const { event, listener } of listeners.splice(0)) {
+        if (typeof record.client.off === "function") record.client.off(event, listener);
+        else if (typeof record.client.removeListener === "function") record.client.removeListener(event, listener);
+      }
+      // 兜底空 error 监听：避免 client.end() 之后迟到的 socket 错误触发未捕获异常。
+      record.client.on("error", (() => {}) as unknown as (...args: never[]) => void);
     };
 
     on("error", ((error: Error) => {
@@ -767,8 +866,8 @@ export class SshConnectionManager {
         return;
       }
       const message = error.message || "SSH 连接失败";
-      if (!record.fingerprintMismatch && isAuthFailure(message)) {
-        // 密码认证被拒：丢掉本次运行的临时密码（写错了或已过期），回到「向用户要密码」
+      if (!record.fingerprintMismatch && isAuthFailure(message) && credential.kind !== "agent") {
+        // 密码/口令认证被拒：丢掉本次运行的临时凭据（写错了或已过期），回到「向用户要密码」
         // 这一步。刻意**不**发 error/status closed——那会把界面钉在失败页，而此刻
         // 用户该看到的是密码卡（卡上自带失败原因）；记录静默销毁。
         this.sessionPasswords.delete(record.hostId);
@@ -793,7 +892,7 @@ export class SshConnectionManager {
 
     on("keyboard-interactive", ((_name: string, _instructions: string, _lang: string, prompts: Array<{ echo: boolean }>, finish: (answers: string[]) => void) => {
       // 密码认证被服务器要求走 keyboard-interactive 时用同一密码应答。
-      finish(prompts.map(() => password));
+      finish(prompts.map(() => password ?? ""));
     }) as unknown as (...args: never[]) => void);
 
     on("ready", (() => {
@@ -812,7 +911,7 @@ export class SshConnectionManager {
         // 否则刚存的凭据会被自己的指纹校验判为陈旧。写盘失败不让用户误以为已保存。
         const cached = this.sessionPasswords.get(hostId);
         const current = this.deps.hostStore.get(hostId);
-        if (cached?.remember && cached.password === password && current && cached.host === current.host && cached.port === current.port && cached.username === current.username && cached.secret === current.secret) {
+        if (password !== undefined && cached?.remember && cached.password === password && current && cached.host === current.host && cached.port === current.port && cached.username === current.username && cached.secret === current.secret) {
           try {
             this.deps.hostStore.setPassword(hostId, password);
             cached.secret = current.secret;
@@ -842,34 +941,50 @@ export class SshConnectionManager {
           }
         }) as unknown as (...args: never[]) => void);
         this.deps.publish(terminalId, { type: "status", terminalId, status: "connected" });
+        this.notifyConnectWaiters(terminalId);
       });
     }) as unknown as (...args: never[]) => void);
 
-    record.client.connect(this.connectOptions(stored, password, (key: Buffer) => {
-      const fingerprint = fingerprintOfHostKey(key);
-      if (known === fingerprint) return true;
-      if (known === undefined) {
-        // 信任来源二选一：本次连接显式带 trustFingerprint（确认卡「信任并连接」），
-        // 或设置里开了首连自动信任（人工与 AI 一视同仁）。两条都走 trustedFingerprint，
-        // 由 ready 处理器统一写库。
-        if (trustFingerprint || this.deps.autoTrustFingerprint?.() === true) {
-          record.trustedFingerprint = fingerprint;
-          return true;
+    try {
+      record.client.connect(this.connectOptions(stored, credential, (key: Buffer) => {
+        const fingerprint = fingerprintOfHostKey(key);
+        if (known === fingerprint) return true;
+        if (known === undefined) {
+          // 信任来源二选一：本次连接显式带 trustFingerprint（确认卡「信任并连接」），
+          // 或设置里开了首连自动信任（人工与 AI 一视同仁）。两条都走 trustedFingerprint，
+          // 由 ready 处理器统一写库。
+          if (trustFingerprint || this.deps.autoTrustFingerprint?.() === true) {
+            record.trustedFingerprint = fingerprint;
+            return true;
+          }
+          // 探测：拒绝握手并**推事件**告知指纹——ssh2 的 hostVerifier 在异步握手中
+          // 才被调用，connect() 早已返回，指纹不可能随命令返回值带回（首版 bug：
+          // 渲染端永远停在「正在连接」）。渲染端收事件后显示确认卡，用户信任后
+          // 带 trustFingerprint 重发；AI 的轮询从 probedFingerprints 看到，随后可调
+          // ssh_trust_fingerprint 信任（对应 pendingTrust 记录）。
+          record.probeFingerprint = fingerprint;
+          this.probedFingerprints.set(terminalId, fingerprint);
+          this.rememberPendingTrust(knownHostKey(stored.host, stored.port), fingerprint);
+          this.deps.publish(terminalId, { type: "fingerprint", terminalId, fingerprint });
+          this.notifyConnectWaiters(terminalId);
+          return false;
         }
-        // 探测：拒绝握手并**推事件**告知指纹——ssh2 的 hostVerifier 在异步握手中
-        // 才被调用，connect() 早已返回，指纹不可能随命令返回值带回（首版 bug：
-        // 渲染端永远停在「正在连接」）。渲染端收事件后显示确认卡，用户信任后
-        // 带 trustFingerprint 重发；AI 的轮询从 probedFingerprints 看到，随后可调
-        // ssh_trust_fingerprint 信任（对应 pendingTrust 记录）。
-        record.probeFingerprint = fingerprint;
-        this.probedFingerprints.set(terminalId, fingerprint);
-        this.rememberPendingTrust(knownHostKey(stored.host, stored.port), fingerprint);
-        this.deps.publish(terminalId, { type: "fingerprint", terminalId, fingerprint });
+        record.fingerprintMismatch = fingerprint; // 拒绝 + error 事件给明确文案
         return false;
+      }));
+    } catch (error) {
+      // ssh2 解析加密私钥且缺口令/口令错时会同步抛出：转入密码卡或失败路径，不留半死 record。
+      const message = errorMessageOf(error);
+      if (credential.kind === "privateKey" && /passphrase|decrypt|encrypted/i.test(message)) {
+        this.sessionPasswords.delete(record.hostId);
+        const identity = { id: record.hostId, name: record.hostName, host: record.host, port: record.port, username: record.username };
+        this.disposeRecord(terminalId);
+        this.publishPasswordRequired(terminalId, identity, credential.passphrase ? "auth-failed" : "missing", `私钥需要口令或口令不正确：${message}`);
+        return;
       }
-      record.fingerprintMismatch = fingerprint; // 拒绝 + error 事件给明确文案
-      return false;
-    }));
+      this.failRecord(terminalId, message);
+      return;
+    }
     // TCP_NODELAY：ssh2 从不自己设置（库内没有一处调用它，`Client#setNoDelay`
     // 是留给调用方的公开 API），而不设置时 Nagle 会在「上一个小包还没被 ACK」
     // 期间攒住后续小包 —— 交互输入正是「一次按键一个几字节小包」的形态，在
@@ -885,21 +1000,249 @@ export class SshConnectionManager {
    * 默认值收在一处**——两个入口各写一份就会漂移（keepalive 只在其中一处生效，
    * 正是那种「看着有、实际没有」的典型）。
    */
-  private connectOptions(stored: StoredSshHost, password: string, hostVerifier: (key: Buffer) => boolean): SshConnectOptionsLike {
-    return {
+  private connectOptions(stored: StoredSshHost, credential: ResolvedSshCredential, hostVerifier: (key: Buffer) => boolean): SshConnectOptionsLike {
+    const base: SshConnectOptionsLike = {
       host: stored.host,
       port: stored.port,
       username: stored.username,
-      password,
-      tryKeyboard: true,
       readyTimeout: CONNECT_TIMEOUT_MS,
       keepaliveInterval: SSH_KEEPALIVE_INTERVAL_MS,
       keepaliveCountMax: SSH_KEEPALIVE_COUNT_MAX,
       hostVerifier
     };
+    if (credential.kind === "privateKey") {
+      return {
+        ...base,
+        privateKey: credential.privateKey,
+        ...(credential.passphrase !== undefined ? { passphrase: credential.passphrase } : {})
+      };
+    }
+    if (credential.kind === "agent") {
+      return { ...base, agent: credential.agent };
+    }
+    return { ...base, password: credential.password, tryKeyboard: true };
   }
 
   // ——— 后台只读命令（排查采集 triage 用） ———
+
+  /**
+   * 后台会话复用：在单条临时非 PTY SSH 连接上依次执行多条命令（如 triage 同一主机的多项检查），
+   * 避免每项检查都重复做一次完整 TCP + KEX + 认证握手；建连失败时把确定性失败结果经 `exec`
+   * 闭包回报给调用方（不抛异常），退出时自动关闭临时连接。
+   */
+  async withBackgroundSession<T>(
+    hostId: string,
+    fn: (exec: (command: string, options?: SshBackgroundCommandOptions) => Promise<SshBackgroundCommandResult>) => Promise<T>,
+    options: Pick<SshBackgroundCommandOptions, "timeoutMs" | "timeoutCapMs" | "signal" | "allowUnknownFingerprint"> = {}
+  ): Promise<T> {
+    const stored = this.deps.hostStore.get(hostId);
+    if (!stored) return await fn(async () => backgroundFailure("host-missing", "主机不存在或已删除"));
+    const resolved = this.resolveCredential(stored);
+    if (resolved.kind === "missing-password") {
+      return await fn(async () => backgroundFailure("credentials-missing", "该主机没有可用密码：先在终端连接一次并输入密码，再回来重查"));
+    }
+    if (resolved.kind === "error") {
+      return await fn(async () => backgroundFailure("credentials-missing", resolved.message));
+    }
+    const credential = resolved.credential;
+    const kbPassword = credential.kind === "password" ? credential.password : "";
+    const known = this.deps.knownHosts.get(stored.host, stored.port);
+    const trustUnknown = options.allowUnknownFingerprint === true;
+    if (known === undefined && !trustUnknown) {
+      return await fn(async () => backgroundFailure("fingerprint-unknown", `该主机指纹尚未信任（${stored.host}:${stored.port} 没有记录）：先在 SSH 面板连接一次并确认指纹（或在设置里打开「首次连接自动信任指纹」），再重试`));
+    }
+    if (options.signal?.aborted) return await fn(async () => backgroundFailure("stopped", "已停止"));
+
+    const connectCapMs = Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(options.timeoutCapMs ?? BACKGROUND_EXEC_MAX_TIMEOUT_MS));
+    const connectTimeoutMs = Math.min(connectCapMs, Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(options.timeoutMs ?? CONNECT_TIMEOUT_MS)));
+    const client = this.deps.createClient();
+    let clientClosed = false;
+    let clientCloseMessage = "连接已断开";
+    let activeAbort: ((failure: SshTriageFailure, message: string) => void) | undefined;
+
+    const connectResult = await new Promise<{ ok: true } | { ok: false; result: SshBackgroundCommandResult }>((resolve) => {
+      let settled = false;
+      let fingerprintMismatch = false;
+      let pendingTrustFingerprint: string | undefined;
+
+      const done = (outcome: { ok: true } | { ok: false; result: SshBackgroundCommandResult }): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        options.signal?.removeEventListener?.("abort", onAbort);
+        if (!outcome.ok) {
+          clientClosed = true;
+          try { client.end(); } catch { /* 幂等 */ }
+        }
+        resolve(outcome);
+      };
+
+      const onAbort = (): void => done({ ok: false, result: backgroundFailure("stopped", "已停止采集") });
+      const timer = setTimeout(() => done({ ok: false, result: backgroundFailure("timeout", `连接超时（${Math.round(connectTimeoutMs / 1000)} 秒内没有完成握手）`) }), connectTimeoutMs);
+      options.signal?.addEventListener?.("abort", onAbort, { once: true });
+
+      client.on("error", ((error: Error) => {
+        const message = error.message || "连接失败";
+        if (!settled) {
+          if (fingerprintMismatch) {
+            done({ ok: false, result: backgroundFailure("fingerprint-mismatch", `主机指纹与已记录的不一致（可能是中间人攻击，或服务器重装/换 IP）：${message}`) });
+            return;
+          }
+          if (isAuthFailure(message)) {
+            done({ ok: false, result: backgroundFailure("auth-failed", `密码认证被拒绝：${message}`) });
+            return;
+          }
+          done({ ok: false, result: backgroundFailure("connect-failed", message) });
+          return;
+        }
+        clientClosed = true;
+        clientCloseMessage = message;
+        activeAbort?.("disconnected", message);
+      }) as unknown as (...args: never[]) => void);
+
+      client.on("close", (() => {
+        if (!settled) {
+          done({ ok: false, result: backgroundFailure("connect-failed", "连接已断开") });
+          return;
+        }
+        clientClosed = true;
+        activeAbort?.("disconnected", clientCloseMessage);
+      }) as unknown as (...args: never[]) => void);
+
+      client.on("keyboard-interactive", ((_name: string, _instructions: string, _lang: string, prompts: Array<{ echo: boolean }>, finishPrompts: (answers: string[]) => void) => {
+        finishPrompts(prompts.map(() => kbPassword));
+      }) as unknown as (...args: never[]) => void);
+
+      client.on("ready", (() => {
+        if (settled) return;
+        if (pendingTrustFingerprint) {
+          this.deps.knownHosts.put(stored.host, stored.port, pendingTrustFingerprint);
+          pendingTrustFingerprint = undefined;
+        }
+        if (!client.exec) {
+          done({ ok: false, result: backgroundFailure("channel-failed", "当前 SSH 客户端不支持 exec 通道") });
+          return;
+        }
+        done({ ok: true });
+      }) as unknown as (...args: never[]) => void);
+
+      try {
+        client.connect(this.connectOptions(stored, credential, (key: Buffer) => {
+          const fingerprint = fingerprintOfHostKey(key);
+          if (known === fingerprint) return true;
+          if (known === undefined) {
+            if (trustUnknown) {
+              pendingTrustFingerprint = fingerprint;
+              return true;
+            }
+            return false;
+          }
+          fingerprintMismatch = true;
+          return false;
+        }));
+      } catch (error) {
+        done({ ok: false, result: backgroundFailure("auth-failed", errorMessageOf(error)) });
+        return;
+      }
+      client.setNoDelay?.(true);
+    });
+
+    if (!connectResult.ok) {
+      return await fn(async () => connectResult.result);
+    }
+
+    const execOnClient = (command: string, cmdOptions: SshBackgroundCommandOptions = {}): Promise<SshBackgroundCommandResult> => {
+      if (!command.trim()) return Promise.resolve(backgroundFailure("channel-failed", "采集命令为空"));
+      if (cmdOptions.signal?.aborted || options.signal?.aborted) return Promise.resolve(backgroundFailure("stopped", "已停止"));
+      if (clientClosed) return Promise.resolve(backgroundFailure("disconnected", clientCloseMessage));
+      const timeoutCapMs = Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(cmdOptions.timeoutCapMs ?? BACKGROUND_EXEC_MAX_TIMEOUT_MS));
+      const timeoutMs = Math.min(timeoutCapMs, Math.max(BACKGROUND_EXEC_MIN_TIMEOUT_MS, Math.round(cmdOptions.timeoutMs ?? BACKGROUND_EXEC_TIMEOUT_MS)));
+      const limit = Math.min(BACKGROUND_EXEC_MAX_CHARS, Math.max(256, Math.round(cmdOptions.maxOutputChars ?? EXEC_OUTPUT_LIMIT_CHARS)));
+      return new Promise<SshBackgroundCommandResult>((resolve) => {
+        let settled = false;
+        let stdout = "";
+        let stderr = "";
+        let truncated = false;
+        let currentStream: BackgroundExecStream | undefined;
+
+        const append = (current: string, chunk: string): string => {
+          const next = current + chunk;
+          if (next.length <= limit) return next;
+          truncated = true;
+          return next.slice(next.length - limit);
+        };
+        const finish = (result: SshBackgroundCommandResult): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (activeAbort === onClientAbort) activeAbort = undefined;
+          cmdOptions.signal?.removeEventListener?.("abort", onAbort);
+          options.signal?.removeEventListener?.("abort", onAbort);
+          try { currentStream?.close?.(); } catch { /* 幂等 */ }
+          resolve(result);
+        };
+        const finishFailure = (failure: SshTriageFailure, message: string): void => {
+          finish({ ok: false, failure, message, stdout, stderr, exitCode: null, ...(truncated ? { truncated: true } : {}) });
+        };
+        const onAbort = (): void => finishFailure("stopped", "已停止采集");
+        const onClientAbort = (failure: SshTriageFailure, message: string): void => finishFailure(failure, message);
+        activeAbort = onClientAbort;
+        const timer = setTimeout(() => finishFailure("timeout", `采集命令超时（${Math.round(timeoutMs / 1000)} 秒内没有完成）`), timeoutMs);
+        cmdOptions.signal?.addEventListener?.("abort", onAbort, { once: true });
+        if (options.signal && options.signal !== cmdOptions.signal) {
+          options.signal.addEventListener?.("abort", onAbort, { once: true });
+        }
+
+        client.exec!(command, (error, stream) => {
+          if (settled) {
+            stream?.close?.();
+            return;
+          }
+          if (error || !stream) {
+            finishFailure("channel-failed", error?.message || "无法打开 exec 通道（服务器可能禁用了命令执行）");
+            return;
+          }
+          const channel = stream as BackgroundExecStream;
+          currentStream = channel;
+          let exitCode: number | null = null;
+          channel.on("data", ((chunk: Buffer) => {
+            if (settled) return;
+            const text = chunk.toString("utf8");
+            stdout = append(stdout, text);
+            cmdOptions.onChunk?.(text, "stdout");
+          }) as unknown as (...args: never[]) => void);
+          channel.stderr?.on("data", ((chunk: Buffer) => {
+            if (settled) return;
+            const text = chunk.toString("utf8");
+            stderr = append(stderr, text);
+            cmdOptions.onChunk?.(text, "stderr");
+          }) as unknown as (...args: never[]) => void);
+          channel.on("exit", ((code: number | null) => {
+            if (typeof code === "number") exitCode = code;
+          }) as unknown as (...args: never[]) => void);
+          channel.on("close", ((code: number | null) => {
+            if (settled) return;
+            const finalCode = typeof code === "number" ? code : exitCode;
+            if (finalCode === null) {
+              finishFailure("disconnected", "采集命令未返回退出码（连接在执行中断开）");
+              return;
+            }
+            finish({ ok: true, stdout, stderr, exitCode: finalCode, ...(truncated ? { truncated: true } : {}) });
+          }) as unknown as (...args: never[]) => void);
+          channel.on("error", ((channelError: Error) => {
+            finishFailure("channel-failed", channelError.message || "exec 通道出错");
+          }) as unknown as (...args: never[]) => void);
+        });
+      });
+    };
+
+    try {
+      return await fn(execOnClient);
+    } finally {
+      clientClosed = true;
+      try { client.end(); } catch { /* 幂等 */ }
+    }
+  }
 
   /**
    * 后台只读命令：临时**非 PTY** exec 通道跑一条命令，返回输出、退出码与采集层失败原因。
@@ -921,8 +1264,11 @@ export class SshConnectionManager {
     const stored = this.deps.hostStore.get(hostId);
     if (!stored) return backgroundFailure("host-missing", "主机不存在或已删除");
     if (!command.trim()) return backgroundFailure("channel-failed", "采集命令为空");
-    const password = this.availablePassword(hostId);
-    if (password === undefined) return backgroundFailure("credentials-missing", "该主机没有可用密码：先在终端连接一次并输入密码，再回来重查");
+    const resolved = this.resolveCredential(stored);
+    if (resolved.kind === "missing-password") return backgroundFailure("credentials-missing", "该主机没有可用密码：先在终端连接一次并输入密码，再回来重查");
+    if (resolved.kind === "error") return backgroundFailure("credentials-missing", resolved.message);
+    const credential = resolved.credential;
+    const kbPassword = credential.kind === "password" ? credential.password : "";
     const known = this.deps.knownHosts.get(stored.host, stored.port);
     const trustUnknown = options.allowUnknownFingerprint === true;
     if (known === undefined && !trustUnknown) {
@@ -939,6 +1285,7 @@ export class SshConnectionManager {
       let stderr = "";
       let truncated = false;
       let fingerprintMismatch = false;
+      let pendingTrustFingerprint: string | undefined;
       let channelOpened = false;
       const append = (current: string, chunk: string): string => {
         const next = current + chunk;
@@ -984,10 +1331,14 @@ export class SshConnectionManager {
         finishFailure(channelOpened ? "disconnected" : "connect-failed", "连接已断开");
       }) as unknown as (...args: never[]) => void);
       client.on("keyboard-interactive", ((_name: string, _instructions: string, _lang: string, prompts: Array<{ echo: boolean }>, done: (answers: string[]) => void) => {
-        done(prompts.map(() => password));
+        done(prompts.map(() => kbPassword));
       }) as unknown as (...args: never[]) => void);
       client.on("ready", (() => {
         if (settled) return;
+        if (pendingTrustFingerprint) {
+          this.deps.knownHosts.put(stored.host, stored.port, pendingTrustFingerprint);
+          pendingTrustFingerprint = undefined;
+        }
         if (!client.exec) {
           finishFailure("channel-failed", "当前 SSH 客户端不支持 exec 通道");
           return;
@@ -1035,21 +1386,27 @@ export class SshConnectionManager {
         });
       }) as unknown as (...args: never[]) => void);
 
-      client.connect(this.connectOptions(stored, password, (key: Buffer) => {
-        const fingerprint = fingerprintOfHostKey(key);
-        if (known === fingerprint) return true;
-        if (known === undefined) {
-          // 未知指纹：默认 fail closed（上面已提前拦截）；只有用户开了「首连自动信任」
-          // 的批量执行会走到这里，按人工首连的同一条口径直接记录并放行。
-          if (trustUnknown) {
-            this.deps.knownHosts.put(stored.host, stored.port, fingerprint);
-            return true;
+      try {
+        client.connect(this.connectOptions(stored, credential, (key: Buffer) => {
+          const fingerprint = fingerprintOfHostKey(key);
+          if (known === fingerprint) return true;
+          if (known === undefined) {
+            // 未知指纹：默认 fail closed（上面已提前拦截）；只有用户开了「首连自动信任」
+            // 的批量执行会走到这里，按人工首连的同一条口径直接记录并放行。
+            if (trustUnknown) {
+              // 与交互连接同口径：等 ready 认证成功后再落库，避免认证失败污染指纹库。
+              pendingTrustFingerprint = fingerprint;
+              return true;
+            }
+            return false;
           }
+          fingerprintMismatch = true;
           return false;
-        }
-        fingerprintMismatch = true;
-        return false;
-      }));
+        }));
+      } catch (error) {
+        finishFailure("auth-failed", errorMessageOf(error));
+        return;
+      }
       client.setNoDelay?.(true);
     });
   }
@@ -1078,14 +1435,20 @@ export class SshConnectionManager {
         return { hostId, ok: false, error: errorMessageOf(error) };
       }
     }
-    const password = this.availablePassword(hostId);
-    if (password === undefined) {
+    const resolved = this.resolveCredential(stored);
+    if (resolved.kind === "missing-password") {
       return { hostId, ok: false, needsPassword: true, error: "该主机还没有可用密码：先在终端连接一次并输入密码，再回来测试" };
     }
+    if (resolved.kind === "error") {
+      return { hostId, ok: false, error: resolved.message };
+    }
+    const credential = resolved.credential;
+    const kbPassword = credential.kind === "password" ? credential.password : "";
     const known = this.deps.knownHosts.get(stored.host, stored.port);
     const client = this.deps.createClient();
     let unknownFingerprint = false;
     let fingerprintMismatch = false;
+    let pendingTrustFingerprint: string | undefined;
     return await new Promise<SshHostTestResult>((resolve) => {
       let settled = false;
       let connectMs: number | undefined;
@@ -1111,9 +1474,13 @@ export class SshConnectionManager {
         finish({ hostId, ok: false, ...(connectMs === undefined ? {} : { connectMs: Math.round(connectMs) }), error: hint });
       }) as unknown as (...args: never[]) => void);
       client.on("keyboard-interactive", ((_name: string, _instructions: string, _lang: string, prompts: Array<{ echo: boolean }>, done: (answers: string[]) => void) => {
-        done(prompts.map(() => password));
+        done(prompts.map(() => kbPassword));
       }) as unknown as (...args: never[]) => void);
       client.on("ready", (() => {
+        if (pendingTrustFingerprint) {
+          this.deps.knownHosts.put(stored.host, stored.port, pendingTrustFingerprint);
+          pendingTrustFingerprint = undefined;
+        }
         connectMs = performance.now() - started;
         void this.execRoundTrip(client).then((roundTripMs) => {
           finish({ hostId, ok: true, connectMs: Math.round(connectMs ?? 0), roundTripMs: Math.round(roundTripMs) });
@@ -1121,20 +1488,25 @@ export class SshConnectionManager {
           finish({ hostId, ok: false, connectMs: Math.round(connectMs ?? 0), error: errorMessageOf(error) });
         });
       }) as unknown as (...args: never[]) => void);
-      client.connect(this.connectOptions(stored, password, (key: Buffer) => {
-        const fingerprint = fingerprintOfHostKey(key);
-        if (known === fingerprint) return true;
-        if (known === undefined) {
-          if (this.deps.autoTrustFingerprint?.() === true) {
-            this.deps.knownHosts.put(stored.host, stored.port, fingerprint);
-            return true;
+      try {
+        client.connect(this.connectOptions(stored, credential, (key: Buffer) => {
+          const fingerprint = fingerprintOfHostKey(key);
+          if (known === fingerprint) return true;
+          if (known === undefined) {
+            if (this.deps.autoTrustFingerprint?.() === true) {
+              pendingTrustFingerprint = fingerprint;
+              return true;
+            }
+            unknownFingerprint = true;
+            return false;
           }
-          unknownFingerprint = true;
+          fingerprintMismatch = true;
           return false;
-        }
-        fingerprintMismatch = true;
-        return false;
-      }));
+        }));
+      } catch (error) {
+        finish({ hostId, ok: false, error: errorMessageOf(error) });
+        return;
+      }
       client.setNoDelay?.(true);
     });
   }
@@ -1199,9 +1571,16 @@ export class SshConnectionManager {
    */
   private ensureSftp(record: ConnectionRecord): Promise<SshSftpTransferService> {
     if (record.sftp) return Promise.resolve(record.sftp);
+    if (record.sftpInit) return record.sftpInit;
     if (record.status !== "connected") return Promise.reject(new Error("SSH 连接尚未就绪，请等待终端连上后再传输文件"));
-    return new Promise((resolveService, rejectService) => {
+    const init = new Promise<SshSftpTransferService>((resolveService, rejectService) => {
       record.client.sftp((error, sftp) => {
+        record.sftpInit = undefined;
+        if (record.status === "closed") {
+          try { sftp?.end(); } catch { /* 幂等 */ }
+          rejectService(new Error("SSH 连接已关闭，无法打开 SFTP 通道"));
+          return;
+        }
         if (error || !sftp) {
           rejectService(new Error(`无法打开 SFTP 通道（服务器可能未启用 SFTP 子系统）：${error?.message ?? "未知错误"}`));
           return;
@@ -1216,6 +1595,8 @@ export class SshConnectionManager {
         resolveService(service);
       });
     });
+    record.sftpInit = init;
+    return init;
   }
 
   /** 多文件时给子传输编号（`base#1`），单文件用原名（取消可按前缀匹配）。 */
@@ -1232,11 +1613,14 @@ export class SshConnectionManager {
     if (!record || record.status === "closed") throw new Error("SSH 连接未就绪或已断开，请先连接终端");
 
     if (command.type === "sftp.cancel") {
+      const baseId = command.transferId.replace(/#\d+$/u, "");
+      record.cancelledBatches.add(command.transferId);
+      record.cancelledBatches.add(baseId);
       const service = record.sftp;
       if (!service) return { kind: "void" };
       const active = service.activeTransferId();
       // 取消按基 id 前缀匹配：多文件传输时活动 id 是 `base#N`。
-      if (active && (active === command.transferId || active.startsWith(`${command.transferId}#`))) {
+      if (active && (active === command.transferId || active === baseId || active.startsWith(`${baseId}#`))) {
         service.cancel(active);
       }
       return { kind: "void" };
@@ -1251,13 +1635,32 @@ export class SshConnectionManager {
 
     if (command.type === "sftp.upload") {
       const failures: string[] = [];
-      for (const [index, localPath] of command.localPaths.entries()) {
-        const id = this.subTransferId(command.transferId, index, command.localPaths.length);
-        try {
-          await service.upload(id, { localPath, remoteDir: command.remoteDir });
-        } catch (error) {
-          failures.push(error instanceof Error ? error.message : String(error));
+      try {
+        for (const [index, localPath] of command.localPaths.entries()) {
+          const id = this.subTransferId(command.transferId, index, command.localPaths.length);
+          if (record.cancelledBatches.has(command.transferId) || record.cancelledBatches.has(id)) {
+            this.deps.publish(command.terminalId, {
+              type: "transfer",
+              terminalId: command.terminalId,
+              transferId: id,
+              direction: "upload",
+              name: basename(localPath),
+              state: "cancelled",
+              transferred: 0,
+              total: 0,
+              error: "传输已取消"
+            });
+            failures.push("传输已取消");
+            continue;
+          }
+          try {
+            await service.upload(id, { localPath, remoteDir: command.remoteDir });
+          } catch (error) {
+            failures.push(error instanceof Error ? error.message : String(error));
+          }
         }
+      } finally {
+        record.cancelledBatches.delete(command.transferId);
       }
       if (failures.length === command.localPaths.length && failures.length > 0) throw new Error(failures[0]!);
       return { kind: "void" };
@@ -1270,13 +1673,32 @@ export class SshConnectionManager {
     if (!workspace) throw new Error("下载需要先确定工作区，当前会话没有可用工作区");
     const localDir = downloadDirFor(workspace);
     const downloadFailures: string[] = [];
-    for (const [index, remotePath] of command.remotePaths.entries()) {
-      const id = this.subTransferId(command.transferId, index, command.remotePaths.length);
-      try {
-        await service.download(id, { remotePath, localDir });
-      } catch (error) {
-        downloadFailures.push(error instanceof Error ? error.message : String(error));
+    try {
+      for (const [index, remotePath] of command.remotePaths.entries()) {
+        const id = this.subTransferId(command.transferId, index, command.remotePaths.length);
+        if (record.cancelledBatches.has(command.transferId) || record.cancelledBatches.has(id)) {
+          this.deps.publish(command.terminalId, {
+            type: "transfer",
+            terminalId: command.terminalId,
+            transferId: id,
+            direction: "download",
+            name: remotePath.split("/").pop() || remotePath,
+            state: "cancelled",
+            transferred: 0,
+            total: 0,
+            error: "传输已取消"
+          });
+          downloadFailures.push("传输已取消");
+          continue;
+        }
+        try {
+          await service.download(id, { remotePath, localDir });
+        } catch (error) {
+          downloadFailures.push(error instanceof Error ? error.message : String(error));
+        }
       }
+    } finally {
+      record.cancelledBatches.delete(command.transferId);
     }
     if (downloadFailures.length === command.remotePaths.length && downloadFailures.length > 0) throw new Error(downloadFailures[0]!);
     return { kind: "void" };
@@ -1391,7 +1813,7 @@ export class SshConnectionManager {
             if (recorded) {
               return { ok: true, data: { kind: "trust-host", hostName: stored.name, host: stored.host, fingerprint: recorded, alreadyTrusted: true } };
             }
-            throw new Error(`没有待确认的指纹记录。请先 ssh_connect 主机「${stored.name}」（首次连接会失败并给出指纹），再用 ssh_trust_fingerprint 信任它。`);
+            throw new Error(`没有待确认的指纹记录。请先 ssh_connect 主机「${stored.name}」（首次连接会失败并给出指纹），再用 ssh_manage（action: "trust_fingerprint"）信任它。`);
           }
           // 传了指纹就是「核对」语义：不一致坚决不写库（防手抄出错写错指纹）。
           const claimed = request.fingerprint?.trim();
@@ -1432,26 +1854,37 @@ export class SshConnectionManager {
           let updated = 0;
           const groupsCreated: string[] = [];
           const failed: Array<{ index: number; name: string; error: string }> = [];
-          for (const [index, entry] of entries.entries()) {
-            const name = typeof entry?.name === "string" ? entry.name.trim() : "";
-            try {
-              const error = validateHostDraft({ name: entry?.name ?? "", host: entry?.host ?? "", username: entry?.username ?? "", ...(entry?.port !== undefined ? { port: entry.port } : {}) });
-              if (error) throw new Error(error);
-              const groupName = typeof entry?.groupName === "string" ? entry.groupName.trim() : "";
-              // 不带 groupName = 不动分组（新建则为未分组，编辑则保留原分组）——
-              // 避免一次导入把用户手动归过组的主机全部赶出来。
-              const groupId = groupName ? this.resolveGroupId(groupName, groupsCreated) : undefined;
-              // 按名称 upsert（大小写不敏感）：重复导入幂等，编辑路径不传密码 = 保留原密码。
-              // 库里有多个同名主机时取第一个（导入是批量写入，报错会让整批其余条目白做）。
-              const existing = this.deps.hostStore.list().find((host) => nameKey(host.name) === nameKey(name));
-              this.deps.hostStore.save({ ...(existing ? { id: existing.id } : {}), name, host: entry.host, username: entry.username, ...(entry.port !== undefined ? { port: entry.port } : {}), ...(groupId !== undefined ? { groupId } : {}) }, undefined);
-              if (existing) updated += 1;
-              else created += 1;
-            } catch (error) {
-              // 单条失败不中断整批：一条地址写错不应该让另外 19 条白导。
-              failed.push({ index, name: name || `#${index + 1}`, error: error instanceof Error ? error.message : String(error) });
+          const runBatch = <T,>(fn: () => T): T => (this.deps.hostStore.batch ? this.deps.hostStore.batch(fn) : fn());
+          // 批量事务 + O(1) 名称索引：200 台导入只需一次原子写盘，不再循环 200 次同步落盘与线性扫描。
+          runBatch(() => {
+            const byName = new Map<string, SshHostSummary>();
+            for (const host of this.deps.hostStore.list()) {
+              const key = nameKey(host.name);
+              if (!byName.has(key)) byName.set(key, host);
             }
-          }
+            for (const [index, entry] of entries.entries()) {
+              const name = typeof entry?.name === "string" ? entry.name.trim() : "";
+              try {
+                const error = validateHostDraft({ name: entry?.name ?? "", host: entry?.host ?? "", username: entry?.username ?? "", ...(entry?.port !== undefined ? { port: entry.port } : {}) });
+                if (error) throw new Error(error);
+                const groupName = typeof entry?.groupName === "string" ? entry.groupName.trim() : "";
+                // 不带 groupName = 不动分组（新建则为未分组，编辑则保留原分组）——
+                // 避免一次导入把用户手动归过组的主机全部赶出来。
+                const groupId = groupName ? this.resolveGroupId(groupName, groupsCreated) : undefined;
+                // 按名称 upsert（大小写不敏感）：重复导入幂等，编辑路径不传密码 = 保留原密码。
+                // 库里有多个同名主机时取第一个（导入是批量写入，报错会让整批其余条目白做）。
+                const key = nameKey(name);
+                const existing = byName.get(key);
+                const saved = this.deps.hostStore.save({ ...(existing ? { id: existing.id } : {}), name, host: entry.host, username: entry.username, ...(entry.port !== undefined ? { port: entry.port } : {}), ...(groupId !== undefined ? { groupId } : {}) }, undefined);
+                if (!existing) byName.set(key, saved);
+                if (existing) updated += 1;
+                else created += 1;
+              } catch (error) {
+                // 单条失败不中断整批：一条地址写错不应该让另外 19 条白导。
+                failed.push({ index, name: name || `#${index + 1}`, error: error instanceof Error ? error.message : String(error) });
+              }
+            }
+          });
           this.deps.notifyHostsChanged?.();
           return { ok: true, data: { kind: "host-imported", total: entries.length, created, updated, groupsCreated, failed } };
         }
@@ -1471,6 +1904,7 @@ export class SshConnectionManager {
         }
         case "batch-exec":
         case "batch-status":
+        case "batch-cancel":
           // 批量执行由 SshBatchManager 处理（index.ts 在 RPC 入口就分流了，到不了这里）。
           // 显式列出而不是 default 兜底：RPC 形状变了要让编译器提醒，而不是运行期惊喜。
           throw new Error("批量执行请求应由 SshBatchManager 处理");
@@ -1565,31 +1999,71 @@ export class SshConnectionManager {
    * `failFastOnAuthRejection`：本次密码是 AI 提供的——被服务器拒了就直接把原因
    * 交回工具层（卡片留给用户），不把模型挂在输入预算上。
    */
+  private notifyConnectWaiters(terminalId: string): void {
+    const waiters = this.connectWaiters.get(terminalId);
+    if (!waiters || waiters.size === 0) return;
+    for (const wake of [...waiters]) wake();
+  }
+
   private waitForConnected(terminalId: string, options: { failFastOnAuthRejection?: boolean } = {}): Promise<void> {
     return new Promise((resolve, reject) => {
-      const record = this.connections.get(terminalId);
-      if (!record && !this.pendingPasswords.has(terminalId)) return reject(new Error("连接已取消或失效"));
-      if (record && record.status === "connected") return resolve();
+      let settled = false;
       const timeoutMs = CONNECT_TIMEOUT_MS + 5_000;
-      const cleanup = (): void => {
-        clearTimeout(timer);
-        clearInterval(poll);
-      };
       const started = Date.now();
       let passwordSeen = this.pendingPasswords.has(terminalId);
-      const timer = setTimeout(() => {
+      let connectTimer: ReturnType<typeof setTimeout> | undefined;
+      let passwordTimer: ReturnType<typeof setTimeout> | undefined;
+      let totalTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const cleanup = (): void => {
+        if (totalTimer) clearTimeout(totalTimer);
+        if (connectTimer) clearTimeout(connectTimer);
+        if (passwordTimer) clearTimeout(passwordTimer);
+        const set = this.connectWaiters.get(terminalId);
+        if (set) {
+          set.delete(check);
+          if (set.size === 0) this.connectWaiters.delete(terminalId);
+        }
+      };
+
+      const doneResolve = (): void => {
+        if (settled) return;
+        settled = true;
         cleanup();
-        this.kill(terminalId);
-        reject(new Error("SSH 连接等待超时（含等待用户输入密码），请重新连接"));
-      }, 110_000);
-      const poll = setInterval(() => {
+        this.lastConnectErrors.delete(terminalId);
+        resolve();
+      };
+
+      const doneReject = (error: Error): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      const armPasswordTimer = (): void => {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
+        if (passwordTimer) return;
+        const remaining = Math.max(0, 90_000 - (Date.now() - started));
+        passwordTimer = setTimeout(() => {
+          if (settled || !this.pendingPasswords.has(terminalId)) return;
+          doneReject(new Error("等待输入 SSH 密码超时，请重新连接或让用户先在面板保存密码"));
+          this.kill(terminalId);
+        }, remaining);
+      };
+
+      const check = (): void => {
+        if (settled) return;
         // TOFU 探测优先于「记录消失」判定：探测被拒后 record 已被静默清理。
         const probed = this.probedFingerprints.get(terminalId);
         if (probed) {
-          cleanup();
           this.probedFingerprints.delete(terminalId);
+          // 先定稿并移除 waiter 再 kill，避免 kill → closeRecord → notifyConnectWaiters 同步重入盖掉真正原因。
+          doneReject(new Error(`首次连接该主机需要确认服务器指纹（指纹 ${probed}）。可调用 ssh_manage（action: "trust_fingerprint", host: 主机名）信任它，然后重新 ssh_connect；也可以让用户在 SSH 面板连接并确认。`));
           this.kill(terminalId);
-          reject(new Error(`首次连接该主机需要确认服务器指纹（指纹 ${probed}）。可调用 ssh_trust_fingerprint（host: 主机名）信任它，然后重新 ssh_connect；也可以让用户在 SSH 面板连接并确认。`));
           return;
         }
         if (this.pendingPasswords.has(terminalId)) {
@@ -1597,38 +2071,51 @@ export class SshConnectionManager {
           // 模型应当告诉用户「密码不对」，而不是自己干挂到输入预算耗尽。
           const rejection = options.failFastOnAuthRejection ? this.aiPasswordRejections.get(terminalId) : undefined;
           if (rejection) {
-            cleanup();
             this.aiPasswordRejections.delete(terminalId);
-            reject(new Error(`AI 提供的密码被服务器拒绝（${rejection}）。密码卡已在界面打开，用户可手动输入；若密码已变更，请用新密码重新 ssh_connect。`));
+            doneReject(new Error(`AI 提供的密码被服务器拒绝（${rejection}）。密码卡已在界面打开，用户可手动输入；若密码已变更，请用新密码重新 ssh_connect。`));
             return;
           }
-          // 还停在密码卡上：不提「记录不存在」的报错，只在超过输入预算时收摊。
           passwordSeen = true;
-          if (Date.now() - started > 90_000) {
-            cleanup();
-            this.kill(terminalId);
-            reject(new Error("等待输入 SSH 密码超时，请重新连接或让用户先在面板保存密码"));
-          }
-          return;
-        }
-        // 提交密码前的常规超时仍然生效（没人在输密码时不该干等 110s）。
-        if (!passwordSeen && Date.now() - started > timeoutMs) {
-          cleanup();
-          this.kill(terminalId);
-          reject(new Error(`SSH 连接超时（${Math.round(timeoutMs / 1000)} 秒），请检查主机地址、端口与防火墙`));
+          armPasswordTimer();
           return;
         }
         const current = this.connections.get(terminalId);
         if (!current || current.status === "closed") {
-          cleanup();
-          reject(new Error("SSH 连接已取消、失败或断开"));
+          const reason = this.lastConnectErrors.get(terminalId);
+          this.lastConnectErrors.delete(terminalId);
+          doneReject(new Error(reason ? `SSH 连接失败：${reason}` : "SSH 连接已取消、失败或断开"));
           return;
         }
         if (current.status === "connected") {
-          cleanup();
-          resolve();
+          doneResolve();
         }
-      }, 100);
+      };
+
+      let set = this.connectWaiters.get(terminalId);
+      if (!set) {
+        set = new Set();
+        this.connectWaiters.set(terminalId, set);
+      }
+      set.add(check);
+
+      totalTimer = setTimeout(() => {
+        if (settled) return;
+        doneReject(new Error("SSH 连接等待超时（含等待用户输入密码），请重新连接"));
+        this.kill(terminalId);
+      }, 110_000);
+
+      if (passwordSeen) {
+        armPasswordTimer();
+      } else {
+        connectTimer = setTimeout(() => {
+          if (settled || passwordSeen) return;
+          doneReject(new Error(`SSH 连接超时（${Math.round(timeoutMs / 1000)} 秒），请检查主机地址、端口与防火墙`));
+          this.kill(terminalId);
+        }, timeoutMs);
+      }
+
+      // 立即检查一次（处理同步已经就绪、已探测、已弹密码卡或已失败的情况）。
+      check();
     });
   }
 
@@ -1644,26 +2131,26 @@ export class SshConnectionManager {
         return;
       }
       const seq = ++this.execSequence;
-      const chunks: string[] = [];
+      const pending: PendingExec = {
+        seq,
+        outputTail: "",
+        scanTail: "",
+        timer: setTimeout(() => finish({ exitCode: null, timedOut: true }), timeoutMs),
+        resolve: (result) => {
+          clearTimeout(pending.timer);
+          finish(result);
+        }
+      };
       const finish = (result: { exitCode: number | null; timedOut: boolean }): void => {
         record.pendingExec = undefined;
         resolve({
           kind: "exec",
-          output: stripAnsi(chunks.join("")).slice(-EXEC_OUTPUT_LIMIT_CHARS),
+          output: stripAnsi(pending.outputTail).slice(-EXEC_OUTPUT_LIMIT_CHARS),
           exitCode: result.exitCode,
           timedOut: result.timedOut || undefined
         });
       };
-      const timer = setTimeout(() => finish({ exitCode: null, timedOut: true }), timeoutMs);
-      record.pendingExec = {
-        seq,
-        chunks,
-        timer,
-        resolve: (result) => {
-          clearTimeout(timer);
-          finish(result);
-        }
-      };
+      record.pendingExec = pending;
       // 一次写入整段（换行触发执行）；回显自然出现在用户窗口——需求核心。
       record.stream.write(`${command}\n${markerPrintfCommand(seq)}\n`);
     });
@@ -1680,20 +2167,29 @@ export class SshConnectionManager {
     if (!chunk) return;
     record.scrollback = appendScrollback(record.scrollback, chunk);
     if (record.pendingExec) {
-      record.pendingExec.chunks.push(chunk);
-      const combined = record.pendingExec.chunks.join("");
-      const prefix = markerSequence(record.pendingExec.seq);
-      const markerStart = combined.indexOf(prefix);
+      const pending = record.pendingExec;
+      const nextOutput = pending.outputTail + chunk;
+      pending.outputTail = nextOutput.length > EXEC_RAW_TAIL_LIMIT_CHARS
+        ? nextOutput.slice(nextOutput.length - EXEC_RAW_TAIL_LIMIT_CHARS)
+        : nextOutput;
+      const prefix = markerSequence(pending.seq);
+      const scan = pending.scanTail + chunk;
+      const markerStart = scan.indexOf(prefix);
       if (markerStart >= 0) {
-        const afterMarker = combined.slice(markerStart + prefix.length);
+        const afterMarker = scan.slice(markerStart + prefix.length);
         const belIndex = afterMarker.indexOf(MARKER_BEL);
         if (belIndex >= 0) {
           const codeText = afterMarker.slice(0, belIndex).trim();
           const exitCode = /^\d+$/.test(codeText) ? Number.parseInt(codeText, 10) : null;
-          const pending = record.pendingExec;
           record.pendingExec = undefined;
           pending.resolve({ exitCode, timedOut: false });
+        } else {
+          const partial = scan.slice(markerStart);
+          pending.scanTail = partial.length > MARKER_SCAN_LIMIT_CHARS ? partial.slice(-MARKER_SCAN_LIMIT_CHARS) : partial;
         }
+      } else {
+        const keep = Math.max(0, prefix.length - 1);
+        pending.scanTail = keep > 0 && scan.length > keep ? scan.slice(-keep) : scan;
       }
     }
     if (record.pending.length + chunk.length >= FLUSH_MAX_CHARS) {
@@ -1756,10 +2252,12 @@ export class SshConnectionManager {
   private failRecord(terminalId: string, message: string): void {
     const record = this.connections.get(terminalId);
     if (!record) return;
+    this.lastConnectErrors.set(terminalId, message);
     this.abortPendingExec(record);
     this.deps.publish(terminalId, { type: "error", terminalId, message });
     this.disposeRecord(terminalId);
     this.deps.publish(terminalId, { type: "status", terminalId, status: "closed", detail: message });
+    this.notifyConnectWaiters(terminalId);
   }
 
   private closeRecord(terminalId: string, detail: string): void {
@@ -1768,6 +2266,7 @@ export class SshConnectionManager {
     this.abortPendingExec(record);
     this.disposeRecord(terminalId);
     this.deps.publish(terminalId, { type: "status", terminalId, status: "closed", detail });
+    this.notifyConnectWaiters(terminalId);
   }
 
   private abortPendingExec(record: ConnectionRecord): void {
@@ -1791,7 +2290,9 @@ export class SshConnectionManager {
     // 否则客户端断开时在途传输会以晦涩的通道错误收场。
     record.sftp?.dispose();
     record.sftp = undefined;
+    record.sftpInit = undefined;
     record.sftpChannel = undefined;
+    record.cancelledBatches.clear();
     this.pendingFlush.delete(record);
     if (this.pendingFlush.size === 0) {
       this.cancelFlush?.();
@@ -1813,6 +2314,7 @@ export class SshConnectionManager {
     // 还在等用户输密码：清掉询问请求（它同时是「等待中」的标记），并告知界面已取消。
     if (this.pendingPasswords.delete(terminalId)) {
       this.deps.publish(terminalId, { type: "status", terminalId, status: "closed", detail: "已取消输入密码" });
+      this.notifyConnectWaiters(terminalId);
     }
     const record = this.connections.get(terminalId);
     if (!record) return;
@@ -1831,6 +2333,7 @@ export class SshConnectionManager {
     for (const terminalId of [...this.pendingPasswords.keys()]) this.kill(terminalId);
     this.sessionPasswords.clear();
     this.aiPasswordRejections.clear();
+    this.lastConnectErrors.clear();
   }
 }
 

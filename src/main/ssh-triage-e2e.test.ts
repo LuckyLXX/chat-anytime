@@ -76,3 +76,80 @@ it("collects real exec output without PTY, retains a disconnected host's evidenc
     rmSync(dir, { recursive: true, force: true });
   }
 }, 12_000);
+
+it("reuses one SSH connection across multiple triage checks on the same host", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-ssh-triage-reuse-"));
+  const key = makeTestHostKey();
+  let handshakes = 0;
+  const commands: string[] = [];
+  const clients = new Set<{ end(): void }>();
+  const server = new Server({ hostKeys: [key.private] }, (client) => {
+    handshakes += 1;
+    clients.add(client);
+    client.on("close", () => { clients.delete(client); });
+    client.on("error", () => {});
+    client.on("authentication", (context) => {
+      if (context.method === "password" && context.password === "test-only") context.accept();
+      else context.reject();
+    });
+    client.on("ready", () => {
+      client.on("session", (accept) => {
+        const session = accept();
+        session.on("exec", (ok, _reject, info) => {
+          commands.push(info.command);
+          const channel = ok();
+          if (info.command.includes("systemctl show")) {
+            channel.write("ActiveState=active\nSubState=running\n");
+          } else if (info.command.includes("df -Pk")) {
+            channel.write("Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 1000 200 800 20% /\n");
+          } else {
+            channel.write("LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\n");
+          }
+          channel.exit(0);
+          channel.end();
+        });
+      });
+    });
+  });
+  try {
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const hostStore = createSshHostStore({ filePath: join(dir, "hosts.json"), crypto: { encrypt: (plain) => ({ secret: `enc:${plain}`, insecure: false }), decrypt: (value) => value.slice(4), isAvailable: () => true } });
+    const node = hostStore.save({ name: "node", host: "127.0.0.1", port, username: "ops" }, "test-only");
+    const knownHosts = createSshKnownHostsStore(join(dir, "known.json"));
+    knownHosts.put(node.host, port, fingerprintOfHostKey(key.public));
+    const manager = new SshConnectionManager({ createClient: () => new Client() as unknown as SshClientLike, hostStore, knownHosts, publish: vi.fn(), reveal: vi.fn() });
+    const triage = createSshTriageManager({
+      dir: join(dir, "triage"),
+      hostStore,
+      exec: manager.runBackgroundCommand.bind(manager),
+      withHostSession: manager.withBackgroundSession.bind(manager),
+      checkTimeoutMs: 8_000
+    });
+    try {
+      const start = await triage.handle({
+        type: "triage.start",
+        hostIds: [node.id],
+        checks: [
+          { kind: "service", unit: "nginx.service" },
+          { kind: "disk", path: "/" },
+          { kind: "port", port: 8080 }
+        ]
+      });
+      if (start.kind !== "triage-batch") throw new Error("missing batch");
+      await vi.waitFor(async () => {
+        const result = await triage.handle({ type: "triage.detail", batchId: start.batch.id, hostId: node.id });
+        expect(result).toMatchObject({ detail: { summary: { status: "finished" }, hosts: [{ status: "passed", checksDone: 3 }] } });
+      }, { timeout: 8_000 });
+      expect(commands).toHaveLength(3);
+      // 3 项检查共享同一条临时 SSH 握手连接。
+      expect(handshakes).toBe(1);
+    } finally {
+      triage.dispose();
+    }
+  } finally {
+    for (const client of clients) client.end();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 12_000);

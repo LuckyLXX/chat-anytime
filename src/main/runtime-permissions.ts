@@ -24,12 +24,24 @@ export function summarizeArgs(toolName: string, args: Record<string, unknown>): 
   // 唯一能让人判断该不该放行的信息。
   if (toolName === "ssh_upload") return `SSH 上传文件：${String(args.localPath ?? "").slice(0, 80)} → ${String(args.remoteDir ?? "").slice(0, 80)}`;
   if (toolName === "ssh_download") return `SSH 下载文件：${String(args.remotePath ?? "").slice(0, 120)} → 本地下载目录`;
-  if (toolName === "ssh_trust_fingerprint") return `信任主机指纹：${String(args.host ?? "")}${args.fingerprint ? `（${String(args.fingerprint)}）` : ""}`;
-  if (toolName === "ssh_host_save") return `保存 SSH 主机：${String(args.name ?? "")}（${String(args.username ?? "")}@${String(args.address ?? "")}）${args.target ? ` — 更新既有主机 ${String(args.target)}` : ""}`;
-  if (toolName === "ssh_host_delete") return `删除 SSH 主机：${String(args.host ?? "")}`;
-  if (toolName === "ssh_host_import") return `批量导入 SSH 主机：${Array.isArray(args.hosts) ? args.hosts.length : 0} 条（分组不存在会自动创建）`;
-  if (toolName === "ssh_group_save") return `保存 SSH 分组：${String(args.name ?? "")}${args.target ? ` — 重命名既有分组 ${String(args.target)}` : ""}`;
-  if (toolName === "ssh_group_delete") return `删除 SSH 分组：${String(args.group ?? "")}（组内主机回落未分组）`;
+  if (toolName === "ssh_batch") {
+    const action = String(args.action ?? "");
+    if (action === "cancel") return `取消 SSH 批量执行：${String(args.batchId ?? "")}`;
+    const hostCount = Array.isArray(args.hosts) ? args.hosts.length : 0;
+    const groupCount = Array.isArray(args.groups) ? args.groups.length : 0;
+    const target = [hostCount > 0 ? `${hostCount} 台主机` : "", groupCount > 0 ? `${groupCount} 个分组` : ""].filter(Boolean).join(" + ") || "多台主机";
+    return `SSH 批量执行（${target}）：${String(args.command ?? "").slice(0, 100)}`;
+  }
+  if (toolName === "ssh_manage") {
+    const action = String(args.action ?? "");
+    if (action === "trust_fingerprint") return `信任主机指纹：${String(args.host ?? "")}${args.fingerprint ? `（${String(args.fingerprint)}）` : ""}`;
+    if (action === "host_save") return `保存 SSH 主机：${String(args.name ?? "")}（${String(args.username ?? "")}@${String(args.address ?? "")}）${args.target ? ` — 更新既有主机 ${String(args.target)}` : ""}`;
+    if (action === "host_delete") return `删除 SSH 主机：${String(args.host ?? "")}`;
+    if (action === "host_import") return `批量导入 SSH 主机：${Array.isArray(args.hosts) ? args.hosts.length : 0} 条（分组不存在会自动创建）`;
+    if (action === "group_save") return `保存 SSH 分组：${String(args.name ?? "")}${args.target ? ` — 重命名既有分组 ${String(args.target)}` : ""}`;
+    if (action === "group_delete") return `删除 SSH 分组：${String(args.group ?? "")}（组内主机回落未分组）`;
+    return `SSH 配置管理：${action}`;
+  }
   if (toolName === "gallery_publish") return `发布作品「${String(args.title ?? "")}」：${String(args.path ?? "")}（${String(args.kind ?? "file")}）`;
   if (toolName === "computer_click") return `点击窗口「${String(args.window ?? "")}」客户区 (${String(args.x ?? "?")}, ${String(args.y ?? "?")})`;
   if (toolName === "computer_type") return `向窗口输入文本：${String(args.text ?? "").slice(0, 60)}`;

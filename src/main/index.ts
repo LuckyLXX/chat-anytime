@@ -335,7 +335,13 @@ function ensureSshManager(): SshConnectionManager {
     allowAiPassword: () => loadSettings().ssh?.allowAiPassword === true,
     publish: (terminalId, event: SshEventData) => {
       remoteBridge?.handleSshEvent(terminalId, event);
-      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(`ssh:data:${terminalId}`, event);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(`ssh:data:${terminalId}`, event);
+        // 连接就绪或断开时通知主机面板刷新在线状态绿点。
+        if (event.type === "status" && (event.status === "connected" || event.status === "closed")) {
+          mainWindow.webContents.send("ssh:hosts-changed");
+        }
+      }
     },
     reveal: (event: SshRevealEvent) => {
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("ssh:reveal", event);
@@ -371,8 +377,10 @@ function ensureSshTriage(): SshTriageManager {
   sshTriageManager ??= createSshTriageManager({
     dir: join(app.getPath("userData"), "pidesktop-ssh-triage"),
     hostStore: ensureSshHostStore(),
-    // 采集通道复用交互终端那套凭据/连接参数/已知指纹（临时非 PTY exec，绝不 reveal）。
+    // 采集通道复用交互终端那套凭据/连接参数/已知指纹（临时非 PTY exec，绝不 reveal）；
+    // 同主机多项检查通过 withBackgroundSession 复用单条临时连接，省去重复握手。
     exec: (hostId, command, options) => ensureSshManager().runBackgroundCommand(hostId, command, options),
+    withHostSession: (hostId, fn, options) => ensureSshManager().withBackgroundSession(hostId, fn, options),
     onChange: () => pushSshTriageChanged()
   });
   return sshTriageManager;
@@ -422,7 +430,7 @@ function ensureSshBatch(): SshBatchManager {
  * 超时全部在管理器里，工具层无法绕过（它只能传参）。`waitMs` 让模型不用自己开轮询：
  * 常见命令一两秒就跑完，等到了就直接拿终态。
  */
-async function handleSshBatchAutomation(request: Extract<SshAutomationRequest, { op: "batch-exec" | "batch-status" }>): Promise<SshAutomationResult> {
+async function handleSshBatchAutomation(request: Extract<SshAutomationRequest, { op: "batch-exec" | "batch-status" | "batch-cancel" }>): Promise<SshAutomationResult> {
   const manager = ensureSshBatch();
   try {
     if (request.op === "batch-exec") {
@@ -437,6 +445,11 @@ async function handleSshBatchAutomation(request: Extract<SshAutomationRequest, {
       const waitMs = clampBatchWait(request.waitMs);
       const settled = waitMs > 0 ? (await manager.awaitBatch(batch.id, waitMs)) ?? batch : batch;
       return { ok: true, data: { kind: "batch-exec", batch: settled } };
+    }
+    if (request.op === "batch-cancel") {
+      manager.cancel(request.batchId);
+      const detail = manager.detail(request.batchId);
+      return { ok: true, data: { kind: "batch-cancel", batch: detail.summary } };
     }
     const waitMs = clampBatchWait(request.waitMs);
     if (waitMs > 0) await manager.awaitBatch(request.batchId, waitMs);
@@ -1366,6 +1379,15 @@ function startRuntime(): void {
       });
       return;
     }
+    if (message.type === "open-path") {
+      // 在系统文件管理器中打开本地目录（如 Skill 所在目录；仅由 utility 按已知资源 id 触发）。
+      void import("electron").then(({ shell }) => shell.openPath(message.path)).then((err) => {
+        if (err) console.warn(`打开目录失败：${message.path} ${err}`);
+      }).catch((error) => {
+        console.warn(`打开目录失败：${message.path} ${String(error)}`);
+      });
+      return;
+    }
     if (message.type === "browser-automation.request") {
       // AI 浏览器操作：后台会话在隐藏宿主内静默独占运行，前台会话驱动可见预览标签页。
       if (browserAutomationController) {
@@ -1382,7 +1404,7 @@ function startRuntime(): void {
       // 批量执行（batch-exec / batch-status）走**批量管理器**而不是连接管理器：它只开
       // 临时短连接、不碰用户的终端标签（两者共享同一套凭据/指纹，见 ensureSshBatch）。
       const request = message.request;
-      const result = request.op === "batch-exec" || request.op === "batch-status"
+      const result = request.op === "batch-exec" || request.op === "batch-status" || request.op === "batch-cancel"
         ? handleSshBatchAutomation(request)
         : ensureSshManager().handleAutomation(message.sessionKey, request);
       void result.then((settled) => {

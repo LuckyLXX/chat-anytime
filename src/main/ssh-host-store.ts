@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { SshGroupSummary, SshHostDraft, SshHostSummary } from "../shared/protocol.js";
+import type { SshAuthType, SshGroupSummary, SshHostDraft, SshHostSummary } from "../shared/protocol.js";
 
 /**
  * SSH 主机配置存储：`userData/pidesktop-ssh-hosts.json`，原子 tmp+rename。
@@ -19,6 +19,11 @@ export interface StoredSshHost {
   username: string;
   /** 所属分组（不存在于 groups 表时读取侧回退为未分组）。 */
   groupId?: string;
+  /** 认证方式（缺省视为 "password"，兼容 v1/v2 旧配置）。 */
+  authType?: SshAuthType;
+  /** 私钥文件路径（authType === "privateKey" 时有效）。 */
+  privateKeyPath?: string;
+  /** 加密存储的密码或私钥口令（passphrase）。 */
   secret: string;
 }
 
@@ -56,6 +61,11 @@ export interface SshHostStore {
   saveGroup(draft: { id?: string; name: string }): SshGroupSummary;
   /** 删除分组：组内主机回落未分组（不删主机/密码）；返回受影响主机数，-1 = 分组不存在。 */
   removeGroup(id: string): number;
+  /**
+   * 批量写入事务：在回调期间延迟写盘，退出时若有改动统一原子落盘一次
+   * （避免批量导入 200 台主机时同步写盘 200 次阻塞主进程）。
+   */
+  batch?<T>(fn: () => T): T;
 }
 
 interface SshHostFile {
@@ -75,6 +85,11 @@ function normalizePort(value: unknown): number {
   return SSH_DEFAULT_PORT;
 }
 
+function normalizeAuthType(value: unknown): SshAuthType | undefined {
+  if (value === "privateKey" || value === "agent") return value;
+  return undefined;
+}
+
 /** 读取归一化：损坏条目跳过，绝不因单条脏数据丢掉整个清单。 */
 function normalizeHost(value: unknown): StoredSshHost | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -84,6 +99,8 @@ function normalizeHost(value: unknown): StoredSshHost | undefined {
   const username = typeof raw.username === "string" ? raw.username.trim() : "";
   const secret = typeof raw.secret === "string" && raw.secret ? raw.secret : "";
   if (!id || !host || !username) return undefined;
+  const authType = normalizeAuthType(raw.authType);
+  const privateKeyPath = typeof raw.privateKeyPath === "string" && raw.privateKeyPath.trim() ? raw.privateKeyPath.trim() : undefined;
   return {
     id,
     name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim() : `${username}@${host}`,
@@ -91,6 +108,8 @@ function normalizeHost(value: unknown): StoredSshHost | undefined {
     port: normalizePort(raw.port),
     username,
     ...(typeof raw.groupId === "string" && raw.groupId.trim() ? { groupId: raw.groupId.trim() } : {}),
+    ...(authType ? { authType } : {}),
+    ...(authType === "privateKey" && privateKeyPath ? { privateKeyPath } : {}),
     secret
   };
 }
@@ -131,7 +150,7 @@ function readFile(filePath: string): SshHostFileData {
 function writeFile(filePath: string, data: SshHostFileData): void {
   const payload: SshHostFile = { version: 2, groups: data.groups, hosts: data.hosts };
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.tmp`;
+  const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   writeFileSync(tmp, JSON.stringify(payload, null, 2), "utf8");
   renameSync(tmp, filePath);
 }
@@ -144,6 +163,8 @@ function toSummary(stored: StoredSshHost, insecure: boolean): SshHostSummary {
     port: stored.port,
     username: stored.username,
     ...(stored.groupId ? { groupId: stored.groupId } : {}),
+    ...(stored.authType ? { authType: stored.authType } : {}),
+    ...(stored.authType === "privateKey" && stored.privateKeyPath ? { privateKeyPath: stored.privateKeyPath } : {}),
     hasPassword: stored.secret.length > 0,
     ...(insecure && stored.secret.length > 0 ? { credentialInsecure: true } : {})
   };
@@ -158,15 +179,24 @@ export function validateHostDraft(draft: SshHostDraft): string | undefined {
   if (draft.port !== undefined && !(Math.round(draft.port) >= 1 && Math.round(draft.port) <= 65535)) {
     return "端口必须在 1–65535 之间";
   }
+  if (draft.authType === "privateKey" && !(draft.privateKeyPath ?? "").trim()) {
+    return "私钥认证需要填写私钥文件路径";
+  }
   return undefined;
 }
 
 export function createSshHostStore(deps: { filePath: string; crypto: SshHostCrypto }): SshHostStore {
   let data = readFile(deps.filePath);
+  let batchDepth = 0;
+  let dirty = false;
   const hosts = (): StoredSshHost[] => data.hosts;
   const groups = (): StoredSshGroup[] => data.groups;
 
   const persist = (): void => {
+    if (batchDepth > 0) {
+      dirty = true;
+      return;
+    }
     writeFile(deps.filePath, data);
   };
 
@@ -217,6 +247,11 @@ export function createSshHostStore(deps: { filePath: string; crypto: SshHostCryp
       };
       const passwordToStore = password !== undefined && password.length > 0 ? password : undefined;
       const existing = draft.id ? hosts().find((item) => item.id === draft.id) : undefined;
+      const resolvedAuthType = draft.authType !== undefined ? normalizeAuthType(draft.authType) : existing?.authType;
+      const resolvedKeyPath =
+        resolvedAuthType === "privateKey"
+          ? (draft.privateKeyPath !== undefined ? draft.privateKeyPath.trim() : existing?.privateKeyPath) || undefined
+          : undefined;
       if (existing) {
         existing.name = trimmed.name;
         existing.host = trimmed.host;
@@ -224,6 +259,10 @@ export function createSshHostStore(deps: { filePath: string; crypto: SshHostCryp
         existing.username = trimmed.username;
         // 分组改为显式字段：草稿带空串=移出分组；缺省=保留原值；无效 id 归未分组。
         if (draft.groupId !== undefined) existing.groupId = validGroupId(draft.groupId);
+        if (resolvedAuthType) existing.authType = resolvedAuthType;
+        else delete existing.authType;
+        if (resolvedKeyPath) existing.privateKeyPath = resolvedKeyPath;
+        else delete existing.privateKeyPath;
         if (passwordToStore !== undefined) existing.secret = deps.crypto.encrypt(passwordToStore).secret;
         persist();
         return toSummary(existing, !deps.crypto.isAvailable());
@@ -233,6 +272,8 @@ export function createSshHostStore(deps: { filePath: string; crypto: SshHostCryp
         ...trimmed,
         port,
         ...(validGroupId(draft.groupId) ? { groupId: validGroupId(draft.groupId)! } : {}),
+        ...(resolvedAuthType ? { authType: resolvedAuthType } : {}),
+        ...(resolvedKeyPath ? { privateKeyPath: resolvedKeyPath } : {}),
         secret: passwordToStore !== undefined ? deps.crypto.encrypt(passwordToStore).secret : ""
       };
       data.hosts.push(stored);
@@ -276,6 +317,18 @@ export function createSshHostStore(deps: { filePath: string; crypto: SshHostCryp
       }
       persist();
       return moved;
+    },
+    batch<T>(fn: () => T): T {
+      batchDepth += 1;
+      try {
+        return fn();
+      } finally {
+        batchDepth -= 1;
+        if (batchDepth === 0 && dirty) {
+          dirty = false;
+          writeFile(deps.filePath, data);
+        }
+      }
     }
   };
 }

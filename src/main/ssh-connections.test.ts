@@ -1,11 +1,11 @@
-import { mkdtempSync, readdirSync, readFileSync as readFileSyncNode, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync as readFileSyncNode, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SshAutomationRequest, SshAutomationResult, SshCommandResult, SshEventData, SshRevealEvent } from "../shared/protocol.js";
 import { createSshHostStore, type SshHostCrypto } from "./ssh-host-store.js";
-import { createSshKnownHostsStore } from "./ssh-known-hosts.js";
+import { createSshKnownHostsStore, type SshKnownHostsStore } from "./ssh-known-hosts.js";
 import {
   HOST_IMPORT_LIMIT,
   SSH_KEEPALIVE_COUNT_MAX,
@@ -235,6 +235,7 @@ interface Harness {
   published: SshEventData[];
   reveals: SshRevealEvent[];
   clients: FakeClient[];
+  knownHosts: SshKnownHostsStore;
   knownHostsPath: string;
   /** AI 改动主机/分组后的失效通知次数（面板刷新链路靠它）。 */
   hostChanges: number[];
@@ -324,6 +325,7 @@ function createHarness(options: { seedHost?: boolean; autoTrust?: boolean; aiPas
     published,
     reveals,
     clients,
+    knownHosts,
     knownHostsPath,
     hostChanges,
     timerQueue,
@@ -821,7 +823,8 @@ describe("SshConnectionManager.handleAutomation (AI channel)", () => {
     // 失败回执必须自包含：指纹 + 下一步动作（AI 据此自助信任，不再求人开面板）。
     expect(result.error).toContain("需要确认服务器指纹");
     expect(result.error).toContain(FINGERPRINT);
-    expect(result.error).toContain("ssh_trust_fingerprint");
+    expect(result.error).toContain("ssh_manage");
+    expect(result.error).toContain("trust_fingerprint");
     // 终端被 reveal（确认卡也得有地方显示）；AI 仍拿到自带指纹的失败回执，不卡死。
     expect(harness.reveals).toHaveLength(1);
   });
@@ -1420,6 +1423,53 @@ describe("SSH password wait lifecycle", () => {
     } finally {
       h.manager.disposeAll();
       vi.useRealTimers();
+    }
+  });
+
+  it("resets a stored host fingerprint and surfaces real connection errors to AI", async () => {
+    const h = createHarness({ autoTrust: true });
+    const hosts = h.manager.handle({ type: "hosts" });
+    if (hosts.kind !== "hosts") throw new Error("unexpected");
+    const hostId = hosts.hosts[0]!.id;
+    h.knownHosts.put("10.0.0.8", 2222, "SHA256:stale");
+    const reset = h.manager.handle({ type: "host.reset-fingerprint", hostId });
+    expect(reset).toEqual({ kind: "fingerprint-reset", removed: true });
+    expect(h.knownHosts.get("10.0.0.8", 2222)).toBeUndefined();
+
+    // 非密码/TOFU 失败（如 ECONNREFUSED）保留真实报错文本给 AI。
+    const pending = h.manager.handleAutomation("ai", { op: "connect", host: "prod" });
+    await sleep(2);
+    h.clients[0]!.emit("error", new Error("connect ECONNREFUSED 10.0.0.8:2222"));
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("unexpected");
+    expect(result.error).toContain("ECONNREFUSED");
+    h.manager.disposeAll();
+  });
+
+  it("connects with privateKey and agent auth without prompting for a password", async () => {
+    const h = createHarness({ seedHost: false, autoTrust: true });
+    const keyFile = join(h.knownHostsPath, "..", "id_test");
+    writeFileSync(keyFile, "-----BEGIN OPENSSH PRIVATE KEY-----\nfake-key\n-----END OPENSSH PRIVATE KEY-----\n", "utf8");
+    const keySaved = h.manager.handle({ type: "host.save", host: { name: "key-node", host: "10.0.0.20", username: "ubuntu", authType: "privateKey", privateKeyPath: keyFile } });
+    if (keySaved.kind !== "host-saved") throw new Error("unexpected");
+    h.manager.handle({ type: "connect", terminalId: "t-key", hostId: keySaved.host.id, cols: 80, rows: 24 });
+    expect(h.clients).toHaveLength(1);
+    expect(h.clients[0]!.connectOptions?.privateKey).toBeInstanceOf(Buffer);
+    expect(h.published.some((event) => event.type === "password-required")).toBe(false);
+
+    const prevSock = process.env.SSH_AUTH_SOCK;
+    process.env.SSH_AUTH_SOCK = "/tmp/test-agent.sock";
+    try {
+      const agentSaved = h.manager.handle({ type: "host.save", host: { name: "agent-node", host: "10.0.0.21", username: "ubuntu", authType: "agent" } });
+      if (agentSaved.kind !== "host-saved") throw new Error("unexpected");
+      h.manager.handle({ type: "connect", terminalId: "t-agent", hostId: agentSaved.host.id, cols: 80, rows: 24 });
+      expect(h.clients).toHaveLength(2);
+      expect(h.clients[1]!.connectOptions?.agent).toBe("/tmp/test-agent.sock");
+    } finally {
+      if (prevSock === undefined) delete process.env.SSH_AUTH_SOCK;
+      else process.env.SSH_AUTH_SOCK = prevSock;
+      h.manager.disposeAll();
     }
   });
 });

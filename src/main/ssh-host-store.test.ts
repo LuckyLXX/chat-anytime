@@ -184,4 +184,33 @@ describe("ssh host groups", () => {
     expect(reopened.list()[0]!.groupId).toBe(group.id);
     expect((JSON.parse(readFileSync(filePath, "utf8")) as { version: number }).version).toBe(2);
   });
+
+  it("persists privateKey and agent auth types and validates privateKeyPath", () => {
+    const filePath = tempFile("hosts.json");
+    const store = createSshHostStore({ filePath, crypto: secureCrypto() });
+    expect(validateHostDraft({ name: "k1", host: "10.0.0.1", username: "ubuntu", authType: "privateKey" })).toContain("私钥");
+    const keyHost = store.save({ name: "k1", host: "10.0.0.1", username: "ubuntu", authType: "privateKey", privateKeyPath: "~/.ssh/id_ed25519" }, "pass");
+    const agentHost = store.save({ name: "a1", host: "10.0.0.2", username: "ubuntu", authType: "agent" });
+    expect(keyHost).toMatchObject({ authType: "privateKey", privateKeyPath: "~/.ssh/id_ed25519", hasPassword: true });
+    expect(agentHost).toMatchObject({ authType: "agent", hasPassword: false });
+
+    const reloaded = createSshHostStore({ filePath, crypto: secureCrypto() });
+    expect(reloaded.get(keyHost.id)).toMatchObject({ authType: "privateKey", privateKeyPath: "~/.ssh/id_ed25519" });
+    expect(reloaded.passwordOf(keyHost.id)).toBe("pass");
+    expect(reloaded.get(agentHost.id)).toMatchObject({ authType: "agent" });
+  });
+
+  it("flushes once at the end of a batch transaction", () => {
+    const filePath = tempFile("hosts.json");
+    const store = createSshHostStore({ filePath, crypto: secureCrypto() });
+    store.batch?.(() => {
+      const grp = store.saveGroup({ name: "批量组" });
+      for (let i = 0; i < 10; i += 1) {
+        store.save({ name: `node-${i}`, host: `10.0.0.${i + 1}`, username: "root", groupId: grp.id });
+      }
+    });
+    const reloaded = createSshHostStore({ filePath, crypto: secureCrypto() });
+    expect(reloaded.list()).toHaveLength(10);
+    expect(reloaded.listGroups()).toHaveLength(1);
+  });
 });

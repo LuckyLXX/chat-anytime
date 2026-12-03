@@ -29,30 +29,35 @@ function toolByName(tools: ReturnType<typeof buildSshTools>, name: string) {
 }
 
 describe("buildSshTools", () => {
-  it("exposes the sixteen ssh_* tools with stable names", () => {
+  it("exposes the ten slimmed ssh_* tools with stable names", () => {
     const { tools } = createHarness();
-    expect(tools.map((tool) => tool.name)).toEqual(["ssh_hosts", "ssh_host_save", "ssh_host_delete", "ssh_host_import", "ssh_group_save", "ssh_group_delete", "ssh_connect", "ssh_trust_fingerprint", "ssh_exec", "ssh_exec_multi", "ssh_exec_multi_result", "ssh_write", "ssh_read", "ssh_close", "ssh_upload", "ssh_download"]);
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "ssh_hosts",
+      "ssh_connect",
+      "ssh_exec",
+      "ssh_write",
+      "ssh_read",
+      "ssh_close",
+      "ssh_upload",
+      "ssh_download",
+      "ssh_batch",
+      "ssh_manage"
+    ]);
   });
 
   it("honors the live master switch on every tool", async () => {
     const { tools } = createHarness({ enabled: false });
     const payloads: Record<string, unknown> = {
       ssh_hosts: {},
-      ssh_host_save: { name: "prod", address: "10.0.0.8", username: "root" },
-      ssh_host_delete: { host: "prod" },
-      ssh_host_import: { hosts: [{ name: "a", address: "1.2.3.4", username: "root" }] },
-      ssh_group_save: { name: "生产环境" },
-      ssh_group_delete: { group: "生产环境" },
       ssh_connect: { host: "prod" },
-      ssh_trust_fingerprint: { host: "prod" },
       ssh_exec: { command: "uptime" },
-      ssh_exec_multi: { hosts: ["prod"], command: "uptime" },
-      ssh_exec_multi_result: { batchId: "batch-1" },
       ssh_write: { data: "y" },
       ssh_read: {},
       ssh_close: {},
       ssh_upload: { localPath: "a.txt", remoteDir: "/root" },
-      ssh_download: { remotePath: "/root/a.txt" }
+      ssh_download: { remotePath: "/root/a.txt" },
+      ssh_batch: { action: "status", batchId: "batch-1" },
+      ssh_manage: { action: "host_delete", host: "prod" }
     };
     for (const tool of tools) {
       await expect(tool.execute("id", payloads[tool.name] as never, undefined, undefined, undefined as never)).rejects.toThrow("已在设置中停用");
@@ -196,8 +201,8 @@ describe("buildSshTools", () => {
     const { tools, requests } = createHarness({
       result: { ok: true, data: { kind: "host-saved", host: { id: "ssh-1", name: "staging", host: "10.0.0.9", port: 2222, username: "deploy", hasPassword: false } } }
     });
-    const tool = toolByName(tools, "ssh_host_save");
-    const result = await tool.execute("id", { name: "staging", address: "10.0.0.9", username: "deploy", port: 2222, groupName: "生产环境" }, undefined, undefined, undefined as never);
+    const tool = toolByName(tools, "ssh_manage");
+    const result = await tool.execute("id", { action: "host_save", name: "staging", address: "10.0.0.9", username: "deploy", port: 2222, groupName: "生产环境" }, undefined, undefined, undefined as never);
     expect(requests).toEqual([{
       request: { op: "host-save", draft: { name: "staging", host: "10.0.0.9", username: "deploy", port: 2222, groupName: "生产环境" } },
       timeoutMs: undefined
@@ -210,12 +215,12 @@ describe("buildSshTools", () => {
     const { tools, requests } = createHarness({
       result: { ok: true, data: { kind: "host-saved", host: { id: "ssh-1", name: "prod-2", host: "10.0.0.8", port: 22, username: "root", hasPassword: true } } }
     });
-    const tool = toolByName(tools, "ssh_host_save");
-    await expect(tool.execute("id", { name: "  ", address: "10.0.0.8", username: "root" }, undefined, undefined, undefined as never)).rejects.toThrow("主机显示名");
-    await expect(tool.execute("id", { name: "prod", address: "", username: "root" }, undefined, undefined, undefined as never)).rejects.toThrow("主机地址");
-    await expect(tool.execute("id", { name: "prod", address: "10.0.0.8", username: " " }, undefined, undefined, undefined as never)).rejects.toThrow("登录用户名");
+    const tool = toolByName(tools, "ssh_manage");
+    await expect(tool.execute("id", { action: "host_save", name: "  ", address: "10.0.0.8", username: "root" }, undefined, undefined, undefined as never)).rejects.toThrow("主机显示名");
+    await expect(tool.execute("id", { action: "host_save", name: "prod", address: "", username: "root" }, undefined, undefined, undefined as never)).rejects.toThrow("主机地址");
+    await expect(tool.execute("id", { action: "host_save", name: "prod", address: "10.0.0.8", username: " " }, undefined, undefined, undefined as never)).rejects.toThrow("登录用户名");
     expect(requests).toHaveLength(0);
-    const result = await tool.execute("id", { name: "prod-2", address: "10.0.0.8", username: "root", target: "prod" }, undefined, undefined, undefined as never);
+    const result = await tool.execute("id", { action: "host_save", name: "prod-2", address: "10.0.0.8", username: "root", target: "prod" }, undefined, undefined, undefined as never);
     expect(requests[0]!.request).toEqual({ op: "host-save", draft: { name: "prod-2", host: "10.0.0.8", username: "root" }, target: "prod" });
     // 已有密码的主机不再重复提醒。
     expect(JSON.stringify(result)).not.toContain("密码输入框");
@@ -225,23 +230,24 @@ describe("buildSshTools", () => {
     const first = createHarness({
       result: { ok: true, data: { kind: "trust-host", hostName: "prod", host: "10.0.0.8", fingerprint: "SHA256:abc", alreadyTrusted: false } }
     });
-    const tool = toolByName(first.tools, "ssh_trust_fingerprint");
-    const result = await tool.execute("id", { host: "prod" }, undefined, undefined, undefined as never);
+    const tool = toolByName(first.tools, "ssh_manage");
+    const result = await tool.execute("id", { action: "trust_fingerprint", host: "prod" }, undefined, undefined, undefined as never);
     expect(first.requests[0]!.request).toEqual({ op: "trust-host", host: "prod" });
     expect(JSON.stringify(result)).toContain("SHA256:abc");
     // 重复信任要能看出「本来就在库里」，否则模型会以为刚写了新指纹。
     const again = createHarness({
       result: { ok: true, data: { kind: "trust-host", hostName: "prod", host: "10.0.0.8", fingerprint: "SHA256:abc", alreadyTrusted: true } }
     });
-    const againResult = await toolByName(again.tools, "ssh_trust_fingerprint").execute("id", { host: "prod", fingerprint: "SHA256:abc" }, undefined, undefined, undefined as never);
+    const againResult = await toolByName(again.tools, "ssh_manage").execute("id", { action: "trust_fingerprint", host: "prod", fingerprint: "SHA256:abc" }, undefined, undefined, undefined as never);
     expect(again.requests[0]!.request).toEqual({ op: "trust-host", host: "prod", fingerprint: "SHA256:abc" });
     expect(JSON.stringify(againResult)).toContain("已在信任列表");
   });
 
   it("rejects an empty host name before any RPC for trust and delete", async () => {
     const { tools, requests } = createHarness();
-    await expect(toolByName(tools, "ssh_trust_fingerprint").execute("id", { host: "  " }, undefined, undefined, undefined as never)).rejects.toThrow("主机名称");
-    await expect(toolByName(tools, "ssh_host_delete").execute("id", {}, undefined, undefined, undefined as never)).rejects.toThrow("主机名称");
+    const manage = toolByName(tools, "ssh_manage");
+    await expect(manage.execute("id", { action: "trust_fingerprint", host: "  " }, undefined, undefined, undefined as never)).rejects.toThrow("主机名称");
+    await expect(manage.execute("id", { action: "host_delete" }, undefined, undefined, undefined as never)).rejects.toThrow("主机名称");
     expect(requests).toHaveLength(0);
   });
 
@@ -249,7 +255,7 @@ describe("buildSshTools", () => {
     const { tools, requests } = createHarness({
       result: { ok: true, data: { kind: "host-deleted", hostName: "prod" } }
     });
-    const result = await toolByName(tools, "ssh_host_delete").execute("id", { host: "prod" }, undefined, undefined, undefined as never);
+    const result = await toolByName(tools, "ssh_manage").execute("id", { action: "host_delete", host: "prod" }, undefined, undefined, undefined as never);
     expect(requests[0]!.request).toEqual({ op: "host-delete", host: "prod" });
     expect(JSON.stringify(result)).toContain("prod");
   });
@@ -261,7 +267,8 @@ describe("buildSshTools", () => {
         data: { kind: "host-imported", total: 3, created: 2, updated: 1, groupsCreated: ["生产环境"], failed: [{ index: 2, name: "bad host", error: "主机地址不能包含空格" }] }
       }
     });
-    const result = await toolByName(tools, "ssh_host_import").execute("id", {
+    const result = await toolByName(tools, "ssh_manage").execute("id", {
+      action: "host_import",
       hosts: [
         { name: "web-1", address: "10.0.0.1", username: "root", port: 2222, groupName: "生产环境" },
         { name: "web-2", address: "10.0.0.2", username: "root" },
@@ -288,14 +295,14 @@ describe("buildSshTools", () => {
     const { tools, requests } = createHarness({
       result: { ok: true, data: { kind: "host-imported", total: 1, created: 0, updated: 0, groupsCreated: [], failed: [{ index: 0, name: "#1", error: "名称不能为空" }] } }
     });
-    const result = await toolByName(tools, "ssh_host_import").execute("id", { hosts: [{ address: "1.2.3.4", username: "root" }] }, undefined, undefined, undefined as never);
+    const result = await toolByName(tools, "ssh_manage").execute("id", { action: "host_import", hosts: [{ address: "1.2.3.4", username: "root" }] }, undefined, undefined, undefined as never);
     expect(requests).toHaveLength(1);
     expect(JSON.stringify(result)).toContain("名称不能为空");
   });
 
   it("rejects an empty import list before any RPC", async () => {
     const { tools, requests } = createHarness();
-    await expect(toolByName(tools, "ssh_host_import").execute("id", { hosts: [] }, undefined, undefined, undefined as never)).rejects.toThrow("至少一条");
+    await expect(toolByName(tools, "ssh_manage").execute("id", { action: "host_import", hosts: [] }, undefined, undefined, undefined as never)).rejects.toThrow("至少一条");
     expect(requests).toHaveLength(0);
   });
 
@@ -303,27 +310,28 @@ describe("buildSshTools", () => {
     const saved = createHarness({
       result: { ok: true, data: { kind: "group-saved", group: { id: "grp-1", name: "生产环境" }, created: true } }
     });
-    const saveTool = toolByName(saved.tools, "ssh_group_save");
-    const created = await saveTool.execute("id", { name: "生产环境" }, undefined, undefined, undefined as never);
+    const saveTool = toolByName(saved.tools, "ssh_manage");
+    const created = await saveTool.execute("id", { action: "group_save", name: "生产环境" }, undefined, undefined, undefined as never);
     expect(saved.requests[0]!.request).toEqual({ op: "group-save", group: { name: "生产环境" } });
     expect(JSON.stringify(created)).toContain("已新建分组");
-    await saveTool.execute("id", { name: "prod", target: "生产环境" }, undefined, undefined, undefined as never);
+    await saveTool.execute("id", { action: "group_save", name: "prod", target: "生产环境" }, undefined, undefined, undefined as never);
     expect(saved.requests[1]!.request).toEqual({ op: "group-save", group: { name: "prod" }, target: "生产环境" });
     // 空名不发 RPC。
-    await expect(saveTool.execute("id", { name: "  " }, undefined, undefined, undefined as never)).rejects.toThrow("分组名称");
+    await expect(saveTool.execute("id", { action: "group_save", name: "  " }, undefined, undefined, undefined as never)).rejects.toThrow("分组名称");
     expect(saved.requests).toHaveLength(2);
 
     const deleted = createHarness({
       result: { ok: true, data: { kind: "group-deleted", groupName: "生产环境", movedHosts: 3 } }
     });
-    const text = JSON.stringify(await toolByName(deleted.tools, "ssh_group_delete").execute("id", { group: "生产环境" }, undefined, undefined, undefined as never));
+    const delTool = toolByName(deleted.tools, "ssh_manage");
+    const text = JSON.stringify(await delTool.execute("id", { action: "group_delete", group: "生产环境" }, undefined, undefined, undefined as never));
     expect(deleted.requests[0]!.request).toEqual({ op: "group-delete", group: "生产环境" });
     expect(text).toContain("3 台主机已移入未分组");
-    await expect(toolByName(deleted.tools, "ssh_group_delete").execute("id", {}, undefined, undefined, undefined as never)).rejects.toThrow("分组名称");
+    await expect(delTool.execute("id", { action: "group_delete" }, undefined, undefined, undefined as never)).rejects.toThrow("分组名称");
   });
 });
 
-describe("ssh_exec_multi", () => {
+describe("ssh_batch", () => {
   const hostsData = {
     ok: true as const,
     data: {
@@ -343,7 +351,9 @@ describe("ssh_exec_multi", () => {
     const tools = buildSshTools({
       request: async (request, timeoutMs) => {
         requests.push({ request: request as unknown as Record<string, unknown>, timeoutMs });
-        if ((request as { op: string }).op === "hosts") return hostsData;
+        const op = (request as { op: string }).op;
+        if (op === "hosts") return hostsData;
+        if (op === "batch-cancel") return { ok: true, data: { kind: "batch-cancel", batch: { ...batch, status: "cancelled" } } } as never;
         return { ok: true, data: { kind: "batch-exec", batch } } as never;
       },
       enabled: () => true
@@ -369,8 +379,8 @@ describe("ssh_exec_multi", () => {
 
   it("把主机/分组名称解析成 id 后发起批次，回执逐台列出结果", async () => {
     const { tools, requests } = batchHarness();
-    const tool = toolByName(tools, "ssh_exec_multi");
-    const result = await tool.execute("id", { hosts: [" 生产一 "], groups: ["生产"], command: "uptime", timeoutSeconds: 30, concurrency: 2 }, undefined, undefined, undefined as never);
+    const tool = toolByName(tools, "ssh_batch");
+    const result = await tool.execute("id", { action: "run", hosts: [" 生产一 "], groups: ["生产"], command: "uptime", timeoutSeconds: 30, concurrency: 2 }, undefined, undefined, undefined as never);
     const sent = requests[1]!.request;
     expect(sent).toMatchObject({ op: "batch-exec", hostIds: ["h1"], groupIds: ["g1"], command: "uptime", timeoutMs: 30_000, concurrency: 2, waitMs: 15_000 });
     // 危险命令标志只在显式确认时出现（缺省一带就是「永远已确认」）。
@@ -379,22 +389,30 @@ describe("ssh_exec_multi", () => {
     expect(text).toContain("batch-1");
     expect(text).toContain("生产一");
     expect(text).toContain("密码认证被拒绝");
-    expect(text).toContain("ssh_exec_multi_result");
+    expect(text).toContain("ssh_batch");
   });
 
   it("未知主机/分组直接报错并列出候选（不下发批次 RPC）", async () => {
     const { tools, requests } = batchHarness();
-    const tool = toolByName(tools, "ssh_exec_multi");
-    await expect(tool.execute("id", { hosts: ["不存在"], command: "uptime" }, undefined, undefined, undefined as never)).rejects.toThrow(/未找到主机「不存在」/u);
-    await expect(tool.execute("id", { groups: ["不存在"], command: "uptime" }, undefined, undefined, undefined as never)).rejects.toThrow(/未找到分组/u);
+    const tool = toolByName(tools, "ssh_batch");
+    await expect(tool.execute("id", { action: "run", hosts: ["不存在"], command: "uptime" }, undefined, undefined, undefined as never)).rejects.toThrow(/未找到主机「不存在」/u);
+    await expect(tool.execute("id", { action: "run", groups: ["不存在"], command: "uptime" }, undefined, undefined, undefined as never)).rejects.toThrow(/未找到分组/u);
     // 只有两次 hosts 查询，没有 batch-exec。
     expect(requests.map((item) => (item.request as { op: string }).op)).toEqual(["hosts", "hosts"]);
   });
 
   it("危险命令的确认标志原样透传（主进程据此放行）", async () => {
     const { tools, requests } = batchHarness();
-    const tool = toolByName(tools, "ssh_exec_multi");
-    await tool.execute("id", { hosts: ["生产一"], command: "systemctl restart nginx", confirmDangerous: true }, undefined, undefined, undefined as never);
+    const tool = toolByName(tools, "ssh_batch");
+    await tool.execute("id", { action: "run", hosts: ["生产一"], command: "systemctl restart nginx", confirmDangerous: true }, undefined, undefined, undefined as never);
     expect(requests[1]!.request).toMatchObject({ op: "batch-exec", confirmDangerous: true });
+  });
+
+  it("支持 cancel 动作取消运行中的批次", async () => {
+    const { tools, requests } = batchHarness();
+    const tool = toolByName(tools, "ssh_batch");
+    const result = await tool.execute("id", { action: "cancel", batchId: "batch-1" }, undefined, undefined, undefined as never);
+    expect(requests[0]!.request).toEqual({ op: "batch-cancel", batchId: "batch-1" });
+    expect(JSON.stringify(result)).toContain("已取消批次 batch-1");
   });
 });

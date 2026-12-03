@@ -227,18 +227,92 @@ function commandSegments(command: string): string[] {
   return command.split(/[\r\n;]+|&&|\|\||[|]/).map((segment) => segment.trim()).filter(Boolean);
 }
 
-/** `rm -r[f] 系统路径` 的识别（返回命中的目标，空数组 = 不危险）。 */
-function rmSystemTargets(segment: string): string[] {
-  const tokens = segment.split(/\s+/).filter(Boolean);
+/** 包装命令及其需要吞掉一个参数值的选项（例如 `sudo -u root`、`nice -n 10`）。 */
+const COMMAND_WRAPPERS = new Set(["sudo", "doas", "env", "nice", "nohup", "time", "xargs", "command", "exec"]);
+const WRAPPER_VALUE_FLAGS: Record<string, Set<string>> = {
+  sudo: new Set(["-u", "--user", "-g", "--group", "-C", "-h", "-p", "-r", "-t", "-T", "-U", "-D", "-R"]),
+  doas: new Set(["-u", "-C"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+  nice: new Set(["-n", "--adjustment"]),
+  xargs: new Set(["-I", "-L", "-n", "-P", "-d", "-E", "-s", "-a"])
+};
+
+/** 简单按 shell 引号规则拆词（保留引号剥离后的内容，支持单/双引号包裹的子命令）。 */
+function splitShellTokens(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  let escape = false;
+  for (let index = 0; index < segment.length; index += 1) {
+    const ch = segment[index]!;
+    if (escape) {
+      current += ch;
+      escape = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escape = true;
+      continue;
+    }
+    if (quote) {
+      if (ch === quote) quote = undefined;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+/** 跳过 sudo/doas/env/nice/xargs 等前缀包装、它们的参数与环境变量赋值，返回真实命令名（取 basename）与参数。 */
+function commandTokens(segment: string): { name: string; args: string[] } {
+  const tokens = splitShellTokens(segment);
   let index = 0;
-  // 前缀包装：sudo / doas / env / nice / nohup / xargs（`xargs rm -rf /` 一样致命）。
-  while (index < tokens.length && /^(sudo|doas|env|nice|nohup|time|xargs)$/.test(tokens[index]!)) index += 1;
-  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index]!)) index += 1;
-  if (tokens[index] !== "rm") return [];
+  while (index < tokens.length) {
+    const base = tokens[index]!.split("/").pop() ?? tokens[index]!;
+    if (COMMAND_WRAPPERS.has(base)) {
+      index += 1;
+      const valueFlags = WRAPPER_VALUE_FLAGS[base];
+      while (index < tokens.length) {
+        const flag = tokens[index]!;
+        if (flag === "--") {
+          index += 1;
+          break;
+        }
+        if (!flag.startsWith("-") || flag === "-") break;
+        index += 1;
+        if (valueFlags?.has(flag) && index < tokens.length) index += 1;
+      }
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index]!)) {
+      index += 1;
+      continue;
+    }
+    break;
+  }
+  const rawName = tokens[index] ?? "";
+  return { name: rawName.split("/").pop() ?? rawName, args: tokens.slice(index + 1) };
+}
+
+/** `rm -r[f] 系统路径` 的识别（兼容 `/bin/rm`、`sudo -u root rm` 等包装；返回命中目标）。 */
+function rmSystemTargets(name: string, args: string[]): string[] {
+  if (name !== "rm") return [];
   let recursive = false;
   const targets: string[] = [];
-  for (index += 1; index < tokens.length; index += 1) {
-    const token = tokens[index]!;
+  for (const token of args) {
     if (token === "--") continue;
     if (token.startsWith("--")) {
       if (token === "--recursive") recursive = true;
@@ -254,49 +328,48 @@ function rmSystemTargets(segment: string): string[] {
   return targets.filter(isSystemTarget);
 }
 
-const COMMAND_WRAPPERS = ["sudo", "doas", "env", "nohup", "time", "command", "exec"] as const;
-
-/** 段内的命令名与它后面的参数（跳过 sudo/doas/env 包装与前缀赋值，`full`/`bash` 路径都认）。 */
-function commandTokens(segment: string): { name: string; args: string[] } {
-  const tokens = segment.split(/\s+/).filter(Boolean);
-  let index = 0;
-  while (index < tokens.length && COMMAND_WRAPPERS.includes(tokens[index] as (typeof COMMAND_WRAPPERS)[number])) index += 1;
-  while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index]!)) index += 1;
-  const name = tokens[index] ?? "";
-  return { name: name.split("/").pop() ?? name, args: tokens.slice(index + 1) };
-}
-
 /**
  * 批量执行的危险命令识别（规则只有一份：渲染端据此弹确认框，主进程据此拒绝
  * 未确认的批次）。
  *
- * 覆盖面刻意克制——宁可漏判可回滚的普通命令，也不要让「批量跑一次 `systemctl restart
- * nginx`」变成每次都要点确认的噪音；命中项都必须指向「不可回滚 / 直接打断服务」：
- * 删系统路径、格式化、裸写块设备、关机重启、停/禁系统服务、整机杀进程、根目录改权限。
+ * 命中项指向「不可回滚 / 直接打断多机服务」的操作：删系统路径、格式化、裸写块设备、
+ * 关机重启、停/重启/禁用系统服务、整机杀进程、根目录改权限；同时解包 `sudo -u ...`、
+ * 绝对路径（如 `/bin/rm`）与 `sh/bash -c "..."` / `eval "..."` 子命令。
  */
 export function detectDangerousCommands(command: string): string[] {
   const hits: string[] = [];
   const push = (label: string): void => {
     if (!hits.includes(label)) hits.push(label);
   };
-  for (const segment of commandSegments(command)) {
-    const rmTargets = rmSystemTargets(segment);
-    if (rmTargets.length > 0) push(`递归删除系统路径（rm -rf ${rmTargets.join(" ")}）`);
-    const { name, args } = commandTokens(segment);
-    if (/^mkfs(\..+)?$/.test(name) || name === "mke2fs") push(`格式化文件系统（${name}）`);
-    if (name === "dd" && /\bof=\/dev\//.test(segment)) push("直接写入块设备（dd of=/dev/…）");
-    if (/^(shutdown|reboot|halt|poweroff)$/.test(name)) push(`关机/重启（${name}）`);
-    if (name === "killall5") push("杀死全部进程（killall5）");
-    if (name === "init" && args.some((arg) => arg === "0" || arg === "6")) push("切换运行级别（init 0/6，等同关机/重启）");
-    const action = args.find((arg) => !arg.startsWith("-"));
-    if (name === "systemctl" && action && /^(stop|restart|try-restart|reload-or-restart|disable|mask|kill|poweroff|reboot|halt)$/.test(action)) {
-      push(`操作系统服务（systemctl ${action}）`);
+  const inspect = (source: string, depth: number): void => {
+    if (depth > 3) return;
+    for (const segment of commandSegments(source)) {
+      const { name, args } = commandTokens(segment);
+      // 递归解包 `sh/bash/dash/zsh/ksh -c "..."` 与 `eval "..."`
+      if (/^(sh|bash|dash|zsh|ksh|ash)$/.test(name)) {
+        const cIndex = args.findIndex((arg) => /^-[a-zA-Z]*c$/.test(arg));
+        if (cIndex >= 0 && args[cIndex + 1]) inspect(args[cIndex + 1]!, depth + 1);
+      } else if (name === "eval" && args.length > 0) {
+        inspect(args.join(" "), depth + 1);
+      }
+      const rmTargets = rmSystemTargets(name, args);
+      if (rmTargets.length > 0) push(`递归删除系统路径（rm -rf ${rmTargets.join(" ")}）`);
+      if (/^mkfs(\..+)?$/.test(name) || name === "mke2fs") push(`格式化文件系统（${name}）`);
+      if (name === "dd" && args.some((arg) => /^of=\/dev\//.test(arg))) push("直接写入块设备（dd of=/dev/…）");
+      if (/^(shutdown|reboot|halt|poweroff)$/.test(name)) push(`关机/重启（${name}）`);
+      if (name === "killall5") push("杀死全部进程（killall5）");
+      if (name === "init" && args.some((arg) => arg === "0" || arg === "6")) push("切换运行级别（init 0/6，等同关机/重启）");
+      const action = args.find((arg) => !arg.startsWith("-"));
+      if (name === "systemctl" && action && /^(stop|restart|try-restart|reload-or-restart|disable|mask|kill|poweroff|reboot|halt)$/.test(action)) {
+        push(`操作系统服务（systemctl ${action}）`);
+      }
+      if (name === "service" && action && /^(stop|restart)$/.test(action)) push(`操作系统服务（service ${action}）`);
+      if (name === "chmod" && args.some((arg) => /^-[a-zA-Z]*R$/.test(arg) || arg === "--recursive") && args.some((arg) => /^7{3,4}$/.test(arg)) && args.some((arg) => arg === "/")) {
+        push("对根目录递归改权限（chmod -R 777 /）");
+      }
     }
-    if (name === "service" && action && /^(stop|restart)$/.test(action)) push(`操作系统服务（service ${action}）`);
-    if (name === "chmod" && /\s-[a-zA-Z]*R/.test(segment) && /(^|\s)7{3,4}(\s|$)/.test(segment) && /(^|\s)\/(\s|$)/.test(segment)) {
-      push("对根目录递归改权限（chmod -R 777 /）");
-    }
-  }
+  };
+  inspect(command, 0);
   return hits;
 }
 

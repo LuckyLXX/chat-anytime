@@ -369,6 +369,11 @@ describe("detectDangerousCommands", () => {
     expect(detectDangerousCommands("systemctl stop firewalld")).toHaveLength(1);
     expect(detectDangerousCommands("killall5")).toHaveLength(1);
     expect(detectDangerousCommands("init 0")).toHaveLength(1);
+    // 绝对路径、带参包装与 sh/bash -c 子命令绕过防护
+    expect(detectDangerousCommands("/bin/rm -rf /")).toHaveLength(1);
+    expect(detectDangerousCommands("sudo -u root rm -rf /etc")).toHaveLength(1);
+    expect(detectDangerousCommands('bash -c "rm -rf /"')).toHaveLength(1);
+    expect(detectDangerousCommands("sudo -n -u root sh -c 'reboot'")).toHaveLength(1);
   });
 
   it("不误伤普通运维命令", () => {

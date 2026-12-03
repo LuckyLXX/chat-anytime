@@ -1,6 +1,6 @@
 import { Activity, ChevronDown, ChevronRight, Folder, LoaderCircle, Pencil, Play, Plus, Search, Server, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import type { SshGroupSummary, SshHostSummary } from "../../../shared/protocol";
+import type { SshAuthType, SshGroupSummary, SshHostSummary } from "../../../shared/protocol";
 import { SSH_BATCH_DEFAULT_CONCURRENCY, SSH_BATCH_DEFAULT_TIMEOUT_MS, SSH_BATCH_MAX_CONCURRENCY, SSH_BATCH_MAX_HOSTS, detectDangerousCommands } from "../../../shared/ssh-batch";
 import { sshEndpointKey } from "../../../shared/ssh-triage";
 import { SshBatchBar } from "./SshBatchBar";
@@ -20,7 +20,7 @@ import { SshTriagePanel } from "./SshTriagePanel";
  */
 type HostDraftState =
   | { mode: "idle" }
-  | { mode: "editing"; source?: SshHostSummary; name: string; address: string; port: string; username: string; password: string; groupId: string; error?: string; saving: boolean };
+  | { mode: "editing"; source?: SshHostSummary; name: string; address: string; port: string; username: string; authType: SshAuthType; privateKeyPath: string; password: string; groupId: string; error?: string; saving: boolean };
 
 type GroupDraftState =
   | { mode: "idle" }
@@ -35,7 +35,7 @@ type HostTestState =
   | { phase: "ok"; roundTripMs: number; connectMs?: number }
   | { phase: "error"; error: string };
 
-const EMPTY_HOST_DRAFT: Omit<Extract<HostDraftState, { mode: "editing" }>, "mode"> = { name: "", address: "", port: "22", username: "root", password: "", groupId: "", saving: false };
+const EMPTY_HOST_DRAFT: Omit<Extract<HostDraftState, { mode: "editing" }>, "mode"> = { name: "", address: "", port: "22", username: "root", authType: "password", privateKeyPath: "", password: "", groupId: "", saving: false };
 
 /** 未分组的 bucket 键（真实分组用其 id）。 */
 const UNGROUPED_KEY = "__ungrouped__";
@@ -115,7 +115,7 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
   useEffect(() => window.piDesktop.onSshHostsChanged(() => { void refresh(); }), [refresh]);
 
   const beginCreateHost = (groupId = ""): void => setDraft({ mode: "editing", ...EMPTY_HOST_DRAFT, groupId });
-  const beginEditHost = (host: SshHostSummary): void => setDraft({ mode: "editing", source: host, name: host.name, address: host.host, port: String(host.port), username: host.username, password: "", groupId: host.groupId ?? "", saving: false });
+  const beginEditHost = (host: SshHostSummary): void => setDraft({ mode: "editing", source: host, name: host.name, address: host.host, port: String(host.port), username: host.username, authType: host.authType ?? "password", privateKeyPath: host.privateKeyPath ?? "", password: "", groupId: host.groupId ?? "", saving: false });
 
   const saveHostDraft = async (): Promise<void> => {
     if (draft.mode !== "editing") return;
@@ -130,10 +130,12 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
           host: draft.address,
           port: Number.isFinite(portValue) ? portValue : 22,
           username: draft.username,
+          ...(draft.authType !== "password" ? { authType: draft.authType } : draft.source?.authType ? { authType: "password" } : {}),
+          ...(draft.authType === "privateKey" ? { privateKeyPath: draft.privateKeyPath } : {}),
           // 空串 = 显式移出分组（undefined 会保留原值，仅新建时等价未分组）。
           ...(draft.groupId ? { groupId: draft.groupId } : draft.source ? { groupId: "" } : {})
         },
-        ...(draft.password.length > 0 ? { password: draft.password } : {})
+        ...(draft.authType !== "agent" && draft.password.length > 0 ? { password: draft.password } : {})
       });
       if (result.kind === "host-saved") {
         setDraft({ mode: "idle" });
@@ -200,7 +202,7 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
 
   const removeGroup = async (group: SshGroupSummary, memberCount: number): Promise<void> => {
     const suffix = memberCount > 0 ? `组内 ${memberCount} 台主机将移入「未分组」，不会被删除。` : "分组内没有主机。";
-    if (!window.confirm(`删除分组「${group.name}”？${suffix}`)) return;
+    if (!window.confirm(`删除分组「${group.name}」？${suffix}`)) return;
     try {
       await window.piDesktop.ssh({ type: "group.delete", groupId: group.id });
       await refresh();
@@ -339,7 +341,8 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
         <div className="ssh-host-meta">
           <strong>{host.name}</strong>
           <span title={test?.phase === "ok" && test.connectMs !== undefined ? `建连（TCP + 密钥交换 + 认证）${test.connectMs}ms` : undefined}>
-            {host.username}@{host.host}:{host.port}{host.hasPassword ? "" : " · 未存密码"}
+            {host.username}@{host.host}:{host.port}
+            {host.authType === "privateKey" ? " · 私钥" : host.authType === "agent" ? " · SSH Agent" : host.hasPassword ? "" : " · 未存密码"}
             {testLabel !== undefined && <span className={`ssh-host-test ${test?.phase ?? ""}`}> · {testLabel}</span>}
           </span>
           {test?.phase === "error" && <span className="ssh-host-test-error" title={test.error}>{test.error}</span>}
@@ -576,10 +579,35 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
               </select>
             </label>
             <label className="field">
-              <span>密码</span>
-              <input type="password" value={draft.password} onChange={(event) => setDraft({ ...draft, password: event.target.value })} placeholder={draft.source?.hasPassword ? "已保存（留空 = 不修改）" : "SSH 登录密码"} />
+              <span>认证方式</span>
+              <select value={draft.authType} onChange={(event) => setDraft({ ...draft, authType: event.target.value as SshAuthType })}>
+                <option value="password">密码</option>
+                <option value="privateKey">私钥文件</option>
+                <option value="agent">SSH Agent</option>
+              </select>
             </label>
           </div>
+          {draft.authType === "privateKey" && (
+            <label className="field">
+              <span>私钥路径</span>
+              <input value={draft.privateKeyPath} onChange={(event) => setDraft({ ...draft, privateKeyPath: event.target.value })} placeholder="例如：~/.ssh/id_ed25519" />
+            </label>
+          )}
+          {draft.authType !== "agent" && (
+            <label className="field">
+              <span>{draft.authType === "privateKey" ? "私钥口令（可选）" : "密码"}</span>
+              <input
+                type="password"
+                value={draft.password}
+                onChange={(event) => setDraft({ ...draft, password: event.target.value })}
+                placeholder={
+                  draft.authType === "privateKey"
+                    ? (draft.source?.hasPassword ? "已保存口令（留空 = 不修改）" : "无口令私钥可留空")
+                    : (draft.source?.hasPassword ? "已保存（留空 = 不修改）" : "SSH 登录密码")
+                }
+              />
+            </label>
+          )}
           {draft.error && <div className="ssh-form-error">{draft.error}</div>}
           <div className="ssh-form-actions">
             <button type="submit" className="primary-button" data-control="ssh-host-save" disabled={draft.saving}>

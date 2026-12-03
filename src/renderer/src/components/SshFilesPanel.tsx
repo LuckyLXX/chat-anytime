@@ -1,5 +1,5 @@
-import { AlertCircle, ArrowUp, Check, Download, File as FileIcon, Folder, FolderOpen, Home, LoaderCircle, RefreshCw, Upload, X } from "lucide-react";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { AlertCircle, ArrowUp, Check, Download, Eye, EyeOff, File as FileIcon, Folder, FolderOpen, Home, LoaderCircle, RefreshCw, Upload, X } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { SshEventData, SshRemoteEntry } from "../../../shared/protocol";
 
 /**
@@ -32,10 +32,15 @@ interface TransferState {
   transferred: number;
   total: number;
   state: "running" | "done" | "error" | "cancelled";
+  /** 实时估算速率（字节/秒），仅 running 时展示。 */
+  speedBps?: number;
   error?: string;
   /** done 且下载：工作区相对路径（用于「在文件夹中打开」）。 */
   relativePath?: string;
 }
+
+type SortKey = "name" | "size" | "mtime";
+type SortDir = "asc" | "desc";
 
 export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: { terminalId: string; workspace?: string; initialPath?: string; onError(message: string): void }): ReactNode {
   const [path, setPath] = useState<string>("");
@@ -45,8 +50,16 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
   const [selected, setSelected] = useState<string[]>([]);
   const [transfers, setTransfers] = useState<TransferState[]>([]);
   const [busy, setBusy] = useState(false);
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState("");
+  const [sortKey, setSortKey] = useState<SortKey>("name");
+  const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [showHidden, setShowHidden] = useState(true);
+  const [dragOver, setDragOver] = useState(false);
   // 传输 id 由渲染端生成（一次操作一个 base id，多文件在主进程拆成 base#N）。
   const transferSeqRef = useRef(0);
+  // 估算传输速率的增量采样表（transferId → 上次采样点与平滑速率）。
+  const speedRef = useRef(new Map<string, { at: number; bytes: number; speedBps: number }>());
   // 当前目录的 ref 镜像：传输事件的订阅回调里必须拿到**最新**路径（见文件头 ⓐ）。
   const pathRef = useRef(initialPath ?? "");
   const listRef = useRef<HTMLDivElement | undefined>(undefined);
@@ -89,6 +102,27 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
   useEffect(() => {
     const unsubscribe = window.piDesktop.onSshData(terminalId, (event: SshEventData) => {
       if (event.type !== "transfer") return;
+      let speedBps: number | undefined;
+      if (event.state === "running") {
+        const now = Date.now();
+        const prev = speedRef.current.get(event.transferId);
+        if (prev) {
+          const dt = (now - prev.at) / 1000;
+          const db = event.transferred - prev.bytes;
+          if (dt >= 0.15 && db >= 0) {
+            const instant = db / dt;
+            const smoothed = prev.speedBps > 0 ? prev.speedBps * 0.6 + instant * 0.4 : instant;
+            speedRef.current.set(event.transferId, { at: now, bytes: event.transferred, speedBps: smoothed });
+            speedBps = smoothed;
+          } else {
+            speedBps = prev.speedBps > 0 ? prev.speedBps : undefined;
+          }
+        } else {
+          speedRef.current.set(event.transferId, { at: now, bytes: event.transferred, speedBps: 0 });
+        }
+      } else {
+        speedRef.current.delete(event.transferId);
+      }
       setTransfers((current) => {
         const next = current.filter((item) => !matchesTransfer(item.transferId, event.transferId));
         return [...next, {
@@ -98,6 +132,7 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
           transferred: event.transferred,
           total: event.total,
           state: event.state,
+          ...(speedBps !== undefined && speedBps > 0 ? { speedBps } : {}),
           ...(event.error ? { error: event.error } : {}),
           ...(event.relativePath ? { relativePath: event.relativePath } : {})
         }].slice(-6);
@@ -122,9 +157,34 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
     void list(home);
   }, [list, home]);
 
+  const visibleEntries = useMemo(() => {
+    if (!entries) return undefined;
+    const filtered = showHidden ? entries : entries.filter((entry) => !entry.name.startsWith("."));
+    const dirFactor = sortDir === "asc" ? 1 : -1;
+    return [...filtered].sort((left, right) => {
+      const leftDir = left.kind === "directory";
+      const rightDir = right.kind === "directory";
+      if (leftDir !== rightDir) return leftDir ? -1 : 1;
+      if (sortKey === "size") return (left.size - right.size) * dirFactor || left.name.localeCompare(right.name);
+      if (sortKey === "mtime") return (left.mtimeMs - right.mtimeMs) * dirFactor || left.name.localeCompare(right.name);
+      return left.name.localeCompare(right.name) * dirFactor;
+    });
+  }, [entries, showHidden, sortKey, sortDir]);
+
+  const toggleSort = useCallback((key: SortKey): void => {
+    setSortKey((current) => {
+      if (current === key) {
+        setSortDir((dir) => (dir === "asc" ? "desc" : "asc"));
+        return current;
+      }
+      setSortDir(key === "name" ? "asc" : "desc");
+      return key;
+    });
+  }, []);
+
   const selectRow = useCallback((entry: SshRemoteEntry, index: number, modifiers: { shift: boolean; toggle: boolean }): void => {
     setSelected((current) => {
-      const all = entries ?? [];
+      const all = visibleEntries ?? [];
       if (modifiers.shift && anchorRef.current !== undefined) {
         const from = Math.min(anchorRef.current, index);
         const to = Math.max(anchorRef.current, index);
@@ -136,7 +196,7 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
       }
       return [entry.name];
     });
-  }, [entries]);
+  }, [visibleEntries]);
 
   const scrollRowIntoView = useCallback((name: string): void => {
     // 不走 querySelector + CSS.escape（happy-dom 没有 CSS.escape），逐行比对 dataset 名。
@@ -150,7 +210,7 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
   }, []);
 
   const onListKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    const all = entries ?? [];
+    const all = visibleEntries ?? [];
     if (all.length === 0) return;
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
       event.preventDefault();
@@ -181,13 +241,12 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
     if (!next) return;
     setSelected([next.name]);
     scrollRowIntoView(next.name);
-  }, [entries, goParent, enterDirectory, scrollRowIntoView, selected]);
+  }, [visibleEntries, goParent, enterDirectory, scrollRowIntoView, selected]);
 
-  const upload = useCallback(async (): Promise<void> => {
+  const uploadLocalPaths = useCallback(async (files: string[]): Promise<void> => {
+    if (files.length === 0) return;
     setBusy(true);
     try {
-      const files = await window.piDesktop.chooseSshUploadFiles(workspace);
-      if (files.length === 0) return;
       const base = `ui-upload-${++transferSeqRef.current}`;
       // 先用文件名占位显示（主进程的 running 事件随后覆盖）。
       setTransfers((current) => [...current, ...files.map((file, index) => ({
@@ -204,7 +263,58 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
     } finally {
       setBusy(false);
     }
-  }, [terminalId, workspace, onError]);
+  }, [terminalId, onError]);
+
+  const upload = useCallback(async (): Promise<void> => {
+    setBusy(true);
+    try {
+      const files = await window.piDesktop.chooseSshUploadFiles(workspace);
+      if (files.length === 0) return;
+      await uploadLocalPaths(files);
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }, [workspace, uploadLocalPaths, onError]);
+
+  const onDragOver = useCallback((event: ReactDragEvent<HTMLDivElement>): void => {
+    if (!pathRef.current || busy) return;
+    if (event.dataTransfer?.types?.includes("Files")) {
+      event.preventDefault();
+      setDragOver(true);
+    }
+  }, [busy]);
+
+  const onDragLeave = useCallback((event: ReactDragEvent<HTMLDivElement>): void => {
+    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false);
+  }, []);
+
+  const onDrop = useCallback((event: ReactDragEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    setDragOver(false);
+    if (!pathRef.current || busy) return;
+    const dropped = Array.from(event.dataTransfer?.files ?? [])
+      .map((file) => (file as File & { path?: string }).path ?? "")
+      .filter((filePath) => filePath.length > 0);
+    if (dropped.length === 0) {
+      onError("未能读取拖入文件的本地路径，请改用上方「上传」按钮选择文件");
+      return;
+    }
+    void uploadLocalPaths(dropped);
+  }, [busy, uploadLocalPaths, onError]);
+
+  const beginEditPath = useCallback((): void => {
+    if (!pathRef.current || loading) return;
+    setPathDraft(pathRef.current);
+    setEditingPath(true);
+  }, [loading]);
+
+  const commitPathDraft = useCallback((): void => {
+    const next = pathDraft.trim();
+    setEditingPath(false);
+    if (next && next !== pathRef.current) void list(next);
+  }, [pathDraft, list]);
 
   const download = useCallback(async (): Promise<void> => {
     // 目录不能下载（远端不做递归），选中里只挑普通文件。
@@ -261,21 +371,59 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
   const atRoot = path === "/";
 
   return (
-    <div className="ssh-files" data-pane="ssh-files">
+    <div
+      className={`ssh-files${dragOver ? " drag-over" : ""}`}
+      data-pane="ssh-files"
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div className="ssh-files-toolbar">
         <div className="ssh-files-nav">
           <button type="button" className="ssh-files-navbtn" title="上一级" aria-label="上一级" onClick={goParent} disabled={atRoot || loading}><ArrowUp size={14} /></button>
           <button type="button" className="ssh-files-navbtn" title={home ? `主目录 ${home}` : "主目录"} aria-label="主目录" onClick={goHome} disabled={!home || path === home || loading}><Home size={14} /></button>
         </div>
-        <div className="ssh-files-path" title={path || "…"}>
-          {crumb.map((segment, index) => (
-            <Fragment key={`${segment.target}-${index}`}>
-              {index > 0 && <span className="ssh-files-sep">/</span>}
-              <button type="button" className="ssh-files-crumb" onClick={() => void list(segment.target)}>{segment.label}</button>
-            </Fragment>
-          ))}
-        </div>
+        {editingPath ? (
+          <form
+            className="ssh-files-path"
+            onSubmit={(event) => {
+              event.preventDefault();
+              commitPathDraft();
+            }}
+          >
+            <input
+              className="ssh-files-path-input"
+              aria-label="输入远端目录路径"
+              value={pathDraft}
+              autoFocus
+              onChange={(event) => setPathDraft(event.target.value)}
+              onBlur={commitPathDraft}
+              onKeyDown={(event) => {
+                if (event.key === "Escape") setEditingPath(false);
+              }}
+            />
+          </form>
+        ) : (
+          <div className="ssh-files-path" title={path ? `${path}（双击手动输入路径）` : "…"} onDoubleClick={beginEditPath}>
+            {crumb.map((segment, index) => (
+              <Fragment key={`${segment.target}-${index}`}>
+                {index > 0 && <span className="ssh-files-sep">/</span>}
+                <button type="button" className="ssh-files-crumb" onClick={() => void list(segment.target)}>{segment.label}</button>
+              </Fragment>
+            ))}
+          </div>
+        )}
         <div className="ssh-files-toolbar-actions">
+          <button
+            type="button"
+            className="ssh-files-navbtn"
+            title={showHidden ? "隐藏以 . 开头的文件" : "显示隐藏文件"}
+            aria-label={showHidden ? "隐藏点文件" : "显示点文件"}
+            aria-pressed={showHidden}
+            onClick={() => setShowHidden((value) => !value)}
+          >
+            {showHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+          </button>
           <button type="button" className="ssh-files-navbtn" title="刷新当前目录" aria-label="刷新当前目录" onClick={refresh} disabled={loading}><RefreshCw className={loading ? "spinning" : undefined} size={14} /></button>
           <span className="ssh-files-toolbar-divider" aria-hidden="true" />
           <button type="button" className="ssh-files-action primary ssh-files-upload" data-control="ssh-upload" onClick={() => void upload()} disabled={busy || !path} title={path ? `上传到这个目录：${path}` : "正在读取远端目录…"}>
@@ -294,11 +442,17 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
         </div>
       </div>
 
-      <div className="ssh-files-columns" aria-hidden="true">
+      <div className="ssh-files-columns">
         <span />
-        <span>名称</span>
-        <span className="num">大小</span>
-        <span className="num">修改时间</span>
+        <button type="button" className="ssh-files-col-btn" onClick={() => toggleSort("name")}>
+          名称{sortKey === "name" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+        </button>
+        <button type="button" className="ssh-files-col-btn num" onClick={() => toggleSort("size")}>
+          大小{sortKey === "size" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+        </button>
+        <button type="button" className="ssh-files-col-btn num" onClick={() => toggleSort("mtime")}>
+          修改时间{sortKey === "mtime" ? (sortDir === "asc" ? " ↑" : " ↓") : ""}
+        </button>
       </div>
 
       <div
@@ -311,9 +465,9 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
         ref={(element) => { listRef.current = element ?? undefined; }}
         onKeyDown={onListKeyDown}
       >
-        {loading && entries === undefined && <div className="ssh-files-empty"><LoaderCircle className="spinning" size={16} /><span>读取目录中…</span></div>}
-        {entries?.length === 0 && !loading && <div className="ssh-files-empty"><FolderOpen size={20} /><span>目录为空</span><span className="ssh-files-empty-hint">可以用上方「上传」往这里放文件</span></div>}
-        {entries?.map((entry, index) => {
+        {loading && visibleEntries === undefined && <div className="ssh-files-empty"><LoaderCircle className="spinning" size={16} /><span>读取目录中…</span></div>}
+        {visibleEntries?.length === 0 && !loading && <div className="ssh-files-empty"><FolderOpen size={20} /><span>{entries && entries.length > 0 ? "当前目录下全是隐藏文件" : "目录为空"}</span><span className="ssh-files-empty-hint">可以用上方「上传」或拖入本地文件</span></div>}
+        {visibleEntries?.map((entry, index) => {
           const isSelected = selected.includes(entry.name);
           return (
             <button
@@ -351,8 +505,9 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
 function TransferRow({ transfer, onCancel, onReveal }: { transfer: TransferState; onCancel(transferId: string): void; onReveal(relativePath: string): void }): ReactNode {
   const percent = transfer.total > 0 ? Math.min(100, Math.round((transfer.transferred / transfer.total) * 100)) : 0;
   const label = transfer.direction === "upload" ? "上传" : "下载";
+  const speedText = transfer.state === "running" && transfer.speedBps && transfer.speedBps > 0 ? ` · ${formatBytes(Math.round(transfer.speedBps))}/s` : "";
   const meta = transfer.state === "running"
-    ? `${transfer.total > 0 ? `${percent}% · ` : ""}${formatBytes(transfer.transferred)}${transfer.total > 0 ? ` / ${formatBytes(transfer.total)}` : ""}`
+    ? `${transfer.total > 0 ? `${percent}% · ` : ""}${formatBytes(transfer.transferred)}${transfer.total > 0 ? ` / ${formatBytes(transfer.total)}` : ""}${speedText}`
     : transfer.state === "done"
       ? formatBytes(transfer.transferred)
       : transfer.state === "cancelled"

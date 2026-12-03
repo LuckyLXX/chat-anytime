@@ -43,9 +43,10 @@ describe("desktop tool permissions", () => {
     // 云服务器命令无 checkpoint 可回滚，workspace 模式不自动放行；权限卡的
     // allow-session 是保留的自动放行路径。
     expect(toolRisk(undefined, "ssh_exec", { command: "rm -rf /tmp/x" })).toBe("ssh");
-    // 批量执行同轴（一次作用于多台，更值得确认）；结果读取是只读观察，与 ssh_read 同免门。
-    expect(toolRisk(undefined, "ssh_exec_multi", { hosts: ["prod"], command: "uptime" })).toBe("ssh");
-    expect(toolRisk(undefined, "ssh_exec_multi_result", { batchId: "batch-1" })).toBeUndefined();
+    // 批量执行：run/cancel 同轴（一次作用于多台，更值得确认）；status 是只读观察，与 ssh_read 同免门。
+    expect(toolRisk(undefined, "ssh_batch", { action: "run", hosts: ["prod"], command: "uptime" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_batch", { action: "cancel", batchId: "batch-1" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_batch", { action: "status", batchId: "batch-1" })).toBeUndefined();
     expect(toolRisk(undefined, "ssh_connect", { host: "prod" })).toBe("ssh");
     expect(toolRisk(undefined, "ssh_write", { data: "y\n" })).toBe("ssh");
     expect(toolRisk(undefined, "ssh_close", {})).toBe("ssh");
@@ -54,20 +55,19 @@ describe("desktop tool permissions", () => {
     expect(toolRisk(undefined, "ssh_download", { remotePath: "/var/log/app.log" })).toBe("ssh");
     expect(toolRisk(undefined, "ssh_hosts", {})).toBeUndefined();
     expect(toolRisk(undefined, "ssh_read", {})).toBeUndefined();
-    // 指纹信任与主机建管同轴：前者等于接受该主机身份，后两者改主机清单
-    // （删除会一并清掉已存密码），都是有真实副作用、不可回滚的动作。
-    expect(toolRisk(undefined, "ssh_trust_fingerprint", { host: "prod" })).toBe("ssh");
-    expect(toolRisk(undefined, "ssh_host_save", { name: "prod", address: "10.0.0.8", username: "root" })).toBe("ssh");
-    expect(toolRisk(undefined, "ssh_host_delete", { host: "prod" })).toBe("ssh");
-    // 批量导入与分组管理同轴：一次改一批配置 / 删分组会让组内主机回落未分组。
-    expect(toolRisk(undefined, "ssh_host_import", { hosts: [{ name: "a", address: "1.2.3.4", username: "root" }] })).toBe("ssh");
-    expect(toolRisk(undefined, "ssh_group_save", { name: "生产环境" })).toBe("ssh");
-    expect(toolRisk(undefined, "ssh_group_delete", { group: "生产环境" })).toBe("ssh");
-    expect(permissionAction("read-only", "ssh_host_save", "ssh")).toBe("deny");
-    expect(permissionAction("workspace", "ssh_trust_fingerprint", "ssh")).toBe("ask");
-    expect(permissionAction("workspace", "ssh_host_import", "ssh")).toBe("ask");
-    expect(permissionAction("full", "ssh_host_delete", "ssh")).toBe("allow");
-    expect(permissionAction("full", "ssh_group_delete", "ssh")).toBe("allow");
+    // 配置与指纹管理收口在 ssh_manage：写入指纹库 / 增删改主机或分组均为真实副作用。
+    expect(toolRisk(undefined, "ssh_manage", { action: "trust_fingerprint", host: "prod" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_manage", { action: "host_save", name: "prod", address: "10.0.0.8", username: "root" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_manage", { action: "host_delete", host: "prod" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_manage", { action: "host_import", hosts: [{ name: "a", address: "1.2.3.4", username: "root" }] })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_manage", { action: "group_save", name: "生产环境" })).toBe("ssh");
+    expect(toolRisk(undefined, "ssh_manage", { action: "group_delete", group: "生产环境" })).toBe("ssh");
+    expect(permissionAction("read-only", "ssh_manage", "ssh")).toBe("deny");
+    expect(permissionAction("workspace", "ssh_manage", "ssh")).toBe("ask");
+    expect(permissionAction("full", "ssh_manage", "ssh")).toBe("allow");
+    expect(permissionAction("read-only", "ssh_batch", "ssh")).toBe("deny");
+    expect(permissionAction("workspace", "ssh_batch", "ssh")).toBe("ask");
+    expect(permissionAction("full", "ssh_batch", "ssh")).toBe("allow");
     expect(permissionAction("read-only", "ssh_exec", "ssh")).toBe("deny");
     expect(permissionAction("workspace", "ssh_exec", "ssh")).toBe("ask");
     expect(permissionAction("full", "ssh_exec", "ssh")).toBe("allow");

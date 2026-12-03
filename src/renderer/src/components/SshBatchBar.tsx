@@ -1,9 +1,10 @@
-import { CheckCircle2, ChevronDown, ChevronRight, Copy, LoaderCircle, Square, Terminal, X, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Copy, LoaderCircle, RotateCw, Square, Terminal, X, XCircle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   SSH_BATCH_HOST_STATUS_LABELS,
   SSH_BATCH_STATUS_LABELS,
   describeBatchHostRow,
+  detectDangerousCommands,
   type SshBatchHostRow,
   type SshBatchSummary
 } from "../../../shared/ssh-batch";
@@ -55,6 +56,7 @@ export function SshBatchBar({ refreshSignal = 0, onOpenHost }: SshBatchBarProps)
   const [outputs, setOutputs] = useState<Record<string, { stdout: string; stderr: string }>>({});
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [onlyProblems, setOnlyProblems] = useState(false);
   // 只为让「耗时」在运行中继续跳（事件不是时钟）；值为渲染次数，不参与计算。
   const [, setTicker] = useState(0);
 
@@ -118,6 +120,49 @@ export function SshBatchBar({ refreshSignal = 0, onOpenHost }: SshBatchBarProps)
   const totals = batch.totals;
   const elapsedMs = (batch.endedAt ?? Date.now()) - batch.createdAt;
   const percent = totals.total === 0 ? 0 : Math.round((totals.done / totals.total) * 100);
+  const problemRows = batch.hosts.filter((row) => row.status === "failed" || row.status === "error");
+  const visibleRows = onlyProblems && problemRows.length > 0 ? problemRows : batch.hosts;
+
+  const copySummary = (): void => {
+    const lines = [
+      `批量执行 ${batch.title} · ${SSH_BATCH_STATUS_LABELS[batch.status]}（成功 ${totals.success} / 失败 ${totals.failed} / 出错 ${totals.error} / 共 ${totals.total}）`,
+      `命令：${batch.command}`,
+      ...batch.hosts.map((row) => `- ${row.hostName}（${row.endpoint}）· ${SSH_BATCH_HOST_STATUS_LABELS[row.status]}${row.exitCode !== null ? ` · 退出码 ${row.exitCode}` : ""} · ${describeBatchHostRow(row)}`)
+    ];
+    void navigator.clipboard?.writeText(lines.join("\n")).then(() => setNotice("已复制整批执行摘要"), () => setNotice("无法访问剪贴板"));
+  };
+
+  const retryFailedHosts = async (): Promise<void> => {
+    if (busy || running || problemRows.length === 0) return;
+    const dangerous = detectDangerousCommands(batch.command);
+    if (dangerous.length > 0) {
+      const ok = window.confirm(`重试的命令属于危险操作（${dangerous.join("；")}），确认在 ${problemRows.length} 台失败主机上再次执行？`);
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const result = await window.piDesktop.ssh({
+        type: "ssh.batch.start",
+        hostIds: problemRows.map((row) => row.hostId),
+        command: batch.command,
+        timeoutMs: batch.timeoutMs,
+        concurrency: batch.concurrency,
+        title: `重试失败（${problemRows.length} 台）`,
+        ...(dangerous.length > 0 ? { confirmDangerous: true } : {})
+      });
+      if (result.kind === "ssh-batch") {
+        setActiveId(result.batch.id);
+        setOpenHostId("");
+        setOnlyProblems(false);
+        setNotice(`已对 ${problemRows.length} 台失败主机发起重试`);
+        await refresh();
+      }
+    } catch (error) {
+      setNotice(`重试失败：${errorMessageOf(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const copyHost = (row: SshBatchHostRow): void => {
     const output = outputs[row.hostId];
@@ -225,11 +270,33 @@ export function SshBatchBar({ refreshSignal = 0, onOpenHost }: SshBatchBarProps)
       </div>
       {!collapsed && (
         <>
-          <p className="ssh-batch-command" title={batch.command}>
-            命令：<code>{commandHead(batch.command)}</code>
-          </p>
+          <div className="ssh-batch-command-row">
+            <p className="ssh-batch-command" title={batch.command}>
+              命令：<code>{commandHead(batch.command)}</code>
+            </p>
+            <div className="ssh-batch-subactions">
+              {problemRows.length > 0 && (
+                <button
+                  type="button"
+                  className={`ghost-button${onlyProblems ? " active" : ""}`}
+                  aria-pressed={onlyProblems}
+                  onClick={() => setOnlyProblems((value) => !value)}
+                >
+                  {onlyProblems ? `显示全部（${batch.hosts.length}）` : `仅看异常（${problemRows.length}）`}
+                </button>
+              )}
+              {!running && problemRows.length > 0 && (
+                <button type="button" className="ghost-button" disabled={busy} onClick={() => void retryFailedHosts()}>
+                  <RotateCw size={12} />重试失败（{problemRows.length}）
+                </button>
+              )}
+              <button type="button" className="ghost-button" onClick={copySummary}>
+                <Copy size={12} />复制汇总
+              </button>
+            </div>
+          </div>
           <ul className="ssh-batch-hosts">
-            {batch.hosts.map((row) => (
+            {visibleRows.map((row) => (
               <li key={row.hostId} className={`ssh-batch-host ${row.status}`}>
                 <button
                   type="button"

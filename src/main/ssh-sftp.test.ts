@@ -119,6 +119,7 @@ describe("ssh-sftp pure helpers", () => {
 type Listener = (...args: never[]) => void;
 
 class FakeSftp implements SshSftpLike {
+  read?: SshSftpLike["read"];
   files = new Map<string, Buffer>();
   dirs = new Set<string>(["/"]);
   home = "/root";
@@ -691,5 +692,49 @@ describe("SshSftpTransferService file access sanity", () => {
     sftp.files.set("/root/ok.txt", Buffer.from("fine"));
     const outcome = await service.download("t1", { remotePath: "/root/ok.txt", localDir: join(dir, "nested") });
     await expect(access(outcome.path)).resolves.toBeUndefined();
+  });
+
+  it("uses concurrent OPEN/READ/CLOSE pipeline with short reads and out-of-order replies", async () => {
+    const { service, sftp, dir } = createHarness();
+    const payload = Buffer.alloc(100_000, 0);
+    for (let i = 0; i < payload.length; i += 1) payload[i] = (i * 31) & 0xff;
+    sftp.files.set("/root/multi.bin", payload);
+
+    let peakInflight = 0;
+    let currentInflight = 0;
+    // 模拟支持并发 READ、每次最多吐 12KB 短读、且乱序延迟返回的远端 SFTP 服务。
+    sftp.open = (path, _flags, callback) => {
+      if (!sftp.files.has(path)) {
+        callback(new Error("ENOENT"), undefined);
+        return;
+      }
+      setTimeout(() => callback(undefined, Buffer.from(path)), 2);
+    };
+    sftp.read = (handle, buffer, offset, length, position, callback) => {
+      const content = sftp.files.get(handle.toString("utf8"));
+      if (!content) {
+        callback(new Error("EBADF"), 0, buffer, position);
+        return;
+      }
+      currentInflight += 1;
+      peakInflight = Math.max(peakInflight, currentInflight);
+      const delay = (position / 1024) % 2 === 0 ? 8 : 2;
+      setTimeout(() => {
+        currentInflight -= 1;
+        if (position >= content.length) {
+          callback(undefined, 0, buffer, position);
+          return;
+        }
+        const chunkLen = Math.min(length, 12_000, content.length - position);
+        content.copy(buffer, offset, position, position + chunkLen);
+        callback(undefined, chunkLen, buffer, position);
+      }, delay);
+    };
+    sftp.close = (_handle, callback) => setTimeout(() => callback(undefined), 1);
+
+    const outcome = await service.download("t-conc", { remotePath: "/root/multi.bin", localDir: dir });
+    expect(outcome.bytes).toBe(payload.length);
+    expect(peakInflight).toBeGreaterThan(1);
+    expect(readFileSync(outcome.path).equals(payload)).toBe(true);
   });
 });

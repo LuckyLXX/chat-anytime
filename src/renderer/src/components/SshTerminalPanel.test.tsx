@@ -125,15 +125,25 @@ it("断线提示在终端下方（不是遮罩），终端本体仍留在页面�
   expect(container.querySelector(".terminal-paste-confirm")).toBeNull();
   expect(container.querySelector('[data-testid="xterm-host"]')).not.toBeNull();
 });
-it("断线后「重新连接」重建终端并重新发起连接", async () => {
+it("断线后「重新连接」原地保留历史输出并重新发起连接", async () => {
   await mount();
   emit({ type: "status", terminalId: "t", status: "connected" });
   emit({ type: "status", terminalId: "t", status: "closed", detail: "链路中断" });
   const before = xtermProbe.mounts;
   await act(async () => (container.querySelector(".terminal-status-bar .primary-button") as HTMLButtonElement).click());
-  expect(xtermProbe.mounts).toBe(before + 1);
+  // 原地复用终端实例，不清空断线前的排查日志。
+  expect(xtermProbe.mounts).toBe(before);
   expect(ssh).toHaveBeenLastCalledWith({ type: "connect", terminalId: "t", hostId: "h", cols: 100, rows: 30 });
   expect(container.querySelector(".terminal-status-bar")).toBeNull();
+});
+it("指纹不一致失败时提供「清除旧指纹并重连」入口", async () => {
+  await mount();
+  emit({ type: "error", terminalId: "t", message: "主机指纹与已记录的不一致（可能是中间人攻击，或服务器重装/换 IP）" });
+  const resetBtn = [...container.querySelectorAll("button")].find((btn) => btn.textContent?.includes("清除旧指纹并重连")) as HTMLButtonElement | undefined;
+  expect(resetBtn).toBeDefined();
+  await act(async () => { resetBtn!.click(); });
+  expect(ssh).toHaveBeenCalledWith({ type: "host.reset-fingerprint", hostId: "h" });
+  expect(ssh).toHaveBeenLastCalledWith({ type: "connect", terminalId: "t", hostId: "h", cols: 100, rows: 30 });
 });
 it("指纹卡：信任后带 trustFingerprint 重发连接", async () => {
   await mount();

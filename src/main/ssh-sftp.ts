@@ -1,5 +1,5 @@
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, rename as renameLocal, stat, unlink } from "node:fs/promises";
+import { mkdir, open, rename as renameLocal, stat, unlink, type FileHandle } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 
 import { DOWNLOAD_DIR_SEGMENTS, sanitizeDownloadName } from "./browser-downloads.js";
@@ -47,6 +47,13 @@ const UPLOAD_CHUNK_BYTES = 64 * 1024;
  */
 const UPLOAD_CONCURRENCY = 8;
 
+/**
+ * 下载流水线的单块大小与并发度：OpenSSH sftp-server 单次 READ 上限常为 32KB，
+ * 16 × 32KB = 512KB 在途窗口（与上传 8 × 64KB 对等），避免高 RTT 链路被串行读流锁死。
+ */
+const DOWNLOAD_CHUNK_BYTES = 32 * 1024;
+const DOWNLOAD_CONCURRENCY = 16;
+
 /** 传输默认/最大等待（与 ssh_exec 同量级，但传输普遍更久，故单独放宽）。
  *
  * 口径是**空闲超时**（「多久没有字节进展」），不是总时长：旧实现把它当总时长预算，导致
@@ -92,13 +99,18 @@ export interface SshSftpLike {
   stat(path: string, callback: (error: Error | undefined, stats: SshRemoteStats | undefined) => void): void;
   realpath(path: string, callback: (error: Error | undefined, resolved: string | undefined) => void): void;
   unlink(path: string, callback: (error: Error | undefined) => void): void;
-  /** 远端读流（下载）。调用方负责 destroy。 */
+  /** 远端读流（下载回退路径：当服务端大小未知或 fake 未实现 read 时使用）。调用方负责 destroy。 */
   createReadStream(path: string): NodeJS.ReadableStream;
   /**
-   * 打开远端文件句柄（上传流水线用）。flags 为 SFTP 标志串（`w` = 截断+创建+写）。
+   * 打开远端文件句柄（上传/下载并发流水线用）。flags 为 SFTP 标志串（`r` 读、`w` 截断+创建+写）。
    * 不用 ssh2 的远端 WriteStream：它从不发 finish（见 pipeUpload）。
    */
   open(path: string, flags: string, callback: (error: Error | undefined, handle: Buffer | undefined) => void): void;
+  /**
+   * 从**绝对偏移** position 读取到 buffer[offset, offset+length)（下载并发流水线用）。
+   * 可选：真实 ssh2 SFTPWrapper 均实现；单测 fake 仅实现 createReadStream 时自动回退到流式下载。
+   */
+  read?(handle: Buffer, buffer: Buffer, offset: number, length: number, position: number, callback: (error: Error | undefined, bytesRead: number, buffer: Buffer, position: number) => void): void;
   /**
    * 在**绝对偏移** position 写入 buffer[offset, offset+length)（上传流水线用）。
    * 协议按 reqid 多路复用，同一句柄上的并发调用是安全的——流水线正是靠它提速。
@@ -368,13 +380,23 @@ export class SshSftpTransferService {
       const { finalName, partPath } = await reserveLocalPart(dir, name);
       const finalPath = join(dir, finalName);
       try {
-        const bytes = await this.pipeTransfer(transferId, "download", finalName, {
-          total,
-          timeoutMs: request.timeoutMs,
-          createRemoteRead: () => this.sftp.createReadStream(request.remotePath),
-          createLocalWrite: () => createWriteStream(partPath),
-          onCleanup: () => this.removeLocal(partPath)
-        });
+        // 大小已知且底层支持 SFTP READ 原语 → 走并发流水线（与上传 512KB 窗口对等）；
+        // 大小未知（特殊虚拟文件/stat 失败）或旧 fake 未实现 read → 回退到流式 pipe。
+        const bytes = typeof this.sftp.read === "function" && total !== undefined
+          ? await this.pipeDownload(transferId, finalName, {
+              remotePath: request.remotePath,
+              partPath,
+              total,
+              timeoutMs: request.timeoutMs,
+              onCleanup: () => this.removeLocal(partPath)
+            })
+          : await this.pipeTransfer(transferId, "download", finalName, {
+              total,
+              timeoutMs: request.timeoutMs,
+              createRemoteRead: () => this.sftp.createReadStream(request.remotePath),
+              createLocalWrite: () => createWriteStream(partPath),
+              onCleanup: () => this.removeLocal(partPath)
+            });
         // 先确保最终名仍未被占用（保留期间可能被外部创建），再改名——绝不覆盖。
         if (await pathExists(finalPath)) {
           throw new Error(`本地文件已存在：${finalName}（不会覆盖已有文件）`);
@@ -736,6 +758,198 @@ export class SshSftpTransferService {
         // pump 在句柄就绪前不读流，所以 open 之前攒下的数据（以及空文件）都停在
         // 这里：显式补一轮，否则会等一个永不到来的 readable。
         pump();
+      });
+    });
+  }
+
+  /**
+   * 下载：自建并发流水线（OPEN → 并发 READ + 本地按偏移 pwrite → CLOSE）。
+   *
+   * 高 RTT 链路上 `createReadStream().pipe()` 受限于单流窗口，吞吐远低于上传流水线。
+   * 这里以 16 × 32KB 并发读并在本地 `.part` 句柄上按绝对偏移直接写入，内存有界（≤512KB），
+   * 支持短读续读、空闲超时与 Windows 句柄关闭后再删 `.part`。
+   */
+  private pipeDownload(
+    transferId: string,
+    name: string,
+    options: { remotePath: string; partPath: string; total: number; timeoutMs?: number; onCleanup(): Promise<void> }
+  ): Promise<number> {
+    const sftpRead = this.sftp.read!;
+    return new Promise<number>((resolveDone, rejectDone) => {
+      const total = options.total;
+      const idleMs = resolveIdleTimeout(options.timeoutMs);
+      const totalMs = Math.max(SFTP_MAX_TIMEOUT_MS, idleMs);
+
+      let remoteHandle: Buffer | undefined;
+      let localHandle: FileHandle | undefined;
+      let nextOffset = 0;
+      let inflight = 0;
+      let transferred = 0;
+      let eof = false;
+      let settled = false;
+      let cancelled = false;
+      let lastPublishedAt = 0;
+
+      const closeHandles = async (): Promise<void> => {
+        timers.stop();
+        if (remoteHandle) {
+          const closing = remoteHandle;
+          remoteHandle = undefined;
+          try { this.sftp.close(closing, () => { /* 幂等 */ }); } catch { /* 幂等 */ }
+        }
+        if (localHandle) {
+          const closingLocal = localHandle;
+          localHandle = undefined;
+          try { await closingLocal.close(); } catch { /* 幂等 */ }
+        }
+      };
+
+      const fail = (error: Error, state: "error" | "cancelled"): void => {
+        if (settled) return;
+        settled = true;
+        // Windows 上必须等本地 FileHandle 关闭完成后再 unlink .part，否则会 EBUSY 残留。
+        void closeHandles().finally(() => {
+          void options.onCleanup().finally(() => {
+            this.publishState(transferId, "download", name, transferred, total, state, { error: error.message });
+            rejectDone(error);
+          });
+        });
+      };
+
+      const timers = createProgressTimers({
+        idleMs,
+        totalMs,
+        onIdle: () => fail(new Error(`传输超时（${Math.round(idleMs / 1000)} 秒内没有任何数据到达），已中止并清理未完成的文件`), "error"),
+        onTotal: () => fail(new Error(`传输超过总时长上限（${Math.round(totalMs / 1000)} 秒），已中止并清理未完成的文件`), "error")
+      });
+
+      if (this.active && this.active.transferId === transferId) {
+        this.active.cancel = () => {
+          if (settled) return;
+          cancelled = true;
+          fail(new Error("传输已取消"), "cancelled");
+        };
+        if (this.pendingCancelId === transferId) this.active.cancel();
+      }
+
+      const publishProgress = (): void => {
+        const now = Date.now();
+        if (now - lastPublishedAt >= PROGRESS_INTERVAL_MS) {
+          lastPublishedAt = now;
+          this.publishState(transferId, "download", name, transferred, total, "running");
+        }
+      };
+
+      const finishIfDrained = (): void => {
+        if (settled || inflight > 0) return;
+        if (!eof && nextOffset < total) return;
+        const closingRemote = remoteHandle;
+        remoteHandle = undefined;
+        const closingLocal = localHandle;
+        localHandle = undefined;
+        timers.stop();
+        const finalize = (): void => {
+          if (settled) return;
+          settled = true;
+          resolveDone(transferred);
+        };
+        const closeLocalAndDone = (): void => {
+          if (!closingLocal) {
+            finalize();
+            return;
+          }
+          void closingLocal.close().then(finalize, (error: unknown) => {
+            fail(error instanceof Error ? error : new Error(String(error)), cancelled ? "cancelled" : "error");
+          });
+        };
+        if (!closingRemote) {
+          closeLocalAndDone();
+          return;
+        }
+        this.sftp.close(closingRemote, (error) => {
+          if (settled) return;
+          if (error) {
+            fail(error, cancelled ? "cancelled" : "error");
+            return;
+          }
+          closeLocalAndDone();
+        });
+      };
+
+      /** 读取指定区间 `[pos, pos + len)`，若服务端单次返回短读则在同一槽位内续读完该区间。 */
+      const readRange = (activeRemote: Buffer, activeLocal: FileHandle, pos: number, len: number): void => {
+        if (settled) return;
+        const buffer = Buffer.allocUnsafe(len);
+        sftpRead(activeRemote, buffer, 0, len, pos, (error, bytesRead) => {
+          if (settled) return;
+          if (error) {
+            inflight -= 1;
+            fail(error, cancelled ? "cancelled" : "error");
+            return;
+          }
+          if (!bytesRead || bytesRead <= 0) {
+            eof = true;
+            inflight -= 1;
+            finishIfDrained();
+            return;
+          }
+          timers.touch();
+          void activeLocal.write(buffer, 0, bytesRead, pos).then(() => {
+            if (settled) return;
+            transferred += bytesRead;
+            timers.touch();
+            publishProgress();
+            if (bytesRead < len && !eof) {
+              readRange(activeRemote, activeLocal, pos + bytesRead, len - bytesRead);
+              return;
+            }
+            inflight -= 1;
+            pump();
+          }, (writeError: unknown) => {
+            inflight -= 1;
+            fail(writeError instanceof Error ? writeError : new Error(String(writeError)), cancelled ? "cancelled" : "error");
+          });
+        });
+      };
+
+      const pump = (): void => {
+        if (settled || !remoteHandle || !localHandle) return;
+        const activeRemote = remoteHandle;
+        const activeLocal = localHandle;
+        while (!eof && nextOffset < total && inflight < DOWNLOAD_CONCURRENCY) {
+          const pos = nextOffset;
+          const len = Math.min(DOWNLOAD_CHUNK_BYTES, total - pos);
+          nextOffset += len;
+          inflight += 1;
+          readRange(activeRemote, activeLocal, pos, len);
+        }
+        finishIfDrained();
+      };
+
+      // 先打开本地占位文件句柄，再 OPEN 远端文件并起泵。
+      void open(options.partPath, "r+").then((openedLocal) => {
+        if (settled) {
+          void openedLocal.close().catch(() => {});
+          return;
+        }
+        localHandle = openedLocal;
+        this.sftp.open(options.remotePath, "r", (error, openedRemote) => {
+          if (settled) {
+            if (openedRemote) {
+              try { this.sftp.close(openedRemote, () => {}); } catch { /* 幂等 */ }
+            }
+            return;
+          }
+          if (error || !openedRemote) {
+            fail(error ?? new Error(`无法读取远端文件：${options.remotePath}`), cancelled ? "cancelled" : "error");
+            return;
+          }
+          remoteHandle = openedRemote;
+          timers.touch();
+          pump();
+        });
+      }, (error: unknown) => {
+        fail(error instanceof Error ? error : new Error(String(error)), cancelled ? "cancelled" : "error");
       });
     });
   }

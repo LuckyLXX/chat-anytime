@@ -71,21 +71,25 @@ function writeSplitPct(pct: number): void {
 
 export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, initialPath }: { terminalId: string; hostId: string; hostName: string; workspace?: string; initialPath?: string }): ReactNode {
   const [state, setState] = useState<ConnectionState>({ status: "connecting" });
-  const [restartNonce, setRestartNonce] = useState(0);
   const [filesOpen, setFilesOpen] = useState(Boolean(initialPath));
   const [actionError, setActionError] = useState<string | undefined>(undefined);
   const [splitPct, setSplitPct] = useState<number>(() => readSplitPct());
   const [dragging, setDragging] = useState(false);
+  const [resettingFingerprint, setResettingFingerprint] = useState(false);
   const apiRef = useRef<XtermApi | undefined>(undefined);
   const paneRef = useRef<HTMLDivElement | undefined>(undefined);
   const draggingRef = useRef(false);
+  const splitPctRef = useRef(splitPct);
 
   const applySplit = useCallback((pct: number): void => {
-    setSplitPct(clampSplit(pct));
+    const clamped = clampSplit(pct);
+    splitPctRef.current = clamped;
+    setSplitPct(clamped);
   }, []);
 
   const persistSplit = useCallback((pct: number): void => {
     const clamped = clampSplit(pct);
+    splitPctRef.current = clamped;
     setSplitPct(clamped);
     writeSplitPct(clamped);
   }, []);
@@ -111,8 +115,8 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
     if (!draggingRef.current) return;
     draggingRef.current = false;
     setDragging(false);
-    persistSplit(splitPct);
-  }, [persistSplit, splitPct]);
+    persistSplit(splitPctRef.current);
+  }, [persistSplit]);
 
   const onSplitterKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -193,9 +197,29 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
     return unsubscribe;
   }, [terminalId]);
 
+  const reconnectInPlace = useCallback((): void => {
+    // 原地复用 XtermView，保留断线前输出以便排查，并在缓冲末尾写一行中性重连分隔提示。
+    apiRef.current?.write(`\r\n\u001b[90m--- 正在重新连接 ${hostName} ---\u001b[0m\r\n`);
+    connect(false);
+  }, [connect, hostName]);
+
+  const resetFingerprintAndReconnect = useCallback(async (): Promise<void> => {
+    setResettingFingerprint(true);
+    try {
+      await window.piDesktop.ssh({ type: "host.reset-fingerprint", hostId });
+      reconnectInPlace();
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setResettingFingerprint(false);
+    }
+  }, [hostId, reconnectInPlace]);
+
+  const fingerprintMismatch = state.status === "closed" && Boolean(state.error?.includes("指纹与已记录的不一致"));
+
   return (
     <div className="terminal-pane ssh-terminal-pane" data-pane="terminal" ref={(element) => { paneRef.current = element ?? undefined; }}>
-      <XtermView key={`${terminalId}-${restartNonce}`} onReady={handleReady} onInput={handleInput} onResize={handleResize} focus highlightPrompt canPaste={state.status === "connected"} />
+      <XtermView key={terminalId} onReady={handleReady} onInput={handleInput} onResize={handleResize} focus highlightPrompt canPaste={state.status === "connected"} />
       {/* 操作条：固定在终端下方，抽屉开关就在这里（所以永远不会被抽屉盖住）。 */}
       {state.status === "connected" && (
         <div className="ssh-actions-bar">
@@ -285,9 +309,16 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
             {(state.error ?? state.detail) && <span>{state.error ?? state.detail}</span>}
             <span className="terminal-status-hint">上方输出仍可拖选复制，粘贴已禁用；点「重新连接」继续。</span>
           </div>
-          <button type="button" className="primary-button" onClick={() => { setRestartNonce((nonce) => nonce + 1); }}>
-            <RotateCw size={14} />重新连接
-          </button>
+          <div className="terminal-status-actions">
+            {fingerprintMismatch && (
+              <button type="button" className="ghost-button danger" disabled={resettingFingerprint} onClick={() => void resetFingerprintAndReconnect()}>
+                <ShieldAlert size={14} />清除旧指纹并重连
+              </button>
+            )}
+            <button type="button" className="primary-button" onClick={reconnectInPlace}>
+              <RotateCw size={14} />重新连接
+            </button>
+          </div>
         </div>
       )}
     </div>

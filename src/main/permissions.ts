@@ -42,17 +42,11 @@ export function toolRisk(
   // computer_windows / computer_screenshot 是只读观察，免门。
   if (toolName === "computer_click" || toolName === "computer_type" || toolName === "computer_press") return "desktop";
   // SSH 远程操作：云服务器命令不可回滚（无 checkpoint），风险高于本地 bash。
-  // read-only 拒绝；workspace 逐次确认（权限卡可选「本会话允许」即保留的
-  // 自动放行）；full 放行。ssh_hosts / ssh_read 是只读观察，免门。
-  // ssh_upload / ssh_download 同轴：两者都需先有 SSH 会话（用户已授权的能力），
-  // 且 ssh_download 是把**不可信的远端字节**落进本地磁盘——与 ssh_exec 同级待确认。
-  // ssh_trust_fingerprint / ssh_host_save / ssh_host_delete 同轴：前者写入指纹库
-  // （等于接受该主机的身份），后两者改主机清单（含删除已存密码），都是真实副作用。
-  // ssh_host_import / ssh_group_save / ssh_group_delete 同理（批量导入一次改一批，
-  // 分组删除会让组内主机回落未分组）——同为配置写入轴。
-  // ssh_exec_multi 与 ssh_exec 同级（批量命令不可回滚，且一次作用于多台）；
-  // ssh_exec_multi_result 是只读观察（读回已产生的输出），与 ssh_read 同免门。
-  if (toolName === "ssh_connect" || toolName === "ssh_exec" || toolName === "ssh_exec_multi" || toolName === "ssh_write" || toolName === "ssh_close" || toolName === "ssh_upload" || toolName === "ssh_download" || toolName === "ssh_trust_fingerprint" || toolName === "ssh_host_save" || toolName === "ssh_host_delete" || toolName === "ssh_host_import" || toolName === "ssh_group_save" || toolName === "ssh_group_delete") return "ssh";
+  // read-only 拒绝；workspace 逐次确认（权限卡可选「本会话允许」）；full 放行。
+  // 只读观察（ssh_hosts / ssh_read / ssh_batch action="status"）免门；
+  // 写操作与远程执行（含 ssh_batch run/cancel 与 ssh_manage 全部管理动作）走 ssh 风险轴。
+  if (toolName === "ssh_batch") return args.action === "status" ? undefined : "ssh";
+  if (toolName === "ssh_connect" || toolName === "ssh_exec" || toolName === "ssh_write" || toolName === "ssh_close" || toolName === "ssh_upload" || toolName === "ssh_download" || toolName === "ssh_manage") return "ssh";
   return undefined;
 }
 
