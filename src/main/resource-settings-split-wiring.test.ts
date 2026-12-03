@@ -47,7 +47,7 @@ describe("资源设置三拆：四个顶层菜单", () => {
 
   it("内容分支分别渲染三个两段式组件", () => {
     expect(app).toContain('tab === "mcp" ? <McpSettings resources={resources} />');
-    expect(app).toContain('tab === "skills" ? <SkillSettings resources={resources} />');
+    expect(app).toContain('tab === "skills" ? <SkillSettings resources={resources}');
     expect(app).toContain('tab === "commands" ? <CommandSettings resources={resources} />');
     expect(app).toContain('import { McpSettings, SkillSettings, CommandSettings } from "./ResourceSettings"');
   });

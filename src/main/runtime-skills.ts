@@ -102,3 +102,34 @@ export function buildRuntimeSkillPrompt(discovered: readonly DiscoveredSkill[], 
   const resolved = buildRuntimeSkillBody(discovered, name, instructions, hasReadTool);
   return buildSkillPrompt(resolved.name, resolved.instructions, resolved.body);
 }
+
+function normalizePathForCompare(target: string): string {
+  return resolve(target).replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+}
+
+/**
+ * 判断一次 write / edit 工具调用是否修改了用户全局或当前项目 Skill 目录下的文件。
+ * 命中后 utility 在 tool_execution_end 自动刷新技能清单（不重建会话、不破 KV 缓存），
+ * 让 AI 刚写完的 Skill 立即出现在 `/` 菜单与设置页。
+ */
+export function detectSkillMutationScope(
+  toolName: string,
+  args: unknown,
+  workspaceDir: string | undefined,
+  agentDir: string
+): "global" | "project" | undefined {
+  if (toolName !== "write" && toolName !== "edit") return undefined;
+  const rawPath = args && typeof args === "object" && typeof (args as { path?: unknown }).path === "string"
+    ? (args as { path: string }).path.trim()
+    : "";
+  if (!rawPath) return undefined;
+  const resolved = workspaceDir ? resolve(workspaceDir, rawPath) : resolve(rawPath);
+  const normalized = normalizePathForCompare(resolved);
+  const globalRoot = normalizePathForCompare(join(agentDir, "pidesktop-skills"));
+  if (normalized.startsWith(`${globalRoot}/`)) return "global";
+  if (workspaceDir) {
+    const projectRoot = normalizePathForCompare(join(workspaceDir, ".pidesktop-skills"));
+    if (normalized.startsWith(`${projectRoot}/`)) return "project";
+  }
+  return undefined;
+}

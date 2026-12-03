@@ -31,6 +31,12 @@ export interface DiscoveredSkill {
   scope: "global" | "project" | "bundled";
   /** 展示用的来源名（「随应用分发」/「用户资源」/「共享目录」/「当前项目」）。 */
   source: string;
+  /** frontmatter 声明 `disable-model-invocation: true` 时不注入系统提示，仅允许手动 `/skill:` 调用。 */
+  disableModelInvocation?: boolean;
+  /** 轻量质量提示（不阻断加载）。 */
+  warnings?: string[];
+  /** 同名 slug 覆盖了哪些低优先级来源（按由低到高记录）。 */
+  overrides?: string[];
 }
 
 /** 一个待扫描的 skill 源目录：数组顺序 = 优先级由低到高（同名 slug 后者覆盖前者）。 */
@@ -46,22 +52,140 @@ export const BUNDLED_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "bundl
 export const GLOBAL_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "global", source: "用户资源" };
 export const PROJECT_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "project", source: "当前项目" };
 
-const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/u;
+/** 触发描述偏长的软告警阈值（字符数）；不影响加载，只在设置页提醒前缀开销。 */
+export const SKILL_DESCRIPTION_WARN_CHARS = 500;
 
-/** Parse the leading `---` frontmatter block; tolerate missing/closing fences. */
-export function parseSkillFrontmatter(content: string): { name?: string; description?: string } {
+const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u;
+const BLOCK_SCALAR_PATTERN = /^([>|])([+-]?\d*|\d*[+-]?)\s*(?:#.*)?$/u;
+const FRONTMATTER_KEY_PATTERN = /^([A-Za-z0-9_-]+)\s*:(.*)$/u;
+
+export interface ParsedSkillFrontmatter {
+  name?: string;
+  description?: string;
+  disableModelInvocation?: boolean;
+}
+
+function unquoteScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\(["\\nrt])/gu, (_match, ch: string) => {
+      if (ch === "n") return "\n";
+      if (ch === "r") return "\r";
+      if (ch === "t") return "\t";
+      return ch;
+    });
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/gu, "'");
+  }
+  return trimmed;
+}
+
+/** 解析 YAML 块标量（> / | / >- / |-）：剥离公共缩进并按折叠或保留换行还原文本。 */
+function collectYamlBlockScalar(lines: readonly string[], startIndex: number, style: ">" | "|"): { value: string; nextIndex: number } {
+  const collected: string[] = [];
+  let index = startIndex;
+  let baseIndent: number | undefined;
+  while (index < lines.length) {
+    const raw = lines[index]!;
+    if (raw.trim() === "") {
+      collected.push("");
+      index += 1;
+      continue;
+    }
+    const indentMatch = /^([ \t]+)/u.exec(raw);
+    if (!indentMatch) break;
+    const indent = indentMatch[1]!.length;
+    if (baseIndent === undefined) baseIndent = indent;
+    if (indent < baseIndent) break;
+    collected.push(raw.slice(baseIndent));
+    index += 1;
+  }
+  while (collected.length > 0 && collected[collected.length - 1] === "") collected.pop();
+  while (collected.length > 0 && collected[0] === "") collected.shift();
+  if (collected.length === 0) return { value: "", nextIndex: index };
+  if (style === "|") {
+    return { value: collected.join("\n").trim(), nextIndex: index };
+  }
+  // 折叠块（>）：段内连续非空行以空格拼接，空行保留段落换行。
+  const paragraphs: string[] = [];
+  let current: string[] = [];
+  for (const line of collected) {
+    if (line.trim() === "") {
+      if (current.length > 0) {
+        paragraphs.push(current.join(" "));
+        current = [];
+      }
+    } else {
+      current.push(line.trim());
+    }
+  }
+  if (current.length > 0) paragraphs.push(current.join(" "));
+  return { value: paragraphs.join("\n").trim(), nextIndex: index };
+}
+
+/**
+ * Parse the leading `---` frontmatter block.
+ * - 自动剥离 UTF-8 BOM；
+ * - 支持单行、双/单引号及 YAML 多行块标量（`>` / `|` / `>-` / `|-`）和缩进续行；
+ * - 识别 `disable-model-invocation: true`（兼容 `disableModelInvocation`）。
+ */
+export function parseSkillFrontmatter(content: string): ParsedSkillFrontmatter {
   const match = FRONTMATTER_PATTERN.exec(content);
   if (!match?.[1]) return {};
-  const result: { name?: string; description?: string } = {};
-  for (const rawLine of match[1].split(/\r?\n/u)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    const separator = line.indexOf(":");
-    if (separator <= 0) continue;
-    const key = line.slice(0, separator).trim().toLowerCase();
-    const value = line.slice(separator + 1).trim().replace(/^["']|["']$/gu, "");
+  const result: ParsedSkillFrontmatter = {};
+  const lines = match[1].split(/\r?\n/u);
+  let index = 0;
+  while (index < lines.length) {
+    const rawLine = lines[index]!;
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      index += 1;
+      continue;
+    }
+    // 顶层键不能有前导缩进（缩进行归属于上一个多行字段或嵌套映射，例如 metadata）。
+    if (/^[ \t]/u.test(rawLine)) {
+      index += 1;
+      continue;
+    }
+    const keyMatch = FRONTMATTER_KEY_PATTERN.exec(rawLine);
+    if (!keyMatch) {
+      index += 1;
+      continue;
+    }
+    const key = keyMatch[1]!.toLowerCase();
+    const rest = keyMatch[2]!.trim();
+    const blockMatch = BLOCK_SCALAR_PATTERN.exec(rest);
+    let value: string;
+    if (blockMatch) {
+      const style = blockMatch[1] as ">" | "|";
+      const block = collectYamlBlockScalar(lines, index + 1, style);
+      value = block.value;
+      index = block.nextIndex;
+    } else {
+      const parts = rest ? [rest] : [];
+      index += 1;
+      // 支持 YAML 普通多行续写（例如 description 在下一行缩进续写）。
+      if (key === "description" || key === "name") {
+        while (index < lines.length) {
+          const next = lines[index]!;
+          if (!next.trim()) break;
+          if (!/^[ \t]+/u.test(next)) break;
+          if (next.trim().startsWith("#")) {
+            index += 1;
+            continue;
+          }
+          parts.push(next.trim());
+          index += 1;
+        }
+      }
+      value = unquoteScalar(parts.join(" "));
+    }
     if (key === "name" && value) result.name = value;
-    if (key === "description" && value) result.description = value;
+    else if (key === "description" && value) result.description = value;
+    else if ((key === "disable-model-invocation" || key === "disablemodelinvocation") && value.toLowerCase() === "true") {
+      result.disableModelInvocation = true;
+    }
   }
   return result;
 }
@@ -70,18 +194,32 @@ export function skillIdFromPath(filePath: string): string {
   return `skill:${createHash("sha256").update(filePath.replaceAll("\\", "/").toLowerCase()).digest("hex").slice(0, 20)}`;
 }
 
-function readSkillFile(filePath: string): { name: string; description: string } | undefined {
+function readSkillFile(filePath: string): { name: string; description: string; disableModelInvocation: boolean; warnings: string[] } | undefined {
   let content: string;
   try {
     content = readFileSync(filePath, "utf8");
   } catch {
     return undefined;
   }
+  const hasFrontmatter = FRONTMATTER_PATTERN.test(content);
   const frontmatter = parseSkillFrontmatter(content);
   const slug = basename(dirname(filePath));
+  const description = frontmatter.description?.trim() || "";
+  const disableModelInvocation = frontmatter.disableModelInvocation === true;
+  const warnings: string[] = [];
+  if (!hasFrontmatter) {
+    warnings.push("缺少 YAML frontmatter（请在文件顶部用 --- 声明 name 和 description）");
+  } else if (!description && !disableModelInvocation) {
+    warnings.push("缺少 description，模型无法按需自动触发（仅支持手动 /skill: 调用）");
+  }
+  if (description.length > SKILL_DESCRIPTION_WARN_CHARS) {
+    warnings.push(`description 偏长（${description.length} 字，建议控制在 ${SKILL_DESCRIPTION_WARN_CHARS} 字以内），会持续占用每轮系统提示前缀`);
+  }
   return {
     name: frontmatter.name?.trim() || slug,
-    description: frontmatter.description?.trim() || ""
+    description,
+    disableModelInvocation,
+    warnings
   };
 }
 
@@ -102,7 +240,16 @@ function scanSkillDir(source: SkillSourceDir): DiscoveredSkill[] {
     if (!existsSync(skillFile)) continue;
     const parsed = readSkillFile(skillFile);
     if (!parsed) continue;
-    skills.push({ slug: entry.name, name: parsed.name, description: parsed.description, filePath: skillFile, scope: source.scope, source: source.source });
+    skills.push({
+      slug: entry.name,
+      name: parsed.name,
+      description: parsed.description,
+      filePath: skillFile,
+      scope: source.scope,
+      source: source.source,
+      disableModelInvocation: parsed.disableModelInvocation,
+      ...(parsed.warnings.length > 0 ? { warnings: parsed.warnings } : {})
+    });
   }
   return skills;
 }
@@ -117,7 +264,17 @@ export function discoverSkills(sources: readonly SkillSourceDir[]): DiscoveredSk
   const merged = new Map<string, DiscoveredSkill>();
   for (const source of sources) {
     if (!source.dir) continue;
-    for (const skill of scanSkillDir(source)) merged.set(skill.slug, skill);
+    for (const skill of scanSkillDir(source)) {
+      const previous = merged.get(skill.slug);
+      if (previous) {
+        const overridden = [...(previous.overrides ?? []), previous.source].filter(
+          (item, index, arr) => arr.indexOf(item) === index
+        );
+        merged.set(skill.slug, { ...skill, overrides: overridden });
+      } else {
+        merged.set(skill.slug, skill);
+      }
+    }
   }
   return [...merged.values()].sort((left, right) => left.name.localeCompare(right.name));
 }
@@ -164,6 +321,7 @@ export function toSkillSummaries(skills: DiscoveredSkill[], disabledIds: Set<str
     const id = skillIdFromPath(skill.filePath);
     return {
       id,
+      slug: skill.slug,
       name: skill.name,
       description: skill.description || "无描述",
       source: skill.source,
@@ -172,7 +330,9 @@ export function toSkillSummaries(skills: DiscoveredSkill[], disabledIds: Set<str
       defaultEnabled: true,
       enabled: !disabledIds.has(id),
       toggleable: true,
-      disableModelInvocation: false
+      disableModelInvocation: skill.disableModelInvocation === true,
+      ...(skill.warnings?.length ? { warnings: skill.warnings } : {}),
+      ...(skill.overrides?.length ? { overrides: skill.overrides } : {})
     } satisfies _SS;
   });
 }
@@ -180,10 +340,13 @@ export function toSkillSummaries(skills: DiscoveredSkill[], disabledIds: Set<str
 /**
  * Build the system-prompt block listing active skills so the model can invoke
  * them. Pass only the skills that are enabled for the current agent (global
- * state + agent overrides already applied).
+ * state + agent overrides already applied). Skills with
+ * `disableModelInvocation: true` are omitted from the model prompt (they stay
+ * available for explicit `/skill:<name>` invocation).
  */
 export function buildSkillsSystemPromptBlock(skills: SkillSummary[]): string | undefined {
-  if (skills.length === 0) return undefined;
-  const lines = skills.map((skill) => `- /skill:${skill.name} — ${skill.description}${skill.filePath ? ` (file: ${skill.filePath})` : ""}`);
+  const autoSkills = skills.filter((skill) => !skill.disableModelInvocation);
+  if (autoSkills.length === 0) return undefined;
+  const lines = autoSkills.map((skill) => `- /skill:${skill.name} — ${skill.description}${skill.filePath ? ` (file: ${skill.filePath})` : ""}`);
   return ["以下 Skill 可用，需要时先用 read 工具读取对应 SKILL.md 再按其中说明执行：", ...lines].join("\n");
 }

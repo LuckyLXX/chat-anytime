@@ -1,6 +1,6 @@
 ---
 name: ChatAnyTime 配置
-description: 当用户想给 ChatAnyTime 增加或修改「资源配置」——接入 MCP 服务器、写一个技能 Skill、加一条自定义斜杠命令、配一条钩子 Hooks、定义子智能体（子代理）——或者问「我加的配置为什么没生效」时使用。含各配置文件的位置、可落盘的格式与示例、以及改完怎么让它生效。
+description: 当用户想给 ChatAnyTime 增加或修改「资源配置」——接入 MCP 服务器、加一条自定义斜杠命令、配一条钩子 Hooks、定义子智能体（子代理）、确认 Skill 落盘位置与生效方式——或者问「我加的配置为什么没生效」时使用。若要从零构思、编写、校验、评测或优化一个 Skill，请优先使用「ChatAnyTime 技能创建器」。
 ---
 
 # 帮用户配置 ChatAnyTime
@@ -139,6 +139,8 @@ Windows 上通常是 `C:\Users\<用户名>\.pi\agent`。下面统一写作 `<age
 ---
 
 ## 3. 技能 Skill
+
+> 若要从零设计、编写、校验、做基线评测或打磨 Skill 的触发描述，请改用内置技能 **「ChatAnyTime 技能创建器」**（`/skill:chatanytime-skill-creator`）；本节仅保留目录结构与生效速查。
 
 ### 结构
 

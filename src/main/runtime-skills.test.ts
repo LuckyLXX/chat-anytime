@@ -2,7 +2,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { BUNDLED_SKILL_SOURCE, GLOBAL_SKILL_SOURCE, PROJECT_SKILL_SOURCE, SHARED_SKILL_SOURCE, buildSkillsSystemPromptBlock, discoverSkills, parseSkillFrontmatter, toSkillSummaries } from "./skill-catalog.js";
-import { buildRuntimeSkillBody, buildRuntimeSkillPrompt, skillPathsFor } from "./runtime-skills.js";
+import { buildRuntimeSkillBody, buildRuntimeSkillPrompt, detectSkillMutationScope, skillPathsFor } from "./runtime-skills.js";
 import { parseSkillPrompt } from "./skill-prompt.js";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -40,7 +40,7 @@ describe("skillPathsFor", () => {
 describe("bundled skill assets (repo contract)", () => {
   const repoRoot = resolve(__dirname, "../..");
   const skillsRoot = join(repoRoot, "resources", "skills");
-  const bundledSlugs = ["automation", "chatanytime-config", "computer-use", "drawio", "gallery-publish", "generative-ui", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
+  const bundledSlugs = ["automation", "chatanytime-config", "chatanytime-skill-creator", "computer-use", "drawio", "gallery-publish", "generative-ui", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
 
   it("ships the bundled skill dirs with their runtime assets", () => {
     // 这些路径是发行契约：electron-builder 的 extraResources 把 resources/skills
@@ -66,6 +66,22 @@ describe("bundled skill assets (repo contract)", () => {
     }
     expect(existsSync(join(skillsRoot, "generative-ui", "assets", "tailwindcss-browser.js")), "generative-ui/assets/tailwindcss-browser.js 缺失").toBe(true);
     expect(existsSync(join(skillsRoot, "drawio", "scripts", "validate_drawio.mjs")), "drawio/scripts/validate_drawio.mjs 缺失").toBe(true);
+    for (const asset of [
+      "scripts/check_skill.py",
+      "scripts/aggregate_benchmark.py",
+      "eval-viewer/generate_review.py",
+      "eval-viewer/viewer.html",
+      "references/chatanytime-conventions.md",
+      "references/schemas.md",
+      "assets/skill-template.md",
+      "assets/eval_review.html",
+      "agents/grader.md",
+      "agents/comparator.md",
+      "agents/analyzer.md",
+      "LICENSE.txt"
+    ]) {
+      expect(existsSync(join(skillsRoot, "chatanytime-skill-creator", asset)), `chatanytime-skill-creator/${asset} 缺失`).toBe(true);
+    }
     // `test/` 下不是 Skill 资产而是自检脚本，不能带第二个 SKILL.md（否则 skill 扫描会多发现一个）
     expect(existsSync(join(skillsRoot, "computer-use", "test", "SKILL.md"))).toBe(false);
   });
@@ -111,6 +127,7 @@ describe("bundled skill assets (repo contract)", () => {
     expect(bySlug.get("web-tasks")?.name).toBe("网页任务");
     expect(bySlug.get("computer-use")?.name).toBe("电脑控制");
     expect(bySlug.get("chatanytime-config")?.name).toBe("ChatAnyTime 配置");
+    expect(bySlug.get("chatanytime-skill-creator")?.name).toBe("ChatAnyTime 技能创建器");
     expect(bySlug.get("gallery-publish")?.name).toBe("作品发布");
     expect(bySlug.get("drawio")?.name).toBe("draw.io 流程图与架构图");
     expect(bySlug.get("pidesktop-theme-creator")?.name).toBe("pidesktop-theme-creator");
@@ -189,5 +206,15 @@ describe("buildRuntimeSkillBody / buildRuntimeSkillPrompt", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("detectSkillMutationScope", () => {
+  it("识别 write/edit 落盘到全局或项目 Skill 目录的操作", () => {
+    expect(detectSkillMutationScope("write", { path: join(agentDir, "pidesktop-skills", "my-skill", "SKILL.md") }, workspace, agentDir)).toBe("global");
+    expect(detectSkillMutationScope("edit", { path: ".pidesktop-skills/my-skill/SKILL.md" }, workspace, agentDir)).toBe("project");
+    expect(detectSkillMutationScope("write", { path: join(workspace, ".pidesktop-skills", "my-skill", "scripts", "run.py") }, workspace, agentDir)).toBe("project");
+    expect(detectSkillMutationScope("write", { path: join(workspace, "README.md") }, workspace, agentDir)).toBeUndefined();
+    expect(detectSkillMutationScope("read", { path: ".pidesktop-skills/my-skill/SKILL.md" }, workspace, agentDir)).toBeUndefined();
   });
 });

@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Skill 评测评审页</title>
+  <style>
+    :root {
+      --bg: #f8f7f4;
+      --surface: #ffffff;
+      --surface-muted: #f2f0ea;
+      --border: #e3dfd5;
+      --text: #1c1917;
+      --text-muted: #6b655c;
+      --accent: #c85a32;
+      --accent-hover: #ad4925;
+      --green: #2e7d32;
+      --green-bg: #ebf5ec;
+      --red: #b91c1c;
+      --red-bg: #fdecec;
+      --blue: #1d4ed8;
+      --blue-bg: #eff6ff;
+      --header-bg: #1c1917;
+      --header-text: #faf9f5;
+      --radius: 8px;
+      --mono: ui-monospace, "Cascadia Mono", "Consolas", "SFMono-Regular", Menlo, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.55;
+    }
+    .header {
+      background: var(--header-bg);
+      color: var(--header-text);
+      padding: 12px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+      flex-shrink: 0;
+    }
+    .header h1 { font-size: 16px; font-weight: 700; }
+    .header .instructions { font-size: 12px; opacity: 0.78; margin-top: 2px; }
+    .header .progress { font-size: 13px; font-weight: 600; white-space: nowrap; }
+
+    .view-tabs {
+      display: none;
+      gap: 4px;
+      padding: 8px 24px 0;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+    .view-tab {
+      padding: 8px 16px;
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .view-tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+
+    .body-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .view-panel { display: none; flex: 1; min-height: 0; flex-direction: column; }
+    .view-panel.active { display: flex; }
+
+    .main { flex: 1; overflow-y: auto; padding: 20px 24px 28px; }
+    .container { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+    .card-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .card-body { padding: 14px; }
+
+    .config-badge {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .config-primary { background: var(--green-bg); color: var(--green); }
+    .config-baseline { background: var(--blue-bg); color: var(--blue); }
+
+    .prompt-text { white-space: pre-wrap; font-size: 13.5px; }
+
+    .output-file {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-bottom: 12px;
+    }
+    .output-file:last-child { margin-bottom: 0; }
+    .output-file-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 12px;
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+    .dl-btn {
+      font-family: var(--sans);
+      font-size: 12px;
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .dl-btn:hover { text-decoration: underline; }
+    .output-file-content { padding: 12px; overflow-x: auto; }
+    .output-file-content pre {
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.55;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .output-file-content img { max-width: 100%; height: auto; border-radius: 4px; }
+    .output-file-content iframe { width: 100%; height: 520px; border: 0; }
+    .empty-state { color: var(--text-muted); font-size: 13px; padding: 10px 0; }
+
+    .collapse-toggle {
+      width: 100%;
+      border: 0;
+      background: var(--surface-muted);
+      color: var(--text);
+      padding: 10px 14px;
+      text-align: left;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .collapse-body { display: none; padding: 14px; border-top: 1px solid var(--border); }
+    .collapse-body.open { display: block; }
+    .arrow { transition: transform 0.15s; display: inline-block; }
+    .arrow.open { transform: rotate(90deg); }
+
+    .grades-summary { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 13px; }
+    .grade-badge { padding: 2px 9px; border-radius: 999px; font-weight: 700; font-size: 12px; background: var(--surface-muted); }
+    .grade-pass { background: var(--green-bg); color: var(--green); }
+    .grade-fail { background: var(--red-bg); color: var(--red); }
+    .assertion-list { list-style: none; display: flex; flex-direction: column; gap: 8px; }
+    .assertion-item { padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+    .assertion-status { font-weight: 700; margin-right: 6px; }
+    .assertion-status.pass { color: var(--green); }
+    .assertion-status.fail { color: var(--red); }
+    .assertion-evidence { margin-top: 4px; padding-left: 18px; color: var(--text-muted); font-size: 12px; }
+
+    .prev-feedback {
+      display: none;
+      margin-bottom: 10px;
+      padding: 8px 10px;
+      background: var(--surface-muted);
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    textarea#feedback {
+      width: 100%;
+      min-height: 92px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font: inherit;
+      font-size: 13px;
+      resize: vertical;
+    }
+    textarea#feedback:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(200, 90, 50, 0.16); }
+    .feedback-meta { margin-top: 6px; font-size: 12px; color: var(--text-muted); min-height: 18px; }
+
+    .footer {
+      flex-shrink: 0;
+      background: var(--surface);
+      border-top: 1px solid var(--border);
+      padding: 10px 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .nav-btn, .done-btn {
+      padding: 7px 16px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .nav-btn { border: 1px solid var(--border); background: var(--surface); color: var(--text); }
+    .nav-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .done-btn { border: none; background: var(--accent); color: #fff; }
+    .done-btn:hover { background: var(--accent-hover); }
+
+    .benchmark-view { flex: 1; overflow-y: auto; padding: 20px 24px 36px; }
+    .benchmark-inner { max-width: 1040px; margin: 0 auto; }
+    .benchmark-table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
+    .benchmark-table th { background: #1c1917; color: #faf9f5; padding: 9px 12px; text-align: left; }
+    .benchmark-table td { padding: 8px 12px; border-top: 1px solid var(--border); }
+    .benchmark-row-avg td { font-weight: 700; background: var(--surface-muted); }
+    .delta-pos { color: var(--green); font-weight: 700; }
+    .delta-neg { color: var(--red); font-weight: 700; }
+    .benchmark-notes {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 18px;
+      margin-top: 8px;
+    }
+    .benchmark-notes h3 { font-size: 14px; margin-bottom: 8px; }
+    .benchmark-notes ul { padding-left: 18px; font-size: 13px; }
+    .benchmark-notes li { margin-bottom: 4px; }
+
+    .done-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+    }
+    .done-overlay.visible { display: flex; }
+    .done-card {
+      background: var(--surface);
+      border-radius: 10px;
+      padding: 22px 26px;
+      max-width: 440px;
+      width: 90%;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+    }
+    .done-card h2 { font-size: 17px; margin-bottom: 8px; }
+    .done-card p { font-size: 13.5px; color: var(--text-muted); margin-bottom: 16px; }
+    .done-card button { padding: 7px 18px; border: none; border-radius: 6px; background: var(--accent); color: #fff; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div>
+      <h1>Skill 评测评审：<span id="skill-name">—</span></h1>
+      <div class="instructions">逐条查看测试用例产出并填写意见（留空表示满意）；支持左右方向键切换</div>
+    </div>
+    <div class="progress" id="progress">0 / 0</div>
+  </header>
+
+  <nav class="view-tabs" id="view-tabs">
+    <button type="button" class="view-tab active" data-view="outputs" onclick="switchView('outputs')">产出评审</button>
+    <button type="button" class="view-tab" data-view="benchmark" onclick="switchView('benchmark')">定量基准</button>
+  </nav>
+
+  <div class="body-wrap">
+    <div class="view-panel active" id="panel-outputs">
+      <main class="main">
+        <div class="container">
+          <section class="card">
+            <div class="card-head">
+              <span id="run-title">任务提示词</span>
+              <span class="config-badge" id="config-badge" style="display:none"></span>
+            </div>
+            <div class="card-body"><div class="prompt-text" id="prompt-text"></div></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><span>本次产出</span></div>
+            <div class="card-body" id="outputs-body"></div>
+          </section>
+
+          <section class="card" id="grades-section" style="display:none">
+            <button type="button" class="collapse-toggle" onclick="toggleSection('grades')">
+              <span>断言评分详情</span><span class="arrow" id="grades-arrow">&#9654;</span>
+            </button>
+            <div class="collapse-body" id="grades-content"></div>
+          </section>
+
+          <section class="card" id="prev-outputs-section" style="display:none">
+            <button type="button" class="collapse-toggle" onclick="toggleSection('prev-outputs')">
+              <span>上一轮产出对照</span><span class="arrow" id="prev-outputs-arrow">&#9654;</span>
+            </button>
+            <div class="collapse-body" id="prev-outputs-content"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head"><span>评审意见</span></div>
+            <div class="card-body">
+              <div class="prev-feedback" id="prev-feedback">
+                <strong>上一轮反馈：</strong><span id="prev-feedback-text"></span>
+              </div>
+              <textarea id="feedback" placeholder="写下你觉得需要改进的地方；如果满意可直接留空并切下一条…"></textarea>
+              <div class="feedback-meta" id="feedback-status"></div>
+            </div>
+          </section>
+        </div>
+      </main>
+      <footer class="footer">
+        <button type="button" class="nav-btn" id="prev-btn" onclick="navigate(-1)">&#8592; 上一条</button>
+        <button type="button" class="done-btn" id="done-btn" onclick="submitAll()">提交并导出反馈</button>
+        <button type="button" class="nav-btn" id="next-btn" onclick="navigate(1)">下一条 &#8594;</button>
+      </footer>
+    </div>
+
+    <div class="view-panel" id="panel-benchmark">
+      <div class="benchmark-view">
+        <div class="benchmark-inner" id="benchmark-content">
+          <div class="empty-state">暂无基准数据。运行 aggregate_benchmark.py 后可在此查看定量对比。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="done-overlay" id="done-overlay">
+    <div class="done-card">
+      <h2>评审已完成</h2>
+      <p id="done-message">反馈已保存，可以回到 ChatAnyTime 告诉助手开始下一轮迭代。</p>
+      <button type="button" onclick="closeDoneDialog()">知道了</button>
+    </div>
+  </div>
+
+  <script>
+    /*__EMBEDDED_DATA__*/
+
+    const CONFIG_LABELS = {
+      with_skill: "启用 Skill",
+      without_skill: "无 Skill 基线",
+      new_skill: "新版本 Skill",
+      old_skill: "旧版本基线",
+    };
+    const isFileProtocol = location.protocol === "file:";
+    let feedbackMap = {};
+    let currentIndex = 0;
+
+    function configLabel(raw) {
+      return CONFIG_LABELS[raw] || raw.replace(/_/g, " ");
+    }
+
+    function escapeHtml(text) {
+      const div = document.createElement("div");
+      div.textContent = String(text ?? "");
+      return div.innerHTML;
+    }
+
+    function getDownloadUri(file) {
+      if (file.data_uri) return file.data_uri;
+      if (file.type === "text") return "data:text/plain;charset=utf-8," + encodeURIComponent(file.content || "");
+      return "#";
+    }
+
+    async function init() {
+      const hasPrev = Object.keys(EMBEDDED_DATA.previous_feedback || {}).length > 0
+        || Object.keys(EMBEDDED_DATA.previous_outputs || {}).length > 0;
+      if (!hasPrev && !isFileProtocol) {
+        try {
+          const resp = await fetch("/api/feedback");
+          const data = await resp.json();
+          for (const item of data.reviews || []) feedbackMap[item.run_id] = item.feedback;
+        } catch {}
+      }
+      document.getElementById("skill-name").textContent = EMBEDDED_DATA.skill_name || "未命名 Skill";
+      if ((EMBEDDED_DATA.runs || []).length > 0) showRun(0);
+      renderBenchmark();
+
+      let timer = null;
+      document.getElementById("feedback").addEventListener("input", () => {
+        clearTimeout(timer);
+        document.getElementById("feedback-status").textContent = "";
+        timer = setTimeout(() => saveCurrentFeedback(), 600);
+      });
+    }
+
+    function navigate(delta) {
+      const next = currentIndex + delta;
+      if (next >= 0 && next < EMBEDDED_DATA.runs.length) {
+        saveCurrentFeedback();
+        showRun(next);
+      }
+    }
+
+    function showRun(index) {
+      currentIndex = index;
+      const run = EMBEDDED_DATA.runs[index];
+      document.getElementById("progress").textContent = `${index + 1} / ${EMBEDDED_DATA.runs.length}`;
+      document.getElementById("run-title").textContent = run.eval_name ? `任务提示词 · ${run.eval_name}` : `任务提示词 · ${run.id}`;
+      document.getElementById("prompt-text").textContent = run.prompt || "";
+
+      const badge = document.getElementById("config-badge");
+      const m = run.id.match(/(with_skill|without_skill|new_skill|old_skill)/);
+      if (m) {
+        const cfg = m[1];
+        const baseline = cfg === "without_skill" || cfg === "old_skill";
+        badge.textContent = configLabel(cfg);
+        badge.className = "config-badge " + (baseline ? "config-baseline" : "config-primary");
+        badge.style.display = "inline-block";
+      } else {
+        badge.style.display = "none";
+      }
+
+      renderFileList(document.getElementById("outputs-body"), run.outputs || []);
+      renderGrades(run);
+      renderPrevOutputs(run);
+
+      const prevFb = (EMBEDDED_DATA.previous_feedback || {})[run.id];
+      const prevEl = document.getElementById("prev-feedback");
+      if (prevFb) {
+        document.getElementById("prev-feedback-text").textContent = prevFb;
+        prevEl.style.display = "block";
+      } else {
+        prevEl.style.display = "none";
+      }
+
+      document.getElementById("feedback").value = feedbackMap[run.id] || "";
+      document.getElementById("feedback-status").textContent = "";
+      document.getElementById("prev-btn").disabled = index === 0;
+      document.getElementById("next-btn").disabled = index === EMBEDDED_DATA.runs.length - 1;
+      document.querySelector(".main").scrollTop = 0;
+    }
+
+    function renderFileList(container, files) {
+      container.innerHTML = "";
+      if (!files.length) {
+        container.innerHTML = '<div class="empty-state">无产出文件</div>';
+        return;
+      }
+      for (const file of files) {
+        const box = document.createElement("div");
+        box.className = "output-file";
+        const head = document.createElement("div");
+        head.className = "output-file-header";
+        const name = document.createElement("span");
+        name.textContent = file.name;
+        const dl = document.createElement("a");
+        dl.className = "dl-btn";
+        dl.textContent = "下载";
+        dl.download = file.name.split("/").pop();
+        dl.href = getDownloadUri(file);
+        head.append(name, dl);
+        box.appendChild(head);
+
+        const body = document.createElement("div");
+        body.className = "output-file-content";
+        if (file.type === "text") {
+          const pre = document.createElement("pre");
+          pre.textContent = file.content || "";
+          body.appendChild(pre);
+        } else if (file.type === "image") {
+          const img = document.createElement("img");
+          img.src = file.data_uri;
+          img.alt = file.name;
+          body.appendChild(img);
+        } else if (file.type === "pdf") {
+          const iframe = document.createElement("iframe");
+          iframe.src = file.data_uri;
+          body.appendChild(iframe);
+        } else if (file.type === "error") {
+          const pre = document.createElement("pre");
+          pre.style.color = "var(--red)";
+          pre.textContent = file.content || "读取失败";
+          body.appendChild(pre);
+        } else {
+          const tip = document.createElement("div");
+          tip.className = "empty-state";
+          tip.textContent = `二进制文件（${file.mime || "unknown"}），请点击右上角「下载」本地打开查看。`;
+          body.appendChild(tip);
+        }
+        box.appendChild(body);
+        container.appendChild(box);
+      }
+    }
+
+    function renderGrades(run) {
+      const section = document.getElementById("grades-section");
+      const content = document.getElementById("grades-content");
+      if (!run.grading) {
+        section.style.display = "none";
+        return;
+      }
+      section.style.display = "block";
+      content.classList.remove("open");
+      document.getElementById("grades-arrow").classList.remove("open");
+
+      const summary = run.grading.summary || {};
+      const expectations = run.grading.expectations || [];
+      const rate = summary.pass_rate != null ? Math.round(summary.pass_rate * 100) + "%" : "—";
+      const cls = summary.pass_rate >= 0.8 ? "grade-pass" : summary.pass_rate < 0.5 ? "grade-fail" : "";
+      let html = `<div class="grades-summary"><span class="grade-badge ${cls}">${rate}</span><span>通过 ${summary.passed || 0} / 失败 ${summary.failed || 0}（共 ${summary.total || expectations.length} 条）</span></div>`;
+      html += '<ul class="assertion-list">';
+      for (const exp of expectations) {
+        html += `<li class="assertion-item"><span class="assertion-status ${exp.passed ? "pass" : "fail"}">${exp.passed ? "✓" : "✗"}</span><span>${escapeHtml(exp.text)}</span>`;
+        if (exp.evidence) html += `<div class="assertion-evidence">${escapeHtml(exp.evidence)}</div>`;
+        html += "</li>";
+      }
+      html += "</ul>";
+      content.innerHTML = html;
+    }
+
+    function renderPrevOutputs(run) {
+      const section = document.getElementById("prev-outputs-section");
+      const content = document.getElementById("prev-outputs-content");
+      const prev = (EMBEDDED_DATA.previous_outputs || {})[run.id];
+      if (!prev || !prev.length) {
+        section.style.display = "none";
+        return;
+      }
+      section.style.display = "block";
+      content.classList.remove("open");
+      document.getElementById("prev-outputs-arrow").classList.remove("open");
+      renderFileList(content, prev);
+    }
+
+    function toggleSection(prefix) {
+      document.getElementById(prefix + "-content").classList.toggle("open");
+      document.getElementById(prefix + "-arrow").classList.toggle("open");
+    }
+
+    function saveCurrentFeedback() {
+      const run = EMBEDDED_DATA.runs[currentIndex];
+      if (!run) return;
+      const text = document.getElementById("feedback").value;
+      if (text.trim()) feedbackMap[run.id] = text;
+      else delete feedbackMap[run.id];
+
+      if (isFileProtocol) {
+        document.getElementById("feedback-status").textContent = "已暂存，点击底部「提交并导出反馈」下载 feedback.json";
+        return;
+      }
+      const reviews = Object.entries(feedbackMap).map(([run_id, feedback]) => ({
+        run_id, feedback, timestamp: new Date().toISOString()
+      }));
+      fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reviews, status: "in_progress" }),
+      }).then(() => {
+        document.getElementById("feedback-status").textContent = "已自动保存到 feedback.json";
+      }).catch(() => {
+        document.getElementById("feedback-status").textContent = "离线模式：点击底部「提交并导出反馈」下载 feedback.json";
+      });
+    }
+
+    function submitAll() {
+      const cur = EMBEDDED_DATA.runs[currentIndex];
+      if (cur) {
+        const text = document.getElementById("feedback").value;
+        if (text.trim()) feedbackMap[cur.id] = text;
+        else delete feedbackMap[cur.id];
+      }
+      const ts = new Date().toISOString();
+      const reviews = EMBEDDED_DATA.runs.map((r) => ({
+        run_id: r.id,
+        feedback: feedbackMap[r.id] || "",
+        timestamp: ts,
+      }));
+      const payload = JSON.stringify({ reviews, status: "complete" }, null, 2) + "\n";
+
+      const downloadFallback = () => {
+        const blob = new Blob([payload], { type: "application/json;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "feedback.json";
+        a.click();
+        URL.revokeObjectURL(url);
+        document.getElementById("done-message").textContent = "已导出 feedback.json，请将其放回本轮评测目录或把路径告知 ChatAnyTime 助手继续迭代。";
+        document.getElementById("done-overlay").classList.add("visible");
+      };
+
+      if (isFileProtocol) {
+        downloadFallback();
+        return;
+      }
+      fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: payload,
+      }).then((resp) => {
+        if (!resp.ok) throw new Error("save failed");
+        document.getElementById("done-message").textContent = "反馈已保存到本轮评测目录的 feedback.json，可以回到 ChatAnyTime 通知助手进入下一轮改进。";
+        document.getElementById("done-overlay").classList.add("visible");
+      }).catch(downloadFallback);
+    }
+
+    function closeDoneDialog() {
+      document.getElementById("done-overlay").classList.remove("visible");
+    }
+
+    function switchView(view) {
+      document.querySelectorAll(".view-tab").forEach((el) => el.classList.toggle("active", el.dataset.view === view));
+      document.querySelectorAll(".view-panel").forEach((el) => el.classList.toggle("active", el.id === "panel-" + view));
+    }
+
+    function renderBenchmark() {
+      const data = EMBEDDED_DATA.benchmark;
+      if (!data) return;
+      document.getElementById("view-tabs").style.display = "flex";
+      const container = document.getElementById("benchmark-content");
+      const summary = data.run_summary || {};
+      const meta = data.metadata || {};
+      const configs = Object.keys(summary).filter((k) => k !== "delta");
+      const cfgA = configs[0] || "with_skill";
+      const cfgB = configs[1] || "without_skill";
+      const a = summary[cfgA] || {};
+      const b = summary[cfgB] || {};
+      const delta = summary.delta || {};
+
+      const fmt = (stat, pct) => {
+        if (!stat) return "—";
+        const m = pct ? (stat.mean * 100).toFixed(0) + "%" : Number(stat.mean || 0).toFixed(1);
+        const s = pct ? (stat.stddev * 100).toFixed(0) + "%" : Number(stat.stddev || 0).toFixed(1);
+        return `${m} ± ${s}`;
+      };
+      const dCls = (val) => {
+        const n = parseFloat(val);
+        return Number.isNaN(n) || n === 0 ? "" : n > 0 ? "delta-pos" : "delta-neg";
+      };
+
+      let html = `<h2 style="font-size:17px;margin-bottom:4px">基准对比汇总</h2>`;
+      html += `<p style="color:var(--text-muted);font-size:12.5px;margin-bottom:14px">${escapeHtml(meta.skill_name || "")} · ${escapeHtml(meta.timestamp || "")}</p>`;
+      html += `<table class="benchmark-table"><thead><tr><th>指标</th><th>${escapeHtml(configLabel(cfgA))}</th><th>${escapeHtml(configLabel(cfgB))}</th><th>差值 (Delta)</th></tr></thead><tbody>`;
+      html += `<tr><td><strong>通过率</strong></td><td>${fmt(a.pass_rate, true)}</td><td>${fmt(b.pass_rate, true)}</td><td class="${dCls(delta.pass_rate)}">${escapeHtml(delta.pass_rate || "—")}</td></tr>`;
+      if ((a.time_seconds && a.time_seconds.mean) || (b.time_seconds && b.time_seconds.mean)) {
+        html += `<tr><td><strong>耗时 (s)</strong></td><td>${fmt(a.time_seconds, false)}</td><td>${fmt(b.time_seconds, false)}</td><td class="${dCls(delta.time_seconds)}">${escapeHtml(delta.time_seconds ? delta.time_seconds + "s" : "—")}</td></tr>`;
+      }
+      if ((a.tokens && a.tokens.mean) || (b.tokens && b.tokens.mean)) {
+        html += `<tr><td><strong>字符 / Token</strong></td><td>${fmt(a.tokens, false)}</td><td>${fmt(b.tokens, false)}</td><td class="${dCls(delta.tokens)}">${escapeHtml(delta.tokens || "—")}</td></tr>`;
+      }
+      html += "</tbody></table>";
+
+      const runs = data.runs || [];
+      const evalIds = [...new Set(runs.map((r) => r.eval_id))].sort((x, y) => x - y);
+      for (const evalId of evalIds) {
+        const evalRuns = runs.filter((r) => r.eval_id === evalId);
+        const title = (evalRuns[0] && evalRuns[0].eval_name) || `用例 ${evalId}`;
+        html += `<h3 style="font-size:14.5px;margin:14px 0 6px">${escapeHtml(title)}</h3>`;
+        html += `<table class="benchmark-table"><thead><tr><th>配置</th><th>轮次</th><th>通过率</th><th>耗时 (s)</th></tr></thead><tbody>`;
+        for (const run of evalRuns) {
+          const r = run.result || {};
+          html += `<tr><td>${escapeHtml(configLabel(run.configuration))}</td><td>#${run.run_number}</td><td>${Math.round((r.pass_rate || 0) * 100)}% (${r.passed || 0}/${r.total || 0})</td><td>${r.time_seconds != null ? Number(r.time_seconds).toFixed(1) : "—"}</td></tr>`;
+        }
+        html += "</tbody></table>";
+      }
+
+      if ((data.notes || []).length > 0) {
+        html += '<div class="benchmark-notes"><h3>分析观察</h3><ul>';
+        for (const note of data.notes) html += `<li>${escapeHtml(note)}</li>`;
+        html += "</ul></div>";
+      }
+      container.innerHTML = html;
+    }
+
+    document.addEventListener("keydown", (event) => {
+      if (event.target && event.target.tagName === "TEXTAREA") return;
+      if (event.key === "ArrowLeft") { event.preventDefault(); navigate(-1); }
+      else if (event.key === "ArrowRight") { event.preventDefault(); navigate(1); }
+    });
+
+    init();
+  </script>
+</body>
+</html>

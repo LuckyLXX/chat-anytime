@@ -1,8 +1,10 @@
-import { File, FileCode2, FileText, Image as ImageIcon, KeyRound, Paperclip, Pencil, Plus, Puzzle, RefreshCw, Search, Server, Trash2, Wrench, X, Zap } from "lucide-react";
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { AlertTriangle, BarChart3, Copy, File, FileCode2, FileText, FolderOpen, Image as ImageIcon, KeyRound, Paperclip, Pencil, Plus, Puzzle, RefreshCw, Search, Server, Sparkles, Trash2, Wrench, X, Zap } from "lucide-react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { resourceScopeLabels } from "../../shared/locale";
-import type { CommandDraft, CommandSummary, McpServerConfigDraft, McpServerStatus, McpServerSummary, ResourceCatalog, RuntimeCommand, SkillSummary } from "../../shared/protocol";
+import type { CommandDraft, CommandSummary, McpServerConfigDraft, McpServerStatus, McpServerSummary, ResourceCatalog, RuntimeCommand, SkillSummary, SkillUsageEntry } from "../../shared/protocol";
 import { MarkdownPreviewContent } from "./components/RichContent";
+import { SkillUsageBoard } from "./components/SkillUsageBoard";
+import { formatLastUsed } from "./lib/usage-format";
 import { clearSkillDetails, useDesktopStore } from "./store";
 
 /**
@@ -82,6 +84,8 @@ interface SplitPageProps {
   onQuery(value: string): void;
   searchPlaceholder: string;
   railEmpty: string;
+  /** 左栏顶部可选固定槽位（如 Skill 页的「调用统计与健康度」入口与排序/筛选栏）。 */
+  railTop?: ReactNode;
   railItems: ReactNode[];
   newLabel?: string;
   newControl?: string;
@@ -96,7 +100,7 @@ interface SplitPageProps {
 /** 两段式骨架：页头（标题 + 重载）+ 左栏列表 + 右栏固定标题条与可滚动正文。 */
 function SplitPage({
   title, description, count, controlsBusy, localError, onReload,
-  query, onQuery, searchPlaceholder, railEmpty, railItems,
+  query, onQuery, searchPlaceholder, railEmpty, railTop, railItems,
   newLabel, newControl, onNew, detailTitle, detailSubtitle, detailActions, detail
 }: SplitPageProps): ReactNode {
   return (
@@ -113,6 +117,7 @@ function SplitPage({
       <div className="resource-split-layout">
         <aside className="resource-split-rail" aria-label={`${title}列表`}>
           <div className="resource-split-rail-head"><strong>{title}</strong><span>{count}</span></div>
+          {railTop}
           <div className="resource-split-rail-search">
             <Search size={13} />
             <input value={query} placeholder={searchPlaceholder} aria-label={`搜索${title}`} onChange={(event) => onQuery(event.target.value)} />
@@ -553,35 +558,128 @@ ${hint}`} data-tool-active={tool.active ? "true" : "false"}>
    Skill 页
    ========================================================================== */
 
-export function SkillSettings({ resources }: ResourcePageProps): ReactNode {
+interface SkillSettingsProps extends ResourcePageProps {
+  /** 从设置页直达对话并预选指定 Skill（如「新建 Skill」「用创建器优化」）；无工作区时不传。 */
+  onInvokeSkill?(skillName: string, prompt?: string): void;
+  /** 初始打开视图：默认详情；从「用量统计」页点「去 Skill 页管理」时直达统计总览。 */
+  initialView?: "detail" | "overview";
+}
+
+type SkillSortMode = "name" | "hot" | "cold" | "recent";
+type SkillUsageFilter = "all" | "active" | "dormant";
+
+const SKILL_CREATOR_SLUG = "chatanytime-skill-creator";
+const SKILL_CREATOR_DEFAULT_NAME = "ChatAnyTime 技能创建器";
+
+export function SkillSettings({ resources, onInvokeSkill, initialView = "detail" }: SkillSettingsProps): ReactNode {
   const { run, controlsBusy, localError } = useResourceRunner("资源操作失败");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
+  const [viewMode, setViewMode] = useState<"detail" | "overview">(initialView);
   const [view, setView] = useState<"preview" | "source">("preview");
+  const [previewFilePath, setPreviewFilePath] = useState<string>();
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
+  const [sortMode, setSortMode] = useState<SkillSortMode>("name");
+  const [usageFilter, setUsageFilter] = useState<SkillUsageFilter>("all");
+  const [usageDays, setUsageDays] = useState<number>(30);
+  const [usageAgentId, setUsageAgentId] = useState<string>("");
+
   const skills = resources.skills;
-  const visibleSkills = skills.filter((skill) => `${skill.name} ${skill.description}`.toLowerCase().includes(query.trim().toLowerCase()));
-  const selected: SkillSummary | undefined = skills.find((skill) => skill.id === selectedId) ?? skills[0];
-  // 正文与附件清单按需读取（目录推送不带正文）：缓存放在 store，按 id 归位。
-  const detail = useDesktopStore((state) => (selected ? state.skillDetails[selected.id] : undefined));
+  const agents = useDesktopStore((state) => state.settings.agents);
+  const skillUsage = useDesktopStore((state) => state.skillUsage);
+  const skillUsageLoading = useDesktopStore((state) => state.skillUsageLoading);
+  const requestSkillUsage = useDesktopStore((state) => state.requestSkillUsage);
+  const backfillSkillUsage = useDesktopStore((state) => state.backfillSkillUsage);
+  const clearSkillUsage = useDesktopStore((state) => state.clearSkillUsage);
 
   useEffect(() => {
-    if (!selected || detail) return;
-    void window.piDesktop.send({ type: "skill.inspect", id: selected.id });
-  }, [selected?.id, detail]);
+    setViewMode(initialView);
+  }, [initialView]);
 
-  const railItems = visibleSkills.map((skill) => (
-    <SplitRailItem
-      key={skill.id}
-      icon={<Puzzle size={13} />}
-      title={skill.name}
-      subtitle={skill.description || "未填写说明"}
-      active={selected?.id === skill.id}
-      muted={!skill.enabled}
-      // 全部条目都挂「已启用」纯噪声：徽标改显示作用域，停用项才报「停用」。
-      badge={<em className={skill.enabled ? "resource-split-rail-badge scope" : "resource-split-rail-badge off"}>{skill.enabled ? resourceScopeLabels[skill.scope] : "停用"}</em>}
-      onClick={() => setSelectedId(skill.id)}
-    />
-  ));
+  useEffect(() => {
+    requestSkillUsage(usageDays, usageAgentId || undefined);
+  }, [usageDays, usageAgentId, requestSkillUsage]);
+
+  const usageByKey = useMemo(() => {
+    const map = new Map<string, SkillUsageEntry>();
+    for (const entry of skillUsage?.items ?? []) {
+      if (entry.skillId) map.set(entry.skillId, entry);
+      map.set(`slug:${entry.slug.toLowerCase()}`, entry);
+    }
+    return map;
+  }, [skillUsage]);
+
+  function usageForSkill(skill: SkillSummary): SkillUsageEntry | undefined {
+    return usageByKey.get(skill.id) ?? (skill.slug ? usageByKey.get(`slug:${skill.slug.toLowerCase()}`) : undefined);
+  }
+
+  const visibleSkills = useMemo(() => {
+    const keyword = query.trim().toLowerCase();
+    const filtered = skills.filter((skill) => {
+      if (keyword && !`${skill.name} ${skill.slug ?? ""} ${skill.description}`.toLowerCase().includes(keyword)) return false;
+      if (usageFilter === "all" || !skillUsage) return true;
+      const stat = usageForSkill(skill);
+      const count = stat?.total ?? 0;
+      if (usageFilter === "active") return count > 0;
+      return skill.enabled && count === 0;
+    });
+    if (sortMode === "name" || !skillUsage) return filtered;
+    return [...filtered].sort((left, right) => {
+      const l = usageForSkill(left);
+      const r = usageForSkill(right);
+      const lTotal = l?.total ?? 0;
+      const rTotal = r?.total ?? 0;
+      if (sortMode === "hot") return (rTotal - lTotal) || ((r?.allTimeTotal ?? 0) - (l?.allTimeTotal ?? 0)) || left.name.localeCompare(right.name);
+      if (sortMode === "cold") return (lTotal - rTotal) || ((l?.allTimeTotal ?? 0) - (r?.allTimeTotal ?? 0)) || left.name.localeCompare(right.name);
+      return ((r?.lastAt ?? 0) - (l?.lastAt ?? 0)) || (rTotal - lTotal) || left.name.localeCompare(right.name);
+    });
+  }, [skills, query, usageFilter, sortMode, skillUsage, usageByKey]);
+
+  const selected: SkillSummary | undefined = skills.find((skill) => skill.id === selectedId) ?? skills[0];
+  const selectedUsage = selected ? usageForSkill(selected) : undefined;
+  // 正文与附件清单按需读取（目录推送不带正文）：缓存放在 store，按 id 归位。
+  const detail = useDesktopStore((state) => (selected ? state.skillDetails[selected.id] : undefined));
+  const filePreviewKey = selected && previewFilePath ? `${selected.id}:${previewFilePath}` : undefined;
+  const filePreview = useDesktopStore((state) => (filePreviewKey ? state.skillFilePreviews[filePreviewKey] : undefined));
+  const creatorSkill = skills.find((skill) => skill.slug === SKILL_CREATOR_SLUG) ?? skills.find((skill) => skill.name === SKILL_CREATOR_DEFAULT_NAME);
+
+  useEffect(() => {
+    if (viewMode !== "detail" || !selected || detail) return;
+    void window.piDesktop.send({ type: "skill.inspect", id: selected.id });
+  }, [viewMode, selected?.id, detail]);
+
+  useEffect(() => {
+    setPreviewFilePath(undefined);
+    setConfirmDeleteId(undefined);
+  }, [selected?.id]);
+
+  function selectSkillDetail(id: string): void {
+    setSelectedId(id);
+    setViewMode("detail");
+  }
+
+  const railItems = visibleSkills.map((skill) => {
+    const stat = skillUsage ? usageForSkill(skill) : undefined;
+    const count = stat?.total ?? 0;
+    return (
+      <SplitRailItem
+        key={skill.id}
+        icon={<Puzzle size={13} />}
+        title={skill.name}
+        subtitle={skill.description || "未填写说明"}
+        active={viewMode === "detail" && selected?.id === skill.id}
+        muted={!skill.enabled}
+        // 保持 .resource-split-rail-badge 纯粹展示作用域/停用；频次独立放旁侧小标签，直观又不破坏样式与契约。
+        badge={(
+          <span className="skill-rail-badges">
+            {skillUsage && <span className={count === 0 ? "skill-rail-count is-zero" : "skill-rail-count"}>{count}次</span>}
+            <em className={skill.enabled ? "resource-split-rail-badge scope" : "resource-split-rail-badge off"}>{skill.enabled ? resourceScopeLabels[skill.scope] : "停用"}</em>
+          </span>
+        )}
+        onClick={() => selectSkillDetail(skill.id)}
+      />
+    );
+  });
 
   const files = detail?.files ?? [];
   const filesBytes = files.reduce((sum, file) => sum + file.size, 0);
@@ -599,7 +697,112 @@ export function SkillSettings({ resources }: ResourcePageProps): ReactNode {
     if (selected) void window.piDesktop.send({ type: "skill.inspect", id: selected.id });
   }
 
-  const detailNode = selected
+  function toggleAttachmentPreview(path: string): void {
+    if (!selected) return;
+    if (previewFilePath === path) {
+      setPreviewFilePath(undefined);
+      return;
+    }
+    setPreviewFilePath(path);
+    const cacheKey = `${selected.id}:${path}`;
+    if (!useDesktopStore.getState().skillFilePreviews[cacheKey]) {
+      void window.piDesktop.send({ type: "skill.inspect-file", id: selected.id, path });
+    }
+  }
+
+  const canFork = Boolean(selected && selected.filePath && (selected.scope === "bundled" || selected.source === "共享目录"));
+  const canDelete = Boolean(selected && selected.filePath && (selected.scope === "project" || (selected.scope === "global" && selected.source === "用户资源")));
+
+  async function handleToggleSkill(id: string, enabled: boolean): Promise<void> {
+    const ok = await run({ type: "skill.toggle", id, enabled });
+    if (ok) requestSkillUsage(usageDays, usageAgentId || undefined);
+  }
+
+  async function handleFork(): Promise<void> {
+    if (!selected) return;
+    const ok = await run({ type: "skill.fork", id: selected.id });
+    if (ok) {
+      clearSkillDetails();
+      requestSkillUsage(usageDays, usageAgentId || undefined);
+    }
+  }
+
+  async function handleDeleteById(id: string): Promise<void> {
+    const ok = await run({ type: "skill.delete", id });
+    if (ok) {
+      setConfirmDeleteId(undefined);
+      if (selectedId === id) setSelectedId(undefined);
+      clearSkillDetails();
+      requestSkillUsage(usageDays, usageAgentId || undefined);
+    }
+  }
+
+  function invokeCreatorForNew(): void {
+    if (!onInvokeSkill) return;
+    onInvokeSkill(creatorSkill?.name ?? SKILL_CREATOR_DEFAULT_NAME, "我想创建一个新的 Skill：");
+  }
+
+  function invokeCreatorForSkill(target: SkillSummary): void {
+    if (!onInvokeSkill) return;
+    const location = target.filePath ? `（路径：${target.filePath}）` : "";
+    onInvokeSkill(creatorSkill?.name ?? SKILL_CREATOR_DEFAULT_NAME, `请帮我审查并优化现有 Skill「${target.name}」${location}：`);
+  }
+
+  const railTopNode = (
+    <div className="skill-rail-top">
+      <button
+        type="button"
+        className={viewMode === "overview" ? "skill-usage-nav-item active" : "skill-usage-nav-item"}
+        onClick={() => setViewMode("overview")}
+      >
+        <span className="skill-usage-nav-icon"><BarChart3 size={13} /></span>
+        <span className="skill-usage-nav-copy">
+          <strong>调用统计与健康度</strong>
+          <small>
+            {skillUsage
+              ? `近 ${usageDays || "全"} ${usageDays ? "天" : ""} ${skillUsage.totalCalls} 次 · ${skillUsage.dormantSkillCount} 沉睡`
+              : "冷热排行与沉睡清理"}
+          </small>
+        </span>
+      </button>
+      <div className="skill-rail-filters">
+        <select aria-label="Skill 排序方式" value={sortMode} onChange={(event) => setSortMode(event.target.value as SkillSortMode)}>
+          <option value="name">按名称</option>
+          <option value="hot">高频优先</option>
+          <option value="cold">冷门优先</option>
+          <option value="recent">最近使用</option>
+        </select>
+        <select aria-label="Skill 活跃筛选" value={usageFilter} onChange={(event) => setUsageFilter(event.target.value as SkillUsageFilter)}>
+          <option value="all">全部</option>
+          <option value="active">常用(&gt;0)</option>
+          <option value="dormant">沉睡(0次)</option>
+        </select>
+      </div>
+    </div>
+  );
+
+  const detailNode = viewMode === "overview"
+    ? (
+      <SkillUsageBoard
+        stats={skillUsage}
+        loading={skillUsageLoading}
+        days={usageDays}
+        agentId={usageAgentId}
+        agents={agents}
+        controlsBusy={controlsBusy}
+        skills={skills}
+        onChangeDays={setUsageDays}
+        onChangeAgent={setUsageAgentId}
+        onRefresh={() => requestSkillUsage(usageDays, usageAgentId || undefined)}
+        onBackfill={() => backfillSkillUsage(usageDays, usageAgentId || undefined)}
+        onClear={() => clearSkillUsage(usageDays, usageAgentId || undefined)}
+        onSelectSkill={selectSkillDetail}
+        onDisableSkill={(id) => void handleToggleSkill(id, false)}
+        onDeleteSkill={(id) => void handleDeleteById(id)}
+        onOptimizeSkill={onInvokeSkill && creatorSkill?.enabled !== false ? invokeCreatorForSkill : undefined}
+      />
+    )
+    : selected
     ? (
       <div className="skill-detail" data-skill-id={selected.id}>
         <section className="skill-overview">
@@ -607,10 +810,52 @@ export function SkillSettings({ resources }: ResourcePageProps): ReactNode {
           <div className="skill-meta">
             <span><em>来源</em>{selected.source}</span>
             <span><em>作用域</em>{resourceScopeLabels[selected.scope]}</span>
+            {selected.slug && selected.slug !== selected.name && <span><em>目录</em><code>{selected.slug}</code></span>}
             <span><em>调用</em><code>{`/skill:${selected.name}`}</code></span>
             {selected.disableModelInvocation && <span><em>模型调用</em>仅手动</span>}
           </div>
+          {selectedUsage && (
+            <div className="skill-usage-strip">
+              <span><strong>{usageDays > 0 ? `近 ${usageDays} 天` : "累计"} {selectedUsage.total} 次</strong>{usageDays > 0 && selectedUsage.allTimeTotal > selectedUsage.total ? `（总计 ${selectedUsage.allTimeTotal} 次）` : ""}</span>
+              <span>手动 {selectedUsage.manual} / 自动 {selectedUsage.auto} / 自动化 {selectedUsage.automation}</span>
+              <span>最近使用：{selectedUsage.lastAt ? formatLastUsed(selectedUsage.lastAt) : "从未"}</span>
+              {selectedUsage.prefixChars > 0 && <span>前缀约 {selectedUsage.prefixChars} 字</span>}
+            </div>
+          )}
+          {selectedUsage && selected.enabled && !selected.disableModelInvocation && selectedUsage.total === 0 && (
+            <p className="skill-note">该 Skill 在{usageDays > 0 ? `近 ${usageDays} 天` : "历史记录"}内未被调用（常驻前缀约 {selectedUsage.prefixChars} 字）；若暂不需要可先停用，或优化触发描述。</p>
+          )}
+          {selected.overrides && selected.overrides.length > 0 && (
+            <p className="skill-override-note">已覆盖低优先级同名 Skill：{selected.overrides.join("、")}</p>
+          )}
+          {selected.warnings && selected.warnings.length > 0 && (
+            <div className="skill-warnings" role="note">
+              <AlertTriangle size={13} />
+              <div>{selected.warnings.map((warning) => <p key={warning}>{warning}</p>)}</div>
+            </div>
+          )}
           {selected.filePath && <code className="skill-path" title={selected.filePath}>{selected.filePath}</code>}
+          <div className="skill-actions">
+            {selected.filePath && (
+              <button className="secondary-button compact-button" type="button" disabled={controlsBusy} onClick={() => void run({ type: "skill.reveal", id: selected.id })}><FolderOpen size={13} />打开目录</button>
+            )}
+            {canFork && (
+              <button className="secondary-button compact-button" type="button" disabled={controlsBusy} onClick={() => void handleFork()}><Copy size={13} />复制到全局自定义</button>
+            )}
+            {onInvokeSkill && creatorSkill?.enabled !== false && (
+              <button className="secondary-button compact-button" type="button" disabled={controlsBusy} onClick={() => invokeCreatorForSkill(selected)}><Sparkles size={13} />用创建器优化</button>
+            )}
+            {canDelete && (
+              confirmDeleteId === selected.id
+                ? (
+                  <span className="skill-delete-confirm">
+                    <button className="danger-button compact-button" type="button" disabled={controlsBusy} onClick={() => void handleDeleteById(selected.id)}><Trash2 size={13} />确认删除</button>
+                    <button className="secondary-button compact-button" type="button" disabled={controlsBusy} onClick={() => setConfirmDeleteId(undefined)}>取消</button>
+                  </span>
+                )
+                : <button className="secondary-button compact-button skill-delete-trigger" type="button" disabled={controlsBusy} onClick={() => setConfirmDeleteId(selected.id)}><Trash2 size={13} />删除</button>
+            )}
+          </div>
         </section>
 
         <section className="resource-card skill-card skill-content-card">
@@ -644,14 +889,39 @@ export function SkillSettings({ resources }: ResourcePageProps): ReactNode {
           </header>
           {files.length > 0 && (
             <ul className="skill-file-list">
-              {files.map((file) => (
-                <li key={file.path}>
-                  <span className="skill-file-icon">{skillFileIcon(file.path)}</span>
-                  <code>{file.path}</code>
-                  <em>{formatBytes(file.size)}</em>
-                </li>
-              ))}
+              {files.map((file) => {
+                const active = previewFilePath === file.path;
+                return (
+                  <li key={file.path} className={active ? "active" : undefined}>
+                    <button type="button" className="skill-file-row" aria-expanded={active} onClick={() => toggleAttachmentPreview(file.path)}>
+                      <span className="skill-file-icon">{skillFileIcon(file.path)}</span>
+                      <code>{file.path}</code>
+                      <em>{formatBytes(file.size)}</em>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
+          )}
+          {previewFilePath && (
+            <div className="skill-file-preview">
+              <div className="skill-file-preview-head">
+                <code>{previewFilePath}</code>
+                <button type="button" className="icon-button" title="关闭附件预览" aria-label="关闭附件预览" onClick={() => setPreviewFilePath(undefined)}><X size={12} /></button>
+              </div>
+              <div className="skill-file-preview-body">
+                {!filePreview
+                  ? <p className="skill-note">正在读取附件…</p>
+                  : filePreview.error
+                    ? <p className="skill-error">{filePreview.error}</p>
+                    : filePreview.binary
+                      ? <p className="skill-note">这是二进制文件，无法文本预览；请点击上方「打开目录」查看。</p>
+                      : previewFilePath.toLowerCase().endsWith(".md")
+                        ? <MarkdownPreviewContent content={filePreview.content} windowed={false} artifactPrefix={`skill-file-${selected.id}`} onOpenArtifact={ignoreArtifact} />
+                        : <pre className="resource-split-template skill-source"><code>{filePreview.content}</code></pre>}
+                {filePreview?.truncated && <p className="skill-note">附件较大，仅展示前一部分内容；完整文件请点击「打开目录」查看。</p>}
+              </div>
+            </div>
           )}
           {detail && files.length === 0 && !detail.error && <div className="skill-content-body"><p className="skill-note">这个 Skill 只包含 SKILL.md，没有附带文件。</p></div>}
           {detail?.filesTruncated && <div className="skill-content-body"><p className="skill-note">附件较多，此处只列出一部分；完整清单请直接打开上面的路径。</p></div>}
@@ -659,7 +929,7 @@ export function SkillSettings({ resources }: ResourcePageProps): ReactNode {
 
         <details className="skill-rules">
           <summary>Skill 从哪里来、怎么生效</summary>
-          <p>把 <code>{`<slug>/SKILL.md`}</code> 放到全局目录 <code>pidesktop-skills/</code>、共享目录 <code>~/.agents/skills/</code> 或项目目录 <code>.pidesktop-skills/</code> 即可被发现，启用后会注入系统提示供模型调用。标「内置」的是随应用分发的内置 Skill（安装目录 <code>resources/skills/</code>）；要改内置内容，把它的目录复制到全局目录 <code>pidesktop-skills/</code> 即可覆盖（同名优先级：当前项目 &gt; 全局 &gt; 内置 &gt; 共享）。</p>
+          <p>把 <code>{`<slug>/SKILL.md`}</code> 放到全局目录 <code>pidesktop-skills/</code>、共享目录 <code>~/.agents/skills/</code> 或项目目录 <code>.pidesktop-skills/</code> 即可被发现，启用后会注入系统提示供模型调用（声明 <code>disable-model-invocation: true</code> 则仅支持手动 <code>/skill:</code> 调用）。标「内置」的是随应用分发的内置 Skill（安装目录 <code>resources/skills/</code>）；点击「复制到全局自定义」即可生成个人覆写副本（同名优先级：当前项目 &gt; 全局 &gt; 内置 &gt; 共享）。</p>
         </details>
         {resources.diagnostics.length > 0 && <div className="resource-diagnostics"><strong>资源诊断</strong>{resources.diagnostics.map((diagnostic) => <p key={diagnostic}>{diagnostic}</p>)}</div>}
       </div>
@@ -674,17 +944,20 @@ export function SkillSettings({ resources }: ResourcePageProps): ReactNode {
       controlsBusy={controlsBusy}
       localError={localError}
       // SKILL.md 可能刚在外部改过：重载资源前先清详情缓存，选中效应会重新读取。
-      onReload={() => { clearSkillDetails(); void run({ type: "resources.reload" }); }}
+      onReload={() => { clearSkillDetails(); void run({ type: "resources.reload" }); requestSkillUsage(usageDays, usageAgentId || undefined); }}
       query={query}
       onQuery={setQuery}
-      searchPlaceholder="搜索 Skill 名称或说明"
+      searchPlaceholder="搜索 Skill 名称、目录或说明"
       railEmpty="当前没有发现 Skill"
+      railTop={railTopNode}
       railItems={railItems}
-      detailTitle={selected?.name ?? "Skill"}
-      detailSubtitle={selected ? "SKILL.md 正文与附件清单按需读取；启用开关即时生效" : "选中左侧条目查看内容与附件"}
-      detailActions={selected && (
+      newLabel={onInvokeSkill ? "新建 Skill" : undefined}
+      onNew={onInvokeSkill ? invokeCreatorForNew : undefined}
+      detailTitle={viewMode === "overview" ? "Skill 调用统计与健康度" : (selected?.name ?? "Skill")}
+      detailSubtitle={viewMode === "overview" ? "区分手动 / 自动 / 自动化调用，识别高频技能与占用前缀的沉睡技能" : (selected ? "SKILL.md 正文与附件清单按需读取；点击附件可预览，启用开关即时生效" : "选中左侧条目查看内容与附件")}
+      detailActions={viewMode === "detail" && selected && (
         <label className="resource-switch" title={selected.toggleable ? "启用后注入系统提示，模型可按需调用" : "该 Skill 由运行时动态提供，不可关闭"}>
-          <input type="checkbox" checked={selected.enabled} disabled={controlsBusy || !selected.toggleable} onChange={(event) => void run({ type: "skill.toggle", id: selected.id, enabled: event.target.checked })} />
+          <input type="checkbox" checked={selected.enabled} disabled={controlsBusy || !selected.toggleable} onChange={(event) => void handleToggleSkill(selected.id, event.target.checked)} />
           <span>{selected.enabled ? "已启用" : "已停用"}</span>
         </label>
       )}

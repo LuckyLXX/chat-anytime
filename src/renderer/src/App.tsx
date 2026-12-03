@@ -132,7 +132,7 @@ import { archivedSessionCount, personalArchivedSessionCount, personalSessionsFor
 import { collectRunningSessions, hasRunningSession } from "./lib/running-sessions";
 import { collectRecentCompletedSessions } from "./lib/recent-completions";
 import { resolveThemeAssetUrls, activeThemeScope } from "../../shared/theme-assets";
-import { bubbleOpacityCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, themePresetCss, wallpaperOpacityCss } from "./lib/theme-presets";
+import { bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, themePresetCss, wallpaperOpacityCss } from "./lib/theme-presets";
 import { panePermissionRequest, paneQuestionRequest, dropPaneStates, pruneParkedPanels, useDesktopStore } from "./store";
 import { ConversationPane, type PaneComposerApi, type PaneDraftStore } from "./ConversationPane";
 import { SplitLayout } from "./SplitLayout";
@@ -432,8 +432,9 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
 }
 
 
-function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onOpenWorkbench }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onOpenWorkbench(): void }): ReactNode {
+function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onInvokeSkill, onOpenWorkbench }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onInvokeSkill?(skillName: string, prompt?: string): void; onOpenWorkbench(): void }): ReactNode {
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
+  const [skillInitialView, setSkillInitialView] = useState<"detail" | "overview">("detail");
   const [navQuery, setNavQuery] = useState("");
   // 命令面板/侧栏入口：设置页已打开（初始 tab 已固定）时也能切到指定 tab。
   useEffect(() => {
@@ -602,7 +603,7 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
                             className={isActive ? "settings-nav-item active" : "settings-nav-item"}
                             aria-current={isActive ? "page" : undefined}
                             title={item.description}
-                            onClick={() => setTab(item.tab)}
+                            onClick={() => { setSkillInitialView("detail"); setTab(item.tab); }}
                           >
                             <Icon size={14} className="settings-nav-icon" aria-hidden="true" />
                             <span className="settings-nav-copy">
@@ -620,7 +621,7 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
             <div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div>
           </nav>
           <div className="settings-content">
-            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}
+            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} initialView={skillInitialView} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings onOpenSkillUsage={() => { setSkillInitialView("overview"); setTab("skills"); }} /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}
           </div>
         </div>
       </section>
@@ -1161,6 +1162,12 @@ export function App(): ReactNode {
     const targetId = focusedPaneId ?? activeSessionId;
     if (!targetId) return;
     composerBridge.current.get(targetId)?.insertText(block);
+  }, [focusedPaneId, activeSessionId]);
+  // 设置页「新建 Skill / 用创建器优化」：关闭设置后直接把指定 Skill chip 与提示词写入焦点格输入框。
+  const invokeSkillInComposer = useCallback((skillName: string, prompt?: string): void => {
+    const targetId = focusedPaneId ?? activeSessionId;
+    if (!targetId) return;
+    composerBridge.current.get(targetId)?.selectSkill(skillName, prompt);
   }, [focusedPaneId, activeSessionId]);
   // 独立发送选区消息，不动现有草稿、附件和编辑态；utility 按实际忙闲处理。
   const sendPreviewSelection = useCallback(async (selection: PreviewSelection, feedback: string): Promise<void> => {
@@ -1866,14 +1873,14 @@ export function App(): ReactNode {
     // 资产已落磁盘（<agentDir>/pidesktop-themes/<scope>/）：相对 url() 改写成
     // pidesktop-file://theme/<scope>/<relative> 交给浏览器自己取，不再走 base64。
     const customCss = resolveThemeAssetUrls(settings.appearance.customCss, activeThemeScope(settings.appearance));
-    style.textContent = `${themePresetCss(settings.appearance.themePreset)}\n${scopeCustomThemeCss(customCss)}\n${wallpaperOpacityCss(settings.appearance.wallpaperOpacity, ":root[data-theme-custom]")}\n${bubbleOpacityCss(settings.appearance.bubbleOpacity, ":root[data-theme-custom]")}\n${panelOpacityCss(settings.appearance.panelOpacity, ":root[data-theme-custom]")}`;
+    style.textContent = `${themePresetCss(settings.appearance.themePreset)}\n${scopeCustomThemeCss(customCss)}\n${wallpaperOpacityCss(settings.appearance.wallpaperOpacity, ":root[data-theme-custom]")}\n${bubbleOpacityCss(settings.appearance.bubbleOpacity, ":root[data-theme-custom]")}\n${panelOpacityCss(settings.appearance.panelOpacity, ":root[data-theme-custom]")}\n${chatStyleOverrideCss(settings.appearance.tune?.chatStyle, ":root[data-theme-custom]")}`;
     return () => {
       style?.remove();
       delete root.dataset.themePreset;
       delete root.dataset.themeCustom;
       delete root.dataset.themeWallpaper;
     };
-  }, [settings.appearance.themePreset, settings.appearance.wallpaperOpacity, settings.appearance.bubbleOpacity, settings.appearance.panelOpacity, settings.appearance.customCss, settings.appearance.customThemes]);
+  }, [settings.appearance.themePreset, settings.appearance.wallpaperOpacity, settings.appearance.bubbleOpacity, settings.appearance.panelOpacity, settings.appearance.customCss, settings.appearance.customThemes, settings.appearance.tune?.chatStyle]);
 
   // 上报界面主题快照给运行时（utility 读不到 DOM、也不知道 OS 深浅）：Div 气泡的配色
   // 由模型自己写，模型看不到界面，得靠这行事实避免「浅色底写浅字」这类静默失真。
@@ -3777,6 +3784,58 @@ export function App(): ReactNode {
           {personalModeActive ? (
             <div className={`personal-mode-layout${previewVisible ? " preview-open" : personalDrawerOpen ? " drawer-open" : ""}`}>
               <div className="personal-chat-stage">
+                {isViewingPersonalMain && (personalStatus?.activeBatches?.length ?? 0) > 0 && (() => {
+                  const batches = personalStatus!.activeBatches!;
+                  const total = batches.reduce((acc, b) => acc + b.total, 0);
+                  const completed = batches.reduce((acc, b) => acc + b.completed, 0);
+                  const succeeded = batches.reduce((acc, b) => acc + b.succeeded, 0);
+                  const failed = batches.reduce((acc, b) => acc + b.failed, 0);
+                  const running = batches.reduce((acc, b) => acc + b.running, 0);
+                  const queued = batches.reduce((acc, b) => acc + b.queued, 0);
+                  const pendingReportCount = batches.reduce((acc, b) => acc + b.pendingReportCount, 0);
+                  const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+                  const metaParts = [
+                    succeeded > 0 ? `成功 ${succeeded}` : "",
+                    failed > 0 ? `失败 ${failed}` : "",
+                    running > 0 ? `运行中 ${running}` : "",
+                    queued > 0 ? `排队 ${queued}` : ""
+                  ].filter(Boolean);
+                  return (
+                    <div className="personal-batch-banner" data-pane="personal-batch-banner" role="region" aria-label="多任务并行批次进度">
+                      <div className="personal-batch-banner-info">
+                        <span className="personal-worker-pill tone-running">
+                          并行汇聚 {completed}/{total}
+                        </span>
+                        <span className="personal-batch-progress-track" aria-hidden="true">
+                          <span className="personal-batch-progress-fill" style={{ width: `${pct}%` }} />
+                        </span>
+                        <span className="personal-worker-meta">
+                          {metaParts.join(" · ") || "等待执行"}{pendingReportCount > 0 ? ` · ${pendingReportCount} 项待汇总` : ""}
+                        </span>
+                      </div>
+                      <div className="personal-worker-banner-actions">
+                        <button
+                          type="button"
+                          className="automation-origin-btn"
+                          title="展开右侧任务流抽屉查看每个子会话实时进度"
+                          onClick={() => setPersonalDrawerOpen(true)}
+                        >
+                          <span>查看任务流</span>
+                        </button>
+                        {pendingReportCount > 0 && (
+                          <button
+                            type="button"
+                            className="automation-origin-btn primary"
+                            title="立即把已完成的任务汇聚回报给总控（不中断仍在运行的任务）"
+                            onClick={() => void window.piDesktop.send({ type: "personal.callbacks.flush" })}
+                          >
+                            <span>立即汇总 ({pendingReportCount})</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {!isViewingPersonalMain && (() => {
                   const isRunning = Boolean(viewingActiveQueueTask) || runtimeBusy;
                   const workerBgBrowser = activeSessionId
@@ -4003,7 +4062,7 @@ export function App(): ReactNode {
         </div>
       </main>
 
-      {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
+      {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onInvokeSkill={invokeSkillInComposer} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
       {permissionPresence.rendered && (() => { const permission = permissionPresence.value; return permission ? <ExitWrap exiting={permissionPresence.exiting}><PermissionDialog request={permission} sessionTitle={sessionSummaries.find((item) => item.id === permission.principal.sessionId)?.title} /></ExitWrap> : null; })()}
       {transcriptPresence.rendered && (() => { const transcriptTarget = transcriptPresence.value; return transcriptTarget ? <ExitWrap exiting={transcriptPresence.exiting}><DelegationTranscript delegation={transcriptTarget} onClose={() => setTranscriptTarget(undefined)} onOpenArtifact={openArtifactPreview} /></ExitWrap> : null; })()}
       {galleryWallOpen && (

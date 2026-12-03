@@ -69,4 +69,33 @@ describe("Skill 详情接线", () => {
       expect(styles).toContain(selector);
     }
   });
+
+  it("附件预览、目录打开、复制自定义、删除与写入自动刷新链路均已接线", () => {
+    expect(protocol).toContain('{ type: "skill.inspect-file"; id: string; path: string }');
+    expect(protocol).toContain('{ type: "skill.reveal"; id: string }');
+    expect(protocol).toContain('{ type: "skill.fork"; id: string }');
+    expect(protocol).toContain('{ type: "skill.delete"; id: string }');
+    expect(protocol).toContain('{ type: "open-path"; path: string }');
+    expect(runtime).toContain('case "skill.inspect-file":');
+    expect(runtime).toContain('case "skill.reveal":');
+    expect(runtime).toContain('case "skill.fork":');
+    expect(runtime).toContain('case "skill.delete":');
+    expect(runtime).toContain("detectSkillMutationScope");
+    expect(store).toContain('case "skill-file-preview":');
+    expect(read("src/main/index.ts")).toContain('message.type === "open-path"');
+  });
+
+  it("Skill 调用统计协议、runtime、store、看板与用量统计联动均已接线", () => {
+    expect(protocol).toContain('{ type: "skill.usage.request"; days?: number; agentId?: string }');
+    expect(protocol).toContain('{ type: "skill.usage.backfill"; days?: number; agentId?: string }');
+    expect(protocol).toContain('{ type: "skill.usage.clear"; days?: number; agentId?: string }');
+    expect(protocol).toContain('{ type: "skill-usage-result"; stats: SkillUsageStats }');
+    expect(runtime).toContain('case "skill.usage.request":');
+    expect(runtime).toContain('case "skill.usage.backfill":');
+    expect(runtime).toContain('case "skill.usage.clear":');
+    expect(runtime).toContain("flushTurnSkillUsage");
+    expect(store).toContain('case "skill-usage-result":');
+    expect(settingsPage).toContain("SkillUsageBoard");
+    expect(read("src/renderer/src/UsageSettings.tsx")).toContain("按 Skill 调用");
+  });
 });

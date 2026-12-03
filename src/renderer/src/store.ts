@@ -32,7 +32,9 @@ import type {
   SessionPaneSnapshot,
   SessionSearchHit,
   SkillDetail,
+  SkillFilePreview,
   SkillStoreCategory,
+  SkillUsageStats,
   SkillStoreDetail,
   SkillStoreFile,
   SkillStoreInstallSummary,
@@ -589,6 +591,8 @@ interface DesktopState {
    * 与 ResourceCatalog 分开：目录是高频推送，正文只在设置页选中时读一次。
    */
   skillDetails: Record<string, SkillDetail>;
+  /** Skill 附件按需预览缓存：`${skillId}:${relativePath}` → 预览内容（响应 skill.inspect-file）。 */
+  skillFilePreviews: Record<string, SkillFilePreview>;
   todos: Todo[];
   /** 会话全文检索状态（侧栏内联结果区）。 */
   sessionSearch: SessionSearchState;
@@ -706,6 +710,9 @@ interface DesktopState {
   usageStats?: UsageStats;
   /** 用量统计请求中（面板显示载入态）。 */
   usageStatsLoading: boolean;
+  /** Skill 调用统计（设置页「Skill」与「用量统计」共享，按需拉取）。 */
+  skillUsage?: SkillUsageStats;
+  skillUsageLoading: boolean;
   /**
    * 已回滚标记：key = `${sessionId}:${toolCallId}`，值 = 回滚动作。产物行内
    * 任一调用 id 命中即显示「已回滚/已删除」徽标（新回复的新调用 id 不受影响）。
@@ -729,6 +736,9 @@ interface DesktopState {
   handleRuntimeMessage(message: RuntimeMessage): void;
   clearError(): void;
   requestUsageStats(agentId?: string): void;
+  requestSkillUsage(days?: number, agentId?: string): void;
+  backfillSkillUsage(days?: number, agentId?: string): void;
+  clearSkillUsage(days?: number, agentId?: string): void;
 }
 
 const emptySnapshot: RuntimeSnapshot = {
@@ -912,7 +922,7 @@ export function pruneParkedPanels(keepIds: ReadonlySet<string>): void {
  * 清掉后由详情页的选中效应重新拉取，同一条目也能看到新内容。
  */
 export function clearSkillDetails(): void {
-  useDesktopStore.setState({ skillDetails: {} });
+  useDesktopStore.setState({ skillDetails: {}, skillFilePreviews: {} });
 }
 
 export const useDesktopStore = create<DesktopState>((set, get) => ({
@@ -925,6 +935,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   providers: [],
   resources: emptyResources,
   skillDetails: {},
+  skillFilePreviews: {},
   todos: [],
   sessionSearch: { query: "", loading: false, hits: [] },
   paletteSearch: { query: "", loading: false, hits: [] },
@@ -966,6 +977,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   remoteSave: undefined,
   restoredBrowserTabs: [],
   usageStatsLoading: false,
+  skillUsageLoading: false,
   settings: emptySettings,
   customProviderKeyConfigured: false,
   jevKeyConfigured: false,
@@ -1235,6 +1247,11 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         // 按 id 归位：用户连点不同条目时，晚到的旧回执不会覆盖当前选中项。
         set((state) => ({ skillDetails: { ...state.skillDetails, [message.detail.id]: message.detail } }));
         break;
+      case "skill-file-preview": {
+        const key = `${message.preview.id}:${message.preview.path}`;
+        set((state) => ({ skillFilePreviews: { ...state.skillFilePreviews, [key]: message.preview } }));
+        break;
+      }
       case "automation":
         set({ automation: message.tasks });
         break;
@@ -1554,6 +1571,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       case "usage-stats-result":
         set({ usageStats: message.stats, usageStatsLoading: false });
         break;
+      case "skill-usage-result":
+        set({ skillUsage: message.stats, skillUsageLoading: false });
+        break;
       case "error":
         set({ error: message.message, commandError: { sessionId: message.sessionId, message: message.message, at: Date.now() }, openingSession: undefined });
         break;
@@ -1577,5 +1597,18 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     if (get().usageStatsLoading) return;
     set({ usageStatsLoading: true });
     void window.piDesktop.send({ type: "usage.stats.request", ...(agentId ? { agentId } : {}) });
+  },
+  /** 拉取 Skill 调用统计（切换窗口/助手时允许直接覆盖发起新请求）。 */
+  requestSkillUsage(days = 30, agentId?: string) {
+    set({ skillUsageLoading: true });
+    void window.piDesktop.send({ type: "skill.usage.request", days, ...(agentId ? { agentId } : {}) });
+  },
+  backfillSkillUsage(days = 30, agentId?: string) {
+    set({ skillUsageLoading: true });
+    void window.piDesktop.send({ type: "skill.usage.backfill", days, ...(agentId ? { agentId } : {}) });
+  },
+  clearSkillUsage(days = 30, agentId?: string) {
+    set({ skillUsageLoading: true });
+    void window.piDesktop.send({ type: "skill.usage.clear", days, ...(agentId ? { agentId } : {}) });
   }
 }));

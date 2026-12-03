@@ -1489,6 +1489,77 @@ export function createDemoApi(): DesktopApi {
           });
           break;
         }
+        case "skill.inspect-file": {
+          emit({
+            type: "skill-file-preview",
+            preview: {
+              id: command.id,
+              path: command.path,
+              content: command.path.endsWith(".md")
+                ? `# ${command.path}\n\n这是演示环境下的示例附件内容。`
+                : `# ${command.path}\nprint("demo preview")\n`
+            }
+          });
+          break;
+        }
+        case "skill.reveal":
+        case "skill.fork":
+        case "skill.delete":
+          throw new Error("演示环境没有本地文件系统，请在桌面应用中操作 Skill 目录");
+        case "skill.usage.request":
+        case "skill.usage.backfill":
+        case "skill.usage.clear": {
+          const cleared = command.type === "skill.usage.clear";
+          const now = Date.now();
+          const demoItems = demoResources.skills.map((skill, index) => {
+            const total = cleared ? 0 : index === 0 ? 14 : index === 1 ? 6 : 0;
+            const manual = cleared ? 0 : index === 0 ? 5 : index === 1 ? 6 : 0;
+            const auto = cleared ? 0 : index === 0 ? 8 : 0;
+            const automation = cleared ? 0 : index === 0 ? 1 : 0;
+            const prefixChars = skill.enabled && !skill.disableModelInvocation ? skill.name.length + skill.description.length + 24 : 0;
+            return {
+              slug: skill.slug ?? skill.name,
+              name: skill.name,
+              skillId: skill.id,
+              scope: skill.scope,
+              source: skill.source,
+              installed: true,
+              enabled: skill.enabled,
+              disableModelInvocation: skill.disableModelInvocation,
+              prefixChars,
+              total,
+              manual,
+              auto,
+              automation,
+              allTimeTotal: total,
+              ...(total > 0 ? { lastAt: now - index * 3600_000, firstAt: now - 7 * 86400_000 } : {})
+            };
+          });
+          const enabledItems = demoItems.filter((item) => item.enabled);
+          const dormant = enabledItems.filter((item) => item.total === 0 && !item.disableModelInvocation);
+          emit({
+            type: "skill-usage-result",
+            stats: {
+              days: command.days ?? 30,
+              ...(command.agentId ? { agentId: command.agentId } : {}),
+              totalCalls: demoItems.reduce((sum, item) => sum + item.total, 0),
+              manualCalls: demoItems.reduce((sum, item) => sum + item.manual, 0),
+              autoCalls: demoItems.reduce((sum, item) => sum + item.auto, 0),
+              automationCalls: demoItems.reduce((sum, item) => sum + item.automation, 0),
+              enabledSkillCount: enabledItems.length,
+              activeSkillCount: enabledItems.filter((item) => item.total > 0).length,
+              dormantSkillCount: dormant.length,
+              dormantPrefixChars: dormant.reduce((sum, item) => sum + item.prefixChars, 0),
+              totalPrefixChars: enabledItems.reduce((sum, item) => sum + item.prefixChars, 0),
+              items: demoItems,
+              byDay: [],
+              eventCount: demoItems.reduce((sum, item) => sum + item.total, 0),
+              backfilled: true,
+              generatedAt: now
+            }
+          });
+          break;
+        }
         // Skill 商店：浏览器演示环境没有文件系统可写，也没有 Node 侧的网络代理。
         // 如实回「演示环境不支持」，**绝不伪造安装成功**（与 themeImport 同口径）。
         case "skill-store.list":

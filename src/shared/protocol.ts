@@ -561,6 +561,30 @@ export interface PersonalDispatchRoute {
 /** 主动巡检与拟派单策略：off=关闭主动触发；observe=影子演练（先生成建议卡待一键确认）；auto=自动执行（缺省）。 */
 export type PersonalProactiveMode = "off" | "observe" | "auto";
 
+/**
+ * 多任务后台回报汇聚策略（防多会话错峰结算刷屏）：
+ * - digest（缺省）：单任务即时回报；多任务批次等待全部完成统一汇总，期间有新完成项且达间隔时发极简阶段播报；
+ * - batch-only：多任务批次仅全部完成后一次性汇总（关闭中途阶段播报）；
+ * - immediate：逐条即时回报（总控正忙时仍自动合并 followUp，避免排队踩踏）。
+ * 注：待拍板问题（humanQuestion）与退单重路由（handback）始终高优短防抖直通，不受批次等待阻塞。
+ */
+export type PersonalCallbackPolicy = "digest" | "batch-only" | "immediate";
+
+/** 活跃的多任务派发批次实时摘要（驱动总控主线轻量进度条与一键立即汇总）。 */
+export interface PersonalDispatchBatchSummary {
+  batchId: string;
+  total: number;
+  completed: number;
+  succeeded: number;
+  failed: number;
+  aborted: number;
+  running: number;
+  queued: number;
+  /** 已完成但尚未向总控主线汇总的条数。 */
+  pendingReportCount: number;
+  createdAt: number;
+}
+
 /** 后台派发助手的结构化交付结果类型。 */
 export type PersonalWorkerOutcome = "ready" | "partial" | "blocked" | "dropped" | "handback";
 
@@ -579,7 +603,7 @@ export interface PersonalObserveProposal {
   createdAt: number;
 }
 
-/** 个人总控运行态（暂停调度 / 未送达回报数 / 观察模式待确认建议），由 utility 实时推送。 */
+/** 个人总控运行态（暂停调度 / 未送达回报数 / 观察模式待确认建议 / 活跃批次进度），由 utility 实时推送。 */
 export interface PersonalRuntimeStatus {
   /** 后台调度是否已暂停（冻结新排队任务启动，不中断运行中任务）。 */
   paused: boolean;
@@ -587,6 +611,8 @@ export interface PersonalRuntimeStatus {
   failedCallbackCount: number;
   /** 观察模式下待人工确认的拟派单建议列表。 */
   observeProposals: PersonalObserveProposal[];
+  /** 正在汇聚或执行中的多任务派发批次实时进度摘要（为空时前端不展示进度条）。 */
+  activeBatches?: PersonalDispatchBatchSummary[];
 }
 
 export interface PersonalModeSettings {
@@ -620,6 +646,10 @@ export interface PersonalModeSettings {
   workerAccessMode?: AccessMode;
   /** 主动巡检/拟派单策略（缺省 `"auto"`；设为 `"observe"` 时先生成建议卡待一键确认）。 */
   proactiveMode?: PersonalProactiveMode;
+  /** 多任务后台回报汇聚策略（缺省 `"digest"`：定时阶段汇报 + 全部完成汇总）。 */
+  callbackPolicy?: PersonalCallbackPolicy;
+  /** `digest` 模式下中途阶段播报最小间隔秒数（缺省 180 秒，范围 30–1800）。 */
+  callbackDigestIntervalSeconds?: number;
   /** 显式项目路由表（由 roster_list 置顶返回）。 */
   routes?: PersonalDispatchRoute[];
   /** 可调度专业助手白名单（空/缺省 = 全部未归档专业助手）。 */
@@ -738,6 +768,8 @@ export interface ImageAttachment {
   mimeType: string;
   size: number;
   data: string;
+  /** 工作区相对路径：工作区内原图直接指向原路径，工作区外图片或剪贴板图片落盘到 `.pidesktop/attachments/`。 */
+  relativePath?: string;
 }
 
 export interface FileAttachment {
@@ -753,10 +785,11 @@ export type PromptAttachment = ImageAttachment | FileAttachment;
 
 /**
  * 本机文件 → 聊天附件的一次导入请求（加号对话框、拖拽、Ctrl+V 粘贴、文件树「添加到聊天」共用）。
- * 附件不挑来源：工作区外的文件由主进程复制进目标工作区的 `.pidesktop/attachments/`。
+ * 附件不挑来源：工作区外的文件（含图片）由主进程复制进目标工作区的 `.pidesktop/attachments/`；
+ * 工作区内的文件直接保留原工作区相对路径，不重复拷贝。
  */
 export interface AttachmentImportRequest {
-  /** 目标会话工作区（外部文件复制到这里；图片内联不依赖它）。 */
+  /** 目标会话工作区（外部文件与外部图片复制到这里；未打开工作区时图片仍可先内联 base64）。 */
   workspace?: string;
   /** 本机绝对路径（拖拽 / 粘贴 / 剪贴板带路径的文件）。 */
   paths?: string[];
@@ -1883,6 +1916,9 @@ export interface SshGroupSummary {
  * data/scrollback/flush 通道形状。AI 通过 SshAutomationRequest 操作同一条
  * 连接，命令写入 shell 流后由远端回显，人工与 AI 共享同一个窗口。
  */
+/** SSH 认证方式：缺省为密码登录（向后兼容旧配置）。 */
+export type SshAuthType = "password" | "privateKey" | "agent";
+
 export interface SshHostSummary {
   id: string;
   name: string;
@@ -1891,7 +1927,11 @@ export interface SshHostSummary {
   username: string;
   /** 所属分组；缺省 = 未分组。 */
   groupId?: string;
-  /** 是否已保存密码（编辑表单据此显示「留空=不修改」）。 */
+  /** 认证方式；缺省视为 "password"。 */
+  authType?: SshAuthType;
+  /** 私钥文件路径（仅 authType === "privateKey" 时有效，支持 ~ 展开）。 */
+  privateKeyPath?: string;
+  /** 是否已保存密码或私钥口令（编辑表单据此显示「留空=不修改」）。 */
   hasPassword: boolean;
   /** 密码以明文降级存储（safeStorage 不可用），UI 需警告。 */
   credentialInsecure?: boolean;
@@ -1920,7 +1960,7 @@ export interface SshHostTestResult {
   needsPassword?: boolean;
 }
 
-/** 主机保存草稿：id 缺省=新建；密码单独传（留空=保留原密码）。 */
+/** 主机保存草稿：id 缺省=新建；密码/私钥口令单独传（留空=保留原值）。 */
 export interface SshHostDraft {
   id?: string;
   name: string;
@@ -1929,6 +1969,10 @@ export interface SshHostDraft {
   username: string;
   /** 归属分组；缺省/无效 = 未分组。 */
   groupId?: string;
+  /** 认证方式；缺省视为 "password"。 */
+  authType?: SshAuthType;
+  /** 私钥文件路径（authType === "privateKey" 时必填，支持 ~ 展开）。 */
+  privateKeyPath?: string;
 }
 
 /**
@@ -1963,6 +2007,8 @@ export type SshCommand =
   | { type: "host.delete"; hostId: string }
   /** 连接测试 + 往返测速（见 SshHostTestResult 的语义）。 */
   | { type: "host.test"; hostId: string }
+  /** 清除指定主机的已记录服务器指纹（服务器重装/更换密钥后恢复连接用）。 */
+  | { type: "host.reset-fingerprint"; hostId: string }
   | { type: "group.save"; group: { id?: string; name: string } }
   | { type: "group.delete"; groupId: string }
   | { type: "hosts" }
@@ -1997,6 +2043,7 @@ export type SshCommandResult =
   | { kind: "host-saved"; host: SshHostSummary }
   | { kind: "host-deleted" }
   | { kind: "host-tested"; result: SshHostTestResult }
+  | { kind: "fingerprint-reset"; removed: boolean }
   | { kind: "group-saved"; group: SshGroupSummary }
   | { kind: "group-deleted" }
   /** 连接已异步发起（结果经 SshEventData 事件：fingerprint / status / error）。 */
@@ -2100,7 +2147,9 @@ export type SshAutomationRequest =
       confirmDangerous?: boolean;
     }
   /** 批次状态/结果（waitMs 给定时最多等这么久；hostId 给定时带回该台输出正文）。 */
-  | { op: "batch-status"; batchId: string; hostId?: string; waitMs?: number };
+  | { op: "batch-status"; batchId: string; hostId?: string; waitMs?: number }
+  /** 取消运行中的批量执行批次（中断在途命令，未开始的标未执行）。 */
+  | { op: "batch-cancel"; batchId: string };
 
 export interface SshConnectionInfo {
   terminalId: string;
@@ -2135,7 +2184,9 @@ export type SshAutomationData =
   /** 批量执行已建立（或已等到终态）：进度帧与结果形状在 shared/ssh-batch.ts。 */
   | { kind: "batch-exec"; batch: SshBatchSummary }
   /** 批次状态；hostId 给定时带该台的 stdout/stderr。 */
-  | { kind: "batch-status"; detail: SshBatchDetail };
+  | { kind: "batch-status"; detail: SshBatchDetail }
+  /** 批次已取消后的摘要。 */
+  | { kind: "batch-cancel"; batch: SshBatchSummary };
 
 export type SshAutomationResult =
   | { ok: true; data: SshAutomationData }
@@ -2286,6 +2337,8 @@ export type ResourceScope = "global" | "project" | "package" | "bundled" | "temp
 
 export interface SkillSummary {
   id: string;
+  /** 目录名（slug，例如 chatanytime-skill-creator）；用于斜杠菜单检索与覆盖定位。 */
+  slug?: string;
   name: string;
   description: string;
   source: string;
@@ -2296,6 +2349,10 @@ export interface SkillSummary {
   enabled: boolean;
   toggleable: boolean;
   disableModelInvocation: boolean;
+  /** 扫描期发现的轻量质量提示（缺 frontmatter / 缺描述 / 描述过长等；不阻断加载）。 */
+  warnings?: string[];
+  /** 同名 slug 覆盖了哪些更低优先级的来源（例如 ["随应用分发"]）。 */
+  overrides?: string[];
 }
 
 /**
@@ -2305,6 +2362,82 @@ export interface SkillSummary {
 export interface SkillFileEntry {
   path: string;
   size: number;
+}
+
+/**
+ * Skill 附件按需预览结果（响应 `skill.inspect-file` → `skill-file-preview`）。
+ * 同样只认已知 skill.id 与目录内安全相对路径；二进制文件明确标 binary=true，不乱码。
+ */
+export interface SkillFilePreview {
+  id: string;
+  path: string;
+  content: string;
+  truncated?: boolean;
+  binary?: boolean;
+  error?: string;
+}
+
+export type SkillUsageTrigger = "manual" | "auto" | "automation";
+
+export interface SkillUsageEntry {
+  /** 稳定聚合键：Skill 目录名（slug）。 */
+  slug: string;
+  /** 展示名（优先当前已发现目录，已移除时退回历史记录）。 */
+  name: string;
+  /** 当前已发现时对应的 SkillSummary.id，便于面板一键跳转/停用/删除。 */
+  skillId?: string;
+  scope?: ResourceScope;
+  source?: string;
+  /** 当前磁盘上是否仍存在该 Skill。 */
+  installed: boolean;
+  enabled: boolean;
+  disableModelInvocation: boolean;
+  /** 注入系统提示的估算字符数（停用或仅手动为 0）。 */
+  prefixChars: number;
+  /** 当前时间窗内总调用次数（manual + auto + automation）。 */
+  total: number;
+  manual: number;
+  auto: number;
+  automation: number;
+  /** 历史累计总次数（不限时间窗）。 */
+  allTimeTotal: number;
+  /** 最近一次调用时间戳（毫秒）。 */
+  lastAt?: number;
+  /** 首次调用时间戳（毫秒）。 */
+  firstAt?: number;
+}
+
+export interface SkillUsageDayEntry {
+  date: string;
+  total: number;
+  manual: number;
+  auto: number;
+  automation: number;
+}
+
+export interface SkillUsageStats {
+  /** 查询窗口天数（0 = 全部历史）。 */
+  days: number;
+  agentId?: string;
+  totalCalls: number;
+  manualCalls: number;
+  autoCalls: number;
+  automationCalls: number;
+  enabledSkillCount: number;
+  activeSkillCount: number;
+  /** 当前已启用且常驻系统提示但在窗口内 0 次调用的沉睡 Skill 数量。 */
+  dormantSkillCount: number;
+  /** 沉睡常驻 Skill 合计占用的系统提示前缀估算字符数。 */
+  dormantPrefixChars: number;
+  /** 全部常驻 Skill 合计占用的系统提示前缀估算字符数。 */
+  totalPrefixChars: number;
+  items: SkillUsageEntry[];
+  byDay: SkillUsageDayEntry[];
+  eventCount: number;
+  backfilled: boolean;
+  backfillImported?: number;
+  backfillScannedFiles?: number;
+  generatedAt: number;
 }
 
 /**
@@ -2610,6 +2743,8 @@ export interface AutomationReplyTarget {
   imSessionKey?: string;
   /** 派发来源标记：personal 表示由个人总控派发，启用回执回流与权限转发。 */
   source?: "personal";
+  /** 宿主自动分配的同轮派发批次 id（总控单回合连发多个任务时用于聚合汇总）。 */
+  batchId?: string;
 }
 
 /** 立即或延时派发一条一次性后台任务的载荷（工作台快速派发栏 / AI 派发工具共用）。 */
@@ -3587,6 +3722,20 @@ export type RuntimeCommand =
   | { type: "skill.toggle"; id: string; enabled: boolean }
   /** 按需读取 Skill 详情（SKILL.md 正文 + 附件清单），结果经 skill-detail 推送。 */
   | { type: "skill.inspect"; id: string }
+  /** 按需预览 Skill 目录内的单个附件文件（安全相对路径），结果经 skill-file-preview 推送。 */
+  | { type: "skill.inspect-file"; id: string; path: string }
+  /** 在系统文件管理器中打开已知 Skill 所在目录（只认目录内 id，不接受任意路径）。 */
+  | { type: "skill.reveal"; id: string }
+  /** 将内置或共享 Skill 复制到用户全局目录 `<agentDir>/pidesktop-skills/<slug>` 以便安全自定义。 */
+  | { type: "skill.fork"; id: string }
+  /** 删除用户自建的全局或项目 Skill 目录（拒绝内置与共享目录），并同步清理商店账本与目录缓存。 */
+  | { type: "skill.delete"; id: string }
+  /** 按需拉取 Skill 调用次数与冷热统计（首次自动回填一次历史会话 JSONL）。 */
+  | { type: "skill.usage.request"; days?: number; agentId?: string }
+  /** 手动再次扫描历史会话 JSONL 补全 Skill 调用统计（幂等去重）。 */
+  | { type: "skill.usage.backfill"; days?: number; agentId?: string }
+  /** 清空 Skill 调用统计日志（不自动重新回填，避免清空后又立刻复原）。 */
+  | { type: "skill.usage.clear"; days?: number; agentId?: string }
   // —— Skill 商店（SkillHub Open API）：浏览/搜索/详情/安装/卸载。结果**不走命令返回**
   // （runtime:send 永不 reject），全部以 {type:"skill-store-result", requestId, …} 推送回
   // 渲染端；requestId 由渲染端生成并原样带回，避免列表/详情/安装并发时状态串台。 ——
@@ -3671,6 +3820,8 @@ export type RuntimeCommand =
   | { type: "personal.pause"; paused: boolean }
   /** 立即重试所有未送达的后台任务回报（Outbox）。 */
   | { type: "personal.callbacks.retry" }
+  /** 立即将已完成的批次缓冲汇总回报给总控主线（不中断仍在运行的任务）。 */
+  | { type: "personal.callbacks.flush"; batchId?: string }
   /** 审批或忽略观察模式（observe）生成的拟派单建议卡。 */
   | { type: "personal.proposal.resolve"; id: string; action: "approve" | "dismiss" }
   /** 回答后台助手通过 worker_report 抛出的待拍板问题（运行中直接 steer 注入，已结束则高优先级原会话续跑）。 */
@@ -3771,6 +3922,10 @@ export type RuntimeMessage =
   | { type: "resources"; resources: ResourceCatalog }
   /** Skill 详情读取回执（响应 skill.inspect；失败也走这条，error 内联）。 */
   | { type: "skill-detail"; detail: SkillDetail }
+  /** Skill 附件预览回执（响应 skill.inspect-file；失败/二进制也走这条）。 */
+  | { type: "skill-file-preview"; preview: SkillFilePreview }
+  /** Skill 调用统计结果（响应 skill.usage.request / backfill / clear）。 */
+  | { type: "skill-usage-result"; stats: SkillUsageStats }
   /** Skill 商店结果（响应 skill-store.* 命令；requestId 与请求原样带回，见 shared/skill-store.ts）。 */
   | { type: "skill-store-result"; result: SkillStoreResult }
   /** 停止受理回执（按成员或按任务）：delivered = 受理进入 stopping，其余为明确拒绝原因。 */
@@ -3860,6 +4015,8 @@ export type RuntimeMessage =
   | { type: "automation.run.transcript-result"; key: string; messages: ChatMessage[]; live?: boolean }
   | { type: "automation.run.transcript-error"; key: string; message: string }
   /** utility 进程请求用系统默认浏览器打开一个 URL（OAuth 授权页）；main 进程 shell.openExternal。 */  | { type: "open-external"; url: string }
+  /** utility 进程请求用系统文件管理器打开本地目录（如 Skill 所在目录）；main 进程 shell.openPath。 */
+  | { type: "open-path"; path: string }
   /** utility 进程发起的浏览器自动化操作；main 完成后以 browser-automation.result 命令回传。 */
   | { type: "browser-automation.request"; requestId: string; sessionKey: string; request: BrowserAutomationRequest; background?: boolean }
   /** utility 进程发起的 SSH 操作（工具 execute 内 await）；main 完成后以 ssh-automation.result 回传，绕过串行命令队列。 */

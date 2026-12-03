@@ -28,7 +28,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
-  useDesktopStore.setState({ skillDetails: {} });
+  useDesktopStore.setState({ skillDetails: {}, skillFilePreviews: {}, skillUsage: undefined, skillUsageLoading: false });
   vi.unstubAllGlobals();
 });
 
@@ -169,5 +169,133 @@ describe("Skill 页", () => {
     expect(send).toHaveBeenCalledWith({ type: "resources.reload" });
     expect(useDesktopStore.getState().skillDetails).toEqual({});
     expect(send).toHaveBeenCalledWith({ type: "skill.inspect", id: "skill:computer" });
+  });
+
+  it("支持附件点击预览、质量提示展示、打开目录与复制自定义内置 Skill", async () => {
+    const skillsWithDiagnostics: SkillSummary[] = [
+      {
+        ...SKILLS[0]!,
+        slug: "computer-use",
+        warnings: ["description 偏长（520 字）"],
+        overrides: ["共享目录"]
+      },
+      { ...SKILLS[1]!, slug: "project-notes" }
+    ];
+    const send = await render(skillsWithDiagnostics);
+    await act(async () => {
+      useDesktopStore.setState({ skillDetails: { [DETAIL.id]: DETAIL } });
+    });
+
+    expect(container.querySelector(".skill-warnings")?.textContent).toContain("description 偏长");
+    expect(container.querySelector(".skill-override-note")?.textContent).toContain("共享目录");
+
+    // 点击附件行发 skill.inspect-file 并展示回推内容
+    const fileButtons = [...container.querySelectorAll<HTMLButtonElement>(".skill-file-row")];
+    await act(async () => {
+      fileButtons[1]!.click();
+    });
+    expect(send).toHaveBeenCalledWith({ type: "skill.inspect-file", id: "skill:computer", path: "scripts/run.py" });
+
+    await act(async () => {
+      useDesktopStore.setState({
+        skillFilePreviews: {
+          "skill:computer:scripts/run.py": { id: "skill:computer", path: "scripts/run.py", content: "print('hello')\n" }
+        }
+      });
+    });
+    expect(container.querySelector(".skill-file-preview-body")?.textContent).toContain("print('hello')");
+
+    // 打开目录与复制到全局自定义
+    const revealBtn = [...container.querySelectorAll<HTMLButtonElement>(".skill-actions button")].find((b) => b.textContent?.includes("打开目录"))!;
+    const forkBtn = [...container.querySelectorAll<HTMLButtonElement>(".skill-actions button")].find((b) => b.textContent?.includes("复制到全局自定义"))!;
+    await act(async () => {
+      revealBtn.click();
+      forkBtn.click();
+    });
+    expect(send).toHaveBeenCalledWith({ type: "skill.reveal", id: "skill:computer" });
+    expect(send).toHaveBeenCalledWith({ type: "skill.fork", id: "skill:computer" });
+  });
+
+  it("项目 Skill 支持二次确认删除，内置 Skill 不展示删除按钮", async () => {
+    const send = await render();
+    expect([...container.querySelectorAll(".skill-actions button")].some((b) => b.textContent?.includes("删除"))).toBe(false);
+
+    // 切到项目 Skill
+    const railItems = [...container.querySelectorAll<HTMLButtonElement>(".resource-split-rail-item")];
+    await act(async () => {
+      railItems[1]!.click();
+    });
+    const deleteTrigger = [...container.querySelectorAll<HTMLButtonElement>(".skill-actions button")].find((b) => b.textContent?.includes("删除"))!;
+    await act(async () => {
+      deleteTrigger.click();
+    });
+    const confirmBtn = [...container.querySelectorAll<HTMLButtonElement>(".skill-delete-confirm button")].find((b) => b.textContent?.includes("确认删除"))!;
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(send).toHaveBeenCalledWith({ type: "skill.delete", id: "skill:notes" });
+  });
+
+  it("置顶「调用统计与健康度」可切到看板，展示高频/沉睡清单并支持左栏按热度排序与筛选", async () => {
+    const skills: SkillSummary[] = [
+      { ...SKILLS[0]!, slug: "computer-use", enabled: true },
+      { ...SKILLS[1]!, slug: "project-notes", enabled: true, disableModelInvocation: false }
+    ];
+    const send = await render(skills);
+    expect(send).toHaveBeenCalledWith({ type: "skill.usage.request", days: 30 });
+
+    await act(async () => {
+      useDesktopStore.setState({
+        skillUsageLoading: false,
+        skillUsage: {
+          days: 30,
+          totalCalls: 12,
+          manualCalls: 4,
+          autoCalls: 7,
+          automationCalls: 1,
+          enabledSkillCount: 2,
+          activeSkillCount: 1,
+          dormantSkillCount: 1,
+          dormantPrefixChars: 128,
+          totalPrefixChars: 280,
+          items: [
+            { slug: "computer-use", name: "电脑控制", skillId: "skill:computer", scope: "bundled", source: "随应用分发", installed: true, enabled: true, disableModelInvocation: false, prefixChars: 152, total: 12, manual: 4, auto: 7, automation: 1, allTimeTotal: 15, lastAt: Date.now() - 3600_000 },
+            { slug: "project-notes", name: "project-notes", skillId: "skill:notes", scope: "project", source: "当前项目", installed: true, enabled: true, disableModelInvocation: false, prefixChars: 128, total: 0, manual: 0, auto: 0, automation: 0, allTimeTotal: 0 }
+          ],
+          byDay: [{ date: "2026-12-03", total: 12, manual: 4, auto: 7, automation: 1 }],
+          eventCount: 15,
+          backfilled: true,
+          generatedAt: Date.now()
+        }
+      });
+    });
+
+    // 单条详情内嵌统计条
+    expect(container.querySelector(".skill-usage-strip")?.textContent).toContain("近 30 天 12 次");
+
+    // 点击左栏置顶总览按钮切换至统计看板
+    const navBtn = container.querySelector<HTMLButtonElement>(".skill-usage-nav-item")!;
+    await act(async () => {
+      navBtn.click();
+    });
+    expect(container.querySelector(".skill-usage-board")).not.toBeNull();
+    expect(container.querySelector(".skill-usage-kpis")?.textContent).toContain("12");
+    expect(container.querySelector(".skill-usage-dormant-list")?.textContent).toContain("project-notes");
+
+    // 在沉睡清单里直接点「停用」发 skill.toggle
+    const disableBtn = [...container.querySelectorAll<HTMLButtonElement>(".skill-usage-dormant-actions button")].find((b) => b.textContent?.includes("停用"))!;
+    await act(async () => {
+      disableBtn.click();
+    });
+    expect(send).toHaveBeenCalledWith({ type: "skill.toggle", id: "skill:notes", enabled: false });
+
+    // 左栏筛选「沉睡(0次)」只留 project-notes
+    const filterSelect = container.querySelector<HTMLSelectElement>('select[aria-label="Skill 活跃筛选"]')!;
+    await act(async () => {
+      filterSelect.value = "dormant";
+      filterSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const railNames = [...container.querySelectorAll(".resource-split-rail-item strong")].map((el) => el.textContent);
+    expect(railNames).toEqual(["project-notes"]);
   });
 });

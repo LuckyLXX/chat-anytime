@@ -36,6 +36,24 @@ describe("skill frontmatter", () => {
     const parsed = parseSkillFrontmatter("---\n# comment\nname: \"doc-gen\"\ndescription: 'gen docs'\n---\n");
     expect(parsed).toEqual({ name: "doc-gen", description: "gen docs" });
   });
+
+  it("supports YAML multiline folded/literal blocks, UTF-8 BOM, and disable-model-invocation", () => {
+    const folded = "\uFEFF---\nname: multi-folded\ndescription: >-\n  第一行说明，\n  第二行续写。\n\n  第二段说明。\ndisable-model-invocation: true\n---\nBody";
+    expect(parseSkillFrontmatter(folded)).toEqual({
+      name: "multi-folded",
+      description: "第一行说明， 第二行续写。\n第二段说明。",
+      disableModelInvocation: true
+    });
+
+    const literal = "---\nname: multi-literal\ndescription: |\n  line A\n  line B\n---\n";
+    expect(parseSkillFrontmatter(literal)).toEqual({
+      name: "multi-literal",
+      description: "line A\nline B"
+    });
+
+    const emptyBlock = "---\nname: empty-block\ndescription: >\n---\n";
+    expect(parseSkillFrontmatter(emptyBlock)).toEqual({ name: "empty-block" });
+  });
 });
 
 describe("skill discovery", () => {
@@ -89,10 +107,13 @@ describe("skill discovery", () => {
     expect(bySlug.get("delta")?.description).toBe("内置 delta");
     expect(bySlug.get("delta")?.scope).toBe("bundled");
     expect(bySlug.get("delta")?.source).toBe("随应用分发");
+    expect(bySlug.get("delta")?.overrides).toEqual(["共享目录"]);
     expect(bySlug.get("epsilon")?.description).toBe("全局 epsilon");
     expect(bySlug.get("epsilon")?.scope).toBe("global");
+    expect(bySlug.get("epsilon")?.overrides).toEqual(["随应用分发"]);
     expect(bySlug.get("zeta")?.description).toBe("项目 zeta");
     expect(bySlug.get("zeta")?.scope).toBe("project");
+    expect(bySlug.get("zeta")?.overrides).toEqual(["用户资源"]);
   });
 
   it("ignores a missing or unreadable source dir", async () => {
@@ -164,12 +185,32 @@ describe("skill discovery", () => {
     expect(toSkillSummaries(discovered, new Set())[0]?.enabled).toBe(true);
   });
 
-  it("builds a system prompt block only for active skills", () => {
+  it("builds a system prompt block only for active auto-invocable skills", () => {
     expect(buildSkillsSystemPromptBlock([])).toBeUndefined();
     const block = buildSkillsSystemPromptBlock([
-      { id: "skill:x", name: "alpha", description: "do alpha", source: "s", scope: "global", filePath: "/a/SKILL.md", defaultEnabled: true, enabled: true, toggleable: true, disableModelInvocation: false }
+      { id: "skill:x", slug: "alpha", name: "alpha", description: "do alpha", source: "s", scope: "global", filePath: "/a/SKILL.md", defaultEnabled: true, enabled: true, toggleable: true, disableModelInvocation: false },
+      { id: "skill:m", slug: "manual", name: "manual", description: "manual only", source: "s", scope: "global", filePath: "/m/SKILL.md", defaultEnabled: true, enabled: true, toggleable: true, disableModelInvocation: true }
     ]);
     expect(block).toContain("/skill:alpha");
     expect(block).toContain("do alpha");
+    expect(block).not.toContain("/skill:manual");
+    expect(buildSkillsSystemPromptBlock([
+      { id: "skill:m", slug: "manual", name: "manual", description: "manual only", source: "s", scope: "global", filePath: "/m/SKILL.md", defaultEnabled: true, enabled: true, toggleable: true, disableModelInvocation: true }
+    ])).toBeUndefined();
+  });
+
+  it("emits lightweight warnings for missing frontmatter, missing description, or overly long description", async () => {
+    const dir = await makeSkillDir();
+    await mkdir(join(dir, "no-fm"), { recursive: true });
+    await writeFile(join(dir, "no-fm", "SKILL.md"), "# No frontmatter", "utf8");
+    await mkdir(join(dir, "long-desc"), { recursive: true });
+    await writeFile(join(dir, "long-desc", "SKILL.md"), `---\nname: long\ndescription: ${"字".repeat(520)}\n---\n`, "utf8");
+
+    const skills = discoverSkills([{ dir, ...GLOBAL_SKILL_SOURCE }]);
+    const summaries = toSkillSummaries(skills, new Set());
+    const noFm = summaries.find((item) => item.slug === "no-fm");
+    const longDesc = summaries.find((item) => item.slug === "long-desc");
+    expect(noFm?.warnings?.[0]).toContain("缺少 YAML frontmatter");
+    expect(longDesc?.warnings?.[0]).toContain("偏长");
   });
 });

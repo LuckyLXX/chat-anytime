@@ -294,6 +294,19 @@ if (!fs.existsSync(ASAR)) {
 // ------------------------------------------------------- extraResources 资产
 const REQUIRED_SKILLS = [
   'automation/SKILL.md',
+  'chatanytime-config/SKILL.md',
+  'chatanytime-skill-creator/SKILL.md',
+  'chatanytime-skill-creator/scripts/check_skill.py',
+  'chatanytime-skill-creator/scripts/aggregate_benchmark.py',
+  'chatanytime-skill-creator/eval-viewer/generate_review.py',
+  'chatanytime-skill-creator/eval-viewer/viewer.html',
+  'chatanytime-skill-creator/references/chatanytime-conventions.md',
+  'chatanytime-skill-creator/references/schemas.md',
+  'chatanytime-skill-creator/assets/skill-template.md',
+  'chatanytime-skill-creator/assets/eval_review.html',
+  'chatanytime-skill-creator/agents/grader.md',
+  'chatanytime-skill-creator/agents/comparator.md',
+  'chatanytime-skill-creator/agents/analyzer.md',
   'computer-use/SKILL.md',
   'computer-use/ljqCtrl.py',
   'computer-use/uia.py',
@@ -301,9 +314,13 @@ const REQUIRED_SKILLS = [
   'computer-use/test/selfcheck.py',
   'drawio/SKILL.md',
   'drawio/scripts/validate_drawio.mjs',
+  'gallery-publish/SKILL.md',
   'generative-ui/SKILL.md',
   'generative-ui/assets/tailwindcss-browser.js',
   'memory-organize/SKILL.md',
+  'pidesktop-theme-creator/SKILL.md',
+  'pidesktop-theme-creator/scripts/check_theme.py',
+  'pidesktop-theme-creator/scripts/preview_theme.py',
   'web-tasks/SKILL.md'
 ]
 const REQUIRED_SUBAGENTS = [

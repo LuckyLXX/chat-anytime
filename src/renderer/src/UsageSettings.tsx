@@ -74,10 +74,12 @@ function UsageTable({ head, rows, empty }: { head: string[]; rows: ReactNode[][]
   );
 }
 
-export function UsageSettings(): ReactNode {
+export function UsageSettings({ onOpenSkillUsage }: { onOpenSkillUsage?(): void } = {}): ReactNode {
   const usageStats = useDesktopStore((state) => state.usageStats);
   const usageStatsLoading = useDesktopStore((state) => state.usageStatsLoading);
   const requestUsageStats = useDesktopStore((state) => state.requestUsageStats);
+  const skillUsage = useDesktopStore((state) => state.skillUsage);
+  const requestSkillUsage = useDesktopStore((state) => state.requestSkillUsage);
   const agents = useDesktopStore((state) => state.settings.agents);
   // 助手筛选：undefined = 全部助手。切换即重新请求（utility 端过滤后重聚合，缓存命中零重扫）。
   const [agentFilter, setAgentFilter] = useState<string>("");
@@ -85,7 +87,8 @@ export function UsageSettings(): ReactNode {
 
   useEffect(() => {
     requestUsageStats(agentFilter || undefined);
-  }, [agentFilter, requestUsageStats]);
+    requestSkillUsage(30, agentFilter || undefined);
+  }, [agentFilter, requestUsageStats, requestSkillUsage]);
 
   const today = todayLocalDate();
   const todayTotals = useMemo(() => (usageStats ? windowTotalsFromDays(usageStats.byDay, today, 1) : undefined), [usageStats, today]);
@@ -110,7 +113,7 @@ export function UsageSettings(): ReactNode {
               {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
             </select>
           </label>
-          <button className="secondary-button compact-button" type="button" disabled={usageStatsLoading} onClick={() => requestUsageStats(agentFilter || undefined)}>
+          <button className="secondary-button compact-button" type="button" disabled={usageStatsLoading} onClick={() => { requestUsageStats(agentFilter || undefined); requestSkillUsage(30, agentFilter || undefined); }}>
             <RefreshCw size={13} className={usageStatsLoading ? "spinning" : undefined} />
             {usageStatsLoading ? "统计中…" : "刷新"}
           </button>
@@ -184,6 +187,36 @@ export function UsageSettings(): ReactNode {
                 />
               </div>
             </section>
+            {skillUsage && (
+              <section className="usage-card" aria-label="按 Skill 调用">
+                <div className="usage-card-head">
+                  <strong>按 Skill 调用（近 30 天）</strong>
+                  <small>
+                    共 {skillUsage.totalCalls} 次 · 活跃 {skillUsage.activeSkillCount}/{skillUsage.enabledSkillCount} · {skillUsage.dormantSkillCount} 个沉睡
+                    {onOpenSkillUsage && (
+                      <>
+                        {" · "}
+                        <button type="button" className="skill-usage-inline-link" onClick={onOpenSkillUsage}>去 Skill 页管理 →</button>
+                      </>
+                    )}
+                  </small>
+                </div>
+                <div className="usage-card-body">
+                  <UsageTable
+                    head={["Skill", "总次数", "手动", "自动", "自动化", "最近使用"]}
+                    empty="近 30 天暂无 Skill 调用记录。"
+                    rows={skillUsage.items.filter((item) => item.total > 0).slice(0, 12).map((item) => [
+                      <span key="s" className="usage-model-cell"><strong>{item.name}</strong><small>{item.slug}{!item.installed ? " · 已移除" : ""}</small></span>,
+                      String(item.total),
+                      String(item.manual),
+                      String(item.auto),
+                      String(item.automation),
+                      item.lastAt ? formatLastUsed(item.lastAt) : "从未"
+                    ])}
+                  />
+                </div>
+              </section>
+            )}
           </>
         )}
       </div>

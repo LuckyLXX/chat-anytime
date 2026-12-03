@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>触发查询集审阅 — __SKILL_NAME_PLACEHOLDER__</title>
+  <style>
+    :root {
+      --bg: #f8f7f4;
+      --surface: #ffffff;
+      --surface-muted: #f2f0ea;
+      --border: #e3dfd5;
+      --text: #1c1917;
+      --text-muted: #6b655c;
+      --accent: #c85a32;
+      --accent-hover: #ad4925;
+      --blue: #2f6ea8;
+      --blue-hover: #245889;
+      --danger: #b91c1c;
+      --danger-hover: #991b1b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 28px 24px 48px;
+      line-height: 1.55;
+    }
+    .wrap { max-width: 1080px; margin: 0 auto; }
+    h1 { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+    .description {
+      color: var(--text-muted);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 14px; }
+    .btn {
+      padding: 7px 14px;
+      border: none;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: #fff;
+    }
+    .btn-add { background: var(--blue); }
+    .btn-add:hover { background: var(--blue-hover); }
+    .btn-export { background: var(--accent); }
+    .btn-export:hover { background: var(--accent-hover); }
+    .summary { margin-left: auto; color: var(--text-muted); font-size: 13px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    th {
+      background: #1c1917;
+      color: #faf9f5;
+      padding: 10px 12px;
+      text-align: left;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    td { padding: 10px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    tr:nth-child(even) td { background: #fcfbf9; }
+    tr:hover td { background: var(--surface-muted); }
+    .section-header td {
+      background: #ece8de !important;
+      font-weight: 700;
+      font-size: 12px;
+      color: var(--text);
+      letter-spacing: 0.03em;
+    }
+    .query-input {
+      width: 100%;
+      min-height: 54px;
+      padding: 6px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font: inherit;
+      font-size: 13px;
+      resize: vertical;
+      background: #fff;
+      color: var(--text);
+    }
+    .query-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(200, 90, 50, 0.16); }
+    .toggle-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); }
+    .toggle { position: relative; display: inline-block; width: 42px; height: 22px; }
+    .toggle input { opacity: 0; width: 0; height: 0; }
+    .toggle .slider {
+      position: absolute; inset: 0;
+      background: #b8b2a6; border-radius: 999px; cursor: pointer; transition: 0.18s;
+    }
+    .toggle .slider::before {
+      content: ""; position: absolute; width: 16px; height: 16px; left: 3px; bottom: 3px;
+      background: #fff; border-radius: 50%; transition: 0.18s;
+    }
+    .toggle input:checked + .slider { background: var(--accent); }
+    .toggle input:checked + .slider::before { transform: translateX(20px); }
+    .btn-delete {
+      background: var(--danger);
+      color: #fff;
+      padding: 5px 10px;
+      border: none;
+      border-radius: 5px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .btn-delete:hover { background: var(--danger-hover); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>触发查询集审阅：<span id="skill-name">__SKILL_NAME_PLACEHOLDER__</span></h1>
+    <p class="description"><strong>当前 description：</strong><span id="skill-desc">__SKILL_DESCRIPTION_PLACEHOLDER__</span></p>
+
+    <div class="controls">
+      <button class="btn btn-add" type="button" onclick="addRow(true)">+ 新增正例（应触发）</button>
+      <button class="btn btn-add" type="button" onclick="addRow(false)">+ 新增反例（不触发）</button>
+      <button class="btn btn-export" type="button" onclick="exportEvalSet()">导出 eval_set.json</button>
+      <span class="summary" id="summary"></span>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:66%">用户查询示例</th>
+          <th style="width:20%">预期触发</th>
+          <th style="width:14%">操作</th>
+        </tr>
+      </thead>
+      <tbody id="eval-body"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const EVAL_DATA = __EVAL_DATA_PLACEHOLDER__;
+    let evalItems = Array.isArray(EVAL_DATA) ? EVAL_DATA.map((item) => ({ ...item })) : [];
+
+    function render() {
+      const tbody = document.getElementById("eval-body");
+      tbody.innerHTML = "";
+      const sorted = evalItems
+        .map((item, origIdx) => ({ ...item, origIdx }))
+        .sort((a, b) => (b.should_trigger ? 1 : 0) - (a.should_trigger ? 1 : 0));
+
+      let lastGroup = null;
+      for (const item of sorted) {
+        const group = item.should_trigger ? "trigger" : "no-trigger";
+        if (group !== lastGroup) {
+          const headerRow = document.createElement("tr");
+          headerRow.className = "section-header";
+          const td = document.createElement("td");
+          td.colSpan = 3;
+          td.textContent = item.should_trigger ? "应当触发（正例）" : "不该触发（近邻反例）";
+          headerRow.appendChild(td);
+          tbody.appendChild(headerRow);
+          lastGroup = group;
+        }
+
+        const tr = document.createElement("tr");
+        const tdQuery = document.createElement("td");
+        const textarea = document.createElement("textarea");
+        textarea.className = "query-input";
+        textarea.value = item.query || "";
+        textarea.addEventListener("input", (event) => {
+          evalItems[item.origIdx].query = event.target.value;
+        });
+        tdQuery.appendChild(textarea);
+
+        const tdToggle = document.createElement("td");
+        const wrap = document.createElement("span");
+        wrap.className = "toggle-wrap";
+        const label = document.createElement("label");
+        label.className = "toggle";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = Boolean(item.should_trigger);
+        checkbox.addEventListener("change", (event) => {
+          evalItems[item.origIdx].should_trigger = event.target.checked;
+          render();
+        });
+        const slider = document.createElement("span");
+        slider.className = "slider";
+        label.appendChild(checkbox);
+        label.appendChild(slider);
+        const stateText = document.createElement("span");
+        stateText.textContent = item.should_trigger ? "应触发" : "不触发";
+        wrap.appendChild(label);
+        wrap.appendChild(stateText);
+        tdToggle.appendChild(wrap);
+
+        const tdActions = document.createElement("td");
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-delete";
+        delBtn.textContent = "删除";
+        delBtn.addEventListener("click", () => {
+          evalItems.splice(item.origIdx, 1);
+          render();
+        });
+        tdActions.appendChild(delBtn);
+
+        tr.appendChild(tdQuery);
+        tr.appendChild(tdToggle);
+        tr.appendChild(tdActions);
+        tbody.appendChild(tr);
+      }
+
+      const pos = evalItems.filter((item) => item.should_trigger).length;
+      const neg = evalItems.length - pos;
+      document.getElementById("summary").textContent = `共 ${evalItems.length} 条（正例 ${pos} / 反例 ${neg}）`;
+    }
+
+    function addRow(shouldTrigger) {
+      evalItems.push({ query: "", should_trigger: Boolean(shouldTrigger) });
+      render();
+    }
+
+    function exportEvalSet() {
+      const cleaned = evalItems
+        .map((item) => ({ query: String(item.query || "").trim(), should_trigger: Boolean(item.should_trigger) }))
+        .filter((item) => item.query.length > 0);
+      const blob = new Blob([JSON.stringify(cleaned, null, 2) + "\n"], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "eval_set.json";
+      link.click();
+      URL.revokeObjectURL(url);
+    }
+
+    render();
+  </script>
+</body>
+</html>

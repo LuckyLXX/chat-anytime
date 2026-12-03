@@ -1,8 +1,9 @@
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { SKILL_CONTENT_MAX_CHARS, SKILL_FILES_MAX, inspectSkill, listSkillFiles } from "./skill-inspect.js";
+import { SKILL_CONTENT_MAX_CHARS, SKILL_FILE_PREVIEW_MAX_CHARS, SKILL_FILES_MAX, deleteLocalSkill, forkSkillToGlobal, inspectSkill, inspectSkillFile, listSkillFiles } from "./skill-inspect.js";
 
 /**
  * Skill 详情读取（设置页右栏）的回归网：
@@ -96,5 +97,62 @@ describe("inspectSkill", () => {
 describe("listSkillFiles", () => {
   it("目录不可读时返回空清单（不抛异常）", () => {
     expect(listSkillFiles(join(tmpdir(), "definitely-not-a-directory-xyz"))).toEqual({ files: [], truncated: false });
+  });
+});
+
+describe("inspectSkillFile / forkSkillToGlobal / deleteLocalSkill", () => {
+  it("按需预览文本附件、识别二进制并拒绝目录穿越", async () => {
+    const root = await makeDir();
+    const skillDir = join(root, "demo");
+    const skillFile = join(skillDir, "SKILL.md");
+    await write(skillFile, "---\nname: demo\ndescription: ok\n---\n");
+    await write(join(skillDir, "scripts", "run.py"), "print('你好')\n");
+    await write(join(skillDir, "references", "big.txt"), "a".repeat(SKILL_FILE_PREVIEW_MAX_CHARS + 50));
+    await writeFile(join(skillDir, "icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+    await write(join(root, "secret.txt"), "outside");
+
+    const ok = inspectSkillFile({ id: "skill:demo", filePath: skillFile }, "scripts/run.py");
+    expect(ok).toEqual({ id: "skill:demo", path: "scripts/run.py", content: "print('你好')\n" });
+
+    const big = inspectSkillFile({ id: "skill:demo", filePath: skillFile }, "references/big.txt");
+    expect(big.truncated).toBe(true);
+    expect(big.content.length).toBe(SKILL_FILE_PREVIEW_MAX_CHARS);
+
+    const bin = inspectSkillFile({ id: "skill:demo", filePath: skillFile }, "icon.png");
+    expect(bin.binary).toBe(true);
+
+    const escape = inspectSkillFile({ id: "skill:demo", filePath: skillFile }, "../secret.txt");
+    expect(escape.error).toContain("不合法");
+  });
+
+  it("forkSkillToGlobal 原子复制内置 Skill 并跳过 __pycache__，同名已存在时拒绝覆盖", async () => {
+    const root = await makeDir();
+    const bundledSkill = join(root, "bundled", "my-tool");
+    const globalRoot = join(root, "global");
+    await write(join(bundledSkill, "SKILL.md"), "---\nname: my-tool\ndescription: x\n---\n");
+    await write(join(bundledSkill, "scripts", "a.py"), "pass");
+    await write(join(bundledSkill, "__pycache__", "a.pyc"), "bin");
+
+    const forked = forkSkillToGlobal({ slug: "my-tool", filePath: join(bundledSkill, "SKILL.md"), scope: "bundled", source: "随应用分发" }, globalRoot);
+    expect(existsSync(join(forked.targetDir, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(forked.targetDir, "scripts", "a.py"))).toBe(true);
+    expect(existsSync(join(forked.targetDir, "__pycache__"))).toBe(false);
+
+    expect(() => forkSkillToGlobal({ slug: "my-tool", filePath: join(bundledSkill, "SKILL.md"), scope: "bundled", source: "随应用分发" }, globalRoot)).toThrow("已存在同名 Skill");
+  });
+
+  it("deleteLocalSkill 仅允许删除用户全局与项目 Skill，拒绝内置与共享目录", async () => {
+    const root = await makeDir();
+    const globalRoot = join(root, "global");
+    const projectRoot = join(root, "project");
+    const userSkillFile = join(globalRoot, "draft", "SKILL.md");
+    await write(userSkillFile, "body");
+
+    expect(() => deleteLocalSkill({ slug: "b", filePath: userSkillFile, scope: "bundled", source: "随应用分发" }, { globalDir: globalRoot, projectDir: projectRoot })).toThrow("内置 Skill");
+    expect(() => deleteLocalSkill({ slug: "s", filePath: userSkillFile, scope: "global", source: "共享目录" }, { globalDir: globalRoot, projectDir: projectRoot })).toThrow("共享目录");
+
+    const deleted = deleteLocalSkill({ slug: "draft", filePath: userSkillFile, scope: "global", source: "用户资源" }, { globalDir: globalRoot, projectDir: projectRoot });
+    expect(deleted.scope).toBe("global");
+    expect(existsSync(join(globalRoot, "draft"))).toBe(false);
   });
 });
