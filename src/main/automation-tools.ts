@@ -83,6 +83,10 @@ export interface AutomationToolContext {
   getQueueState?: () => AutomationQueueState;
   /** 查询近期运行记录（可按 taskId 筛选）。 */
   listRuns?: (taskId?: string, limit?: number) => AutomationRunRecord[];
+  /** 是否允许创建/改绑「会话内投递（target="session"）」任务（默认 true；无人值守后台 Worker 传 false，防提前结案与脱管续跑）。 */
+  allowSessionTarget?: boolean;
+  /** 禁止 target="session" 时的错误说明（缺省使用通用说明）。 */
+  disallowSessionTargetReason?: string;
   /** 校验模型是否已配置可用（命中返回 true）；缺省恒 true（不校验）。 */
   modelAvailable?: (provider: string, id: string) => boolean;
   /** 派发后台任务缺省访问权限（普通工作台默认 full；Personal 模式默认 workspace + 审批回传）。 */
@@ -372,10 +376,10 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
       label: "创建定时任务",
       description: [
         "创建定时任务。提供且只提供一种调度：cron（5 字段：分 时 日 月 周，如 \"0 9 * * 1-5\"）、after_seconds（相对延时一次性，5 分钟 = 300）、at（绝对时间，ISO 8601）。",
-        "target 缺省 session：绑定当前会话，到期投递回原对话；target=background 在后台会话执行。",
+        "target 缺省 session：绑定当前会话，到期自动唤起原对话继续处理（适合用户定时提醒、后台长任务/构建/等待状态延时复查，无需死等 sleep）；target=background 在独立后台会话执行。",
         "可选绑定 skillName（自动按技能规范执行）、subagentName、teamMode（后台开启团队协作）、sessionPolicy（new/daily 按日复用）、timeoutMinutes、maxRetries、misfirePolicy（skip/catchup）。"
       ].join(""),
-      promptSnippet: "automation_create: 创建定时任务（支持 cron / 一次性 / 技能与团队模式）",
+      promptSnippet: "automation_create: 创建定时任务或延时唤起当前会话（支持 after_seconds / at / cron，默认投递回原对话）",
       parameters: Type.Object({
         name: Type.String({ description: "任务名称" }),
         prompt: Type.String({ description: "触发后让 Agent 做什么" }),
@@ -405,6 +409,12 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
           defaultAccessMode = enforcePersonalBackgroundGuard(raw, guard, baseCeiling).ceilingMode;
         }
         const input = validateCreateInput(params, defaultAccessMode);
+        if (input.target === "session" && ctx.allowSessionTarget === false) {
+          throw new Error(
+            ctx.disallowSessionTargetReason
+            ?? "后台执行会话不支持创建「会话内投递（target=\"session\"）」任务（当前工单回合结束后会立刻结算并释放锁）。如需独立后台定时任务，请显式传 target=\"background\"。"
+          );
+        }
         const { model: requestedModel, ...rest } = input;
         const model = requestedModel && ctx.modelAvailable && !ctx.modelAvailable(requestedModel.provider, requestedModel.id) ? undefined : requestedModel;
         const { task, tasks } = ctx.addTask({ ...rest, ...(model ? { model } : {}) });
@@ -458,6 +468,12 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         if (!id) throw new Error("任务 id 不能为空");
         if (!ctx.updateTask) throw new Error("当前会话不支持修改定时任务");
         const patch = validateUpdateInput(params);
+        if (patch.target === "session" && ctx.allowSessionTarget === false) {
+          throw new Error(
+            ctx.disallowSessionTargetReason
+            ?? "后台执行会话不支持将任务改绑为「会话内投递（target=\"session\"）」。"
+          );
+        }
         const guard = ctx.personalDispatchGuard?.();
         if (guard && patch.accessMode) {
           const existing = ctx.listTasks().find((item) => item.id === id);

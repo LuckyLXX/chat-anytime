@@ -525,4 +525,69 @@ describe("automation scheduler concurrency, workspace lock, dispatch and catchup
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(scheduler.draining()).toBe(false);
   });
+
+  it("wakes one-shot tasks promptly via dedicated timer instead of waiting 60s poll", async () => {
+    const calls: string[] = [];
+    let tasks: AutomationTask[] = [];
+    const scheduler = createAutomationScheduler({
+      getTasks: () => tasks,
+      runTask: async (task) => { calls.push(task.id); }
+    });
+    scheduler.start();
+    try {
+      tasks = [{
+        id: "soon-1",
+        name: "短延时提醒",
+        schedule: { kind: "after", afterSeconds: 1, scheduledAt: Date.now() + 60 },
+        prompt: "检查进度",
+        agentId: "default",
+        sessionId: "sess-1",
+        accessMode: "full",
+        enabled: true,
+        createdAt: Date.now()
+      }];
+      scheduler.refresh();
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(calls).toEqual(["soon-1"]);
+    } finally {
+      scheduler.stop();
+    }
+  });
+
+  it("delivers session-bound reminders even when background dispatch is paused or at concurrency limit", async () => {
+    const started: string[] = [];
+    let releaseBg: (() => void) | undefined;
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [],
+      getMaxConcurrent: () => 1,
+      runTask: (task) => new Promise<void>((resolve) => {
+        started.push(task.id);
+        if (task.id === "bg-1") releaseBg = resolve;
+        else resolve();
+      })
+    });
+
+    scheduler.enqueue(wsTask("bg-1", "D:\\repo-a"), "dispatch");
+    scheduler.setPaused(true);
+    scheduler.enqueue(wsTask("bg-2", "D:\\repo-b"), "dispatch");
+    const reminder: AutomationTask = {
+      id: "rem-1",
+      name: "5 分钟后提醒",
+      schedule: { kind: "after", afterSeconds: 300, scheduledAt: Date.now() },
+      prompt: "检查后台任务",
+      agentId: "default",
+      sessionId: "sess-owner",
+      accessMode: "full",
+      enabled: true,
+      createdAt: Date.now()
+    };
+    scheduler.enqueue(reminder, "cron");
+    expect(started).toEqual(["bg-1", "rem-1"]);
+    expect(scheduler.snapshot().queued.map((item) => item.task.id)).toEqual(["bg-2"]);
+
+    releaseBg!();
+    scheduler.setPaused(false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(started).toEqual(["bg-1", "rem-1", "bg-2"]);
+  });
 });

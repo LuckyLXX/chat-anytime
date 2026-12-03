@@ -307,6 +307,9 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain('case "personal.focusMain":');
     expect(runtime).toContain('case "personal.pause":');
     expect(runtime).toContain('case "personal.callbacks.retry":');
+    expect(runtime).toContain('case "personal.callbacks.flush":');
+    expect(runtime).toContain("function handlePersonalTaskSettled(");
+    expect(runtime).toContain("function coalesceOutboxItemsToBatch(");
     expect(runtime).toContain('case "personal.proposal.resolve":');
     expect(runtime).toContain('case "personal.question.answer":');
     expect(runtime).toContain('case "automation.run.retry":');
@@ -338,6 +341,8 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(app).toContain('event.action === "background-sessions"');
     expect(app).toContain('type: "personal.save"');
     expect(app).toContain('type: "personal.focusMain"');
+    expect(app).toContain('type: "personal.callbacks.flush"');
+    expect(app).toContain('data-pane="personal-batch-banner"');
     expect(app).toContain('type: "automation.session.open"');
   });
 });

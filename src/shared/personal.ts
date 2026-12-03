@@ -9,6 +9,7 @@ import type {
   ImSettings,
   ImStatus,
   PermissionRequest,
+  PersonalCallbackPolicy,
   PersonalDispatchRoute,
   PersonalModeSettings,
   PersonalObserveProposal,
@@ -47,6 +48,15 @@ export const PERSONAL_DEFAULT_WORKER_ACCESS_MODE: AccessMode = "workspace";
 const VALID_ACCESS_MODES: readonly AccessMode[] = ["read-only", "ask", "workspace", "full"];
 const VALID_DIV_MODES: readonly DivBubbleMode[] = ["off", "auto", "always"];
 const VALID_PROACTIVE_MODES: readonly PersonalProactiveMode[] = ["off", "observe", "auto"];
+const VALID_CALLBACK_POLICIES: readonly PersonalCallbackPolicy[] = ["digest", "batch-only", "immediate"];
+
+/** 多任务回报汇聚缺省策略（定时阶段汇报 + 全部完成汇总）。 */
+export const PERSONAL_DEFAULT_CALLBACK_POLICY: PersonalCallbackPolicy = "digest";
+
+/** `digest` 模式默认阶段播报间隔（秒）：3 分钟。 */
+export const PERSONAL_DEFAULT_DIGEST_INTERVAL_SECONDS = 180;
+export const PERSONAL_MIN_DIGEST_INTERVAL_SECONDS = 30;
+export const PERSONAL_MAX_DIGEST_INTERVAL_SECONDS = 1800;
 
 /** 权限严格偏序（数值越大权限越高）：宿主强约束下，模型派单只能降权、不可越过路由/全局上限提权。 */
 export const PERSONAL_ACCESS_MODE_RANK: Readonly<Record<AccessMode, number>> = {
@@ -72,6 +82,20 @@ export function effectivePersonalProactiveMode(personal?: PersonalModeSettings):
   return personal?.proactiveMode && VALID_PROACTIVE_MODES.includes(personal.proactiveMode)
     ? personal.proactiveMode
     : "auto";
+}
+
+/** 读取 Personal 模式下生效的多任务回报汇聚策略（缺省 `"digest"`）。 */
+export function effectivePersonalCallbackPolicy(personal?: PersonalModeSettings): PersonalCallbackPolicy {
+  return personal?.callbackPolicy && VALID_CALLBACK_POLICIES.includes(personal.callbackPolicy)
+    ? personal.callbackPolicy
+    : PERSONAL_DEFAULT_CALLBACK_POLICY;
+}
+
+/** 读取 `digest` 模式下生效的阶段播报间隔（秒，范围 30–1800，缺省 180）。 */
+export function effectivePersonalDigestIntervalSeconds(personal?: PersonalModeSettings): number {
+  const raw = personal?.callbackDigestIntervalSeconds;
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return PERSONAL_DEFAULT_DIGEST_INTERVAL_SECONDS;
+  return Math.min(PERSONAL_MAX_DIGEST_INTERVAL_SECONDS, Math.max(PERSONAL_MIN_DIGEST_INTERVAL_SECONDS, Math.round(raw)));
 }
 
 function trimmed(value: unknown): string | undefined {
@@ -190,6 +214,15 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   const proactiveMode = VALID_PROACTIVE_MODES.includes(raw.proactiveMode as PersonalProactiveMode)
     ? (raw.proactiveMode as PersonalProactiveMode)
     : undefined;
+  const callbackPolicy = VALID_CALLBACK_POLICIES.includes(raw.callbackPolicy as PersonalCallbackPolicy)
+    ? (raw.callbackPolicy as PersonalCallbackPolicy)
+    : undefined;
+  const callbackDigestIntervalSeconds = typeof raw.callbackDigestIntervalSeconds === "number" && Number.isFinite(raw.callbackDigestIntervalSeconds)
+    ? Math.min(
+        PERSONAL_MAX_DIGEST_INTERVAL_SECONDS,
+        Math.max(PERSONAL_MIN_DIGEST_INTERVAL_SECONDS, Math.round(raw.callbackDigestIntervalSeconds))
+      )
+    : undefined;
   const routes = normalizePersonalRoutes(raw.routes);
   const allowedAgentIds = normalizeAllowedAgentIds(raw.allowedAgentIds);
   const mainSessionPath = trimmed(raw.mainSessionPath);
@@ -207,6 +240,8 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && channelEnabled !== false
     && !workerAccessMode
     && !proactiveMode
+    && !callbackPolicy
+    && callbackDigestIntervalSeconds === undefined
     && !routes
     && !allowedAgentIds
     && !mainSessionPath
@@ -227,6 +262,8 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(channelEnabled === false ? { channelEnabled: false } : {}),
     ...(workerAccessMode ? { workerAccessMode } : {}),
     ...(proactiveMode ? { proactiveMode } : {}),
+    ...(callbackPolicy ? { callbackPolicy } : {}),
+    ...(callbackDigestIntervalSeconds !== undefined ? { callbackDigestIntervalSeconds } : {}),
     ...(routes ? { routes } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
     ...(mainSessionPath ? { mainSessionPath } : {})
@@ -314,8 +351,30 @@ export function resolvePersonalAvatar(
 
 /** 注入 Personal 主线会话的后台任务回执前缀（由 main/runtime-personal.ts 生成）。 */
 export const PERSONAL_TASK_CALLBACK_PREFIX = "[后台任务回报]";
+/** 注入 Personal 主线会话的多任务批量完成回执前缀。 */
+export const PERSONAL_BATCH_CALLBACK_PREFIX = "[后台任务批量回报]";
+/** 注入 Personal 主线会话的多任务阶段进度汇总前缀。 */
+export const PERSONAL_PROGRESS_CALLBACK_PREFIX = "[后台任务进度汇总]";
 
 const CALLBACK_TRAILING_INSTRUCTION = "请向用户简洁汇报这次后台任务的结论与关键产物";
+const BATCH_CALLBACK_TRAILING_INSTRUCTIONS = [
+  "请向用户做一份结构化的全局汇总",
+  "请用 2–4 句极简告知用户当前整体进度",
+  "（如需单个任务完整输出请调 task_result"
+];
+
+export interface ParsedPersonalBatchCallbackItem {
+  taskName: string;
+  status: "ok" | "error" | "aborted";
+  statusLabel: string;
+  agentName?: string;
+  workspaceName?: string;
+  durationText?: string;
+  changedFileCount?: number;
+  runId?: string;
+  taskId?: string;
+  summary?: string;
+}
 
 export interface ParsedPersonalTaskCallback {
   taskName: string;
@@ -334,6 +393,11 @@ export interface ParsedPersonalTaskCallback {
   changedFilesTruncated?: boolean;
   error?: string;
   preview?: string;
+  /** 非空表示多任务汇聚回执（final=全部完成批量回报，progress=阶段进度汇总）。 */
+  batchKind?: "final" | "progress";
+  batchItems?: ParsedPersonalBatchCallbackItem[];
+  batchRunningCount?: number;
+  batchQueuedCount?: number;
 }
 
 /**
@@ -363,12 +427,118 @@ export function formatCallbackDurationSeconds(seconds: number): string {
   return `${minutes}m${String(secs).padStart(2, "0")}s`;
 }
 
+function parseBatchCallbackText(
+  trimmedText: string,
+  prefix: string,
+  batchKind: "final" | "progress"
+): ParsedPersonalTaskCallback | undefined {
+  const lines = trimmedText.split(/\r?\n/u);
+  const headerRest = (lines[0] ?? "").slice(prefix.length).trim();
+  if (!headerRest) return undefined;
+
+  const batchItems: ParsedPersonalBatchCallbackItem[] = [];
+  let inRunningSection = false;
+  let runningCount = 0;
+  let queuedCount = 0;
+
+  const runningMatch = headerRest.match(/运行中\s*(\d+)/u);
+  if (runningMatch) runningCount = Number(runningMatch[1]) || 0;
+  const queuedMatch = headerRest.match(/排队\s*(\d+)/u);
+  if (queuedMatch) queuedCount = Number(queuedMatch[1]) || 0;
+
+  for (let i = 1; i < lines.length; i += 1) {
+    const rawLine = lines[i] ?? "";
+    const clean = rawLine.trim();
+    if (!clean) continue;
+    if (BATCH_CALLBACK_TRAILING_INSTRUCTIONS.some((prefixText) => clean.startsWith(prefixText))) break;
+    if (clean.startsWith("仍在执行") || clean.startsWith("排队等待")) {
+      inRunningSection = true;
+      continue;
+    }
+    if (clean.startsWith("本阶段新完成") || clean.startsWith("任务明细")) {
+      inRunningSection = false;
+      continue;
+    }
+    if (inRunningSection) continue;
+
+    if (clean.startsWith("- ")) {
+      const body = clean.slice(2).trim();
+      const segments = body.split("|").map((part) => part.trim()).filter(Boolean);
+      const firstSeg = (segments[0] ?? "").replace(/^(?:✅|❌|⚠️|⏹|❓|↩️|•)\s*/u, "").trim();
+      let itemName = firstSeg;
+      let itemStatus: "ok" | "error" | "aborted" = "ok";
+      let itemStatusLabel = "已完成";
+      const nameMatch = firstSeg.match(/^(.*?)\s*[（(](已完成|已中止|执行失败|待拍板|半成品|受阻|退单重路由|无需改动)(?:\s*·\s*第\s*\d+\s*轮)?[）)]\s*$/u);
+      if (nameMatch) {
+        itemName = (nameMatch[1] ?? "").trim() || firstSeg;
+        itemStatusLabel = nameMatch[2] ?? "已完成";
+        itemStatus = itemStatusLabel === "执行失败" || itemStatusLabel === "受阻"
+          ? "error"
+          : itemStatusLabel === "已中止"
+            ? "aborted"
+            : "ok";
+      }
+      const item: ParsedPersonalBatchCallbackItem = {
+        taskName: itemName || "后台任务",
+        status: itemStatus,
+        statusLabel: itemStatusLabel
+      };
+      for (let s = 1; s < segments.length; s += 1) {
+        const seg = segments[s] ?? "";
+        if (seg.startsWith("助手:") || seg.startsWith("助手：")) item.agentName = seg.slice(3).trim() || undefined;
+        else if (seg.startsWith("工作区:") || seg.startsWith("工作区：")) item.workspaceName = seg.slice(4).trim() || undefined;
+        else if (seg.startsWith("耗时:") || seg.startsWith("耗时：")) {
+          const rawDur = seg.slice(3).trim();
+          const secMatch = rawDur.match(/^(\d+)s$/u);
+          item.durationText = secMatch ? formatCallbackDurationSeconds(Number(secMatch[1])) : (rawDur || undefined);
+        } else if (seg.startsWith("runId:")) item.runId = seg.slice(6).trim() || undefined;
+        else if (seg.startsWith("taskId:")) item.taskId = seg.slice(7).trim() || undefined;
+        else {
+          const fileMatch = seg.match(/^改动\s*(\d+)\s*个?文件$/u);
+          if (fileMatch) item.changedFileCount = Number(fileMatch[1]) || undefined;
+        }
+      }
+      batchItems.push(item);
+      continue;
+    }
+
+    if ((rawLine.startsWith("  ") || rawLine.startsWith("\t")) && batchItems.length > 0) {
+      const last = batchItems[batchItems.length - 1]!;
+      const detail = decodeGitOctalEscapes(clean.replace(/^(?:摘要|失败|待拍板|退单)[：:]\s*/u, ""));
+      if (detail) {
+        last.summary = last.summary ? `${last.summary}\n${detail}` : detail;
+      }
+    }
+  }
+
+  const hasError = batchItems.some((item) => item.status === "error") || /失败\s*[1-9]/u.test(headerRest);
+  const allAborted = batchItems.length > 0 && batchItems.every((item) => item.status === "aborted");
+  const overallStatus: "ok" | "error" | "aborted" = hasError ? "error" : allAborted ? "aborted" : "ok";
+  const statusLabel = batchKind === "progress" ? "阶段进度" : hasError ? "部分异常" : "批量完成";
+
+  return {
+    taskName: headerRest,
+    status: overallStatus,
+    statusLabel,
+    batchKind,
+    ...(batchItems.length > 0 ? { batchItems } : {}),
+    ...(runningCount > 0 ? { batchRunningCount: runningCount } : {}),
+    ...(queuedCount > 0 ? { batchQueuedCount: queuedCount } : {})
+  };
+}
+
 /**
- * 解析 Personal 主线会话里注入的 `[后台任务回报]` 文本，供聊天 UI 渲染为轻量折叠胶囊、
- * 缩略导航展示简洁标题，同时兼容历史会话 JSONL。非回执消息返回 undefined。
+ * 解析 Personal 主线会话里注入的 `[后台任务回报]` / `[后台任务批量回报]` / `[后台任务进度汇总]` 文本，
+ * 供聊天 UI 渲染为轻量折叠胶囊、缩略导航展示简洁标题，同时兼容历史会话 JSONL。非回执消息返回 undefined。
  */
 export function parsePersonalTaskCallbackText(text: string): ParsedPersonalTaskCallback | undefined {
   const trimmedText = text.trimStart();
+  if (trimmedText.startsWith(PERSONAL_BATCH_CALLBACK_PREFIX)) {
+    return parseBatchCallbackText(trimmedText, PERSONAL_BATCH_CALLBACK_PREFIX, "final");
+  }
+  if (trimmedText.startsWith(PERSONAL_PROGRESS_CALLBACK_PREFIX)) {
+    return parseBatchCallbackText(trimmedText, PERSONAL_PROGRESS_CALLBACK_PREFIX, "progress");
+  }
   if (!trimmedText.startsWith(PERSONAL_TASK_CALLBACK_PREFIX)) return undefined;
   const lines = trimmedText.split(/\r?\n/u);
   const headerRest = (lines[0] ?? "").slice(PERSONAL_TASK_CALLBACK_PREFIX.length).trim();

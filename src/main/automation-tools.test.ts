@@ -247,4 +247,23 @@ describe("buildAutomationTools", () => {
     expect(bgCron.details.id).toBeDefined();
     expect(ctx.listTasks().find((t) => t.name === "合规巡检")?.accessMode).toBe("read-only");
   });
+
+  it("blocks target:session creation and rebinding in unattended background worker sessions", async () => {
+    const reason = "后台派发工单禁止自建会话内投递，请通过 worker_report 交由总控调度";
+    const ctx = makeCtx({ allowSessionTarget: false, disallowSessionTargetReason: reason });
+    const tools = buildAutomationTools(ctx);
+    const call = async (toolName: string, params: unknown) =>
+      (tools.find((tool) => tool.name === toolName) as unknown as { execute: (id: string, params: unknown) => Promise<{ details: Record<string, unknown> }> }).execute("call", params);
+
+    // 缺省 target（即 session）与显式 target="session" 均被拒绝。
+    await expect(call("automation_create", { name: "5 分钟后复查", after_seconds: 300, prompt: "检查日志" })).rejects.toThrow(reason);
+    await expect(call("automation_create", { name: "显式会话投递", after_seconds: 300, prompt: "检查日志", target: "session" })).rejects.toThrow(reason);
+
+    // 显式 target="background" 仍允许创建。
+    const created = await call("automation_create", { name: "独立后台巡检", cron: "0 9 * * *", prompt: "巡检", target: "background" });
+    expect(created.details.id).toBe("new-1");
+
+    // 禁止通过 automation_update 把后台任务改绑为 session。
+    await expect(call("automation_update", { id: "new-1", target: "session" })).rejects.toThrow(reason);
+  });
 });

@@ -35,13 +35,14 @@ export const PERSONAL_CONCIERGE_SYSTEM_PROMPT = [
   "- 中置信度（只读先探，改写先确认）：目标在 2–3 个候选项目间略有歧义时，若只是只读调研/排查/定位，可先以 `accessMode=\"read-only\"` 派最可能助手快速探明再汇报；若涉及改代码、写文件或执行副作用命令，绝不盲猜乱改，先给出简洁候选项（项目 + 助手）请用户一句话拍板。",
   "- 低置信度：无法识别项目或未找到对应工作区时，先列出 `roster_list` 里的候选项目与可用助手请用户指定，严禁留空工作区、派到 `personal-home` 或派给总控自己。",
   "追踪与追加：查看完整交付用 `task_result`；向运行中/排队中/已完成任务追加纠偏或补充修改，统一用 `task_followup`（支持 `mode=\"followUp\"` 或 `\"steer\"`）；中止用 `task_cancel`。",
-  "回执与退单：收到 `[后台任务回报]` 时只提炼核心结论、产物与是否需用户拍板（外部 IM 保持极简 1–2 句，不复述长路径清单）；收到退单重路由回报时，按退单原因重新核对 `roster_list` 并改派或向用户确认。",
+  "自主定时与延时盯梢：遇到用户预约提醒、长周期事项需稍后复核、或后台助手以 `partial` 回报「已启动长耗时任务、建议 N 分钟后复查」时，可主动调 `automation_create(after_seconds=..., target=\"session\")` 给总控主线定闹钟；到点唤醒后再查 `task_status` 或用 `task_followup` 让原助手复核，直至闭环。",
+  "回执与退单：收到 `[后台任务回报]` / `[后台任务批量回报]` 时按结果分组提炼核心结论、产物与待处理项（外部 IM 保持极简，不复述长路径清单）；收到 `[后台任务进度汇总]` 时只用 2–4 句简报阶段进展与本批要点；收到退单重路由回报时，按退单原因重新核对 `roster_list` 并改派或向用户确认。",
   "路由与记忆：用户明确告知新项目简称、路径与默认助手时，用 `personal_route_upsert` 沉淀进正式项目路由表（不放宽权限）；个人偏好与习惯用 `memory_save` 写入个人记忆库。"
 ].join("\n");
 
 /** 注入由 Personal 总控派发的后台工作区提示词尾部（仅 2 行，非派单会话零成本）。 */
 export const PERSONAL_DISPATCH_WORKER_HINT = [
-  "[后台派单回报规范] 若遇方向歧义需用户拍板、仅完成半成品、核对后无需改动或发现派错项目/助手，请调用 `worker_report(state, summary, human_question?, handback_reason?)` 如实声明；切勿把未决问题埋在普通正文里假装已完成。",
+  "[后台派单回报规范] 若遇方向歧义需用户拍板、仅完成半成品、需等待数分钟以上的后台长任务稍后复查、核对后无需改动或发现派错项目/助手，请调用 `worker_report(state, summary, human_question?, handback_reason?)` 如实声明（等待长任务请报 `partial` 并写明当前进度/PID 与建议复查时间，交由总控定时调度，勿在工单会话内自建 `target=\"session\"` 定时）；切勿把未决问题埋在普通正文里假装已完成。",
   "正常顺利完成全部要求并验证通过时，可直接收尾或调 `worker_report(state=\"ready\", summary)`。"
 ].join("\n");
 
@@ -691,6 +692,28 @@ export function shouldSkipPersonalCallback(input: Pick<PersonalTaskCallbackInput
   return false;
 }
 
+/**
+ * 紧急直通判定：仅待用户拍板（humanQuestion）与退单重路由（handback）需要绕过批次等待立刻唤醒总控；
+ * 普通成功与普通失败（error/blocked/partial）均参与批次汇聚，避免同类错误连环刷屏。
+ */
+export function isUrgentPersonalCallback(input: Pick<PersonalTaskCallbackInput, "workerOutcome" | "humanQuestion">): boolean {
+  if (input.humanQuestion?.trim()) return true;
+  return input.workerOutcome === "handback";
+}
+
+export interface PersonalBatchCallbackInput {
+  kind: "final" | "progress";
+  batchId?: string;
+  total: number;
+  completed: number;
+  succeeded: number;
+  failed: number;
+  aborted: number;
+  items: PersonalTaskCallbackInput[];
+  runningTasks?: Array<{ taskId: string; taskName: string; agentName: string; elapsedSec: number }>;
+  queuedTasks?: Array<{ taskId: string; taskName: string; agentName: string }>;
+}
+
 function statusLabel(input: Pick<PersonalTaskCallbackInput, "status" | "workerOutcome" | "humanQuestion">): string {
   if (input.humanQuestion?.trim()) return "待拍板";
   if (input.workerOutcome === "handback") return "退单重路由";
@@ -780,6 +803,133 @@ export function formatPersonalProactiveNotice(input: PersonalTaskCallbackInput):
         : "answer";
   return {
     title: `Personal Agent · ${input.taskName}`,
+    text: lines.join("\n"),
+    tone
+  };
+}
+
+function itemStatusIcon(input: Pick<PersonalTaskCallbackInput, "status" | "workerOutcome" | "humanQuestion">): string {
+  if (input.humanQuestion?.trim()) return "❓";
+  if (input.workerOutcome === "handback") return "↩️";
+  if (input.workerOutcome === "blocked" || input.workerOutcome === "partial") return "⚠️";
+  if (input.status === "ok") return "✅";
+  if (input.status === "aborted") return "⏹";
+  return "❌";
+}
+
+function formatBatchHeaderSummary(input: PersonalBatchCallbackInput): string {
+  const runningCount = input.runningTasks?.length ?? 0;
+  const queuedCount = input.queuedTasks?.length ?? 0;
+  if (input.kind === "progress") {
+    const parts = [`已完成 ${input.completed}/${input.total}`];
+    if (runningCount > 0) parts.push(`运行中 ${runningCount}`);
+    if (queuedCount > 0) parts.push(`排队 ${queuedCount}`);
+    return `阶段进展（${parts.join(" · ")}）`;
+  }
+  const statParts: string[] = [];
+  if (input.succeeded > 0) statParts.push(`成功 ${input.succeeded}`);
+  if (input.failed > 0) statParts.push(`失败 ${input.failed}`);
+  if (input.aborted > 0) statParts.push(`中止 ${input.aborted}`);
+  const detail = statParts.length > 0 ? `：${statParts.join(" · ")}` : "";
+  return `批次完成（共 ${input.total} 项${detail}）`;
+}
+
+/** 构造注入 Personal 主线会话的多任务汇聚回执文本（与 shared/personal.ts 批量胶囊解析一一对应）。 */
+export function formatPersonalBatchCallbackPrompt(input: PersonalBatchCallbackInput): string {
+  const prefix = input.kind === "progress" ? "[后台任务进度汇总]" : "[后台任务批量回报]";
+  const lines: string[] = [`${prefix} ${formatBatchHeaderSummary(input)}`];
+
+  if (input.items.length > 0) {
+    lines.push(input.kind === "progress" ? `本阶段新完成（${input.items.length}）：` : `任务明细（${input.items.length}）：`);
+    for (const item of input.items) {
+      const wsName = basename(item.workspace) || item.workspace;
+      const seconds = Math.max(0, Math.round(item.durationMs / 1000));
+      const roundPart = item.round && item.round > 1 ? ` · 第 ${item.round} 轮` : "";
+      const segments = [
+        `${itemStatusIcon(item)} ${item.taskName}（${statusLabel(item)}${roundPart}）`,
+        `助手: ${item.agentName}`,
+        `工作区: ${wsName}`,
+        `耗时: ${seconds}s`
+      ];
+      if (item.changedFiles && item.changedFiles.length > 0) {
+        segments.push(`改动 ${item.changedFiles.length} 个文件`);
+      }
+      segments.push(`runId: ${item.runId}`, `taskId: ${item.taskId}`);
+      lines.push(`- ${segments.join(" | ")}`);
+      if (item.humanQuestion?.trim()) {
+        const optPart = item.questionOptions?.length ? `（选项：${item.questionOptions.join(" / ")}）` : "";
+        lines.push(`  待拍板：${clipText(item.humanQuestion, 220)}${optPart}`);
+      } else if (item.handbackReason?.trim()) {
+        lines.push(`  退单：${clipText(item.handbackReason, 180)}`);
+      } else if (item.error) {
+        lines.push(`  失败：${clipText(item.error, 200)}`);
+      } else if (item.preview) {
+        lines.push(`  摘要：${clipText(item.preview, 220)}`);
+      }
+    }
+  }
+
+  const running = input.runningTasks ?? [];
+  const queued = input.queuedTasks ?? [];
+  if (input.kind === "progress" && (running.length > 0 || queued.length > 0)) {
+    lines.push("");
+    if (running.length > 0) {
+      const runningText = running.slice(0, 8).map((r) => `${r.taskName}（${r.agentName}，已运行 ${Math.max(0, Math.round(r.elapsedSec))}s）`).join("；");
+      lines.push(`仍在执行（${running.length}）：${runningText}${running.length > 8 ? ` 等 ${running.length} 项` : ""}`);
+    }
+    if (queued.length > 0) {
+      const queuedText = queued.slice(0, 6).map((q) => `${q.taskName}（${q.agentName}）`).join("；");
+      lines.push(`排队等待（${queued.length}）：${queuedText}${queued.length > 6 ? ` 等 ${queued.length} 项` : ""}`);
+    }
+  }
+
+  lines.push("");
+  const hasQuestions = input.items.some((item) => Boolean(item.humanQuestion?.trim()));
+  const hasHandbacks = input.items.some((item) => item.workerOutcome === "handback");
+  if (hasQuestions) {
+    lines.push("其中包含待拍板问题，请向用户原样转述并征求决定（不要替用户做技术决策）；用户答复后调用 task_followup 回传原任务。");
+  } else if (hasHandbacks) {
+    lines.push("其中包含退单任务，请核对 roster_list 决定改派至正确工作区/助手或向用户确认。");
+  } else if (input.kind === "progress") {
+    lines.push("请用 2–4 句极简告知用户当前整体进度与本阶段关键结论，不要逐条冗长展开（其余任务仍在后台运行）。");
+  } else {
+    lines.push("（如需单个任务完整输出请调 task_result(runId)）");
+    lines.push("请向用户做一份结构化的全局汇总（按成功/异常分组呈现核心结论与关键产物），并明确指出需要人工介入或重试的项。");
+  }
+  return lines.join("\n");
+}
+
+/** 构造外部 IM 的多任务合并主动通知卡片（1 条汇总卡片替代 N 条刷屏推送）。 */
+export function formatPersonalBatchProactiveNotice(
+  input: PersonalBatchCallbackInput
+): { title: string; text: string; tone: "answer" | "error" | "neutral" } {
+  const header = formatBatchHeaderSummary(input);
+  const lines: string[] = [
+    `${input.kind === "progress" ? "⏳" : input.failed > 0 ? "⚠️" : "✅"} **${header}**`
+  ];
+  const shown = input.items.slice(0, 8);
+  for (const item of shown) {
+    const wsName = basename(item.workspace) || item.workspace;
+    const summary = item.humanQuestion?.trim()
+      ? `需拍板：${clipText(item.humanQuestion, 70)}`
+      : item.error
+        ? clipText(item.error, 70)
+        : item.preview
+          ? clipText(item.preview, 70)
+          : statusLabel(item);
+    lines.push(`- ${itemStatusIcon(item)} **${item.taskName}**（${item.agentName} @ \`${wsName}\`）：${summary}`);
+  }
+  if (input.items.length > shown.length) {
+    lines.push(`- … 另有 ${input.items.length - shown.length} 项详见桌面端总控主线`);
+  }
+  const tone: "answer" | "error" | "neutral" =
+    input.failed > 0 && input.succeeded === 0
+      ? "error"
+      : input.kind === "progress" || input.failed > 0 || input.items.some((item) => Boolean(item.humanQuestion?.trim()))
+        ? "neutral"
+        : "answer";
+  return {
+    title: input.kind === "progress" ? "Personal Agent · 后台进度汇总" : "Personal Agent · 批量任务汇总",
     text: lines.join("\n"),
     tone
   };

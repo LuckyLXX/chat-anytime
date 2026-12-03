@@ -3,10 +3,11 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type {
   AutomationReplyTarget,
+  PersonalDispatchBatchSummary,
   PersonalObserveProposal,
   PersonalRuntimeStatus
 } from "../shared/protocol.js";
-import type { PersonalTaskCallbackInput } from "./runtime-personal.js";
+import type { PersonalBatchCallbackInput, PersonalTaskCallbackInput } from "./runtime-personal.js";
 
 /**
  * Personal 总控模式的持久化可靠性层（借鉴 dsh-superagent 的 Stored Work / Outbox / Restart Recovery）。
@@ -51,11 +52,31 @@ export interface PersonalCallbackOutboxItem {
   dedupeKey: string;
   replyTo: AutomationReplyTarget;
   payload: PersonalTaskCallbackInput;
+  /** 可选批量汇聚载荷：存在时投递为批量/进度汇总消息，缺省按单条 payload 投递。 */
+  batch?: PersonalBatchCallbackInput;
   attempts: number;
   nextRetryAt: number;
   createdAt: number;
   lastError?: string;
   status: "pending" | "failed";
+}
+
+/** 持久化多任务派发批次状态（防应用重启丢失已完成但尚未汇总的结果）。 */
+export interface PersistedDispatchBatch {
+  batchId: string;
+  replyTo: AutomationReplyTarget;
+  taskIds: string[];
+  settledTaskIds: string[];
+  succeeded: number;
+  failed: number;
+  aborted: number;
+  /** 已结算但尚未向总控主线汇报的任务载荷。 */
+  pendingPayloads: PersonalTaskCallbackInput[];
+  createdAt: number;
+  /** 首个进入 pendingPayloads 的时间戳（用于计算定时阶段播报窗口）。 */
+  firstPendingAt?: number;
+  /** 最近一次向总控主线汇报该批次的时间戳。 */
+  lastReportedAt?: number;
 }
 
 export interface PersonalRuntimePersistedState {
@@ -65,12 +86,14 @@ export interface PersonalRuntimePersistedState {
   reworkContexts: Record<string, PersistedReworkContext>;
   callbackOutbox: PersonalCallbackOutboxItem[];
   observeProposals: PersonalObserveProposal[];
+  dispatchBatches: Record<string, PersistedDispatchBatch>;
 }
 
 export const CALLBACK_FAILURES_BEFORE_ALERT = 3;
 export const CALLBACK_MAX_ATTEMPTS = 5;
 export const MAX_OBSERVE_PROPOSALS = 30;
 export const MAX_CALLBACK_OUTBOX = 50;
+export const MAX_DISPATCH_BATCHES = 30;
 
 const TRANSIENT_ERROR_RE = new RegExp(
   [
@@ -131,7 +154,8 @@ function emptyState(): PersonalRuntimePersistedState {
     activeDispatches: {},
     reworkContexts: {},
     callbackOutbox: [],
-    observeProposals: []
+    observeProposals: [],
+    dispatchBatches: {}
   };
 }
 
@@ -187,6 +211,7 @@ function normalizeState(raw: unknown): PersonalRuntimePersistedState {
         dedupeKey: item.dedupeKey,
         replyTo: item.replyTo as AutomationReplyTarget,
         payload: item.payload as PersonalTaskCallbackInput,
+        ...(item.batch && typeof item.batch === "object" ? { batch: item.batch as PersonalBatchCallbackInput } : {}),
         attempts: typeof item.attempts === "number" && Number.isFinite(item.attempts) ? Math.max(0, Math.round(item.attempts)) : 0,
         nextRetryAt: typeof item.nextRetryAt === "number" && Number.isFinite(item.nextRetryAt) ? item.nextRetryAt : Date.now(),
         createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
@@ -221,7 +246,38 @@ function normalizeState(raw: unknown): PersonalRuntimePersistedState {
       if (observeProposals.length >= MAX_OBSERVE_PROPOSALS) break;
     }
   }
-  return { version: 1, paused, activeDispatches, reworkContexts, callbackOutbox, observeProposals };
+  const dispatchBatches: Record<string, PersistedDispatchBatch> = {};
+  if (obj.dispatchBatches && typeof obj.dispatchBatches === "object") {
+    const entries = Object.entries(obj.dispatchBatches as Record<string, unknown>).slice(-MAX_DISPATCH_BATCHES);
+    for (const [key, value] of entries) {
+      if (!value || typeof value !== "object") continue;
+      const item = value as Record<string, unknown>;
+      if (typeof item.batchId !== "string" || !item.batchId || !item.replyTo || typeof item.replyTo !== "object") continue;
+      const taskIds = Array.isArray(item.taskIds)
+        ? [...new Set(item.taskIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
+        : [];
+      const settledTaskIds = Array.isArray(item.settledTaskIds)
+        ? [...new Set(item.settledTaskIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0))]
+        : [];
+      const pendingPayloads = Array.isArray(item.pendingPayloads)
+        ? item.pendingPayloads.filter((p): p is PersonalTaskCallbackInput => Boolean(p && typeof p === "object" && typeof (p as { runId?: unknown }).runId === "string"))
+        : [];
+      dispatchBatches[key] = {
+        batchId: item.batchId,
+        replyTo: item.replyTo as AutomationReplyTarget,
+        taskIds,
+        settledTaskIds,
+        succeeded: typeof item.succeeded === "number" && Number.isFinite(item.succeeded) ? Math.max(0, Math.round(item.succeeded)) : 0,
+        failed: typeof item.failed === "number" && Number.isFinite(item.failed) ? Math.max(0, Math.round(item.failed)) : 0,
+        aborted: typeof item.aborted === "number" && Number.isFinite(item.aborted) ? Math.max(0, Math.round(item.aborted)) : 0,
+        pendingPayloads,
+        createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : Date.now(),
+        ...(typeof item.firstPendingAt === "number" && Number.isFinite(item.firstPendingAt) ? { firstPendingAt: item.firstPendingAt } : {}),
+        ...(typeof item.lastReportedAt === "number" && Number.isFinite(item.lastReportedAt) ? { lastReportedAt: item.lastReportedAt } : {})
+      };
+    }
+  }
+  return { version: 1, paused, activeDispatches, reworkContexts, callbackOutbox, observeProposals, dispatchBatches };
 }
 
 export interface PersonalReliabilityStore {
@@ -237,13 +293,35 @@ export interface PersonalReliabilityStore {
   deleteReworkContext(reworkTaskId: string): void;
   listReworkContexts(): PersistedReworkContext[];
   enqueueCallback(replyTo: AutomationReplyTarget, payload: PersonalTaskCallbackInput, now?: number): PersonalCallbackOutboxItem;
+  enqueueBatchCallback(replyTo: AutomationReplyTarget, batch: PersonalBatchCallbackInput, now?: number): PersonalCallbackOutboxItem;
   markCallbackDelivered(id: string): boolean;
+  markCallbacksDelivered(ids: readonly string[]): number;
   markCallbackFailed(id: string, error: string, now?: number): PersonalCallbackOutboxItem | undefined;
   dueCallbacks(now?: number): PersonalCallbackOutboxItem[];
   resetFailedCallbacksForRetry(now?: number): number;
   addObserveProposal(proposal: Omit<PersonalObserveProposal, "id" | "createdAt"> & { id?: string; createdAt?: number }): PersonalObserveProposal;
   getObserveProposal(id: string): PersonalObserveProposal | undefined;
   removeObserveProposal(id: string): boolean;
+  /** 登记一个属于某批次的派发任务（同轮连发自动归组）。 */
+  registerBatchTask(batchId: string, taskId: string, replyTo: AutomationReplyTarget, now?: number): PersistedDispatchBatch;
+  /** 记录批次中某任务已结算（含静默/中止），可选附带待汇聚汇报载荷。 */
+  recordBatchTaskOutcome(
+    batchId: string,
+    taskId: string,
+    outcome: { status: "ok" | "error" | "aborted"; payload?: PersonalTaskCallbackInput },
+    now?: number
+  ): PersistedDispatchBatch | undefined;
+  getBatch(batchId: string): PersistedDispatchBatch | undefined;
+  findBatchByTaskId(taskId: string): PersistedDispatchBatch | undefined;
+  listBatches(): PersistedDispatchBatch[];
+  /** 取出批次当前待汇报载荷并更新 lastReportedAt；若已全部结算且 removeIfSettled=true 则同步清理批次。 */
+  takeBatchPending(
+    batchId: string,
+    options?: { now?: number; removeIfSettled?: boolean }
+  ): { batch: PersistedDispatchBatch; payloads: PersonalTaskCallbackInput[]; isFinal: boolean } | undefined;
+  removeBatch(batchId: string): boolean;
+  /** 计算前端展示的活跃批次进度摘要（仅返回多任务或仍有待汇报项的批次）。 */
+  buildBatchSummaries(queue: { activeTaskIds: ReadonlySet<string>; queuedTaskIds: ReadonlySet<string> }): PersonalDispatchBatchSummary[];
 }
 
 /** 构造 Personal 运行态可靠性存储（零全局单例，支持任意目录单测）。 */
@@ -354,12 +432,53 @@ export function createPersonalReliabilityStore(agentDir: string): PersonalReliab
       flush();
       return created;
     },
+    enqueueBatchCallback(replyTo: AutomationReplyTarget, batch: PersonalBatchCallbackInput, now = Date.now()): PersonalCallbackOutboxItem {
+      const representative = batch.items[0] ?? {
+        runId: `batch-${batch.batchId ?? "adhoc"}-${now}`,
+        taskId: batch.batchId ?? "batch",
+        taskName: batch.kind === "progress" ? "阶段进度汇总" : "批量任务汇总",
+        agentName: "多助手",
+        workspace: "",
+        status: batch.failed > 0 ? "error" : "ok",
+        durationMs: 0
+      };
+      const itemKey = batch.items.map((item) => item.runId).sort().join(",");
+      const dedupeKey = `batch:${batch.kind}:${batch.batchId ?? "adhoc"}:${itemKey || now}`;
+      const existing = state.callbackOutbox.find((item) => item.dedupeKey === dedupeKey);
+      if (existing) return existing;
+      const created: PersonalCallbackOutboxItem = {
+        id: randomUUID(),
+        dedupeKey,
+        replyTo,
+        payload: representative,
+        batch,
+        attempts: 0,
+        nextRetryAt: now,
+        createdAt: now,
+        status: "pending"
+      };
+      const trimmed = [...state.callbackOutbox, created].slice(-MAX_CALLBACK_OUTBOX);
+      state = { ...state, callbackOutbox: trimmed };
+      flush();
+      return created;
+    },
     markCallbackDelivered(id: string): boolean {
       const next = state.callbackOutbox.filter((item) => item.id !== id);
       if (next.length === state.callbackOutbox.length) return false;
       state = { ...state, callbackOutbox: next };
       flush();
       return true;
+    },
+    markCallbacksDelivered(ids: readonly string[]): number {
+      if (ids.length === 0) return 0;
+      const idSet = new Set(ids);
+      const next = state.callbackOutbox.filter((item) => !idSet.has(item.id));
+      const removed = state.callbackOutbox.length - next.length;
+      if (removed > 0) {
+        state = { ...state, callbackOutbox: next };
+        flush();
+      }
+      return removed;
     },
     markCallbackFailed(id: string, error: string, now = Date.now()): PersonalCallbackOutboxItem | undefined {
       let updatedItem: PersonalCallbackOutboxItem | undefined;
@@ -427,6 +546,142 @@ export function createPersonalReliabilityStore(agentDir: string): PersonalReliab
       state = { ...state, observeProposals: next };
       flush();
       return true;
+    },
+    registerBatchTask(batchId: string, taskId: string, replyTo: AutomationReplyTarget, now = Date.now()): PersistedDispatchBatch {
+      const existing = state.dispatchBatches[batchId];
+      const nextBatch: PersistedDispatchBatch = existing
+        ? {
+            ...existing,
+            replyTo,
+            taskIds: existing.taskIds.includes(taskId) ? existing.taskIds : [...existing.taskIds, taskId]
+          }
+        : {
+            batchId,
+            replyTo,
+            taskIds: [taskId],
+            settledTaskIds: [],
+            succeeded: 0,
+            failed: 0,
+            aborted: 0,
+            pendingPayloads: [],
+            createdAt: now
+          };
+      const nextMap: Record<string, PersistedDispatchBatch> = { ...state.dispatchBatches, [batchId]: nextBatch };
+      const keys = Object.keys(nextMap);
+      if (keys.length > MAX_DISPATCH_BATCHES) {
+        const sorted = keys.sort((a, b) => (nextMap[a]!.createdAt - nextMap[b]!.createdAt));
+        for (const oldKey of sorted.slice(0, keys.length - MAX_DISPATCH_BATCHES)) {
+          delete nextMap[oldKey];
+        }
+      }
+      state = { ...state, dispatchBatches: nextMap };
+      flush();
+      return nextBatch;
+    },
+    recordBatchTaskOutcome(batchId, taskId, outcome, now = Date.now()): PersistedDispatchBatch | undefined {
+      const existing = state.dispatchBatches[batchId];
+      if (!existing) return undefined;
+      const alreadySettled = existing.settledTaskIds.includes(taskId);
+      const taskIds = existing.taskIds.includes(taskId) ? existing.taskIds : [...existing.taskIds, taskId];
+      const settledTaskIds = alreadySettled ? existing.settledTaskIds : [...existing.settledTaskIds, taskId];
+      let succeeded = existing.succeeded;
+      let failed = existing.failed;
+      let aborted = existing.aborted;
+      if (!alreadySettled) {
+        if (outcome.status === "ok") succeeded += 1;
+        else if (outcome.status === "aborted") aborted += 1;
+        else failed += 1;
+      }
+      let pendingPayloads = existing.pendingPayloads;
+      let firstPendingAt = existing.firstPendingAt;
+      if (outcome.payload && !pendingPayloads.some((p) => p.runId === outcome.payload!.runId)) {
+        pendingPayloads = [...pendingPayloads, outcome.payload];
+        if (firstPendingAt === undefined) firstPendingAt = now;
+      }
+      const nextBatch: PersistedDispatchBatch = {
+        ...existing,
+        taskIds,
+        settledTaskIds,
+        succeeded,
+        failed,
+        aborted,
+        pendingPayloads,
+        ...(firstPendingAt !== undefined ? { firstPendingAt } : {})
+      };
+      state = { ...state, dispatchBatches: { ...state.dispatchBatches, [batchId]: nextBatch } };
+      flush();
+      return nextBatch;
+    },
+    getBatch(batchId: string): PersistedDispatchBatch | undefined {
+      return state.dispatchBatches[batchId];
+    },
+    findBatchByTaskId(taskId: string): PersistedDispatchBatch | undefined {
+      return Object.values(state.dispatchBatches).find((batch) => batch.taskIds.includes(taskId));
+    },
+    listBatches(): PersistedDispatchBatch[] {
+      return Object.values(state.dispatchBatches).sort((a, b) => a.createdAt - b.createdAt);
+    },
+    takeBatchPending(batchId: string, options = {}) {
+      const existing = state.dispatchBatches[batchId];
+      if (!existing) return undefined;
+      const now = options.now ?? Date.now();
+      const isFinal = existing.settledTaskIds.length >= existing.taskIds.length;
+      const payloads = [...existing.pendingPayloads];
+      if (isFinal && options.removeIfSettled !== false) {
+        const nextMap = { ...state.dispatchBatches };
+        delete nextMap[batchId];
+        state = { ...state, dispatchBatches: nextMap };
+        flush();
+        return { batch: { ...existing, pendingPayloads: [], lastReportedAt: now }, payloads, isFinal: true };
+      }
+      const updated: PersistedDispatchBatch = {
+        ...existing,
+        pendingPayloads: [],
+        firstPendingAt: undefined,
+        lastReportedAt: now
+      };
+      state = { ...state, dispatchBatches: { ...state.dispatchBatches, [batchId]: updated } };
+      flush();
+      return { batch: updated, payloads, isFinal };
+    },
+    removeBatch(batchId: string): boolean {
+      if (!(batchId in state.dispatchBatches)) return false;
+      const nextMap = { ...state.dispatchBatches };
+      delete nextMap[batchId];
+      state = { ...state, dispatchBatches: nextMap };
+      flush();
+      return true;
+    },
+    buildBatchSummaries(queue): PersonalDispatchBatchSummary[] {
+      const summaries: PersonalDispatchBatchSummary[] = [];
+      for (const batch of Object.values(state.dispatchBatches)) {
+        // 单任务批次不展示多任务进度条，保持界面安静。
+        if (batch.taskIds.length < 2) continue;
+        const settledSet = new Set(batch.settledTaskIds);
+        let running = 0;
+        let queued = 0;
+        for (const taskId of batch.taskIds) {
+          if (settledSet.has(taskId)) continue;
+          if (queue.activeTaskIds.has(taskId)) running += 1;
+          else if (queue.queuedTaskIds.has(taskId)) queued += 1;
+        }
+        const completed = batch.settledTaskIds.length;
+        // 若全部已结算且没有待汇报载荷，则无需再展示。
+        if (completed >= batch.taskIds.length && batch.pendingPayloads.length === 0) continue;
+        summaries.push({
+          batchId: batch.batchId,
+          total: batch.taskIds.length,
+          completed,
+          succeeded: batch.succeeded,
+          failed: batch.failed,
+          aborted: batch.aborted,
+          running,
+          queued,
+          pendingReportCount: batch.pendingPayloads.length,
+          createdAt: batch.createdAt
+        });
+      }
+      return summaries.sort((a, b) => b.createdAt - a.createdAt);
     }
   };
 }

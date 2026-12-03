@@ -122,4 +122,76 @@ describe("personal-reliability", () => {
     expect(store2.removeObserveProposal(prop.id)).toBe(true);
     expect(store2.getStatus().observeProposals).toEqual([]);
   });
+
+  it("persists multi-task dispatch batches, pending payloads, summaries, and batch outbox across restart", () => {
+    const dir = makeAgentDir();
+    const store1 = createPersonalReliabilityStore(dir);
+    const replyTo = { sessionId: "main-1", source: "personal" as const, batchId: "batch-10" };
+
+    store1.registerBatchTask("batch-10", "t1", replyTo, 1_000);
+    store1.registerBatchTask("batch-10", "t2", replyTo, 1_005);
+    store1.registerBatchTask("batch-10", "t3", replyTo, 1_010);
+    expect(store1.findBatchByTaskId("t2")?.batchId).toBe("batch-10");
+
+    store1.recordBatchTaskOutcome("batch-10", "t1", {
+      status: "ok",
+      payload: { runId: "r1", taskId: "t1", taskName: "任务1", agentName: "A", workspace: "D:/a", status: "ok", durationMs: 3000 }
+    }, 5_000);
+    store1.recordBatchTaskOutcome("batch-10", "t2", {
+      status: "error",
+      payload: { runId: "r2", taskId: "t2", taskName: "任务2", agentName: "B", workspace: "D:/b", status: "error", durationMs: 4000, error: "boom" }
+    }, 6_000);
+
+    // 重启后批次进度和待汇报结果完整保留。
+    const store2 = createPersonalReliabilityStore(dir);
+    const summaries = store2.buildBatchSummaries({
+      activeTaskIds: new Set(["t3"]),
+      queuedTaskIds: new Set()
+    });
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      batchId: "batch-10",
+      total: 3,
+      completed: 2,
+      succeeded: 1,
+      failed: 1,
+      running: 1,
+      queued: 0,
+      pendingReportCount: 2
+    });
+
+    // 阶段性取走待汇报项：批次保留，pendingPayloads 清空并记录 lastReportedAt。
+    const mid = store2.takeBatchPending("batch-10", { now: 185_000 });
+    expect(mid?.isFinal).toBe(false);
+    expect(mid?.payloads).toHaveLength(2);
+    expect(store2.getBatch("batch-10")?.pendingPayloads).toEqual([]);
+    expect(store2.getBatch("batch-10")?.lastReportedAt).toBe(185_000);
+
+    // 最后一个任务完成：takeBatchPending 自动清理批次。
+    store2.recordBatchTaskOutcome("batch-10", "t3", {
+      status: "ok",
+      payload: { runId: "r3", taskId: "t3", taskName: "任务3", agentName: "C", workspace: "D:/c", status: "ok", durationMs: 8000 }
+    }, 200_000);
+    const fin = store2.takeBatchPending("batch-10", { now: 200_000 });
+    expect(fin?.isFinal).toBe(true);
+    expect(fin?.payloads).toHaveLength(1);
+    expect(store2.getBatch("batch-10")).toBeUndefined();
+
+    // 批量 Outbox 入队持久化与批量标记送达。
+    const outbox = store2.enqueueBatchCallback(replyTo, {
+      kind: "final",
+      batchId: "batch-10",
+      total: 3,
+      completed: 3,
+      succeeded: 2,
+      failed: 1,
+      aborted: 0,
+      items: fin!.payloads
+    }, 200_000);
+    const store3 = createPersonalReliabilityStore(dir);
+    expect(store3.dueCallbacks(200_000)).toHaveLength(1);
+    expect(store3.dueCallbacks(200_000)[0]?.batch?.kind).toBe("final");
+    expect(store3.markCallbacksDelivered([outbox.id])).toBe(1);
+    expect(store3.dueCallbacks(200_000)).toEqual([]);
+  });
 });

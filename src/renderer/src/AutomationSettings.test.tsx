@@ -187,6 +187,13 @@ describe("AutomationForm workspace, session binding and workbench fields", () =>
     const titles = [...sessionLabel.querySelectorAll("option")].map((option) => option.textContent);
     expect(titles).toContain("A 的会话");
     expect(titles).not.toContain("B 的会话");
+    // 关联会话投递沿用原会话的模型与权限，表单不再展示无效的「访问权限」和「覆盖模型」控件。
+    expect([...container.querySelectorAll("label")].some((label) => label.textContent?.startsWith("访问权限"))).toBe(false);
+    const advToggle = container.querySelector<HTMLButtonElement>(".automation-advanced-toggle");
+    if (advToggle) {
+      click(advToggle);
+      expect([...container.querySelectorAll("label")].some((label) => label.textContent?.startsWith("覆盖模型"))).toBe(false);
+    }
   });
 
   it("lists current, recent and session workspaces, browses new folders, and submits teamMode/daily/timeout/retries", async () => {

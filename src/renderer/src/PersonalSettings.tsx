@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode 
 import {
   Bot,
   Check,
+  Clock,
   FolderOpen,
   ImagePlus,
+  Layers,
   MessageSquarePlus,
   Plus,
   Radio,
@@ -21,6 +23,7 @@ import type {
   DivBubbleMode,
   ImChannelConfig,
   ModelOption,
+  PersonalCallbackPolicy,
   PersonalDispatchRoute,
   PersonalModeSettings,
   PersonalProactiveMode,
@@ -28,11 +31,14 @@ import type {
   ThinkingLevel
 } from "../../shared/protocol";
 import {
+  effectivePersonalCallbackPolicy,
+  effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
   normalizePersonalWorkspaceKey,
   personalChannelEnabled,
   PERSONAL_BUILTIN_AGENT_ID,
+  PERSONAL_DEFAULT_DIGEST_INTERVAL_SECONDS,
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE,
   resolvePersonalAvatar,
@@ -79,6 +85,8 @@ interface PersonalDraft {
   channelEnabled: boolean;
   workerAccessMode: AccessMode;
   proactiveMode: PersonalProactiveMode;
+  callbackPolicy: PersonalCallbackPolicy;
+  callbackDigestIntervalSeconds: number;
   routes: PersonalRouteDraft[];
   allowedAgentIds: string[];
 }
@@ -100,6 +108,20 @@ const PROACTIVE_MODE_OPTIONS: Array<{ value: PersonalProactiveMode; label: strin
   { value: "auto", label: "自动执行（auto）", desc: "绑定总控的定时巡检与主动派单按计划直接入队执行" },
   { value: "observe", label: "影子演练（observe · 推荐）", desc: "触发时不立即执行，先在任务流抽屉生成「拟派单建议卡」，由你一键批准后再执行" },
   { value: "off", label: "关闭主动触发（off）", desc: "仅响应你主动发出的显式指令，跳过定时巡检与主动派单" }
+];
+
+const CALLBACK_POLICY_OPTIONS: Array<{ value: PersonalCallbackPolicy; label: string; desc: string }> = [
+  { value: "digest", label: "阶段播报 + 全部完成汇总（推荐）", desc: "多任务并行期间实时刷新进度条，按间隔简短播报进展，全部完成后统一输出汇总；待拍板与退单实时直通" },
+  { value: "batch-only", label: "仅全部完成后统一汇总", desc: "多任务并行期间保持主线安静，等全部任务结束后再一次汇报（可随时点进度条「立即汇总」）" },
+  { value: "immediate", label: "逐条即时汇报", desc: "每完成一个任务立即回报主线；若总控正忙则自动合并，避免排队连环刷屏" }
+];
+
+const DIGEST_INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 60, label: "每 1 分钟（高频跟进）" },
+  { value: 120, label: "每 2 分钟" },
+  { value: 180, label: "每 3 分钟（默认）" },
+  { value: 300, label: "每 5 分钟" },
+  { value: 600, label: "每 10 分钟（更安静）" }
 ];
 
 function channelLabel(channel: ImChannelConfig): string {
@@ -173,6 +195,8 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     channelEnabled: personalChannelEnabled(personal),
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
     proactiveMode: effectivePersonalProactiveMode(personal),
+    callbackPolicy: effectivePersonalCallbackPolicy(personal),
+    callbackDigestIntervalSeconds: effectivePersonalDigestIntervalSeconds(personal),
     routes: routesToDraft(personal?.routes),
     allowedAgentIds: [...(personal?.allowedAgentIds ?? [])]
   };
@@ -230,6 +254,8 @@ export function PersonalSettings({
     channelEnabled: personalChannelEnabled(personal),
     workerAccessMode: personal?.workerAccessMode ?? "",
     proactiveMode: effectivePersonalProactiveMode(personal),
+    callbackPolicy: effectivePersonalCallbackPolicy(personal),
+    callbackDigestIntervalSeconds: effectivePersonalDigestIntervalSeconds(personal),
     routes: personal?.routes ?? [],
     allowedAgentIds: personal?.allowedAgentIds ?? []
   });
@@ -276,6 +302,10 @@ export function PersonalSettings({
       ...(draft.channelEnabled ? {} : { channelEnabled: false }),
       workerAccessMode: draft.workerAccessMode,
       ...(draft.proactiveMode !== "auto" ? { proactiveMode: draft.proactiveMode } : {}),
+      ...(draft.callbackPolicy !== "digest" ? { callbackPolicy: draft.callbackPolicy } : {}),
+      ...(draft.callbackPolicy === "digest" && draft.callbackDigestIntervalSeconds !== PERSONAL_DEFAULT_DIGEST_INTERVAL_SECONDS
+        ? { callbackDigestIntervalSeconds: draft.callbackDigestIntervalSeconds }
+        : {}),
       ...(normalizedRoutes.length > 0 ? { routes: normalizedRoutes } : {}),
       ...(draft.allowedAgentIds.length > 0 ? { allowedAgentIds: draft.allowedAgentIds } : {}),
       ...(personal?.mainSessionPath ? { mainSessionPath: personal.mainSessionPath } : {})
@@ -874,6 +904,65 @@ export function PersonalSettings({
                   );
                 })}
               </div>
+            </div>
+
+            <div className="personal-proactive-block" data-section="personal-callback-policy">
+              <div className="personal-scope-head">
+                <span className="personal-scope-title">
+                  <Layers size={13} />
+                  <span>多任务后台回报方式（防刷屏汇总）</span>
+                </span>
+                <small>单任务始终完成后即时回报；待拍板与退单重路由始终实时直通</small>
+              </div>
+              <div className="personal-proactive-grid" role="radiogroup" aria-label="多任务后台回报方式">
+                {CALLBACK_POLICY_OPTIONS.map((option) => {
+                  const selected = draft.callbackPolicy === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`personal-access-option${selected ? " is-selected" : ""}`}
+                      onClick={() => setDraft((cur) => ({ ...cur, callbackPolicy: option.value }))}
+                    >
+                      <span className="personal-access-option-head">
+                        <strong>{option.label}</strong>
+                      </span>
+                      <small>{option.desc}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              {draft.callbackPolicy === "digest" && (
+                <div className="personal-digest-interval-row">
+                  <label className="agent-field personal-digest-interval-field">
+                    <span className="personal-digest-interval-label">
+                      <Clock size={12} />
+                      <span>长尾任务阶段播报间隔（仅本阶段有新完成项时触发）</span>
+                    </span>
+                    <select
+                      aria-label="阶段播报间隔"
+                      value={String(draft.callbackDigestIntervalSeconds)}
+                      onChange={(event) => {
+                        const parsed = Number(event.target.value);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          setDraft((cur) => ({ ...cur, callbackDigestIntervalSeconds: parsed }));
+                        }
+                      }}
+                    >
+                      {!DIGEST_INTERVAL_OPTIONS.some((opt) => opt.value === draft.callbackDigestIntervalSeconds) && (
+                        <option value={String(draft.callbackDigestIntervalSeconds)}>
+                          每 {draft.callbackDigestIntervalSeconds} 秒
+                        </option>
+                      )}
+                      {DIGEST_INTERVAL_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={String(opt.value)}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
             </div>
 
             <div className="personal-settings-thread-row">

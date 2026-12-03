@@ -181,7 +181,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
 
   const advancedSummary = useMemo(() => {
     const tags: string[] = [];
-    if (modelValue) {
+    if (target === "background" && modelValue) {
       const slash = modelValue.indexOf("/");
       tags.push(slash > 0 ? modelValue.slice(slash + 1) : modelValue);
     }
@@ -197,7 +197,8 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     if (timing === "cron" && timezone.trim()) tags.push(timezone.trim());
     if (target === "background" && skillName) tags.push(`/skill:${skillName}`);
     if (target === "background" && subagentName) tags.push(`子代理:${subagentName}`);
-    return tags.length > 0 ? tags.join(" · ") : "默认模型 · 沿用助手技能 · 全局超时";
+    if (tags.length > 0) return tags.join(" · ");
+    return target === "session" ? "跟随系统时区 · 错过跳过" : "默认模型 · 沿用助手技能 · 全局超时";
   }, [modelValue, target, teamMode, sessionPolicy, timeoutValue, maxRetries, completionPolicy, reportToPersonal, timing, misfirePolicy, timezone, skillName, subagentName]);
 
   const sessionChoices = useMemo(() => {
@@ -304,10 +305,10 @@ export function AutomationForm({ initial, models, providers, settings, workspace
       agentId: ownerAgentId,
       ...sessionFields,
       ...(target === "background" ? { workspace: workspace.trim() || undefined } : {}),
-      model,
+      ...(target === "background" ? { model } : {}),
       accessMode,
-      ...(skillName.trim() ? { skillName: skillName.trim() } : {}),
-      ...(subagentName.trim() ? { subagentName: subagentName.trim() } : {}),
+      ...(target === "background" && skillName.trim() ? { skillName: skillName.trim() } : {}),
+      ...(target === "background" && subagentName.trim() ? { subagentName: subagentName.trim() } : {}),
       ...(target === "background" && teamMode ? { teamMode: true } : {}),
       ...(target === "background" && sessionPolicy === "daily" ? { sessionPolicy: "daily" } : {}),
       ...(target === "background" && parsedTimeout !== undefined && Number.isFinite(parsedTimeout) ? { timeoutMinutes: parsedTimeout } : {}),
@@ -412,14 +413,17 @@ export function AutomationForm({ initial, models, providers, settings, workspace
           {target === "background" && initial?.workspaceIssue && <p className="automation-form-error">需重新选择工作区：{initial.workspaceIssue}</p>}
 
           <div className="automation-permission-block">
-            <label>访问权限
-              <select value={accessMode} onChange={(event) => setAccessMode(event.target.value as AccessMode)}>
-                {ACCESS_MODES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
-              </select>
-            </label>
-            <p className="automation-hint">{target === "session" ? "到期后作为普通消息投递进关联会话（沿用原上下文与权限）。" : "无人值守建议保持「完全访问」，受限权限遇工具确认时会等待审批。"}</p>
+            {target === "background" && (
+              <label>访问权限
+                <select value={accessMode} onChange={(event) => setAccessMode(event.target.value as AccessMode)}>
+                  {ACCESS_MODES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+                </select>
+              </label>
+            )}
+            <p className="automation-hint">{target === "session" ? "到期后作为普通消息投递进关联会话（沿用原会话的模型、上下文与权限）。" : "无人值守建议保持「完全访问」，受限权限遇工具确认时会等待审批。"}</p>
           </div>
 
+          {(target === "background" || timing === "cron") && (
           <div className={`automation-advanced${advancedOpen ? " open" : ""}`}>
             <button type="button" className="automation-advanced-toggle" aria-expanded={advancedOpen} onClick={() => setAdvancedOpen((value) => !value)}>
               <SlidersHorizontal size={12} />
@@ -429,9 +433,11 @@ export function AutomationForm({ initial, models, providers, settings, workspace
             </button>
             {advancedOpen && (
               <div className="automation-advanced-body">
-                <label>覆盖模型
-                  <ModelSelect models={configuredModels} providers={providers} value={modelValue} placeholder={defaultModel ? `沿用助手默认（${defaultModel.id}）` : "沿用默认模型"} onChange={setModelValue} />
-                </label>
+                {target === "background" && (
+                  <label>覆盖模型
+                    <ModelSelect models={configuredModels} providers={providers} value={modelValue} placeholder={defaultModel ? `沿用助手默认（${defaultModel.id}）` : "沿用默认模型"} onChange={setModelValue} />
+                  </label>
+                )}
 
                 {target === "background" && (
                   <>
@@ -508,6 +514,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
               </div>
             )}
           </div>
+          )}
 
           {error && <p className="automation-form-error">{error}</p>}
         </div>

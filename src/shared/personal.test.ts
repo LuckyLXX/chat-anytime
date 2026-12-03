@@ -4,6 +4,8 @@ import {
   clampAccessModeToCeiling,
   classifyPersonalDrawerState,
   decodeGitOctalEscapes,
+  effectivePersonalCallbackPolicy,
+  effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
   filterPersonalDispatchAgents,
@@ -296,5 +298,77 @@ describe("shared/personal", () => {
     expect(busy.reviews).toHaveLength(1);
     expect(busy.needsMeCount).toBe(4);
     expect(busy.healthIssues.map((h) => h.id)).toEqual(["scheduler-paused", "failed-callbacks"]);
+  });
+
+  it("normalizes callbackPolicy & callbackDigestIntervalSeconds and parses batch/progress callback messages", () => {
+    expect(effectivePersonalCallbackPolicy(undefined)).toBe("digest");
+    expect(effectivePersonalDigestIntervalSeconds(undefined)).toBe(180);
+
+    const custom = normalizePersonalSettings({
+      enabled: true,
+      callbackPolicy: "batch-only",
+      callbackDigestIntervalSeconds: 5
+    });
+    expect(custom?.callbackPolicy).toBe("batch-only");
+    expect(custom?.callbackDigestIntervalSeconds).toBe(30);
+    expect(effectivePersonalCallbackPolicy(custom)).toBe("batch-only");
+    expect(effectivePersonalDigestIntervalSeconds(custom)).toBe(30);
+
+    const capped = normalizePersonalSettings({
+      enabled: true,
+      callbackPolicy: "digest",
+      callbackDigestIntervalSeconds: 99999
+    });
+    expect(capped?.callbackDigestIntervalSeconds).toBe(1800);
+
+    const batchText = [
+      "[后台任务批量回报] 批次完成（共 2 项：成功 1 · 失败 1）",
+      "任务明细（2）：",
+      "- ✅ 修登录单测（已完成） | 助手: 代码助手 | 工作区: pay-svc | 耗时: 45s | 改动 3 个文件 | runId: run-a | taskId: t-a",
+      "  摘要：18/18 单测通过",
+      "- ❌ 查日志报错（执行失败） | 助手: 运维助手 | 工作区: ops | 耗时: 90s | runId: run-b | taskId: t-b",
+      "  失败：SSH 连接超时",
+      "",
+      "（如需单个任务完整输出请调 task_result(runId)）",
+      "请向用户做一份结构化的全局汇总（按成功/异常分组呈现核心结论与关键产物），并明确指出需要人工介入或重试的项。"
+    ].join("\n");
+    const parsedFinal = parsePersonalTaskCallbackText(batchText);
+    expect(parsedFinal?.batchKind).toBe("final");
+    expect(parsedFinal?.status).toBe("error");
+    expect(parsedFinal?.statusLabel).toBe("部分异常");
+    expect(parsedFinal?.batchItems).toHaveLength(2);
+    expect(parsedFinal?.batchItems?.[0]).toMatchObject({
+      taskName: "修登录单测",
+      status: "ok",
+      agentName: "代码助手",
+      workspaceName: "pay-svc",
+      durationText: "45s",
+      changedFileCount: 3,
+      runId: "run-a",
+      taskId: "t-a",
+      summary: "18/18 单测通过"
+    });
+    expect(parsedFinal?.batchItems?.[1]).toMatchObject({
+      taskName: "查日志报错",
+      status: "error",
+      summary: "SSH 连接超时"
+    });
+
+    const progressText = [
+      "[后台任务进度汇总] 阶段进展（已完成 6/10 · 运行中 3 · 排队 1）",
+      "本阶段新完成（1）：",
+      "- ✅ 补前端样式（已完成） | 助手: 前端助手 | 工作区: web | 耗时: 120s | runId: run-c | taskId: t-c",
+      "",
+      "仍在执行（3）：任务G（后端助手，已运行 95s）",
+      "",
+      "请用 2–4 句极简告知用户当前整体进度与本阶段关键结论，不要逐条冗长展开（其余任务仍在后台运行）。"
+    ].join("\n");
+    const parsedProgress = parsePersonalTaskCallbackText(progressText);
+    expect(parsedProgress?.batchKind).toBe("progress");
+    expect(parsedProgress?.status).toBe("ok");
+    expect(parsedProgress?.statusLabel).toBe("阶段进度");
+    expect(parsedProgress?.batchRunningCount).toBe(3);
+    expect(parsedProgress?.batchQueuedCount).toBe(1);
+    expect(parsedProgress?.batchItems).toHaveLength(1);
   });
 });

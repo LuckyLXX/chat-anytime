@@ -140,12 +140,14 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
         : undefined;
       const replyAgentId = typeof rawReply.agentId === "string" && rawReply.agentId.trim() ? rawReply.agentId.trim() : undefined;
       const replyImSessionKey = typeof rawReply.imSessionKey === "string" && rawReply.imSessionKey.trim() ? rawReply.imSessionKey.trim() : undefined;
+      const replyBatchId = typeof rawReply.batchId === "string" && rawReply.batchId.trim() ? rawReply.batchId.trim() : undefined;
       replyTo = {
         sessionId: replySessionId,
         ...(replySessionPath ? { sessionPath: replySessionPath } : {}),
         ...(replyAgentId ? { agentId: replyAgentId } : {}),
         ...(replyImSessionKey ? { imSessionKey: replyImSessionKey } : {}),
-        ...(rawReply.source === "personal" ? { source: "personal" as const } : {})
+        ...(rawReply.source === "personal" ? { source: "personal" as const } : {}),
+        ...(replyBatchId ? { batchId: replyBatchId } : {})
       };
     }
   }

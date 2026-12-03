@@ -92,6 +92,8 @@ export interface AutomationScheduler {
 }
 
 const TICK_MS = 60_000;
+/** 单次 setTimeout 上界（32 位有符号毫秒最大值，Node 超出后会退化为 1ms）。 */
+const MAX_TIMEOUT_MS = 2_147_483_647;
 /** 报告「错过」的缓冲：距上一个命中分钟不足这段时间时不报（正常触发可能正在进行）。 */
 export const MISSED_GRACE_MS = 2 * 60_000;
 /** misfirePolicy="catchup" 的最大补跑窗口：错过超过 4 小时则回归 skip，不补跑陈旧任务。 */
@@ -119,6 +121,8 @@ export function automationLockKey(task: Pick<AutomationTask, "id" | "sessionId" 
 
 export function createAutomationScheduler(deps: AutomationSchedulerDeps): AutomationScheduler {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let oneShotTimer: ReturnType<typeof setTimeout> | undefined;
+  let started = false;
   let pausedLocal = false;
   const lastFiredMinute = new Map<string, string>();
   /** 已入队的一次性任务（键 taskId:scheduledAt）：防止执行期间跨 tick 重复入队；改期会生成新键。 */
@@ -152,7 +156,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
   function refreshWaitingReasons(): void {
     const paused = isPaused();
     for (const entry of queue) {
-      if (paused) {
+      if (paused && !entry.task.sessionId) {
         entry.waitingFor = "调度已暂停";
       } else if (active.has(entry.task.id)) {
         entry.waitingFor = "同任务上一轮执行中";
@@ -189,13 +193,16 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
   }
 
   function pump(): void {
-    if (isPaused()) return;
+    const paused = isPaused();
     const limit = maxConcurrent();
     let changed = false;
     while (queue.length > 0) {
       const index = queue.findIndex((entry) => {
+        // 后台派单全局暂停不拦截「会话内投递」提醒（轻量唤醒对话，非重型后台工单）。
+        if (paused && !entry.task.sessionId) return false;
         if (hasLockConflict(entry)) return false;
-        const effectiveLimit = entry.priority === "high" ? limit + 1 : limit;
+        // 会话内投递只发一条消息回执即返回，与高优追问共用 +1 槽位，避免被长后台任务堵死。
+        const effectiveLimit = entry.priority === "high" || entry.task.sessionId ? limit + 1 : limit;
         return active.size < effectiveLimit;
       });
       if (index < 0) break;
@@ -278,6 +285,35 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     return entry.task;
   }
 
+  /** 为最近一条待触发的一次性任务（after/at）挂精准单次定时器，避免 60s 轮询造成最高 1 分钟滞后。 */
+  function scheduleNextOneShot(nowMs = Date.now()): void {
+    if (oneShotTimer) {
+      clearTimeout(oneShotTimer);
+      oneShotTimer = undefined;
+    }
+    if (!started) return;
+    let earliest: number | undefined;
+    for (const task of deps.getTasks()) {
+      if (!task.enabled || task.completedAt || task.schedule.kind === "cron") continue;
+      const scheduledAt = task.schedule.scheduledAt;
+      const oneShotKey = `${task.id}:${scheduledAt}`;
+      if (firedOneShots.has(oneShotKey)) continue;
+      if (active.has(task.id) || queue.some((candidate) => candidate.task.id === task.id)) continue;
+      if (earliest === undefined || scheduledAt < earliest) earliest = scheduledAt;
+    }
+    if (earliest === undefined) return;
+    const delayMs = Math.min(MAX_TIMEOUT_MS, Math.max(0, earliest - nowMs + 20));
+    oneShotTimer = setTimeout(() => {
+      oneShotTimer = undefined;
+      try {
+        tick();
+      } catch (error) {
+        deps.onError?.(error instanceof Error ? error.message : String(error));
+      }
+    }, delayMs);
+    oneShotTimer.unref?.();
+  }
+
   function tick(now: Date = new Date()): void {
     const key = minuteKey(now);
     const nowMs = now.getTime();
@@ -333,6 +369,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
       pump();
       notifyQueue();
     }
+    scheduleNextOneShot(nowMs);
   }
 
   function lastMatchToday(task: AutomationTask, now: Date): number | undefined {
@@ -375,6 +412,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
 
   function start(): void {
     if (timer) return;
+    started = true;
     try {
       tick();
     } catch (error) {
@@ -391,6 +429,11 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
   }
 
   function stop(): void {
+    started = false;
+    if (oneShotTimer) {
+      clearTimeout(oneShotTimer);
+      oneShotTimer = undefined;
+    }
     if (timer) {
       clearInterval(timer);
       timer = undefined;
@@ -412,6 +455,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
       lastFiredMinute.clear();
       pump();
       notifyQueue();
+      scheduleNextOneShot();
     },
     draining: () => active.size > 0 || queue.length > 0
   };

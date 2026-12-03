@@ -111,4 +111,39 @@ describe("automation workbench wiring contract", () => {
     expect(checker).toContain('"automation-panel-close"');
     expect(checker).toContain('"automation-panel-manage"');
   });
+
+  it("adapts session-bound delivery for Personal/IM sessions, startup order, and unattended worker guard", () => {
+    // 冷恢复 Personal 主线时必须保留 personalMode 与 sessionOrigin。
+    const openFn = runtime.slice(
+      runtime.indexOf("async function openAutomationSessionRecord("),
+      runtime.indexOf("async function runSessionBoundAutomationTask(")
+    );
+    expect(openFn).toContain("const isPersonal = runAgent.id === PERSONAL_BUILTIN_AGENT_ID;");
+    expect(openFn).toContain("personalMode: true");
+    expect(openFn).toContain('sessionOrigin: { kind: "personal" as const }');
+
+    // 会话投递失败时补齐 IM 回合收尾；Personal 无活跃 IM 绑定时回合结束后补发 im.proactive。
+    const deliverFn = runtime.slice(
+      runtime.indexOf("async function runSessionBoundAutomationTask("),
+      runtime.indexOf("async function handoffPlanToNewSession(")
+    );
+    expect(deliverFn).toContain('type: "im.proactive"');
+    expect(deliverFn).toContain('type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "error"');
+
+    // 无人值守后台 Worker 会话显式禁用 target="session"。
+    expect(runtime).toContain("allowSessionTarget: false");
+    expect(runtime).toContain("unattended: options.unattended === true");
+
+    // 启动顺序：主线/初始会话就绪后再启动调度器，防止开机补投先于 ensurePersonalMainSession 竞态冷开。
+    const ensureIdx = runtime.indexOf("await ensurePersonalMainSession({ activate: true });");
+    const startIdx = runtime.indexOf("automationScheduler.start();");
+    expect(ensureIdx).toBeGreaterThan(-1);
+    expect(startIdx).toBeGreaterThan(ensureIdx);
+
+    // 主动延时自检指引接入前台与 Personal 总控系统提示词。
+    expect(runtime).toContain("【延时自检】");
+    const personal = read("runtime-personal.ts");
+    expect(personal).toContain("自主定时与延时盯梢");
+    expect(personal).toContain('automation_create(after_seconds=..., target=\\"session\\")');
+  });
 });

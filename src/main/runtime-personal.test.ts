@@ -6,9 +6,12 @@ import {
   buildPersonalTools,
   buildPersonalWorkerReportTool,
   createPersonalConciergeAgent,
+  formatPersonalBatchCallbackPrompt,
+  formatPersonalBatchProactiveNotice,
   formatPersonalProactiveNotice,
   formatPersonalTaskCallbackPrompt,
   inspectWorkspaceSummary,
+  isUrgentPersonalCallback,
   PERSONAL_CONCIERGE_SYSTEM_PROMPT,
   personalSessionToolNames,
   resolvePersonalAgent,
@@ -16,7 +19,7 @@ import {
   summarizeAgentCapabilities
 } from "./runtime-personal.js";
 import type { AgentProfile, AutomationRunRecord } from "../shared/protocol.js";
-import { PERSONAL_BUILTIN_AGENT_ID } from "../shared/personal.js";
+import { parsePersonalTaskCallbackText, PERSONAL_BUILTIN_AGENT_ID } from "../shared/personal.js";
 
 function estimateToolTokens(tool: { name: string; description?: string; parameters?: unknown }): number {
   return Math.ceil(JSON.stringify({ name: tool.name, description: tool.description, parameters: tool.parameters }).length / 4) + 4;
@@ -310,5 +313,90 @@ describe("runtime-personal", () => {
     expect(qNotice.text).toContain("改动 2 个文件");
     expect(qNotice.text).not.toContain("src/a.tsx");
     expect(qNotice.text).toContain("确认改主按钮还是次按钮？");
+  });
+
+  it("classifies urgent callbacks (humanQuestion/handback only) and round-trips batch & progress prompts", () => {
+    // 普通失败不提前打断，仅待拍板与退单重路由直通。
+    expect(isUrgentPersonalCallback({ workerOutcome: undefined })).toBe(false);
+    expect(isUrgentPersonalCallback({ workerOutcome: "blocked" })).toBe(false);
+    expect(isUrgentPersonalCallback({ workerOutcome: "partial" })).toBe(false);
+    expect(isUrgentPersonalCallback({ workerOutcome: "handback" })).toBe(true);
+    expect(isUrgentPersonalCallback({ humanQuestion: "是否保留旧接口？" })).toBe(true);
+
+    const items = [
+      {
+        runId: "r1",
+        taskId: "t1",
+        taskName: "修登录",
+        agentName: "后端助手",
+        workspace: "D:/repo/auth",
+        status: "ok" as const,
+        durationMs: 32_000,
+        changedFiles: ["a.ts", "b.ts"],
+        preview: "修复 token 刷新竞态"
+      },
+      {
+        runId: "r2",
+        taskId: "t2",
+        taskName: "跑集成测试",
+        agentName: "测试助手",
+        workspace: "D:/repo/e2e",
+        status: "error" as const,
+        durationMs: 75_000,
+        error: "端口 3000 已被占用"
+      }
+    ];
+
+    const finalPrompt = formatPersonalBatchCallbackPrompt({
+      kind: "final",
+      batchId: "batch-1",
+      total: 2,
+      completed: 2,
+      succeeded: 1,
+      failed: 1,
+      aborted: 0,
+      items
+    });
+    expect(finalPrompt).toContain("[后台任务批量回报]");
+    expect(finalPrompt).toContain("成功 1 · 失败 1");
+    const parsedFinal = parsePersonalTaskCallbackText(finalPrompt);
+    expect(parsedFinal?.batchKind).toBe("final");
+    expect(parsedFinal?.batchItems).toHaveLength(2);
+    expect(parsedFinal?.batchItems?.[0]?.runId).toBe("r1");
+    expect(parsedFinal?.batchItems?.[1]?.summary).toContain("端口 3000");
+
+    const progressPrompt = formatPersonalBatchCallbackPrompt({
+      kind: "progress",
+      batchId: "batch-1",
+      total: 5,
+      completed: 2,
+      succeeded: 1,
+      failed: 1,
+      aborted: 0,
+      items,
+      runningTasks: [{ taskId: "t3", taskName: "构建镜像", agentName: "运维助手", elapsedSec: 120 }],
+      queuedTasks: [{ taskId: "t4", taskName: "发布灰度", agentName: "运维助手" }]
+    });
+    expect(progressPrompt).toContain("[后台任务进度汇总]");
+    expect(progressPrompt).toContain("仍在执行（1）");
+    expect(progressPrompt).toContain("排队等待（1）");
+    const parsedProgress = parsePersonalTaskCallbackText(progressPrompt);
+    expect(parsedProgress?.batchKind).toBe("progress");
+    expect(parsedProgress?.batchRunningCount).toBe(1);
+    expect(parsedProgress?.batchQueuedCount).toBe(1);
+
+    const notice = formatPersonalBatchProactiveNotice({
+      kind: "final",
+      total: 2,
+      completed: 2,
+      succeeded: 1,
+      failed: 1,
+      aborted: 0,
+      items
+    });
+    expect(notice.title).toContain("批量任务汇总");
+    expect(notice.text).toContain("修登录");
+    expect(notice.text).toContain("跑集成测试");
+    expect(notice.tone).toBe("neutral");
   });
 });

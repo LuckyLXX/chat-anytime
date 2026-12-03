@@ -58,6 +58,7 @@ import type {
   MemoryOverviewLibrary,
   ModelOption,
   PermissionDecision,
+  PersonalRuntimeStatus,
   PromptAttachment,
   ProviderModelSettings,
   ProviderOption,
@@ -92,7 +93,8 @@ import { parseImSessionKey } from "../shared/im.js";
 import { THINKING_LEVELS, clampThinkingLevel, supportedThinkingLevels } from "../shared/thinking-levels.js";
 import { toolLabel } from "../shared/locale.js";
 import { PANEL_TODO_LIMIT, isPanelEntryFile, summarizeTodos } from "../shared/panel.js";
-import { workspaceRelativeAttachment } from "./attachments.js";
+import { preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
+import { extractFileAttachmentsBlock } from "../shared/user-message-display.js";
 import { downloadDirFor } from "./browser-downloads.js";
 import { saveBrowserScreenshot } from "./browser-screenshot.js";
 import { autoCompactionFailureNotice, runManualCompaction } from "./compaction-lifecycle.js";
@@ -154,9 +156,11 @@ import type { SkillStoreResult } from "../shared/skill-store.js";
 import { SKILL_STORE_BASE_URL } from "../shared/skill-store.js";
 import { buildSkillsSystemPromptBlock, setSkillEnabled, type DiscoveredSkill } from "./skill-catalog.js";
 import { inspectSkill } from "./skill-inspect.js";
+import { deleteLocalSkill, forkSkillToGlobal, inspectSkillFile } from "./skill-inspect.js";
+import { aggregateSkillUsage, appendSkillUsageEvent, backfillSkillUsageFromSessions, clearSkillUsageEvents, isMetaSkillCreatorSlug, readSkillUsageEvents, readSkillUsageMeta, resolveSkillFromFilePath, skillUsagePaths, type SkillUsageEvent } from "./skill-usage.js";
 import * as skillStoreClient from "./skill-store-client.js";
 import * as intranetSkillStoreClient from "./skill-store-intranet-client.js";
-import { installSkillFromStore, listInstallRecords, storeScopeRoot, uninstall as uninstallStoreSkill } from "./skill-store-install.js";
+import { installSkillFromStore, listInstallRecords, removeInstallRecord, storeScopeRoot, uninstall as uninstallStoreSkill } from "./skill-store-install.js";
 import * as commandCatalog from "./command-catalog.js";
 import { COMMAND_NAME_PATTERN, type DiscoveredCommand } from "./command-catalog.js";
 import { createTodoStore, migrateLegacyTodoFile, type TodoStore } from "./todo-store.js";
@@ -176,6 +180,8 @@ import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionS
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary, isPersonalSessionSummary } from "../shared/session-origin.js";
 import { IM_DEFAULT_APPROVAL_TIMEOUT_MS } from "../shared/im.js";
 import {
+  effectivePersonalCallbackPolicy,
+  effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
   filterPersonalDispatchAgents,
@@ -190,6 +196,7 @@ import {
   createPersonalReliabilityStore,
   isTransientAutomationError,
   transientTaskBackoffMs,
+  type PersistedDispatchBatch,
   type PersonalReliabilityStore
 } from "./personal-reliability.js";
 import { preparePersonalWorktree } from "./personal-worktree.js";
@@ -343,10 +350,13 @@ const automationWorkerReports = new Map<string, runtimePersonal.PersonalWorkerRe
 const automationActiveWorktrees = new Map<string, { path: string; branch?: string }>();
 /** 已中途推过一次的待拍板问题去重集合（taskId:question）。 */
 const deliveredMidTaskQuestions = new Set<string>();
-/** Personal 运行态持久化可靠性存储（暂停态 / 活跃中断登记 / rework 持久化 / 回报 Outbox / 观察建议）。 */
+/** Personal 运行态持久化可靠性存储（暂停态 / 活跃中断登记 / rework 持久化 / 回报 Outbox / 观察建议 / 批次汇聚）。 */
 let personalReliability: PersonalReliabilityStore | undefined;
 let callbackOutboxTimer: ReturnType<typeof setInterval> | undefined;
+let urgentCallbackDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 let callbackOutboxPumping = false;
+/** 紧急直通事件（待拍板 / 退单）的短防抖窗口（ms）：合并同一瞬间并发冒出的多个紧急问题。 */
+const PERSONAL_URGENT_DEBOUNCE_MS = 2_500;
 /** 自动化调度器（支持有限并发 + 工作区读写锁 + 优先槽位 + 显式派发）。 */
 let automationScheduler: AutomationScheduler | undefined;
 let apiKeys: Record<string, string> = {};
@@ -401,6 +411,8 @@ interface SessionRuntimeRecord {
   };
   /** Personal Agent 单入口总控主线会话标记：仅激活轻路由/派发/记忆工具集。 */
   personalMode?: boolean;
+  /** Personal 总控在当前回合连发多个 task_dispatch 时共享的隐式批次 id（回合结束清零）。 */
+  personalDispatchTurnBatchId?: string;
   /** Personal 后台派发任务的权限转发元信息（带 replyTo 的后台工作区会话持有）。 */
   dispatchPermission?: ExecutionPrincipal["dispatch"];
   /** Personal 后台派发任务的结构化回报回调（可变绑定，原会话续跑/重试时无缝切换至新一轮）。 */
@@ -421,6 +433,12 @@ interface SessionRuntimeRecord {
   planState: runtimePlanTools.PlanModeState;
   /** 文件新鲜度状态（会话级）：追踪本会话读/写版本与侧边栏用户手动编辑，防旧上下文覆盖。 */
   fileFreshness: FileFreshnessState;
+  /** 本回合已计数的 Skill slug（防手动调用后紧跟 read SKILL.md 双重计数）。 */
+  turnSkillSlugs: Set<string>;
+  /** 本回合内模型 read 到的待落盘 auto Skill（若随后 edit/write 同一 SKILL.md 则取消计数）。 */
+  turnPendingAutoSkills: Map<string, SkillUsageEvent>;
+  /** 本回合显式调用了 skill-creator 元技能时跳过对其他 SKILL.md 的自动触发计数。 */
+  turnSkipAutoSkillDetection: boolean;
   /**
    * 电脑控制模式（会话级，磁盘恢复）：决定 computer_* 工具是否进活动工具集。
    * 冻结在会话维度，前缀缓存整段有效；新会话默认不开。
@@ -624,7 +642,6 @@ let sessionGeneration = 0;
 /** 带 requestId 的新话题可由后续操作取消，取消通知绕过串行命令队列。 */
 const sessionNewClaims = new SessionNewClaims();
 const customProviderId = "chatanytime-openai-compatible";
-const imageMimeTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 let nativeSkills: SkillSummary[] = [];
 let discoveredSkills: DiscoveredSkill[] = [];
 let nativeCommands: CommandSummary[] = [];
@@ -1417,16 +1434,31 @@ async function refreshMcpCatalog(): Promise<void> {
   }
 }
 
+function buildPersonalRuntimeStatus(): PersonalRuntimeStatus | undefined {
+  if (!personalReliability) return undefined;
+  const base = personalReliability.getStatus();
+  const snap = automationScheduler?.snapshot();
+  const activeTaskIds = new Set((snap?.active ?? []).map((entry) => entry.task.id));
+  const queuedTaskIds = new Set((snap?.queued ?? []).map((entry) => entry.task.id));
+  const activeBatches = personalReliability.buildBatchSummaries({ activeTaskIds, queuedTaskIds });
+  return {
+    ...base,
+    ...(activeBatches.length > 0 ? { activeBatches } : {})
+  };
+}
+
 function emitResourceCatalog(): void {
+  const personalStatus = buildPersonalRuntimeStatus();
   post({
     type: "resources",
-    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalReliability ? { personalStatus: personalReliability.getStatus() } : {}), gallery: galleryApps })
+    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: galleryApps })
   });
 }
 
 function emitPersonalStatus(): void {
-  if (!personalReliability) return;
-  post({ type: "personal.status", status: personalReliability.getStatus() });
+  const statusPayload = buildPersonalRuntimeStatus();
+  if (!statusPayload) return;
+  post({ type: "personal.status", status: statusPayload });
 }
 
 function emitTodos(): void {
@@ -1714,6 +1746,9 @@ function buildAutomationQueueState(): AutomationQueueState {
 /** 广播调度器实时队列状态。 */
 function emitAutomationQueue(): void {
   post({ type: "automation-queue", queue: buildAutomationQueueState() });
+  if (personalReliability && personalReliability.listBatches().length > 0) {
+    emitPersonalStatus();
+  }
 }
 
 /**
@@ -1867,6 +1902,78 @@ function resolveTaskSubagent(task: AutomationTask, runWorkspace: string): Subage
   return pool.find((item) => item.name === target || item.id === target);
 }
 
+/** Skill 历史回填单飞锁（避免并发请求重复扫会话目录）。 */
+let skillUsageBackfillInFlight: Promise<{ scannedFiles: number; imported: number }> | undefined;
+
+function recordExplicitSkillInvocation(
+  record: SessionRuntimeRecord | undefined,
+  skill: Pick<DiscoveredSkill, "slug" | "name" | "scope">,
+  trigger: "manual" | "automation"
+): void {
+  const slugKey = skill.slug.toLowerCase();
+  if (record) {
+    if (isMetaSkillCreatorSlug(skill.slug)) record.turnSkipAutoSkillDetection = true;
+    if (record.turnSkillSlugs.has(slugKey)) return;
+    record.turnSkillSlugs.add(slugKey);
+    record.turnPendingAutoSkills.delete(slugKey);
+  }
+  const ts = Date.now();
+  const { eventsPath } = skillUsagePaths(getAgentDir());
+  appendSkillUsageEvent(eventsPath, {
+    ts,
+    date: localDateStamp(ts),
+    slug: skill.slug,
+    name: skill.name,
+    scope: skill.scope,
+    trigger,
+    agentId: record?.agent.id ?? activeAgent().id,
+    ...(record ? { sessionId: record.session.sessionId } : {})
+  });
+}
+
+function flushTurnSkillUsage(record: SessionRuntimeRecord): void {
+  if (!record.turnSkipAutoSkillDetection && record.turnPendingAutoSkills.size > 0) {
+    const { eventsPath } = skillUsagePaths(getAgentDir());
+    for (const [slugKey, event] of record.turnPendingAutoSkills) {
+      if (record.turnSkillSlugs.has(slugKey)) continue;
+      record.turnSkillSlugs.add(slugKey);
+      appendSkillUsageEvent(eventsPath, event);
+    }
+  }
+  record.turnSkillSlugs.clear();
+  record.turnPendingAutoSkills.clear();
+  record.turnSkipAutoSkillDetection = false;
+}
+
+async function collectAndPublishSkillUsage(options: { days?: number; agentId?: string; forceBackfill?: boolean }): Promise<void> {
+  const agentDir = getAgentDir();
+  const { eventsPath, metaPath } = skillUsagePaths(agentDir);
+  const loaded = workspaceResources.load(workspace);
+  const currentSkills = loaded.skills;
+  let meta = readSkillUsageMeta(metaPath);
+  let backfillResult: { scannedFiles: number; imported: number } | undefined;
+
+  if (options.forceBackfill || meta.backfilledAt === undefined) {
+    if (!skillUsageBackfillInFlight) {
+      const sessionsRoot = join(agentDir, "chatanytime-sessions");
+      skillUsageBackfillInFlight = backfillSkillUsageFromSessions(sessionsRoot, eventsPath, metaPath, loaded.discoveredSkills)
+        .finally(() => { skillUsageBackfillInFlight = undefined; });
+    }
+    backfillResult = await skillUsageBackfillInFlight;
+    meta = readSkillUsageMeta(metaPath);
+  }
+
+  const events = readSkillUsageEvents(eventsPath);
+  const days = typeof options.days === "number" && Number.isFinite(options.days) && options.days >= 0 ? Math.floor(options.days) : 30;
+  const stats = aggregateSkillUsage(events, currentSkills, {
+    days,
+    ...(options.agentId ? { agentId: options.agentId } : {}),
+    backfilled: meta.backfilledAt !== undefined,
+    ...(backfillResult ? { backfillImported: backfillResult.imported, backfillScannedFiles: backfillResult.scannedFiles } : {})
+  });
+  post({ type: "skill-usage-result", stats });
+}
+
 /** 构造本次自动化运行的最终提示词：先套用子智能体规范，再按绑定技能展开。 */
 function buildAutomationEffectivePrompt(task: AutomationTask, record: SessionRuntimeRecord, subagent?: SubagentDefinition): string {
   let prompt = task.prompt;
@@ -1875,7 +1982,7 @@ function buildAutomationEffectivePrompt(task: AutomationTask, record: SessionRun
   }
   if (task.skillName?.trim()) {
     try {
-      prompt = runtimeSkillPrompt(task.skillName.trim(), prompt, record);
+      prompt = runtimeSkillPrompt(task.skillName.trim(), prompt, record, "automation");
     } catch (error) {
       void post({ type: "log", level: "warn", message: `自动化任务「${task.name}」绑定的技能「${task.skillName}」展开失败，已按原提示词执行：${errorText(error)}` });
     }
@@ -2109,7 +2216,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
               ...(payload.questionOptions ? { questionOptions: payload.questionOptions } : {}),
               ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
               preview: payload.summary
-            });
+            }, { debounceMs: PERSONAL_URGENT_DEBOUNCE_MS });
           }
         }
       }
@@ -2395,9 +2502,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       ...(mergedPreview ? { preview: mergedPreview } : {}),
       ...(finalError ? { error: finalError } : {})
     };
-    if (!runtimePersonal.shouldSkipPersonalCallback(callbackPayload)) {
-      enqueuePersonalCallback(effectiveReplyTo, callbackPayload);
-    }
+    handlePersonalTaskSettled(effectiveReplyTo, recordTaskId, finalOutcome, callbackPayload);
   }
 }
 
@@ -2447,12 +2552,14 @@ async function openAutomationSessionRecord(task: AutomationTask, runAgent: Agent
   if (!recordRoot || !sameSessionDir(recordRoot, dirname(target))) {
     throw new Error("关联会话路径与工作区不匹配，拒绝恢复");
   }
+  const isPersonal = runAgent.id === PERSONAL_BUILTIN_AGENT_ID;
   const acquisition = acquireSessionManagerForReopen(target, recordRoot, recordWorkspace, runAgent.id, header);
   await createSession(acquisition.manager, {
     skipActivate: true,
     agentOverride: runAgent,
     workspaceOverride: recordWorkspace,
-    noGenerationGuard: true
+    noGenerationGuard: true,
+    ...(isPersonal ? { personalMode: true, sessionOrigin: { kind: "personal" as const } } : {})
   });
   const record = liveSessions.get(sessionId);
   if (!record) throw new Error("关联会话恢复失败");
@@ -2487,15 +2594,34 @@ async function runSessionBoundAutomationTask(task: AutomationTask, trigger: Auto
       record.runStatus = "running";
       patchSessionRunStatus(record);
       beginTurn(record);
-      emitState();
+      if (record === activeRuntime) emitState();
       emitPaneStateFor(record);
-      void record.session.prompt(text).catch((error) => {
+      const shouldProactiveImFallback = Boolean(record.personalMode && !record.im && settings?.personal?.enabled);
+      void record.session.prompt(text).then(() => {
+        if (!shouldProactiveImFallback || record.im || !liveSessions.has(record.session.sessionId)) return;
+        const reply = lastAssistantText(record).trim();
+        if (!reply) return;
+        post({
+          type: "im.proactive",
+          sessionId: record.session.sessionId,
+          title: `定时提醒 · ${task.name}`,
+          text: reply,
+          tone: "answer"
+        });
+      }).catch((error) => {
         if (!liveSessions.has(record.session.sessionId)) return;
+        flushTurnSkillUsage(record);
         completeTurn(record);
         record.busy = false;
         record.status = "请求失败";
         setTerminalRunStatus(record, "failed");
         post({ type: "error", message: errorText(error) });
+        const im = record.im;
+        if (im && !im.ended) {
+          im.ended = true;
+          im.turnOpen = false;
+          post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "error", error: errorText(error) });
+        }
         emitState();
         emitPaneStateFor(record);
         scheduleSessionsRefresh();
@@ -2685,6 +2811,10 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
   if (!task) throw new Error("派发任务字段校验失败");
   upsertAutomation(automationStorePath(resolvedAgent.id), task);
   afterAutomationChange(resolvedAgent.id);
+  if (task.replyTo?.batchId) {
+    personalReliability?.registerBatchTask(task.replyTo.batchId, task.id, task.replyTo, now);
+    emitPersonalStatus();
+  }
   if (delaySeconds === 0) {
     if (automationScheduler) {
       automationScheduler.enqueue(task, "dispatch");
@@ -2803,7 +2933,7 @@ function retryAutomationRun(runId: string): { runId: string; taskId: string; tas
 function automationToolContextFor(
   agentId: string,
   session: AutomationSessionInfo,
-  personalOptions?: { personalMode?: boolean; imSessionKey?: () => string | undefined }
+  sessionOptions?: { personalMode?: boolean; unattended?: boolean; hasWorkerReport?: boolean; imSessionKey?: () => string | undefined }
 ): AutomationToolContext {
   const sessionBinding = (): Partial<AutomationTask> => ({
     ...(session.id ? { sessionId: session.id } : {}),
@@ -2919,16 +3049,35 @@ function automationToolContextFor(
     getQueueState: () => buildAutomationQueueState(),
     listRuns: (taskId, limit = 10) => (taskId ? automationRuns.filter((run) => run.taskId === taskId) : automationRuns).slice(0, limit),
     modelAvailable: (provider, id) => Boolean(modelRuntime && modelRuntime.getModel(provider, id) && isModelEnabled(provider, id, settings?.providers)),
-    ...(personalOptions?.personalMode
+    ...(sessionOptions?.unattended
+      ? {
+          allowSessionTarget: false,
+          disallowSessionTargetReason: sessionOptions.hasWorkerReport
+            ? "后台派发执行会话不支持创建「会话内投递（target=\"session\"）」任务：当前工单回合结束后会立刻结算归档并释放工作区锁。若需等待长任务稍后复查，请通过 worker_report(state=\"partial\", summary=\"...\") 说明当前进度与建议复查时间交由总控调度，或改传 target=\"background\" 创建独立定时任务。"
+            : "后台执行会话不支持创建「会话内投递（target=\"session\"）」任务：当前工单回合结束后会立刻结算并释放锁。如需独立周期/延时任务，请显式传 target=\"background\"。"
+        }
+      : {}),
+    ...(sessionOptions?.personalMode
       ? {
           defaultDispatchAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
-          dispatchReplyTo: () => ({
-            sessionId: session.id,
-            ...(session.path ? { sessionPath: session.path } : {}),
-            agentId,
-            ...(personalOptions.imSessionKey?.() ? { imSessionKey: personalOptions.imSessionKey() } : {}),
-            source: "personal" as const
-          }),
+          dispatchReplyTo: () => {
+            const ownerRecord = liveSessions.get(session.id);
+            let batchId: string | undefined;
+            if (ownerRecord?.personalMode) {
+              if (!ownerRecord.personalDispatchTurnBatchId) {
+                ownerRecord.personalDispatchTurnBatchId = `batch-${randomUUID().slice(0, 8)}`;
+              }
+              batchId = ownerRecord.personalDispatchTurnBatchId;
+            }
+            return {
+              sessionId: session.id,
+              ...(session.path ? { sessionPath: session.path } : {}),
+              agentId,
+              ...(sessionOptions.imSessionKey?.() ? { imSessionKey: sessionOptions.imSessionKey() } : {}),
+              source: "personal" as const,
+              ...(batchId ? { batchId } : {})
+            };
+          },
           personalDispatchGuard: () => ({
             homeDir: personalHomeDir(),
             personalAgentId: agentId,
@@ -3143,6 +3292,7 @@ function personalToolContextFor(
       if (cancelledQueued) {
         automationReworkContexts.delete(taskId);
         personalReliability?.deleteReworkContext(taskId);
+        markCancelledBatchTask(taskId);
         return { stopped: true, message: `已将排队中的后台任务 #${taskId} 移出队列。` };
       }
       return { stopped: false, message: `后台任务 #${taskId} 当前未在运行或排队中。` };
@@ -3281,10 +3431,193 @@ async function ensurePersonalMainSession(options: {
   return created;
 }
 
+/** 判断某批次是否仍在由总控主线本轮连续派发中（避免前 1 个极速任务尚未等其余任务入队就被当成单任务提前收口）。 */
+function isBatchStillDispatching(batchId: string): boolean {
+  for (const record of liveSessions.values()) {
+    if (record.personalMode && record.personalDispatchTurnBatchId === batchId && runActive(record)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** 收集某批次仍在队列中运行或排队的任务简报，用于阶段进度汇总。 */
+function collectBatchPendingTasks(batch: PersistedDispatchBatch): {
+  runningTasks: Array<{ taskId: string; taskName: string; agentName: string; elapsedSec: number }>;
+  queuedTasks: Array<{ taskId: string; taskName: string; agentName: string }>;
+} {
+  const taskSet = new Set(batch.taskIds);
+  const settledSet = new Set(batch.settledTaskIds);
+  const queueState = buildAutomationQueueState();
+  const now = Date.now();
+  const runningTasks = queueState.active
+    .filter((item) => taskSet.has(item.taskId) && !settledSet.has(item.taskId))
+    .map((item) => ({
+      taskId: item.taskId,
+      taskName: item.taskName,
+      agentName: item.agentName,
+      elapsedSec: Math.max(0, Math.round((now - item.startedAt) / 1000))
+    }));
+  const queuedTasks = queueState.queued
+    .filter((item) => taskSet.has(item.taskId) && !settledSet.has(item.taskId))
+    .map((item) => ({
+      taskId: item.taskId,
+      taskName: item.taskName,
+      agentName: item.agentName
+    }));
+  return { runningTasks, queuedTasks };
+}
+
+/** 将批次当前待汇报载荷打包入 Outbox（全部结算走 final，中途定时或手动走 progress）。 */
+function flushPersonalBatch(
+  batchId: string,
+  options: { forceProgress?: boolean; now?: number } = {}
+): boolean {
+  if (!personalReliability) return false;
+  const current = personalReliability.getBatch(batchId);
+  if (!current) return false;
+  const now = options.now ?? Date.now();
+  const { runningTasks, queuedTasks } = collectBatchPendingTasks(current);
+  const isSettled = current.settledTaskIds.length >= current.taskIds.length && runningTasks.length === 0 && queuedTasks.length === 0;
+  if (!isSettled && !options.forceProgress) return false;
+
+  const taken = personalReliability.takeBatchPending(batchId, { now, removeIfSettled: isSettled });
+  if (!taken) return false;
+  emitPersonalStatus();
+  if (taken.payloads.length === 0) return false;
+
+  // 单任务批次且已完结：沿用原有单条 `[后台任务回报]` 格式，体验零变化。
+  if (isSettled && taken.batch.taskIds.length <= 1 && taken.payloads.length === 1) {
+    enqueuePersonalCallback(taken.batch.replyTo, taken.payloads[0]!);
+    return true;
+  }
+
+  const batchPayload: runtimePersonal.PersonalBatchCallbackInput = {
+    kind: isSettled ? "final" : "progress",
+    batchId: taken.batch.batchId,
+    total: taken.batch.taskIds.length,
+    completed: taken.batch.settledTaskIds.length,
+    succeeded: taken.batch.succeeded,
+    failed: taken.batch.failed,
+    aborted: taken.batch.aborted,
+    items: taken.payloads,
+    ...(!isSettled && runningTasks.length > 0 ? { runningTasks } : {}),
+    ...(!isSettled && queuedTasks.length > 0 ? { queuedTasks } : {})
+  };
+  enqueuePersonalBatchCallback(taken.batch.replyTo, batchPayload);
+  return true;
+}
+
+/** 检查批次是否已全部终结或到达定时阶段播报窗口，按策略决定立即 flush 或继续缓冲。 */
+function evaluatePersonalBatchFlush(batchId: string, now = Date.now()): void {
+  if (!personalReliability) return;
+  const batch = personalReliability.getBatch(batchId);
+  if (!batch) return;
+  if (isBatchStillDispatching(batchId)) {
+    emitPersonalStatus();
+    return;
+  }
+  const { runningTasks, queuedTasks } = collectBatchPendingTasks(batch);
+  const allSettled = batch.settledTaskIds.length >= batch.taskIds.length && runningTasks.length === 0 && queuedTasks.length === 0;
+  if (allSettled) {
+    flushPersonalBatch(batchId, { now });
+    return;
+  }
+  const policy = effectivePersonalCallbackPolicy(settings?.personal);
+  if (policy === "immediate") {
+    if (batch.pendingPayloads.length > 0) flushPersonalBatch(batchId, { forceProgress: true, now });
+    return;
+  }
+  if (policy === "digest" && batch.pendingPayloads.length > 0) {
+    const intervalMs = effectivePersonalDigestIntervalSeconds(settings?.personal) * 1_000;
+    const anchor = batch.lastReportedAt ?? batch.firstPendingAt ?? now;
+    if (now - anchor >= intervalMs) {
+      flushPersonalBatch(batchId, { forceProgress: true, now });
+      return;
+    }
+  }
+  emitPersonalStatus();
+}
+
+/** 定时巡检所有批次：到期则触发阶段进度播报，已无活跃任务的滞留批次自动收口。 */
+function checkPersonalBatchDigests(now = Date.now()): void {
+  if (!personalReliability) return;
+  const batches = personalReliability.listBatches();
+  for (const batch of batches) {
+    evaluatePersonalBatchFlush(batch.batchId, now);
+  }
+}
+
+/** 排队中的批次任务被用户手动取消时推进批次计数，防止 Barrier 永远卡在 N-1/N。 */
+function markCancelledBatchTask(taskId: string): void {
+  if (!personalReliability) return;
+  const batch = personalReliability.findBatchByTaskId(taskId);
+  if (!batch) return;
+  personalReliability.recordBatchTaskOutcome(batch.batchId, taskId, { status: "aborted" });
+  evaluatePersonalBatchFlush(batch.batchId);
+}
+
+/** 后台任务结算后的统一回报分流入口（批次汇聚 / 紧急直通 / 静默归档）。 */
+function handlePersonalTaskSettled(
+  replyTo: AutomationReplyTarget,
+  taskId: string,
+  finalOutcome: "ok" | "error" | "aborted",
+  payload: runtimePersonal.PersonalTaskCallbackInput
+): void {
+  const skip = runtimePersonal.shouldSkipPersonalCallback(payload);
+  const urgent = !skip && runtimePersonal.isUrgentPersonalCallback(payload);
+  const batchId = replyTo.batchId ?? personalReliability?.findBatchByTaskId(taskId)?.batchId;
+
+  if (!batchId || !personalReliability) {
+    if (!skip) {
+      enqueuePersonalCallback(replyTo, payload, urgent ? { debounceMs: PERSONAL_URGENT_DEBOUNCE_MS } : undefined);
+    }
+    return;
+  }
+
+  // 紧急事件（待拍板 / 退单重路由）：不等待整批，走短防抖直通，同时记入批次已结算防二次汇报。
+  if (urgent) {
+    personalReliability.recordBatchTaskOutcome(batchId, taskId, { status: finalOutcome });
+    enqueuePersonalCallback(replyTo, payload, { debounceMs: PERSONAL_URGENT_DEBOUNCE_MS });
+    evaluatePersonalBatchFlush(batchId);
+    return;
+  }
+
+  // 静默归档（aborted / dropped）：仍推进批次结算计数，确保最后一项中止后整批能正常收口。
+  if (skip) {
+    personalReliability.recordBatchTaskOutcome(batchId, taskId, { status: finalOutcome });
+    evaluatePersonalBatchFlush(batchId);
+    return;
+  }
+
+  const policy = effectivePersonalCallbackPolicy(settings?.personal);
+  if (policy === "immediate") {
+    personalReliability.recordBatchTaskOutcome(batchId, taskId, { status: finalOutcome });
+    enqueuePersonalCallback(replyTo, payload);
+    evaluatePersonalBatchFlush(batchId);
+    return;
+  }
+
+  // digest / batch-only：写入批次持久化缓冲，满足整批完成或定时阶段窗口后再合并汇报。
+  personalReliability.recordBatchTaskOutcome(batchId, taskId, { status: finalOutcome, payload });
+  evaluatePersonalBatchFlush(batchId);
+}
+
+/** 调度短防抖排空：将同一瞬间并发到达的多个紧急/散单回报合并为一次投递。 */
+function scheduleUrgentCallbackPump(delayMs: number): void {
+  if (urgentCallbackDebounceTimer) return;
+  urgentCallbackDebounceTimer = setTimeout(() => {
+    urgentCallbackDebounceTimer = undefined;
+    void pumpPersonalCallbackOutbox();
+  }, Math.max(50, delayMs));
+  urgentCallbackDebounceTimer.unref?.();
+}
+
 /** 先落盘进持久化 Outbox 再投递回报，保证网络/主线异常可退避重试不丢消息。 */
 function enqueuePersonalCallback(
   replyTo: AutomationReplyTarget,
-  payload: runtimePersonal.PersonalTaskCallbackInput
+  payload: runtimePersonal.PersonalTaskCallbackInput,
+  options: { debounceMs?: number } = {}
 ): void {
   if (!personalReliability) {
     void deliverPersonalTaskCallback(replyTo, payload).catch((error) => {
@@ -3292,25 +3625,116 @@ function enqueuePersonalCallback(
     });
     return;
   }
-  personalReliability.enqueueCallback(replyTo, payload);
+  const now = Date.now();
+  const debounceMs = options.debounceMs ?? 0;
+  personalReliability.enqueueCallback(replyTo, payload, debounceMs > 0 ? now + debounceMs : now);
+  emitPersonalStatus();
+  if (debounceMs > 0) {
+    scheduleUrgentCallbackPump(debounceMs);
+  } else {
+    void pumpPersonalCallbackOutbox();
+  }
+}
+
+/** 将已汇聚的批量/阶段进度回执写入持久化 Outbox 并立即投递。 */
+function enqueuePersonalBatchCallback(
+  replyTo: AutomationReplyTarget,
+  batch: runtimePersonal.PersonalBatchCallbackInput
+): void {
+  if (!personalReliability) {
+    const representative = batch.items[0];
+    if (!representative) return;
+    void deliverPersonalTaskCallback(replyTo, representative, batch).catch((error) => {
+      void post({ type: "log", level: "warn", message: `Personal 批量回报投递失败：${errorText(error)}` });
+    });
+    return;
+  }
+  personalReliability.enqueueBatchCallback(replyTo, batch);
   emitPersonalStatus();
   void pumpPersonalCallbackOutbox();
 }
 
-/** 串行排空到期的持久化回报 Outbox（失败指数退避，超过阈值在抽屉冒泡告警）。 */
+/** 将同一主线会话下多条同时到期的 Outbox 回报合并成 1 条批量回执，彻底避免忙完后连环追发 N 轮。 */
+function coalesceOutboxItemsToBatch(
+  items: readonly import("./personal-reliability.js").PersonalCallbackOutboxItem[]
+): runtimePersonal.PersonalBatchCallbackInput {
+  const mergedItems: runtimePersonal.PersonalTaskCallbackInput[] = [];
+  const seenRunIds = new Set<string>();
+  let anyProgress = false;
+  const runningMap = new Map<string, { taskId: string; taskName: string; agentName: string; elapsedSec: number }>();
+  const queuedMap = new Map<string, { taskId: string; taskName: string; agentName: string }>();
+
+  for (const entry of items) {
+    const subItems = entry.batch ? entry.batch.items : [entry.payload];
+    if (entry.batch?.kind === "progress") {
+      anyProgress = true;
+      for (const r of entry.batch.runningTasks ?? []) runningMap.set(r.taskId, r);
+      for (const q of entry.batch.queuedTasks ?? []) queuedMap.set(q.taskId, q);
+    }
+    for (const sub of subItems) {
+      if (seenRunIds.has(sub.runId)) continue;
+      seenRunIds.add(sub.runId);
+      mergedItems.push(sub);
+    }
+  }
+
+  let succeeded = 0;
+  let failed = 0;
+  let aborted = 0;
+  for (const item of mergedItems) {
+    if (item.status === "ok") succeeded += 1;
+    else if (item.status === "aborted") aborted += 1;
+    else failed += 1;
+  }
+  const hasRunning = runningMap.size > 0 || queuedMap.size > 0;
+  const kind: "final" | "progress" = anyProgress && hasRunning ? "progress" : "final";
+  return {
+    kind,
+    total: mergedItems.length + runningMap.size + queuedMap.size,
+    completed: mergedItems.length,
+    succeeded,
+    failed,
+    aborted,
+    items: mergedItems,
+    ...(runningMap.size > 0 ? { runningTasks: [...runningMap.values()] } : {}),
+    ...(queuedMap.size > 0 ? { queuedTasks: [...queuedMap.values()] } : {})
+  };
+}
+
+/** 串行排空到期的持久化回报 Outbox（主线正忙时暂存等待 agent_settled 后合并一次投递；失败指数退避）。 */
 async function pumpPersonalCallbackOutbox(): Promise<void> {
   if (!personalReliability || callbackOutboxPumping) return;
   const due = personalReliability.dueCallbacks(Date.now());
   if (due.length === 0) return;
   callbackOutboxPumping = true;
   try {
+    const groups = new Map<string, typeof due>();
     for (const item of due) {
+      const key = item.replyTo.sessionId;
+      const list = groups.get(key);
+      if (list) list.push(item);
+      else groups.set(key, [item]);
+    }
+    for (const [sessionId, group] of groups) {
+      // 主线正在输出回复时不直接排队多条 followUp，等本轮 agent_settled 后合并为 1 条注入。
+      const liveTarget = liveSessions.get(sessionId);
+      if (liveTarget && runActive(liveTarget)) continue;
+
+      const ids = group.map((entry) => entry.id);
+      const first = group[0]!;
       try {
-        await deliverPersonalTaskCallback(item.replyTo, item.payload);
-        personalReliability.markCallbackDelivered(item.id);
+        if (group.length === 1) {
+          await deliverPersonalTaskCallback(first.replyTo, first.payload, first.batch);
+        } else {
+          const merged = coalesceOutboxItemsToBatch(group);
+          await deliverPersonalTaskCallback(first.replyTo, merged.items[0] ?? first.payload, merged);
+        }
+        personalReliability.markCallbacksDelivered(ids);
       } catch (error) {
         const msg = errorText(error);
-        personalReliability.markCallbackFailed(item.id, msg);
+        for (const id of ids) {
+          personalReliability.markCallbackFailed(id, msg);
+        }
         void post({ type: "log", level: "warn", message: `Personal 后台任务回执投递失败（已入重试队列）：${msg}` });
       }
     }
@@ -3322,15 +3746,18 @@ async function pumpPersonalCallbackOutbox(): Promise<void> {
 
 /**
  * 后台派发任务结算后的闭环回流：
- * - 优先把结构化 `[后台任务回报]` 注入 Personal 主线会话，由总控综合后汇报（若主线已绑定 IM，
- *   `imTurnEnd` 自动同步到唯一对外 Bot，避免重复刷屏）；
+ * - 优先把结构化 `[后台任务回报]` / `[后台任务批量回报]` / `[后台任务进度汇总]` 注入 Personal 主线会话，
+ *   由总控综合后汇报（若主线已绑定 IM，`imTurnEnd` 自动同步到唯一对外 Bot，避免重复刷屏）；
  * - 若主线尚未绑定 IM（桌面端发起但开启了单一 Bot）或主线无可用模型，兜底发一条极简 `im.proactive` 推送。
  */
 async function deliverPersonalTaskCallback(
   replyTo: AutomationReplyTarget,
-  payload: runtimePersonal.PersonalTaskCallbackInput
+  payload: runtimePersonal.PersonalTaskCallbackInput,
+  batch?: runtimePersonal.PersonalBatchCallbackInput
 ): Promise<void> {
-  const notice = runtimePersonal.formatPersonalProactiveNotice(payload);
+  const notice = batch
+    ? runtimePersonal.formatPersonalBatchProactiveNotice(batch)
+    : runtimePersonal.formatPersonalProactiveNotice(payload);
   let target = liveSessions.get(replyTo.sessionId);
   if (!target && settings?.personal?.enabled) {
     try {
@@ -3349,7 +3776,9 @@ async function deliverPersonalTaskCallback(
     return;
   }
 
-  const callbackPrompt = runtimePersonal.formatPersonalTaskCallbackPrompt(payload);
+  const callbackPrompt = batch
+    ? runtimePersonal.formatPersonalBatchCallbackPrompt(batch)
+    : runtimePersonal.formatPersonalTaskCallbackPrompt(payload);
   // 桌面发起但尚未经过 IM 绑定时，额外推一条轻卡片到已配置的外部主 Bot（主线已绑 IM 时由 imTurnEnd 单次送达）。
   if (!target.im && settings?.personal?.enabled) {
     post({
@@ -3371,7 +3800,9 @@ async function deliverPersonalTaskCallback(
   }
 
   target.busy = true;
-  target.status = `汇总后台任务：${payload.taskName}`;
+  target.status = batch
+    ? (batch.kind === "progress" ? `汇总后台进度（${batch.completed}/${batch.total}）` : `汇总批量任务（${batch.items.length} 项）`)
+    : `汇总后台任务：${payload.taskName}`;
   target.abortRequested = false;
   target.runStatus = "running";
   patchSessionRunStatus(target);
@@ -3629,9 +4060,12 @@ function applyToolSetChange(record: SessionRuntimeRecord): void {
   if (record === activeRuntime) emitState();
 }
 
-function runtimeSkillPrompt(name: string, instructions?: string, record: SessionRuntimeRecord | undefined = activeRuntime): string {
+function runtimeSkillPrompt(name: string, instructions?: string, record: SessionRuntimeRecord | undefined = activeRuntime, trigger: "manual" | "automation" = "manual"): string {
   const skills = workspaceResources.load(record?.workspace ?? workspace).discoveredSkills;
-  return runtimeSkills.buildRuntimeSkillPrompt(skills, name, instructions, record?.session.getActiveToolNames().includes("read") ?? false);
+  const prompt = runtimeSkills.buildRuntimeSkillPrompt(skills, name, instructions, record?.session.getActiveToolNames().includes("read") ?? false);
+  const matched = skills.find((item) => item.name === name || item.slug === name);
+  if (matched) recordExplicitSkillInvocation(record, matched, trigger);
+  return prompt;
 }
 
 /** 自定义命令发送时展开（重读模板文件，热更新无需重载资源）。 */
@@ -3649,13 +4083,15 @@ function runtimeInvocationPrompt(invocations: readonly SlashInvocation[], text: 
   const shared = text?.trim() ?? "";
   const single = invocations.length === 1 ? invocations[0] : undefined;
   if (single) {
-    return single.kind === "skill" ? runtimeSkillPrompt(single.name, shared, record) : runtimeCommandPrompt(single.name, shared, record);
+    return single.kind === "skill" ? runtimeSkillPrompt(single.name, shared, record, "manual") : runtimeCommandPrompt(single.name, shared, record);
   }
   const hasReadTool = record?.session.getActiveToolNames().includes("read") ?? false;
   const resources = workspaceResources.load(record?.workspace ?? workspace);
   const segments: InvocationSegment[] = invocations.map((item) => {
     if (item.kind === "skill") {
       const resolved = runtimeSkills.buildRuntimeSkillBody(resources.discoveredSkills, item.name, undefined, hasReadTool);
+      const matched = resources.discoveredSkills.find((entry) => entry.name === item.name || entry.slug === item.name);
+      if (matched) recordExplicitSkillInvocation(record, matched, "manual");
       return { kind: item.kind, name: resolved.name, body: resolved.body };
     }
     return { kind: item.kind, name: item.name, body: commandCatalog.expandRuntimeCommand(resources.discoveredCommands, item.name, undefined) };
@@ -4968,7 +5404,8 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
  */
 const TOOL_ORCHESTRATION_PROMPT_BLOCK = [
   "【工具编排】并行读多个文件、批量统计、或需要在大输出里筛选出结论时，优先用 codemode 写一段脚本一次完成（Promise.allSettled 并行调用工具，return 汇总结果），而不是连续多次独立工具调用；脚本 API 与全局清单见 codemode 工具描述。",
-  "脚本只做确定性编排：不要在脚本里调用 delegate_agent、team_*、ask_question（会另开会话或要用户交互），需要委派或提问就直接发工具调用。"
+  "脚本只做确定性编排：不要在脚本里调用 delegate_agent、team_*、ask_question（会另开会话或要用户交互），需要委派或提问就直接发工具调用。",
+  "\n【延时自检】在前台对话中遇到需等待数分钟的后台长任务（编译、训练、压测、部署或等待外部状态）时，不要用 sleep 干等或只口头让用户稍后催你，可主动调用 automation_create(after_seconds=..., target=\"session\") 定时唤起当前会话继续排查进度。"
 ].join("");
 
 /**
@@ -5132,6 +5569,7 @@ function refreshGitBranch(): void {
 function beginTurn(record: SessionRuntimeRecord): void {
   record.turnTiming = { startedAt: Date.now() };
   record.speedStats = speedStats.beginSpeedTurn(record.speedStats);
+  record.personalDispatchTurnBatchId = undefined;
 }
 
 function markAnswerStarted(record: SessionRuntimeRecord): void {
@@ -5398,8 +5836,19 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       record.speedStep = undefined;
       record.speedLive = undefined;
       refreshContextBreakdown(record);
+      // 落盘本回合检测到的模型自动触发 Skill（已排除手动重计与编辑态），并重置回合追踪状态。
+      flushTurnSkillUsage(record);
       // 回合定稿后复核交付产物：中途新建、收尾前又被删掉的临时文件从交付面板剔除。
       void pruneMissingDeliverables(record);
+      // Personal 主线本轮定稿：关闭本轮隐式派发批次，检查是否有极速完成的批次或忙期间攒下的 Outbox 需合并投递。
+      if (record.personalMode) {
+        const finishedBatchId = record.personalDispatchTurnBatchId;
+        record.personalDispatchTurnBatchId = undefined;
+        queueMicrotask(() => {
+          if (finishedBatchId) evaluatePersonalBatchFlush(finishedBatchId);
+          if (personalReliability?.dueCallbacks().length) void pumpPersonalCallbackOutbox();
+        });
+      }
       // busy/状态变了就是生命周期帧，必须立即刷（几十毫秒的收尾窗口也要如实推送）。
       lifecycle = true;
       break;
@@ -5527,6 +5976,44 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       if (!event.isError && current && record.workspace && isArtifactProducingTool(event.toolName)) {
         void collectProducedArtifacts(record.workspace, event.toolName, current.args, output, current.startedAt)
           .then((artifacts) => applyArtifactBackfill(record, event.toolCallId, artifacts));
+      }
+      // AI 通过 write/edit 新建或更新了全局/项目 Skill 文件：立刻刷新目录缓存并推送，
+      // 不打断进行中的回合、不重建会话（不破 KV 缓存），但 `/` 菜单与设置页即刻可见。
+      if (!event.isError && current) {
+        const mutatedSkillScope = runtimeSkills.detectSkillMutationScope(event.toolName, current.args, record.workspace, getAgentDir());
+        if (mutatedSkillScope) {
+          if (mutatedSkillScope === "global") workspaceResources.invalidate();
+          else workspaceResources.invalidate(record.workspace);
+          syncSkills(workspace);
+          emitResourceCatalog();
+        }
+        // Skill 自动触发追踪：read 命中某个 SKILL.md 时暂存到回合待落盘队列；
+        // 若同回合对同一 SKILL.md 做了 write/edit（编辑而非使用）则取消该条计数。
+        const rawToolPath = current.args && typeof current.args === "object" && typeof (current.args as { path?: unknown }).path === "string"
+          ? (current.args as { path: string }).path
+          : "";
+        if (rawToolPath && (event.toolName === "read" || event.toolName === "write" || event.toolName === "edit")) {
+          const matchedSkill = resolveSkillFromFilePath(rawToolPath, record.workspace, workspaceResources.load(record.workspace).discoveredSkills);
+          if (matchedSkill) {
+            const slugKey = matchedSkill.slug.toLowerCase();
+            if (event.toolName === "write" || event.toolName === "edit") {
+              record.turnPendingAutoSkills.delete(slugKey);
+              record.turnSkillSlugs.add(slugKey);
+            } else if (!record.turnSkipAutoSkillDetection && !record.turnSkillSlugs.has(slugKey) && !record.turnPendingAutoSkills.has(slugKey)) {
+              const ts = Date.now();
+              record.turnPendingAutoSkills.set(slugKey, {
+                ts,
+                date: localDateStamp(ts),
+                slug: matchedSkill.slug,
+                name: matchedSkill.name,
+                ...(matchedSkill.scope ? { scope: matchedSkill.scope } : {}),
+                trigger: "auto",
+                agentId: record.agent.id,
+                sessionId: record.session.sessionId
+              });
+            }
+          }
+        }
       }
       // Bash commands with background patterns (`nohup ... &`, `( ... & )`)
       // leave detached descendants running after the shell exits. Scan for
@@ -6676,6 +7163,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   };
   const automationTools = buildAutomationTools(automationToolContextFor(recordAgent.id, automationSessionInfo, {
     personalMode: options.personalMode === true,
+    unattended: options.unattended === true,
+    hasWorkerReport: Boolean(options.onWorkerReport),
     imSessionKey: () => recordBox?.im?.sessionKey
   }));
   const personalTools = runtimePersonal.buildPersonalTools(
@@ -6837,6 +7326,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     todoPace: recordTodoPace,
     planState: recordPlanState,
     fileFreshness: createFileFreshnessState(),
+    turnSkillSlugs: new Set(),
+    turnPendingAutoSkills: new Map(),
+    turnSkipAutoSkillDetection: false,
     computerMode: recordComputerMode,
     teamMode: recordTeamMode,
     teamTools,
@@ -7275,6 +7767,10 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
           { completeOneShot: true, completedAt: now }
         );
       }
+      const interruptedBatch = personalReliability.findBatchByTaskId(item.taskId);
+      if (interruptedBatch) {
+        personalReliability.recordBatchTaskOutcome(interruptedBatch.batchId, item.taskId, { status: "error" }, now);
+      }
     }
     emitAutomationRuns();
   }
@@ -7302,15 +7798,15 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
     onQueueChange: () => emitAutomationQueue(),
     hasRunSince: (taskId, since) => automationRuns.some((run) => run.taskId === taskId && run.status !== "skipped" && run.startedAt >= since)
   });
-  automationScheduler.start();
   if (callbackOutboxTimer) clearInterval(callbackOutboxTimer);
   callbackOutboxTimer = setInterval(() => {
+    checkPersonalBatchDigests();
     if (personalReliability?.dueCallbacks().length) void pumpPersonalCallbackOutbox();
   }, 5_000);
   callbackOutboxTimer.unref?.();
+  // 启动后检查是否有重启前遗留且已无活跃任务的批次，及时收口未汇报结果。
+  checkPersonalBatchDigests();
   emitPersonalStatus();
-  // 启动错过扫描：一次性的可观测性补位（「昨天没跑」现在能在运行记录里看到原因）。
-  automationScheduler.reportMissed();
   refreshAutomation();
   // 首屏水合：先读持久化索引上屏（不扫盘），再后台全量 mtime/size 校验。
   // 「已完成」记录（跨重启保留）必须在 hydrate 之前读入，hydrate 才能贴上字段。
@@ -7332,6 +7828,10 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
     emitResourceCatalog();
     emitState();
   }
+  // 在主线/初始会话就绪后再启动调度器与错过扫描，避免开机补投先于 ensurePersonalMainSession
+  // 把总控主线按冷路径重复拉起。
+  automationScheduler.start();
+  automationScheduler.reportMissed();
 }
 
 async function runResourceOperation(label: string, operation: () => Promise<void>): Promise<void> {
@@ -7359,9 +7859,17 @@ async function runResourceOperation(label: string, operation: () => Promise<void
 }
 
 async function reloadRuntimeResources(): Promise<void> {
-  const record = activeRuntime;
-  if (!record) throw new Error("请先打开工作区，再重载资源");
   workspaceResources.clear();
+  const record = activeRuntime;
+  if (!record) {
+    // 落地页未打开工作区时也允许刷新全局/内置/共享资源（避免停用/启用 Skill 或点「重载资源」报错并状态脱节）。
+    syncSkills(undefined);
+    syncCommands(undefined);
+    refreshSubagents(undefined);
+    refreshHooksConfig(undefined);
+    emitResourceCatalog();
+    return;
+  }
   // customTools are fixed at AgentSession creation and Pi has no tool-removal
   // API, so removals (server deleted/disabled) still require recreating the
   // session while keeping the same SessionManager (JSONL history preserved).
@@ -7660,41 +8168,11 @@ async function applyMcpToolChanges(names: string[]): Promise<void> {
 }
 
 async function preparePromptPayload(text: string, attachments: PromptAttachment[] = [], targetWorkspace?: string): Promise<{ text: string; images: ImageContent[] }> {
-  if (attachments.length > 5) throw new Error("最多同时发送 5 个附件");
   // 解析根必须是目标会话自己的工作区：跨工作区附件不能拿全局镜像做越界校验
   // （否则要么误报越界，要么把另一个项目的同名文件静默塞进提示词）。
-  const attachmentRoot = targetWorkspace ?? workspace;
-  if (!attachmentRoot) throw new Error("请先打开工作区，再发送消息");
-  const images: ImageContent[] = [];
-  const fileRefs: string[] = [];
-  let rootReal: string | undefined;
-  for (const attachment of attachments) {
-    if (attachment.kind === "image") {
-      if (!imageMimeTypes.has(attachment.mimeType) || !attachment.data || !/^[A-Za-z0-9+/]+=*$/u.test(attachment.data)) throw new Error(`图片附件无效：${attachment.name}`);
-      if (Math.ceil((attachment.data.length * 3) / 4) > 20 * 1024 * 1024) throw new Error(`附件超过 20 MB 限制：${attachment.name}`);
-      images.push({ type: "image", data: attachment.data, mimeType: attachment.mimeType });
-      continue;
-    }
-    const rel = attachment.relativePath || attachment.path;
-    if (!rel || isAbsolute(rel) || rel.split(/[\\/]/u).includes("..")) throw new Error(`附件路径无效：${attachment.name}`);
-    const candidateReal = await realpath(resolve(attachmentRoot, rel));
-    rootReal ??= await realpath(attachmentRoot);
-    const relativeReal = workspaceRelativeAttachment(rootReal, candidateReal);
-    if (!relativeReal || relativeReal === ".." || relativeReal.startsWith(`..${sep}`)) throw new Error(`附件必须位于当前工作区内：${attachment.name}`);
-    const info = await stat(candidateReal);
-    if (!info.isFile()) throw new Error(`附件不是普通文件：${attachment.name}`);
-    if (info.size > 20 * 1024 * 1024) throw new Error(`附件超过 20 MB 限制：${attachment.name}`);
-    fileRefs.push(relativeReal);
-  }
-  const attachmentsBlock = fileRefs.length
-    ? `项目文件附件（请使用 read 工具按需读取）：\n${fileRefs.map((path) => `- ${path}`).join("\n")}`
-    : undefined;
   // 注意：当前任务清单不再进入任何提示词位置。dsh 式单一所有者语义下
   // 清单状态只通过 todo_write 的调用参数出现在对话尾部（纯追加）。
-  return {
-    text: attachmentsBlock ? `${text}\n\n${attachmentsBlock}` : text,
-    images
-  };
+  return preparePromptAttachments(text, attachments, targetWorkspace ?? workspace);
 }
 
 /**
@@ -8532,6 +9010,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         // The record may have been parked (still live — update it so the dot
         // resolves) or torn down (workspace removal — nothing left to update).
         if (!liveSessions.has(record.session.sessionId)) return;
+        flushTurnSkillUsage(record);
         completeTurn(record);
         record.busy = false;
         record.status = "请求失败";
@@ -8629,7 +9108,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       assertSessionWritable(record);
       if (!record.session.model) throw new Error("请先配置并选择模型，再重新生成");
       if (runActive(record)) throw new Error(record.busy ? "当前话题正在执行，请等待完成或停止后再重新生成" : "上一回合仍在收尾（自动重试 / 压缩上下文），请稍候再重新生成");
-      if (!command.text.trim() && !command.invocations?.length) throw new Error("没有可重新生成的用户消息");
+      if (!command.text.trim() && !command.invocations?.length && !command.attachments?.length) throw new Error("没有可重新生成的用户消息");
       const regeneratedText = command.invocations?.length
         ? runtimeInvocationPrompt(command.invocations, command.text, record)
         : command.text.trim();
@@ -8652,12 +9131,14 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         const target = branch.filter((entry) => {
           if (entry.type !== "message" || entry.message.role !== "user") return false;
           if (command.timestamp !== undefined) return entry.message.timestamp === command.timestamp;
-          const text = userMessageText(entry.message);
-          if (!command.invocations?.length) return text === command.text.trim();
+          const rawText = userMessageText(entry.message);
+          const text = extractFileAttachmentsBlock(rawText).text;
+          if (!command.invocations?.length) return rawText === command.text.trim() || text === command.text.trim();
           // 斜杠调用消息本体是展开后的 prompt：按展示 marker 还原调用清单与共享文本
           // 再比对（skill/命令单调用走 legacy marker，多调用走 invoke marker，同一入口）。
-          const display = parseInvocationPrompt(text);
-          return sameInvocations(display?.invocations, command.invocations) && display?.text === command.text.trim();
+          const display = parseInvocationPrompt(text) ?? parseInvocationPrompt(rawText);
+          return sameInvocations(display?.invocations, command.invocations)
+            && (display?.text === command.text.trim() || (display ? extractFileAttachmentsBlock(display.text).text === command.text.trim() : false));
         }).at(-1);
         if (!target || target.type !== "message") throw new Error("找不到要重新生成的用户消息");
         await regenerateSession.navigateTree(target.id);
@@ -8669,6 +9150,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         await regenerateSession.prompt(regeneratedPrompt.text, regeneratedPrompt.images.length ? { images: regeneratedPrompt.images } : undefined);
       })().catch((error) => {
         if (!liveSessions.has(record.session.sessionId)) return;
+        flushTurnSkillUsage(record);
         completeTurn(record);
         record.busy = false;
         record.status = "请求失败";
@@ -8885,6 +9367,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     }
     case "automation.queue.cancel": {
       const cancelled = automationScheduler?.cancelQueued(command.taskId);
+      if (cancelled) markCancelledBatchTask(command.taskId);
       const rework = automationReworkContexts.get(command.taskId);
       if (cancelled && rework) {
         automationReworkContexts.delete(command.taskId);
@@ -8932,6 +9415,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const runSessionId = automationRunSessions.get(command.id);
       if (!runSessionId) {
         if (automationScheduler?.cancelQueued(command.id)) {
+          markCancelledBatchTask(command.id);
           post({ type: "log", level: "info", message: "已从排队队列取消该任务。" });
           break;
         }
@@ -9954,6 +10438,68 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       });
       break;
     }
+    case "skill.inspect-file": {
+      const skill = nativeSkills.find((item) => item.id === command.id);
+      post({
+        type: "skill-file-preview",
+        preview: skill
+          ? inspectSkillFile(skill, command.path)
+          : { id: command.id, path: command.path, content: "", error: "找不到该 Skill（可能已被删除，点「重载资源」刷新列表）" }
+      });
+      break;
+    }
+    case "skill.reveal": {
+      const skill = nativeSkills.find((item) => item.id === command.id);
+      if (!skill?.filePath) throw new Error("找不到该 Skill 所在目录（请点「重载资源」刷新列表）");
+      post({ type: "open-path", path: dirname(skill.filePath) });
+      break;
+    }
+    case "skill.fork": {
+      const skill = nativeSkills.find((item) => item.id === command.id);
+      if (!skill) throw new Error("找不到要复制的 Skill");
+      await runResourceOperation("正在复制 Skill 到全局目录", async () => {
+        forkSkillToGlobal(skill, join(getAgentDir(), "pidesktop-skills"));
+        workspaceResources.invalidate();
+        syncSkills(workspace);
+        emitResourceCatalog();
+        await refreshActiveSessionForSkills();
+      });
+      break;
+    }
+    case "skill.delete": {
+      const skill = nativeSkills.find((item) => item.id === command.id);
+      if (!skill) throw new Error("找不到要删除的 Skill");
+      await runResourceOperation("正在删除 Skill", async () => {
+        const deleted = deleteLocalSkill(skill, {
+          globalDir: join(getAgentDir(), "pidesktop-skills"),
+          ...(workspace ? { projectDir: resolve(workspace, ".pidesktop-skills") } : {})
+        });
+        // 若该目录曾由商店安装，一并清理账本记录，避免商店页残留「已安装」状态。
+        removeInstallRecord(getAgentDir(), deleted.scope, deleted.deletedDir);
+        if (deleted.scope === "global") workspaceResources.invalidate();
+        else workspaceResources.invalidate(workspace);
+        syncSkills(workspace);
+        emitResourceCatalog();
+        await refreshActiveSessionForSkills();
+      });
+      break;
+    }
+    case "skill.usage.request":
+    case "skill.usage.backfill": {
+      const forceBackfill = command.type === "skill.usage.backfill";
+      void collectAndPublishSkillUsage({ days: command.days, agentId: command.agentId, forceBackfill }).catch((error: unknown) => {
+        post({ type: "error", message: `Skill 调用统计失败：${error instanceof Error ? error.message : String(error)}` });
+      });
+      break;
+    }
+    case "skill.usage.clear": {
+      const { eventsPath, metaPath } = skillUsagePaths(getAgentDir());
+      clearSkillUsageEvents(eventsPath, metaPath);
+      void collectAndPublishSkillUsage({ days: command.days, agentId: command.agentId, forceBackfill: false }).catch((error: unknown) => {
+        post({ type: "error", message: `清空 Skill 调用统计失败：${error instanceof Error ? error.message : String(error)}` });
+      });
+      break;
+    }
     // —— Skill 商店：浏览/安装全部 fire-and-forget（不占串行命令队列），
     // 结果以 skill-store-result 推送回渲染端（错误内联，不走全局 toast）。 ——
     case "skill-store.list":
@@ -10131,6 +10677,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         || (prev?.defaultThinkingLevel ?? "") !== (next?.defaultThinkingLevel ?? "")
         || (prev?.divMode ?? "") !== (next?.divMode ?? "");
       if (settings) settings.personal = next;
+      // 若用户将回报聚合策略切为「逐条即时汇报」，立刻排空此前积压的批次待汇报项。
+      if (effectivePersonalCallbackPolicy(next) === "immediate") {
+        checkPersonalBatchDigests();
+      }
       const allLivePersonal = [...liveSessions.values()].filter((candidate) => candidate.personalMode);
       const livePersonal = activeRuntime?.personalMode ? activeRuntime : allLivePersonal[0];
       const resolvedPersonal = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], next);
@@ -10225,6 +10775,22 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       personalReliability?.resetFailedCallbacksForRetry(Date.now());
       emitPersonalStatus();
       await pumpPersonalCallbackOutbox();
+      break;
+    }
+    case "personal.callbacks.flush": {
+      if (personalReliability) {
+        if (command.batchId) {
+          flushPersonalBatch(command.batchId, { forceProgress: true });
+        } else {
+          for (const batch of personalReliability.listBatches()) {
+            if (batch.pendingPayloads.length > 0) {
+              flushPersonalBatch(batch.batchId, { forceProgress: true });
+            }
+          }
+        }
+        emitPersonalStatus();
+        await pumpPersonalCallbackOutbox();
+      }
       break;
     }
     case "personal.proposal.resolve": {

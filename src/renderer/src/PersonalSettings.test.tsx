@@ -170,4 +170,44 @@ describe("PersonalSettings · 对外通道关闭态", () => {
     expect(reopenedSave.settings.channelEnabled).toBeUndefined();
     expect(reopenedSave.settings.primaryChannelId).toBe("feishu");
   });
+
+  it("多任务后台回报方式开关：默认阶段播报+汇总，可切仅全部完成/逐条即时并保存播报间隔", async () => {
+    render(makeSettings({ enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace" }));
+
+    const digestRadio = buttonByText("阶段播报 + 全部完成汇总（推荐）");
+    expect(digestRadio.getAttribute("aria-checked")).toBe("true");
+    const intervalSelect = container.querySelector<HTMLSelectElement>('select[aria-label="阶段播报间隔"]')!;
+    expect(intervalSelect).not.toBeNull();
+    expect(intervalSelect.value).toBe("180");
+
+    // 调整播报间隔为 5 分钟（300s）并保存。
+    act(() => {
+      intervalSelect.value = "300";
+      intervalSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      saveButton().click();
+    });
+    const digestSave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(digestSave.settings.callbackPolicy).toBeUndefined();
+    expect(digestSave.settings.callbackDigestIntervalSeconds).toBe(300);
+
+    // 切换到「仅全部完成后统一汇总」：隐藏间隔下拉，保存 callbackPolicy="batch-only"。
+    act(() => buttonByText("仅全部完成后统一汇总").click());
+    expect(container.querySelector('select[aria-label="阶段播报间隔"]')).toBeNull();
+    await act(async () => {
+      saveButton().click();
+    });
+    const batchOnlySave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(batchOnlySave.settings.callbackPolicy).toBe("batch-only");
+    expect(batchOnlySave.settings.callbackDigestIntervalSeconds).toBeUndefined();
+
+    // 切换到「逐条即时汇报」：保存 callbackPolicy="immediate"。
+    act(() => buttonByText("逐条即时汇报").click());
+    await act(async () => {
+      saveButton().click();
+    });
+    const immediateSave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(immediateSave.settings.callbackPolicy).toBe("immediate");
+  });
 });
