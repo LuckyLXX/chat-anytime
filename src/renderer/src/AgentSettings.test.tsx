@@ -94,7 +94,7 @@ interface Handlers {
   toolOverride: Array<[string, boolean]>;
 }
 
-function render(overrides: { activeAgentId?: string; selectedAgentId?: string; agents?: AgentProfile[] } = {}): Handlers {
+function render(overrides: { activeAgentId?: string; selectedAgentId?: string; agents?: AgentProfile[]; resources?: ResourceCatalog } = {}): Handlers {
   const handlers: Handlers = { selects: [], creates: 0, saved: 0, duplicated: 0, archived: 0, updates: [], skillOverride: [], toolOverride: [] };
   act(() => {
     root.render(
@@ -104,7 +104,7 @@ function render(overrides: { activeAgentId?: string; selectedAgentId?: string; a
         selectedAgentId={overrides.selectedAgentId ?? "default"}
         models={models}
         providers={providers}
-        resources={resources}
+        resources={overrides.resources ?? resources}
         onSelect={(id) => handlers.selects.push(id)}
         onCreate={() => { handlers.creates += 1; }}
         onUpdate={(patch) => handlers.updates.push(patch)}
@@ -257,6 +257,27 @@ describe("Skill 与工具开关", () => {
     const target = rows.find((row) => row.textContent!.includes("rolldek-image"))!;
     click(target.querySelector("input")!);
     expect(handlers.skillOverride).toEqual([["skill:rolldek-image", true]]);
+  });
+
+  it("全局已停用的 Skill 在角色页不显示为已选且禁用勾选，标注「全局停用」", () => {
+    const disabledResources: ResourceCatalog = {
+      ...resources,
+      skills: [
+        ...resources.skills,
+        { id: "skill:global-off", slug: "global-off", name: "全局停用测试", description: "测试", source: "用户资源", scope: "global", defaultEnabled: true, enabled: false, toggleable: true, disableModelInvocation: false }
+      ]
+    };
+    const handlers = render({ resources: disabledResources });
+    const chips = [...container.querySelectorAll(".agent-chip")].map((el) => el.textContent);
+    expect(chips.join(" ")).not.toContain("全局停用测试");
+    const row = [...container.querySelectorAll(".agent-picker-list label.agent-check")].find((el) => el.textContent!.includes("全局停用测试"))!;
+    expect(row.textContent).toContain("全局停用");
+    expect(row.querySelector<HTMLInputElement>("input")!.checked).toBe(false);
+    expect(row.querySelector<HTMLInputElement>("input")!.disabled).toBe(true);
+    // 全选不应写入全局已停用的 Skill 键
+    const selectAll = [...container.querySelectorAll(".agent-card-actions button")].find((b) => b.textContent === "全选")!;
+    click(selectAll);
+    expect(handlers.updates[0]?.skillOverrides).not.toHaveProperty("skill:global-off");
   });
 
   it("内建工具勾选回写 tools；MCP 已停用的服务器仍可见（带说明）", () => {

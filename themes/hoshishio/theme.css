@@ -350,7 +350,7 @@
 }
 
 /* 无框阅读流（editorial）下彻底隐去底雾，文字纯然浮于天空与星海 */
-html[data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"] {
+:root[data-theme-effective][data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"] {
   background: transparent;
   border-left: 0;
   padding: 4px 0;

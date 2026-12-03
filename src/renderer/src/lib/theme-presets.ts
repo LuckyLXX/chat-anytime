@@ -342,6 +342,55 @@ export function panelOpacityCss(overrides: PanelOpacityOverrides | undefined, sc
   }).join("\n");
 }
 
+/**
+ * Emit explicit user override for `appearance.tune.chatStyle` ("editorial" /
+ * "bubble"). When undefined ("跟随主题"), returns "" so the active theme keeps
+ * its own native bubble styling untouched. Otherwise emits high-specificity
+ * rules injected after `scopeCustomThemeCss` so explicit user choice overrides
+ * custom wallpaper themes like Hoshishio cleanly while honoring `--bubble-alpha`
+ * and preserving the single-Div-bubble anti-double-shell reset.
+ */
+export function chatStyleOverrideCss(
+  chatStyle: "editorial" | "bubble" | undefined,
+  scopeSelector = ":root"
+): string {
+  if (!chatStyle) return "";
+  if (chatStyle === "editorial") {
+    const bubble = `${scopeSelector}[data-theme-effective][data-ui-chat-style="editorial"] .message-assistant[data-role="assistant"] > .message-body[data-part="bubble"]`;
+    return `${bubble} {
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+${bubble}::before,
+${bubble}::after {
+  display: none;
+}`;
+  }
+  const bubble = `${scopeSelector}[data-theme-effective][data-ui-chat-style="bubble"] .message-assistant[data-role="assistant"]:not(.pending-response) > .message-body[data-part="bubble"]`;
+  const wallpaperBubble = `${scopeSelector}[data-theme-effective][data-ui-chat-style="bubble"][data-theme-wallpaper="true"] .message-assistant[data-role="assistant"]:not(.pending-response) > .message-body[data-part="bubble"]`;
+  const htmlOnlySuffix = `:has(> .assistant-share-content > .rich-content > .html-bubble:only-child):not(:has(> .assistant-share-content > .rich-content > .markdown-surface))`;
+  return `${bubble} {
+  padding: 14px 18px;
+  border: 1px solid var(--border-assistant);
+  border-radius: var(--radius-bubble-ai, 14px);
+  background: var(--ai-bubble);
+  box-shadow: var(--shadow-sm);
+}
+${wallpaperBubble} {
+  background: color-mix(in srgb, var(--ai-bubble) var(--bubble-alpha, 80%), transparent);
+}
+${bubble}${htmlOnlySuffix},
+${wallpaperBubble}${htmlOnlySuffix} {
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+}`;
+}
+
 function baseThemeCssForScope(scopeSelector: string): string {
   return `
 ${scopeSelector}[data-theme-effective="light"] {

@@ -66,8 +66,9 @@ const SKILL_SCOPE_TAG: Partial<Record<ResourceCatalog["skills"][number]["scope"]
   project: "项目"
 };
 
-/** 角色级 Skill 生效值：overlay 优先，否则跟随 Skill 自身默认。 */
+/** 角色级 Skill 生效值：全局停用时恒不生效（与运行时 activeSkillsFor 口径一致）；否则 overlay 优先。 */
 function agentSkillEnabled(agent: AgentProfile, skill: ResourceCatalog["skills"][number]): boolean {
+  if (!skill.enabled) return false;
   return agent.skillOverrides?.[skill.id] ?? skill.defaultEnabled;
 }
 
@@ -138,7 +139,7 @@ export function AgentSettings({
   const skills = resources.skills;
   const visibleSkills = useMemo(() => {
     const keyword = skillQuery.trim().toLowerCase();
-    return skills.filter((skill) => !keyword || `${skill.name} ${skill.description}`.toLowerCase().includes(keyword));
+    return skills.filter((skill) => !keyword || `${skill.name} ${skill.slug ?? ""} ${skill.description}`.toLowerCase().includes(keyword));
   }, [skills, skillQuery]);
 
   if (!selectedAgent) {
@@ -150,7 +151,7 @@ export function AgentSettings({
   }
 
   const selectedSkills = skills.filter((skill) => agentSkillEnabled(selectedAgent, skill));
-  const selectableSkills = skills.filter((skill) => skill.toggleable);
+  const selectableSkills = skills.filter((skill) => skill.toggleable && skill.enabled);
   const enabledTools = AGENT_TOOLS.filter((tool) => selectedAgent.tools[tool]);
 
   /**
@@ -170,7 +171,7 @@ export function AgentSettings({
   function setAllSkills(enabled: boolean, list: ResourceCatalog["skills"]): void {
     const overrides: Record<string, boolean> = { ...selectedAgent?.skillOverrides };
     for (const skill of list) {
-      if (skill.toggleable) overrides[skill.id] = enabled;
+      if (skill.toggleable && skill.enabled) overrides[skill.id] = enabled;
     }
     onUpdate({ skillOverrides: overrides });
   }
@@ -311,12 +312,19 @@ export function AgentSettings({
                         ? <p className="agent-empty">没有匹配「{skillQuery.trim()}」的 Skill</p>
                         : visibleSkills.map((skill) => {
                             const checked = agentSkillEnabled(selectedAgent, skill);
+                            const globallyDisabled = !skill.enabled;
+                            const toggleDisabled = !skill.toggleable || globallyDisabled;
+                            const title = !skill.toggleable
+                              ? "该 Skill 由运行时动态提供，不可关闭"
+                              : globallyDisabled
+                                ? "该 Skill 已在「Skill」设置页全局停用；请先在 Skill 页启用"
+                                : skill.description;
                             return (
-                              <label className={checked ? "agent-check on" : "agent-check"} key={skill.id} title={skill.toggleable ? skill.description : "该 Skill 由运行时动态提供，不可关闭"}>
-                                <input type="checkbox" checked={checked} disabled={!skill.toggleable} onChange={(event) => onUpdateSkillOverride(skill.id, event.target.checked)} />
+                              <label className={checked ? "agent-check on" : "agent-check"} key={skill.id} title={title}>
+                                <input type="checkbox" checked={checked} disabled={toggleDisabled} onChange={(event) => onUpdateSkillOverride(skill.id, event.target.checked)} />
                                 <span className="agent-check-box">{checked && <Check size={11} />}</span>
                                 <span className="agent-check-name">{skill.name}</span>
-                                <em>{SKILL_SCOPE_TAG[skill.scope] ?? resourceScopeLabels[skill.scope]}</em>
+                                <em>{globallyDisabled ? "全局停用" : (SKILL_SCOPE_TAG[skill.scope] ?? resourceScopeLabels[skill.scope])}</em>
                               </label>
                             );
                           })}

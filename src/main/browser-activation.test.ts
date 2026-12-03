@@ -133,14 +133,13 @@ describe("browser/ssh 工具族前缀成本", () => {
     expect(tokens).toBeLessThan(3000);
   });
 
-  // 2026-10-14：先加 ssh_trust_fingerprint / ssh_host_save / ssh_host_delete（8 → 11，
-  // 实测 968），同日再加 host_import / group_save / group_delete（11 → 14，实测 1329）。
-  // 2026-12 批量执行：加 ssh_exec_multi / ssh_exec_multi_result（14 → 16，实测 1757）。
-  // 上界随工具数抬到 1.9K；描述仍只写「何时用 + 关键边界」，教程一律落回执。
-  it("ssh 整族仍在 ~0.6–1.9K tokens 量级", () => {
+  // 2026-10-14：8 → 11（968）→ 14（1329）；2026-12 批量执行：14 → 16（1757）。
+  // 2026-12 前缀瘦身：6 个低频 CRUD 合并为 ssh_manage、批量合并为 ssh_batch（含 cancel），
+  // 16 → 10 工具 + 精简 description（教学全落回执），上界从 1.9K 收紧到 1.1K。
+  it("ssh 整族瘦身后仍在 ~0.5–1.1K tokens 量级", () => {
     const tools = buildSshTools({ request: async () => ({ ok: true }) as never, enabled: () => true });
     const tokens = estimateToolTokens(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })));
-    expect(tokens).toBeGreaterThan(600);
-    expect(tokens).toBeLessThan(1900);
+    expect(tokens).toBeGreaterThan(500);
+    expect(tokens).toBeLessThan(1100);
   });
 });

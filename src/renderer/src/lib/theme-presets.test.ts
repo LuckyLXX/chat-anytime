@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BUILTIN_THEMES, THEME_PRESETS, bubbleOpacityCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, scopeCustomThemeCssForPreview, themePresetCss, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./theme-presets";
+import { BUILTIN_THEMES, THEME_PRESETS, bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, scopeCustomThemeCssForPreview, themePresetCss, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./theme-presets";
 
 describe("theme presets", () => {
   it("keeps only the unified default preset backed by built-in light and dark themes", () => {
@@ -86,6 +86,21 @@ describe("theme presets", () => {
       .toBe('.preview[data-theme-wallpaper="true"][data-theme-effective="light"] {\n  --panel-alpha: 100% !important;\n}\n.preview[data-theme-wallpaper="true"][data-theme-effective="dark"] {\n  --panel-alpha: 0% !important;\n}');
     expect(panelOpacityCss(undefined, ".preview")).toBe("");
     expect(panelOpacityCss({ light: Number.NaN }, ".preview")).toBe("");
+  });
+
+  it("emits explicit chatStyle overrides and leaves theme untouched when following theme", () => {
+    expect(chatStyleOverrideCss(undefined, ":root[data-theme-custom]")).toBe("");
+
+    const editorial = chatStyleOverrideCss("editorial", ":root[data-theme-custom]");
+    expect(editorial).toContain(':root[data-theme-custom][data-theme-effective][data-ui-chat-style="editorial"] .message-assistant[data-role="assistant"] > .message-body[data-part="bubble"]');
+    expect(editorial).toContain("background: transparent;");
+    expect(editorial).toContain("::before");
+    expect(editorial).toContain("display: none;");
+
+    const bubble = chatStyleOverrideCss("bubble", ":root[data-theme-custom]");
+    expect(bubble).toContain(':root[data-theme-custom][data-theme-effective][data-ui-chat-style="bubble"] .message-assistant[data-role="assistant"]:not(.pending-response) > .message-body[data-part="bubble"]');
+    expect(bubble).toContain("color-mix(in srgb, var(--ai-bubble) var(--bubble-alpha, 80%), transparent)");
+    expect(bubble).toContain(".html-bubble:only-child");
   });
 
   it("redirects ChatAnyTime mode selectors into a preview scope", () => {
