@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, readFile, symlink, truncate, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { collectPromptAttachments, importExternalAttachment, MAX_ATTACHMENT_BYTES, workspaceRelativeAttachment } from "./attachments.js";
+import { collectPromptAttachments, importExternalAttachment, importImageBuffer, MAX_ATTACHMENT_BYTES, preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
+import { extractFileAttachmentsBlock, IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
 
 describe("attachment path validation", () => {
   it("returns stable workspace-relative paths", () => {
@@ -140,19 +141,43 @@ describe("collectPromptAttachments（附件不挑来源）", () => {
     expect(outcome.errors[0]).toContain("20 MB");
   });
 
-  it("图片即使在工作区外也内联为 base64（模型侧要 data）", async () => {
+  it("工作区外图片内联 base64 的同时复制进 .pidesktop/attachments 并带相对路径", async () => {
     const { root, workspace } = await setup();
     const image = join(root, "shot.PNG");
-    await writeFile(image, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await writeFile(image, pngBytes);
 
     const outcome = await collectPromptAttachments({ workspace, paths: [image] });
 
     expect(outcome.errors).toEqual([]);
-    expect(outcome.attachments[0]).toMatchObject({ kind: "image", name: "shot.PNG", mimeType: "image/png" });
-    expect((outcome.attachments[0] as { data: string }).data.length).toBeGreaterThan(0);
+    const attachment = outcome.attachments[0];
+    if (attachment?.kind !== "image") throw new Error("应为图片附件");
+    expect(attachment).toMatchObject({ kind: "image", name: "shot.PNG", mimeType: "image/png" });
+    expect(attachment.data).toBe(pngBytes.toString("base64"));
+    expect(attachment.relativePath).toMatch(/^\.pidesktop\/attachments\/[a-f0-9]{16}-shot\.PNG$/u);
+    expect(await readFile(join(workspace, ...attachment.relativePath!.split("/")))).toEqual(pngBytes);
   });
 
-  it("没有工作区时图片仍可加，项目文件给出明确提示", async () => {
+  it("工作区内图片直接保留原相对路径，不重复复制到 .pidesktop/attachments", async () => {
+    const { workspace } = await setup();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await mkdir(join(workspace, "docs"));
+    await writeFile(join(workspace, "docs", "diagram.png"), pngBytes);
+
+    const outcome = await collectPromptAttachments({ workspace, paths: [join(workspace, "docs", "diagram.png")] });
+
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.attachments[0]).toMatchObject({
+      kind: "image",
+      name: "diagram.png",
+      mimeType: "image/png",
+      relativePath: "docs/diagram.png",
+      data: pngBytes.toString("base64")
+    });
+    await expect(access(join(workspace, ".pidesktop", "attachments"))).rejects.toThrow();
+  });
+
+  it("没有工作区时图片仍可加（不带 relativePath），项目文件给出明确提示", async () => {
     const { root } = await setup();
     const image = join(root, "paste.png");
     const text = join(root, "note.md");
@@ -163,6 +188,7 @@ describe("collectPromptAttachments（附件不挑来源）", () => {
 
     expect(outcome.attachments).toHaveLength(1);
     expect(outcome.attachments[0]?.kind).toBe("image");
+    expect(outcome.attachments[0]?.kind === "image" ? outcome.attachments[0].relativePath : undefined).toBeUndefined();
     expect(outcome.errors[0]).toContain("请先打开工作区");
   });
 
@@ -173,5 +199,94 @@ describe("collectPromptAttachments（附件不挑来源）", () => {
 
     expect(outcome.attachments).toEqual([]);
     expect(outcome.errors[0]).toContain("附件路径无效");
+  });
+});
+
+describe("preparePromptAttachments（图片路径透传与剪贴板落盘）", () => {
+  async function setup(): Promise<{ root: string; workspace: string }> {
+    const root = await mkdtemp(join(tmpdir(), "pidesktop-prepare-attach-"));
+    const workspace = join(root, "workspace");
+    await mkdir(workspace);
+    return { root, workspace };
+  }
+
+  it("剪贴板纯图片（无 relativePath）在发送时落盘到 .pidesktop/attachments 并将路径交给模型", async () => {
+    const { workspace } = await setup();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+    const payload = await preparePromptAttachments(
+      "把这张图替换到文档里",
+      [{ kind: "image", name: "剪贴板图片", mimeType: "image/png", size: pngBytes.byteLength, data: pngBytes.toString("base64") }],
+      workspace
+    );
+
+    expect(payload.images).toEqual([{ type: "image", data: pngBytes.toString("base64"), mimeType: "image/png" }]);
+    expect(payload.text).toContain(IMAGE_ATTACHMENTS_HEADER);
+    const parsed = extractFileAttachmentsBlock(payload.text);
+    expect(parsed.text).toBe("把这张图替换到文档里");
+    expect(parsed.attachments).toEqual([]);
+    expect(parsed.imagePaths).toHaveLength(1);
+    expect(parsed.imagePaths[0]).toMatch(/^\.pidesktop\/attachments\/[a-f0-9]{16}-剪贴板图片\.png$/u);
+    expect(await readFile(join(workspace, ...parsed.imagePaths[0]!.split("/")))).toEqual(pngBytes);
+  });
+
+  it("工作区内图片直接透传原相对路径，不产生副本", async () => {
+    const { workspace } = await setup();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 8, 7]);
+    await mkdir(join(workspace, "assets"));
+    await writeFile(join(workspace, "assets", "logo.png"), pngBytes);
+
+    const payload = await preparePromptAttachments(
+      "更新封面图",
+      [{ kind: "image", name: "logo.png", mimeType: "image/png", size: pngBytes.byteLength, data: pngBytes.toString("base64"), relativePath: "assets/logo.png" }],
+      workspace
+    );
+
+    const parsed = extractFileAttachmentsBlock(payload.text);
+    expect(parsed.text).toBe("更新封面图");
+    expect(parsed.imagePaths).toEqual(["assets/logo.png"]);
+    await expect(access(join(workspace, ".pidesktop", "attachments"))).rejects.toThrow();
+  });
+
+  it("普通文件与图片混发时两类清单均保留且互不混淆", async () => {
+    const { workspace } = await setup();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 5, 6]);
+    await writeFile(join(workspace, "doc.md"), "# doc", "utf8");
+
+    const payload = await preparePromptAttachments(
+      "把图插入 doc.md",
+      [
+        { kind: "file", name: "doc.md", path: "doc.md", relativePath: "doc.md", size: 5 },
+        { kind: "image", name: "paste.png", mimeType: "image/png", size: pngBytes.byteLength, data: pngBytes.toString("base64") }
+      ],
+      workspace
+    );
+
+    const parsed = extractFileAttachmentsBlock(payload.text);
+    expect(parsed.text).toBe("把图插入 doc.md");
+    expect(parsed.attachments).toEqual([{ kind: "file", name: "doc.md", relativePath: "doc.md" }]);
+    expect(parsed.imagePaths).toHaveLength(1);
+    expect(parsed.imagePaths[0]).toMatch(/^\.pidesktop\/attachments\/[a-f0-9]{16}-paste\.png$/u);
+  });
+
+  it("拒绝伪造的越界图片 relativePath", async () => {
+    const { workspace } = await setup();
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+
+    await expect(
+      preparePromptAttachments(
+        "看图",
+        [{ kind: "image", name: "evil.png", mimeType: "image/png", size: pngBytes.byteLength, data: pngBytes.toString("base64"), relativePath: "../outside.png" }],
+        workspace
+      )
+    ).rejects.toThrow("附件路径无效");
+  });
+
+  it("importImageBuffer 幂等落盘相同内容", async () => {
+    const { workspace } = await setup();
+    const data = Buffer.from([1, 2, 3, 4]);
+    const first = await importImageBuffer(workspace, data, "截图", "image/webp");
+    const second = await importImageBuffer(workspace, data, "截图", "image/webp");
+    expect(first).toBe(second);
+    expect(first).toMatch(/^\.pidesktop\/attachments\/[a-f0-9]{16}-截图\.webp$/u);
   });
 });

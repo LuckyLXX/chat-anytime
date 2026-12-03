@@ -1,5 +1,13 @@
 import type { ChatMessage } from "../../../shared/protocol";
+import { parseScheduledReminderText } from "../../../shared/automation";
 import { parsePersonalTaskCallbackText } from "../../../shared/personal";
+import {
+  cleanAttachmentDisplayName,
+  extractFileAttachmentsBlock,
+  isImageOnlyQueuePlaceholder,
+  parseBrowserPickText,
+  parsePreviewSelectionText
+} from "../../../shared/user-message-display";
 
 /** 兜底预览长度；调用方可通过 buildTurnSummaries 的 maxPreviewChars 覆盖。 */
 export const DEFAULT_TURN_PREVIEW_CHARS = 120;
@@ -51,10 +59,39 @@ function previewOf(message: ChatMessage, maxChars: number): string {
   const cached = previewCache.get(message)?.get(maxChars);
   if (cached !== undefined) return cached;
   const rawText = collectText(message.blocks);
-  const taskCallback = message.role === "user" ? parsePersonalTaskCallbackText(rawText) : undefined;
-  const preview = taskCallback
-    ? truncatePreview(`回报：${taskCallback.taskName}（${taskCallback.statusLabel}）`, maxChars)
-    : truncatePreview(rawText, maxChars);
+  let preview: string;
+  if (message.role === "user") {
+    const taskCallback = parsePersonalTaskCallbackText(rawText);
+    if (taskCallback) {
+      preview = truncatePreview(`回报：${taskCallback.taskName}（${taskCallback.statusLabel}）`, maxChars);
+    } else {
+      const hasImages = message.blocks.some((block) => block.type === "image");
+      const stripped = extractFileAttachmentsBlock(rawText);
+      const attachmentNames = [
+        ...(message.attachments?.map((item) => item.name) ?? []),
+        ...stripped.attachments.map((item) => item.name)
+      ].filter((name, idx, list) => Boolean(name) && list.indexOf(name) === idx);
+      const cleanText = isImageOnlyQueuePlaceholder(stripped.text, hasImages) ? "" : stripped.text;
+      const scheduled = parseScheduledReminderText(cleanText);
+      const selection = scheduled ? undefined : parsePreviewSelectionText(cleanText);
+      const browserPick = scheduled || selection ? undefined : parseBrowserPickText(cleanText);
+      if (scheduled) {
+        preview = truncatePreview(`定时：${scheduled.title || scheduled.body}`, maxChars);
+      } else if (selection) {
+        preview = truncatePreview(`修改选区（${cleanAttachmentDisplayName(selection.source)}）：${selection.feedback}`, maxChars);
+      } else if (browserPick) {
+        preview = truncatePreview(`浏览器元素：${browserPick.note || browserPick.element}`, maxChars);
+      } else if (cleanText.trim()) {
+        preview = truncatePreview(cleanText, maxChars);
+      } else if (attachmentNames.length > 0) {
+        preview = truncatePreview(`附件：${attachmentNames.join("、")}`, maxChars);
+      } else {
+        preview = "";
+      }
+    }
+  } else {
+    preview = truncatePreview(rawText, maxChars);
+  }
   const byLength = previewCache.get(message);
   if (byLength) byLength.set(maxChars, preview);
   else previewCache.set(message, new Map([[maxChars, preview]]));

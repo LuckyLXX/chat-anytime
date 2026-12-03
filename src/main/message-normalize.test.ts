@@ -4,6 +4,7 @@ import { buildCommandPrompt } from "./command-catalog.js";
 import { buildMultiInvocationPrompt } from "./invocation-prompt.js";
 import { buildSkillPrompt } from "./skill-prompt.js";
 import { normalizeMessages, resetNormalizeCacheForTest } from "./message-normalize.js";
+import { IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
 
 function user(text: string, timestamp: number): AgentMessage {
   return { role: "user", content: text, timestamp } as unknown as AgentMessage;
@@ -159,5 +160,59 @@ describe("normalizeMessages 斜杠调用徽标", () => {
     const result = normalizeMessages([withImage]);
     expect(result[0]?.invocations).toEqual([{ kind: "command", name: "截图分析" }]);
     expect(result[0]?.blocks).toEqual([{ type: "text", text: "看这张图" }, { type: "image", data: "abc", mimeType: "image/png" }]);
+  });
+
+  it("用户文件附件提示词被剥离到 attachments，正文与哈希前缀保持干净", () => {
+    const prompt = [
+      "请分析这几个文件",
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- .pidesktop/attachments/0123456789abcdef-需求.docx",
+      "- src/index.ts"
+    ].join("\n");
+    const result = normalizeMessages([user(prompt, 3)]);
+    expect(result[0]?.blocks).toEqual([{ type: "text", text: "请分析这几个文件" }]);
+    expect(result[0]?.attachments).toEqual([
+      { kind: "file", name: "需求.docx", relativePath: ".pidesktop/attachments/0123456789abcdef-需求.docx" },
+      { kind: "file", name: "src/index.ts".split("/").at(-1)!, relativePath: "src/index.ts" }
+    ]);
+  });
+
+  it("Skill/命令与文件附件同时发送时，附件不被 invocation 解析吞掉", () => {
+    const innerText = "审查一下\n\n项目文件附件（请使用 read 工具按需读取）：\n- src/app.ts";
+    const prompt = buildMultiInvocationPrompt(
+      [{ kind: "skill", name: "review" }],
+      innerText,
+      "展开正文"
+    );
+    const result = normalizeMessages([user(prompt, 4)]);
+    expect(result[0]?.invocations).toEqual([{ kind: "skill", name: "review" }]);
+    expect(result[0]?.blocks).toEqual([{ type: "text", text: "审查一下" }]);
+    expect(result[0]?.attachments).toEqual([
+      { kind: "file", name: "app.ts", relativePath: "src/app.ts" }
+    ]);
+  });
+
+  it("用户图片附件本地路径提示词在气泡展示层被剥离，不污染正文也不重复生成文件卡片", () => {
+    const prompt = [
+      "把这张图插进文档",
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/0123456789abcdef-剪贴板图片.png"
+    ].join("\n");
+    const withImage = {
+      role: "user",
+      content: [
+        { type: "text", text: prompt },
+        { type: "image", data: "YWJj", mimeType: "image/png" }
+      ],
+      timestamp: 5
+    } as unknown as AgentMessage;
+    const result = normalizeMessages([withImage]);
+    expect(result[0]?.blocks).toEqual([
+      { type: "text", text: "把这张图插进文档" },
+      { type: "image", data: "YWJj", mimeType: "image/png" }
+    ]);
+    expect(result[0]?.attachments).toBeUndefined();
   });
 });

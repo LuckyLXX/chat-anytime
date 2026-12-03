@@ -20,16 +20,19 @@ import {
   FileDiff,
   Folder,
   FolderOpen,
+  Globe2,
   Image as ImageIcon,
   Layers,
   LoaderCircle,
   MessageCircle,
   MessageSquarePlus,
   PackageOpen,
+  Paperclip,
   Pencil,
   Play,
   Plus,
   Puzzle,
+  Quote,
   RefreshCw,
   Share2,
   ShieldAlert,
@@ -69,7 +72,7 @@ import { delegationRoleLabels, extensionCalloutTitle, sessionRunStatusLabels, th
 import { THINKING_LEVELS, thinkingLevelDraftFrom, thinkingLevelMapFromDraft, thinkingLevelMenu, type ThinkingLevelDraft } from "../../shared/thinking-levels";
 import { CodeBlock, RichContent } from "./components/RichContent";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
-import { FileTypeIcon } from "./components/FileTypeIcon";
+import { FileTypeIcon, fileExtensionBadge } from "./components/FileTypeIcon";
 import { ImageLightbox } from "./components/ImageLightbox";
 import { ModelMenu } from "./components/ModelMenu";
 import { QuestionPanel } from "./components/QuestionPanel";
@@ -87,12 +90,22 @@ import { TIMELINE_LIVE_MARGIN, TIMELINE_WINDOW_MIN_MESSAGES, createTimelineObser
 import { followTimelineBottom } from "./lib/timeline-scroll";
 import { resizeComposerTextarea } from "./lib/composer-input";
 import { findRevealMessage, findRevealTurnKey } from "./lib/reveal";
-import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, writeArgsSummary, type DelegateCallPreview, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
+import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, toolCallTargetSummary, writeArgsSummary, type DelegateCallPreview, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
+import {
+  cleanAttachmentDisplayName,
+  extractFileAttachmentsBlock,
+  formatQueuedMessageDisplay,
+  isImageOnlyQueuePlaceholder,
+  parseBrowserPickText,
+  parsePreviewSelectionText,
+  type NormalizedFileAttachment
+} from "../../shared/user-message-display";
 import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
 import { TurnMinimap } from "./components/TurnMinimap";
 import { shareElementAsImage } from "./lib/share-image";
 import { automationTaskIdFromOutput, parseAutomationCreateArgs } from "./lib/automation-call-preview";
+import { matchSkillSlashQuery, parseRawSkillCommand } from "./lib/skill-slash";
 import { AUTOMATION_LAST_RUN_LABEL, formatElapsed, formatShortTime } from "./lib/automation-task-view";
 import { formatAutomationSchedule, parseScheduledReminderText } from "../../shared/automation";
 import {
@@ -131,7 +144,7 @@ type SlashCommand = {
   label: string;
   description: string;
 } & (
-  | { kind: "skill"; skillName: string }
+  | { kind: "skill"; skillName: string; skillSlug?: string }
   | { kind: "command"; command: SessionTargetCommand }
   | { kind: "custom"; commandName: string }
   | { kind: "new" }
@@ -180,6 +193,8 @@ export interface PaneComposerApi {
   focus(): void;
   /** 在草稿末尾追加文本块；已选 Skill/编辑态一并复位。 */
   insertText(text: string): void;
+  /** 选中指定 Skill chip 并可选预填提示词（供设置页「新建/优化 Skill」等入口跳转使用）。 */
+  selectSkill(skillName: string, prompt?: string): void;
   /** 追加附件（去重 + 5 个上限），供文件树「添加到聊天」等 App 层入口使用。 */
   addAttachments(attachments: PromptAttachment[]): void;
   /**
@@ -195,8 +210,14 @@ export interface PaneDraftStore {
   save(sessionId: string, text: string): void;
 }
 
+function mentionEntryToken(entry: WorkspaceFileSearchEntry): string {
+  const clean = entry.relativePath.replace(/\/+$/u, "");
+  return entry.kind === "directory" ? `@${clean}/` : `@${clean}`;
+}
+
 function attachmentKey(attachment: PromptAttachment): string {
-  return attachment.kind === "file" ? attachment.relativePath : `${attachment.name}:${attachment.size}`;
+  if (attachment.kind === "file") return attachment.relativePath;
+  return attachment.relativePath ? `image:${attachment.relativePath}` : `${attachment.name}:${attachment.size}`;
 }
 
 function messageText(message: ChatMessage): string {
@@ -283,7 +304,11 @@ function PendingResponse({ label, timing, assistantName, assistantAvatar }: { la
     <article className="message message-assistant pending-response" data-role="assistant">
       <AgentAvatar name={assistantName} avatar={assistantAvatar} className="message-avatar pi-avatar" part="avatar" />
       <div className="message-body message-bubble pending-response-body" data-part="bubble">
-        <div className="response-progress"><LoaderCircle size={14} className="spinning" /><span>{label}</span></div>
+        <div className="response-progress pending-pill">
+          <span className="progress-pulse-dot" aria-hidden="true" />
+          <LoaderCircle size={13} className="spinning" />
+          <span>{label}</span>
+        </div>
       </div>
       {timing && <TimingMeta timing={timing} />}
     </article>
@@ -310,22 +335,36 @@ function TaskCallbackCapsule({
     : callback.status === "aborted"
       ? <CircleStop size={13} className="task-callback-status-icon is-aborted" />
       : <AlertCircle size={13} className="task-callback-status-icon is-error" />;
+  const isBatch = Boolean(callback.batchKind);
+  const batchItems = callback.batchItems ?? [];
   const metaParts: string[] = [];
-  if (callback.agentName) metaParts.push(callback.agentName);
-  if (callback.durationText) metaParts.push(callback.durationText);
-  if (callback.changedFileCount && callback.changedFileCount > 0) metaParts.push(`${callback.changedFileCount} 个文件`);
-  if (callback.round && callback.round > 1) metaParts.push(`第 ${callback.round} 轮`);
+  if (isBatch) {
+    if (batchItems.length > 0) metaParts.push(`${batchItems.length} 项明细`);
+    if (callback.batchRunningCount) metaParts.push(`${callback.batchRunningCount} 运行中`);
+    if (callback.batchQueuedCount) metaParts.push(`${callback.batchQueuedCount} 排队`);
+  } else {
+    if (callback.agentName) metaParts.push(callback.agentName);
+    if (callback.durationText) metaParts.push(callback.durationText);
+    if (callback.changedFileCount && callback.changedFileCount > 0) metaParts.push(`${callback.changedFileCount} 个文件`);
+    if (callback.round && callback.round > 1) metaParts.push(`第 ${callback.round} 轮`);
+  }
   const hasDetails = Boolean(
-    callback.workspaceName
+    batchItems.length > 0
+    || callback.workspaceName
     || callback.workspacePath
     || (callback.changedFiles && callback.changedFiles.length > 0)
     || callback.error
     || callback.preview
     || callback.runId
   );
-  const canJumpWorkbench = Boolean(onOpenAutomationWorkbench && (callback.runId || callback.taskId));
+  const canJumpWorkbench = Boolean(onOpenAutomationWorkbench && (callback.runId || callback.taskId || isBatch));
+  const kindLabel = callback.batchKind === "progress"
+    ? "阶段进度"
+    : callback.batchKind === "final"
+      ? "批量回报"
+      : "后台回报";
   return (
-    <div className={`task-callback-wrap${expanded ? " is-expanded" : ""}`} data-status={callback.status}>
+    <div className={`task-callback-wrap${expanded ? " is-expanded" : ""}${isBatch ? " is-batch" : ""}`} data-status={callback.status}>
       <div className="task-callback-bar">
         <button
           type="button"
@@ -336,7 +375,7 @@ function TaskCallbackCapsule({
           onClick={() => { if (hasDetails) setExpanded((open) => !open); }}
         >
           {statusIcon}
-          <span className="task-callback-kind">后台回报</span>
+          <span className="task-callback-kind">{kindLabel}</span>
           <strong className="task-callback-name">{callback.taskName}</strong>
           <span className={`task-callback-status is-${callback.status}`}>{callback.statusLabel}</span>
           {metaParts.length > 0 && <span className="task-callback-meta">{metaParts.join(" · ")}</span>}
@@ -350,7 +389,7 @@ function TaskCallbackCapsule({
           <button
             type="button"
             className="task-callback-jump"
-            title="在任务工作台查看本次运行与交付物"
+            title="在任务工作台查看运行与交付物"
             aria-label={`查看「${callback.taskName}」运行详情`}
             onClick={() => onOpenAutomationWorkbench?.({
               tab: "runs",
@@ -358,13 +397,49 @@ function TaskCallbackCapsule({
               ...(callback.runId ? { highlight: { runId: callback.runId, at: Date.now() } } : {})
             })}
           >
-            <span>查看</span>
+            <span>{isBatch ? "工作台" : "查看"}</span>
             <ArrowUpRight size={12} />
           </button>
         )}
       </div>
       {expanded && hasDetails && (
         <div className="task-callback-details">
+          {batchItems.length > 0 && (
+            <div className="task-callback-batch-list">
+              {batchItems.map((item, idx) => (
+                <div key={`${idx}:${item.runId ?? item.taskId ?? item.taskName}`} className={`task-callback-batch-item is-${item.status}`}>
+                  <div className="task-callback-batch-item-head">
+                    <span className={`task-callback-batch-dot is-${item.status}`} aria-hidden="true" />
+                    <strong className="task-callback-batch-item-name">{item.taskName}</strong>
+                    <span className={`task-callback-status is-${item.status}`}>{item.statusLabel}</span>
+                    <span className="task-callback-batch-item-meta">
+                      {[
+                        item.agentName,
+                        item.workspaceName,
+                        item.durationText,
+                        item.changedFileCount ? `${item.changedFileCount} 文件` : ""
+                      ].filter(Boolean).join(" · ")}
+                    </span>
+                    {onOpenAutomationWorkbench && (item.runId || item.taskId) && (
+                      <button
+                        type="button"
+                        className="task-callback-batch-jump"
+                        title={`查看「${item.taskName}」运行详情`}
+                        onClick={() => onOpenAutomationWorkbench({
+                          tab: "runs",
+                          ...(item.taskId ? { taskId: item.taskId } : {}),
+                          ...(item.runId ? { highlight: { runId: item.runId, at: Date.now() } } : {})
+                        })}
+                      >
+                        <ArrowUpRight size={11} />
+                      </button>
+                    )}
+                  </div>
+                  {item.summary && <p className="task-callback-batch-item-summary">{item.summary}</p>}
+                </div>
+              ))}
+            </div>
+          )}
           {(callback.workspaceName || callback.workspacePath) && (
             <div className="task-callback-detail-row">
               <span className="task-callback-detail-label">工作区</span>
@@ -584,6 +659,7 @@ function ToolCallDetails({ call, execution, streaming, onOpenTranscript }: { cal
   const writeContent = writePreview && writePreview.content.length <= MAX_TOOL_PREVIEW_CHARS ? writePreview.content : undefined;
   const readContent = execution && execution.status === "completed" && readPreview && execution.output && execution.output.length <= MAX_TOOL_PREVIEW_CHARS ? execution.output : undefined;
   const delegation = execution?.delegation;
+  const targetSummary = useMemo(() => (delegation ? undefined : toolCallTargetSummary(call.name, args)), [delegation, call.name, args]);
   // automation_create 的紧凑任务卡：从调用参数先展示标题/触发方式，结果落盘后
   // 用输出里的 `#<id>` 反查当前任务列表（任务被删则标「已删除」）。
   const automationPreview = useMemo(
@@ -624,9 +700,14 @@ function ToolCallDetails({ call, execution, streaming, onOpenTranscript }: { cal
       <summary className="action-timeline-call-summary">
         {delegation
           ? <DelegationSummaryBadge delegation={delegation} preview={delegatePreview} />
-          : <strong>{toolLabel(call.name)}</strong>}
+          : (
+            <span className="action-timeline-call-main">
+              <strong>{toolLabel(call.name)}</strong>
+              {targetSummary && <code className="action-timeline-call-target" title={targetSummary}>{targetSummary}</code>}
+            </span>
+          )}
         {execution?.parentToolCallId && <em className="action-timeline-nested-tag" title="由上一个工具的脚本内调用发起（如 codemode）">脚本内</em>}
-        <span>{toolCallStatusLabel(execution, streaming)}{execution?.completedAt ? ` · ${formatDuration(execution.startedAt, execution.completedAt)}` : ""}</span>
+        <span className="action-timeline-call-status">{toolCallStatusLabel(execution, streaming)}{execution?.completedAt ? ` · ${formatDuration(execution.startedAt, execution.completedAt)}` : ""}</span>
         <ChevronDown size={12} className="action-timeline-call-chevron" />
       </summary>
       <div className="action-timeline-call-detail">
@@ -767,8 +848,15 @@ function ActionTimeline({ message, executions, turnActive, showThinking, thinkin
     <>
       <details className={`action-timeline${stats.active ? " active" : ""}`} data-part="timeline" open={stats.active}>
         <summary className="action-timeline-summary">
-          <span className="action-timeline-summary-title"><Workflow size={15} /><strong>{summary}</strong></span>
-          <span className="action-timeline-summary-meta">{stats.thinkingCount > 0 && `${stats.thinkingCount} 段思考`}{stats.thinkingCount > 0 && stats.toolCount > 0 ? " · " : ""}{stats.toolCount > 0 && `${stats.toolCount} 次工具调用`}{stats.failedCount > 0 && ` · ${stats.failedCount} 个失败`}</span>
+          <span className="action-timeline-summary-title">
+            {stats.active ? <span className="progress-pulse-dot" aria-hidden="true" /> : <Workflow size={14} />}
+            <strong>{summary}</strong>
+          </span>
+          <span className="action-timeline-summary-meta">
+            {stats.thinkingCount > 0 && <span className="action-timeline-pill">{stats.thinkingCount} 段思考</span>}
+            {stats.toolCount > 0 && <span className="action-timeline-pill">{stats.toolCount} 次工具调用</span>}
+            {stats.failedCount > 0 && <span className="action-timeline-pill is-error">{stats.failedCount} 个失败</span>}
+          </span>
           <ChevronDown size={14} className="action-timeline-chevron" />
         </summary>
         <div className="action-timeline-body">
@@ -823,7 +911,7 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
     <details className="reply-files-panel" open>
       <summary>
         <span><PackageOpen size={14} /><strong>交付产物</strong><em>{files.length}</em></span>
-        <span className="reply-files-toggle" aria-hidden="true" />
+        <ChevronDown size={14} className="reply-files-chevron" aria-hidden="true" />
       </summary>
       <div className="reply-files-grid" data-single={visibleFiles.length === 1 ? "true" : undefined}>
         {visibleFiles.map((file) => {
@@ -947,6 +1035,54 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
   );
 }
 
+function fileAttachmentsForMessage(message: ChatMessage): NormalizedFileAttachment[] {
+  const fromField: NormalizedFileAttachment[] = (message.attachments ?? [])
+    .filter((item) => item.kind === "file")
+    .map((item) => ({
+      kind: "file" as const,
+      name: item.name || cleanAttachmentDisplayName(item.relativePath ?? ""),
+      relativePath: item.relativePath ?? item.name
+    }));
+  const fromText = extractFileAttachmentsBlock(messageText(message)).attachments;
+  if (fromText.length === 0) return fromField;
+  const seen = new Set(fromField.map((item) => item.relativePath));
+  const merged = [...fromField];
+  for (const item of fromText) {
+    if (seen.has(item.relativePath)) continue;
+    seen.add(item.relativePath);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function fileAttachmentSubtitle(relativePath: string, name: string): string {
+  const normalized = relativePath.replaceAll("\\", "/");
+  const ext = fileExtensionBadge(name);
+  if (normalized.startsWith(".pidesktop/attachments/")) {
+    return ext ? `${ext} · 外部导入` : "外部导入";
+  }
+  const slash = normalized.lastIndexOf("/");
+  if (slash > 0) {
+    const dir = normalized.slice(0, slash);
+    return ext ? `${ext} · ${dir}` : dir;
+  }
+  return ext ?? "工作区文件";
+}
+
+function cleanUserDisplayText(message: ChatMessage): {
+  text: string;
+  fileAttachments: NormalizedFileAttachment[];
+} {
+  const raw = messageText(message);
+  const stripped = extractFileAttachmentsBlock(raw);
+  const hasImages = message.blocks.some((block) => block.type === "image");
+  const clean = isImageOnlyQueuePlaceholder(stripped.text, hasImages) ? "" : stripped.text;
+  return {
+    text: clean,
+    fileAttachments: fileAttachmentsForMessage(message)
+  };
+}
+
 // Memoized so an unchanged message bubble (stable ChatMessage reference from
 // the store's uuid-based reuse) is skipped during high-frequency streaming
 // updates that only mutate other bubbles.
@@ -979,7 +1115,9 @@ export const MessageView = memo(function MessageView({ message, executions, work
       <article ref={rootRef} className="message message-extension" data-role="extension" data-turn-key={turnKey} data-revealed={revealed || undefined}>
         <div className="message-avatar extension-avatar" data-part="avatar"><Puzzle size={16} /></div>
         <div className="message-body extension-message-callout" data-part="bubble">
-          <strong>{extensionCalloutTitle(message.extension?.customType, message.extension?.details)}</strong>
+          <div className="extension-callout-head">
+            <span className="extension-callout-pill">{extensionCalloutTitle(message.extension?.customType, message.extension?.details)}</span>
+          </div>
           {images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-extension-image-${index}`} block={block} />)}</div>}
           {text && <RichContent streaming={false} artifactPrefix={`${message.id}-extension`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace}>{text}</RichContent>}
         </div>
@@ -998,16 +1136,133 @@ export const MessageView = memo(function MessageView({ message, executions, work
         </article>
       );
     }
+    const { text: cleanBaseText, fileAttachments } = cleanUserDisplayText(message);
     // @文件引用在气泡里渲染为 chip 行（同 skill badge），正文去掉路径尾巴；
     // 复制/编辑仍用原始全文，重新发送后同样回环成 chip。
-    const { mentions, body } = extractMentionTokens(text);
+    const { mentions, body } = extractMentionTokens(cleanBaseText);
     // 定时任务投递消息：气泡里只展示任务名徽标 + 提示词正文，保留完整原文用于复制/编辑。
     const scheduled = parseScheduledReminderText(body);
     const displayBody = scheduled ? scheduled.body : body;
+    const previewSelection = scheduled ? undefined : parsePreviewSelectionText(displayBody);
+    const browserPick = scheduled || previewSelection ? undefined : parseBrowserPickText(displayBody);
+    const hasMetaChips = Boolean(message.invocations?.length || scheduled || mentions.length > 0);
     return (
       <article ref={rootRef} className="message message-user" data-role="user" data-turn-key={turnKey} data-revealed={revealed || undefined}>
         <div className="message-avatar user-avatar" data-part="avatar">我</div>
-        <div className="message-body message-bubble" data-part="bubble">{message.invocations?.map((item) => <div className="message-skill-badge" key={`${item.kind}:${item.name}`}>{item.kind === "skill" ? <Puzzle size={13} /> : <Zap size={13} />}<strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong></div>)}{mentions.length > 0 && <div className="message-mention-badges">{mentions.map((token) => <span className="message-skill-badge" key={token} title={token}><File size={13} /><strong>{token}</strong></span>)}</div>}{images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-image-${index}`} block={block} />)}</div>}{scheduled && <div className="message-skill-badge message-schedule-badge"><Clock size={13} /><strong>定时任务{scheduled.title ? ` · ${scheduled.title}` : ""}</strong></div>}{displayBody && <p className="user-text">{displayBody}</p>}{!isControlMessage && <div className="message-actions" data-part="actions"><button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button><button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button></div>}</div>
+        <div className="message-body message-bubble" data-part="bubble">
+          {hasMetaChips && (
+            <div className="message-user-chips">
+              {message.invocations?.map((item) => (
+                <span className={`message-skill-badge msg-chip is-${item.kind}`} key={`${item.kind}:${item.name}`}>
+                  {item.kind === "skill" ? <Puzzle size={12} /> : <Zap size={12} />}
+                  <strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong>
+                </span>
+              ))}
+              {scheduled && (
+                <span className="message-skill-badge message-schedule-badge msg-chip is-schedule">
+                  <Clock size={12} />
+                  <strong>定时任务{scheduled.title ? ` · ${scheduled.title}` : ""}</strong>
+                </span>
+              )}
+              {mentions.length > 0 && (
+                <div className="message-mention-badges">
+                  {mentions.map((token) => {
+                    const isFolder = token.endsWith("/") || token.endsWith("\\");
+                    const cleanPath = token.replace(/[\\/]+$/u, "");
+                    const label = isFolder
+                      ? `${cleanAttachmentDisplayName(cleanPath) || cleanPath}/`
+                      : (cleanAttachmentDisplayName(token) || token);
+                    return (
+                      <button
+                        type="button"
+                        className={`message-skill-badge msg-chip is-mention${isFolder ? " is-folder" : ""}`}
+                        key={token}
+                        title={isFolder ? (workspace ? `在文件管理器中打开目录：${token}` : token) : (workspace ? `打开引用文件：${token}` : token)}
+                        onClick={() => {
+                          if (!workspace) return;
+                          if (isFolder) {
+                            if (cleanPath) void window.piDesktop.revealInExplorer?.(workspace, cleanPath).catch(() => undefined);
+                            return;
+                          }
+                          onOpenFile(token, workspace);
+                        }}
+                      >
+                        {isFolder ? <Folder size={13} className="mention-folder-icon" /> : <FileTypeIcon path={token} size={13} />}
+                        <strong>{label}</strong>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          {fileAttachments.length > 0 && (
+            <div className="message-user-attachments">
+              {fileAttachments.map((file) => (
+                <button
+                  type="button"
+                  className="message-attachment-card"
+                  key={file.relativePath}
+                  title={workspace ? `打开附件：${file.relativePath}` : file.relativePath}
+                  onClick={() => { if (workspace) onOpenFile(file.relativePath, workspace); }}
+                >
+                  <FileTypeIcon path={file.relativePath || file.name} size={16} tile />
+                  <span className="message-attachment-meta">
+                    <strong>{file.name}</strong>
+                    <small>{fileAttachmentSubtitle(file.relativePath, file.name)}</small>
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-image-${index}`} block={block} />)}</div>}
+          {previewSelection ? (
+            <>
+              <details className="message-context-card is-selection">
+                <summary className="message-context-summary">
+                  <Quote size={12} className="message-context-icon" />
+                  <span className="message-context-tag">选区修改</span>
+                  <FileTypeIcon path={previewSelection.source} size={12} />
+                  <strong className="message-context-source" title={previewSelection.source}>{cleanAttachmentDisplayName(previewSelection.source) || previewSelection.source}</strong>
+                  <span className="message-context-preview">{previewSelection.selectedText}</span>
+                  <ChevronDown size={12} className="message-context-chevron" />
+                </summary>
+                <div className="message-context-body">
+                  <div className="message-context-meta">来源：{previewSelection.source}</div>
+                  <pre className="message-context-snippet">{previewSelection.selectedText}</pre>
+                </div>
+              </details>
+              {previewSelection.feedback && <p className="user-text">{previewSelection.feedback}</p>}
+            </>
+          ) : browserPick ? (
+            <>
+              <details className="message-context-card is-browser">
+                <summary className="message-context-summary">
+                  <Globe2 size={12} className="message-context-icon" />
+                  <span className="message-context-tag">浏览器元素</span>
+                  <strong className="message-context-source" title={browserPick.element}>{browserPick.element}</strong>
+                  <span className="message-context-preview" title={browserPick.url}>{browserPick.url}</span>
+                  <ChevronDown size={12} className="message-context-chevron" />
+                </summary>
+                <div className="message-context-body">
+                  <div className="message-context-meta">页面：{browserPick.url}</div>
+                  {browserPick.path && <div className="message-context-meta">路径：{browserPick.path}</div>}
+                  {browserPick.href && <div className="message-context-meta">链接：{browserPick.href}</div>}
+                  {browserPick.snippet && <pre className="message-context-snippet">{browserPick.snippet}</pre>}
+                </div>
+              </details>
+              {browserPick.note && <p className="user-text">{browserPick.note}</p>}
+            </>
+          ) : (
+            displayBody && <p className="user-text">{displayBody}</p>
+          )}
+        </div>
+        {!isControlMessage && (
+          <div className="message-actions" data-part="actions">
+            <button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button>
+            <button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button>
+          </div>
+        )}
       </article>
     );
   }
@@ -1018,12 +1273,18 @@ export const MessageView = memo(function MessageView({ message, executions, work
       <div className="message-body message-bubble" data-part="bubble">
         <div className="assistant-share-content" ref={shareTargetRef}>
           <ActionTimeline message={message} executions={executions} turnActive={turnActive} showThinking={showThinking} thinkingLabel={hiddenThinkingLabel} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} timing={timing} onOpenTranscript={onOpenTranscript} workspace={workspace} />
-          {message.error && <p className="inline-error"><AlertCircle size={15} />{message.error}</p>}
-          {message.aborted && <p className="inline-abort"><CircleStop size={14} />已停止生成</p>}
+          {message.error && <p className="inline-error"><AlertCircle size={15} /><span>{message.error}</span></p>}
+          {message.aborted && <p className="inline-abort"><CircleStop size={14} /><span>已停止生成</span></p>}
         </div>
         {changedFiles.length > 0 && <ChangedFilesPanel files={changedFiles} workspace={workspace} onOpenFile={onOpenFile} onOpenDiff={onOpenDiff} onRollback={onRollback} rollbackStates={rollbackStates} rollbackDisabled={busy} />}
-        {!isControlMessage && !message.streaming && !busy && <div className="message-actions" data-part="actions"><button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button><button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>{hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}</div>}
       </div>
+      {!isControlMessage && !message.streaming && !busy && (
+        <div className="message-actions" data-part="actions">
+          <button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button>
+          <button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>
+          {hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}
+        </div>
+      )}
       {timing && (isControlMessage ? <CompactTimingMeta timing={timing} /> : <TimingMeta timing={timing} />)}
     </article>
   );
@@ -1420,7 +1681,8 @@ export const ConversationPane = memo(function ConversationPane({
       label: skill.name,
       description: skill.description || "调用 Skill",
       kind: "skill",
-      skillName: skill.name
+      skillName: skill.name,
+      ...(skill.slug ? { skillSlug: skill.slug } : {})
     }));
     return [...fixed, ...commands, ...skills];
   }, [resources.commands, resources.skills, data.planMode, data.computerMode, data.teamMode]);
@@ -1435,15 +1697,23 @@ export const ConversationPane = memo(function ConversationPane({
 
   const slashMatches = useMemo(() => {
     if (!slashToken) return [];
-    return slashCommands.filter((cmd) => {
+    const nonSkills: SlashCommand[] = [];
+    const matchedSkills: Array<{ cmd: SlashCommand; rank: number; order: number }> = [];
+    slashCommands.forEach((cmd, order) => {
+      if (cmd.kind === "skill") {
+        const rank = matchSkillSlashQuery({ name: cmd.skillName, slug: cmd.skillSlug }, slashToken, invocations.length > 0);
+        if (rank !== undefined) matchedSkills.push({ cmd, rank, order });
+        return;
+      }
       const trigger = cmd.trigger.toLowerCase();
       // 完全匹配时收起菜单（用户把名字敲完了，Enter 就是直接发）；已挂 chips 时不收起
       // ——否则「已选 Skill 后再敲 /compact」会把指令当参数发给模型。
-      if (trigger.startsWith(slashToken) && (trigger !== slashToken || invocations.length > 0)) return true;
-      // 裸名匹配：/design 也能命中 /skill:design-xxx（去掉开头的 / 再比对）
-      if (cmd.kind === "skill") return cmd.skillName.toLowerCase().startsWith(slashToken.slice(1));
-      return false;
+      if (trigger.startsWith(slashToken) && (trigger !== slashToken || invocations.length > 0)) {
+        nonSkills.push(cmd);
+      }
     });
+    matchedSkills.sort((left, right) => (left.rank - right.rank) || (left.order - right.order));
+    return [...nonSkills, ...matchedSkills.map((item) => item.cmd)];
   }, [slashToken, slashCommands, invocations.length]);
 
   // 候选框按「会话指令 / 技能」分组渲染；flatIndex 保持键盘导航指向扁平 slashMatches。
@@ -1956,6 +2226,12 @@ export const ConversationPane = memo(function ConversationPane({
         setEditingMessageTimestamp(undefined);
         focus();
       },
+      selectSkill: (skillName, prompt) => {
+        setInvocations([{ kind: "skill", name: skillName }]);
+        setInput(prompt ?? "");
+        setEditingMessageTimestamp(undefined);
+        focus();
+      },
       addAttachments: (incoming) => {
         mergeIncomingAttachments(incoming);
         focus();
@@ -2039,19 +2315,19 @@ export const ConversationPane = memo(function ConversationPane({
       return;
     }
     // 没有 chips 时兼容裸输入直达（菜单在完全匹配时会收起）：/skill:名字 要求、
-    // /命令名 参数。名字必须命中资源目录里已发现的命令，否则当作普通文本发出去。
-    const skillMatch = invocations.length === 0 ? text.match(/^\/skill:([^\s]+)(?:\s+([\s\S]*))?$/u) : null;
+    // /命令名 参数。Skill 走最长前缀匹配（容忍带空格的技能名与 slug），命令名必须命中已发现列表。
+    const rawSkill = invocations.length === 0 ? parseRawSkillCommand(text, resources.skills) : undefined;
     const commandMatch = invocations.length === 0 ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
-    const rawCommandName = commandMatch && resources.commands.some((entry) => entry.name === commandMatch[1]) ? commandMatch[1] : undefined;
+    const rawCommandName = !rawSkill && commandMatch && resources.commands.some((entry) => entry.name === commandMatch[1]) ? commandMatch[1] : undefined;
     const resolved: SlashInvocation[] = invocations.length > 0
       ? invocations
-      : skillMatch?.[1]
-        ? [{ kind: "skill", name: skillMatch[1] }]
+      : rawSkill
+        ? [{ kind: "skill", name: rawSkill.name }]
         : rawCommandName ? [{ kind: "command", name: rawCommandName }] : [];
-    // @ 提及在发送时拼回文本末尾——模型拿到的是可读的完整上下文。
-    const composedText = [text, ...mentionedFiles.map((entry) => `@${entry.relativePath}`)].filter(Boolean).join("\n\n");
-    // chips 路径：输入框文字即共享的用户要求/命令参数；裸输入路径：取正则捕获的参数段。
-    const invocationText = invocations.length > 0 ? composedText : skillMatch?.[2]?.trim() || commandMatch?.[2]?.trim() || "";
+    // @ 提及在发送时拼回文本末尾——模型拿到的是可读的完整上下文（目录保留末尾 /）。
+    const composedText = [text, ...mentionedFiles.map(mentionEntryToken)].filter(Boolean).join("\n\n");
+    // chips 路径：输入框文字即共享的用户要求/命令参数；裸输入路径：取解析出的参数段。
+    const invocationText = invocations.length > 0 ? composedText : rawSkill?.instructions ?? (commandMatch?.[2]?.trim() || "");
     const sendText = resolved.length > 0 ? invocationText : composedText;
     if (attachments.some((item) => item.kind === "image") && !modelAcceptsImages && !visionFallbackAvailable) { setAttachmentError("当前模型不支持图片输入，请先切换多模态模型，或在设置的模型服务中启用视觉识别"); return; }
     // 生成中回车不丢弃输入：进入输入框上方的待发送队列，默认在本轮回复
@@ -2092,10 +2368,12 @@ export const ConversationPane = memo(function ConversationPane({
   }
 
   const copyMessage = useCallback(async (message: ChatMessage): Promise<void> => {
-    const text = messageText(message);
-    if (!text) return;
+    const clean = message.role === "user"
+      ? (cleanUserDisplayText(message).text || fileAttachmentsForMessage(message).map((file) => file.name).join("\n"))
+      : messageText(message);
+    if (!clean) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(clean);
     } catch {
       onActionError("复制失败，请检查剪贴板权限");
     }
@@ -2112,18 +2390,28 @@ export const ConversationPane = memo(function ConversationPane({
   }, [onActionError]);
 
   const editMessage = useCallback((message: ChatMessage): void => {
-    setInput(messageText(message));
+    const { text: clean, fileAttachments } = cleanUserDisplayText(message);
+    const restoredAttachments: PromptAttachment[] = fileAttachments.map((file) => ({
+      kind: "file",
+      name: file.name,
+      path: file.relativePath,
+      relativePath: file.relativePath,
+      size: 0
+    }));
+    setInput(clean);
     setInvocations(message.invocations ?? []);
-    setAttachments([]);
+    attachmentsRef.current = restoredAttachments;
+    setAttachments(restoredAttachments);
     setMentionedFiles([]);
     setEditingMessageTimestamp(message.timestamp);
     onActionError(undefined);
     window.setTimeout(() => textareaRef.current?.focus(), 0);
   }, [onActionError]);
 
-  /** 编辑排队消息：文本回填输入框（Skill/命令消息回填展开后的提示词），同时从队列移除。 */
+  /** 编辑排队消息：文本回填输入框（剥离调用 marker 与文件附件提示词），同时从队列移除。 */
   function editQueuedMessage(item: QueuedMessage): void {
-    setInput(item.text);
+    const formatted = formatQueuedMessageDisplay(item.text);
+    setInput(formatted.text);
     setInvocations([]);
     setAttachments([]);
     setMentionedFiles([]);
@@ -2203,12 +2491,27 @@ export const ConversationPane = memo(function ConversationPane({
     if (busy) return;
     const index = messages.findIndex((item) => item.id === message.id);
     const previousUser = index > 0 ? [...messages.slice(0, index)].reverse().find((item) => item.role === "user") : undefined;
-    const text = previousUser ? messageText(previousUser) : "";
-    if (!text && !previousUser?.invocations?.length) return;
+    const clean = previousUser ? cleanUserDisplayText(previousUser) : undefined;
+    const text = clean?.text ?? "";
+    const restoredAttachments: PromptAttachment[] = (clean?.fileAttachments ?? []).map((file) => ({
+      kind: "file",
+      name: file.name,
+      path: file.relativePath,
+      relativePath: file.relativePath,
+      size: 0
+    }));
+    if (!text && !previousUser?.invocations?.length && restoredAttachments.length === 0) return;
     setLocalTurn({ startedAt: Date.now(), sessionId: latestDataRef.current.sessionId });
     setSendFailure(undefined);
     try {
-      await window.piDesktop.send({ type: "session.regenerate", text, timestamp: previousUser?.timestamp, invocations: previousUser?.invocations, sessionId: latestDataRef.current.sessionId });
+      await window.piDesktop.send({
+        type: "session.regenerate",
+        text,
+        timestamp: previousUser?.timestamp,
+        invocations: previousUser?.invocations,
+        ...(restoredAttachments.length > 0 ? { attachments: restoredAttachments } : {}),
+        sessionId: latestDataRef.current.sessionId
+      });
     } catch (error) {
       setLocalTurn(undefined);
       onActionError(error instanceof Error ? error.message : "重新生成失败");
@@ -2401,34 +2704,45 @@ export const ConversationPane = memo(function ConversationPane({
     setSlash(slashMatch ? { query: slashMatch[1]!, tokenStart: caret - slashMatch[1]!.length - 1 } : undefined);
   }
 
-  function applyMention(entry: WorkspaceFileSearchEntry): void {
+  function pickMentionChip(entry: WorkspaceFileSearchEntry): void {
     const textarea = textareaRef.current;
     if (!textarea || !mention) return;
     const caret = textarea.selectionStart ?? input.length;
     if (caret < mention.tokenStart || input[mention.tokenStart] !== "@") return;
-    // 目录以 / 结尾且不补空格：token 未断开，菜单继续列出该目录的子级，可逐层钻取。
-    if (entry.kind === "directory") {
-      const insert = `${entry.relativePath}/`;
-      const nextValue = `${input.slice(0, mention.tokenStart)}${insert}${input.slice(caret)}`;
-      const nextCaret = mention.tokenStart + insert.length;
-      setInput(nextValue);
-      requestAnimationFrame(() => {
-        textarea.focus();
-        textarea.setSelectionRange(nextCaret, nextCaret);
-      });
-      setMention({ query: insert, tokenStart: mention.tokenStart });
-      return;
-    }
-    // 文件：从文本中摘除整个 @token，转为输入框内的引用 chip；
-    // 发送时再把 @相对路径拼回 prompt，文本里不留痕迹。
+    // 文件或显式引用的目录：从文本中摘除整个 @token，转为输入框内的引用 chip；
+    // 发送时再把 @相对路径（目录带末尾 /）拼回 prompt，文本里不留痕迹。
     const nextValue = `${input.slice(0, mention.tokenStart)}${input.slice(caret)}`;
     setInput(nextValue);
-    setMentionedFiles((current) => current.some((item) => item.relativePath === entry.relativePath) ? current : [...current, entry]);
+    setMentionedFiles((current) => current.some((item) => item.relativePath === entry.relativePath && item.kind === entry.kind) ? current : [...current, entry]);
     setMention(undefined);
     requestAnimationFrame(() => {
       textarea.focus();
       textarea.setSelectionRange(mention.tokenStart, mention.tokenStart);
     });
+  }
+
+  function drillIntoMentionDirectory(entry: WorkspaceFileSearchEntry): void {
+    const textarea = textareaRef.current;
+    if (!textarea || !mention || entry.kind !== "directory") return;
+    const caret = textarea.selectionStart ?? input.length;
+    if (caret < mention.tokenStart || input[mention.tokenStart] !== "@") return;
+    // 二级钻取：保留前导 @ 并以 / 结尾，菜单继续列出子级文件/目录，直到最终选为 chip。
+    const query = `${entry.relativePath.replace(/\/+$/u, "")}/`;
+    const insert = `@${query}`;
+    const nextValue = `${input.slice(0, mention.tokenStart)}${insert}${input.slice(caret)}`;
+    const nextCaret = mention.tokenStart + insert.length;
+    setInput(nextValue);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(nextCaret, nextCaret);
+    });
+    setMention({ query, tokenStart: mention.tokenStart });
+  }
+
+  function applyMention(entry: WorkspaceFileSearchEntry): void {
+    // 默认选择（点击行 / Enter / Tab）无论文件还是文件夹都直接转为输入框内的引用 chip；
+    // 若要继续进入目录挑子文件，可点右侧「进入」或按 → 键。
+    pickMentionChip(entry);
   }
 
   function handleComposerKey(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
@@ -2443,6 +2757,22 @@ export const ConversationPane = memo(function ConversationPane({
         event.preventDefault();
         setMentionIndex((current) => (current - 1 + mentionResults.length) % mentionResults.length);
         return;
+      }
+      if (event.key === "ArrowRight") {
+        const selected = mentionResults[activeMentionIndex];
+        const textarea = textareaRef.current;
+        const caretStart = textarea?.selectionStart ?? -1;
+        const caretEnd = textarea?.selectionEnd ?? -1;
+        if (
+          selected?.kind === "directory" &&
+          mention &&
+          caretStart === caretEnd &&
+          caretStart === mention.tokenStart + 1 + mention.query.length
+        ) {
+          event.preventDefault();
+          drillIntoMentionDirectory(selected);
+          return;
+        }
       }
       if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
         event.preventDefault();
@@ -2752,7 +3082,7 @@ export const ConversationPane = memo(function ConversationPane({
               onOpenAutomationWorkbench={onOpenAutomationWorkbench}
             />;
           })}
-          {isGenerating && (assistantBubbleVisible ? <div className="response-progress response-progress-inline"><LoaderCircle size={14} className="spinning" /><span>{workingLabel}</span>{activeTurnTiming && <TimingMeta timing={activeTurnTiming} />}</div> : <PendingResponse label={workingLabel} timing={activeTurnTiming} assistantName={currentAgentName} assistantAvatar={currentAgentAvatar} />)}
+          {isGenerating && (assistantBubbleVisible ? <div className="response-progress response-progress-inline"><div className="response-progress-inline-pill"><span className="progress-pulse-dot" aria-hidden="true" /><LoaderCircle size={13} className="spinning" /><span>{workingLabel}</span>{activeTurnTiming && <TimingMeta timing={activeTurnTiming} />}</div></div> : <PendingResponse label={workingLabel} timing={activeTurnTiming} assistantName={currentAgentName} assistantAvatar={currentAgentAvatar} />)}
           {failedSend && (
             // 发送被拒的内联提示：与待回复行同位（时间线尾部、气泡列宽），一眼能看出
             // 「这条没发出去」，而不是只在右下角弹一条 toast 了事。
@@ -2804,25 +3134,49 @@ export const ConversationPane = memo(function ConversationPane({
         {data.queuedMessages.length > 0 && (
           <div className="composer-queue" role="list" aria-label="排队输入" data-composer-zone="queue">
             <div className="composer-queue-caption"><Clock size={11} /><span>排队输入 {data.queuedMessages.length} 条 · 本轮回复结束后自动发出</span></div>
-            {data.queuedMessages.map((item) => (
-              <div className="composer-queue-item" role="listitem" data-queue-kind={item.kind} key={`${item.kind}:${item.index}`} title={item.text}>
-                {item.kind === "steering" && <span className="composer-queue-badge">即将插入</span>}
-                {item.imageCount !== undefined && item.imageCount > 0 && (
-                  <span className="composer-queue-badge composer-queue-images" title={`${item.imageCount} 张图片`}>
-                    <ImageIcon size={9} />{item.imageCount}
+            {data.queuedMessages.map((item) => {
+              const queuedDisplay = formatQueuedMessageDisplay(item.text);
+              return (
+                <div className="composer-queue-item" role="listitem" data-queue-kind={item.kind} key={`${item.kind}:${item.index}`} title={queuedDisplay.text || item.text}>
+                  {item.kind === "steering" && <span className="composer-queue-badge">即将插入</span>}
+                  {queuedDisplay.invocationNames.map((name, idx) => (
+                    <span className="composer-queue-badge" key={`${name}-${idx}`}>{name}</span>
+                  ))}
+                  {queuedDisplay.fileCount > 0 && (
+                    <span className="composer-queue-badge composer-queue-images" title={`${queuedDisplay.fileCount} 个文件`}>
+                      <Paperclip size={9} />{queuedDisplay.fileCount}
+                    </span>
+                  )}
+                  {item.imageCount !== undefined && item.imageCount > 0 && (
+                    <span className="composer-queue-badge composer-queue-images" title={`${item.imageCount} 张图片`}>
+                      <ImageIcon size={9} />{item.imageCount}
+                    </span>
+                  )}
+                  <span className="composer-queue-text">{queuedDisplay.text || (queuedDisplay.fileCount > 0 ? `${queuedDisplay.fileCount} 个文件附件` : item.text)}</span>
+                  <span className="composer-queue-actions">
+                    <button type="button" className="composer-queue-send" data-control="queue-send-now" title="立即发送：AI 下一轮模型调用前插入，不打断工具执行" aria-label="立即发送这条消息" onClick={() => sendQueuedMessageNow(item)}><Zap size={11} />立即</button>
+                    <button type="button" data-control="queue-edit" title="编辑这条排队消息" aria-label="编辑排队消息" onClick={() => editQueuedMessage(item)}><Pencil size={12} /></button>
+                    <button type="button" data-control="queue-remove" title="删除这条排队消息" aria-label="删除排队消息" onClick={() => removeQueuedMessage(item)}><Trash2 size={12} /></button>
                   </span>
-                )}
-                <span className="composer-queue-text">{item.text}</span>
-                <span className="composer-queue-actions">
-                  <button type="button" className="composer-queue-send" data-control="queue-send-now" title="立即发送：AI 下一轮模型调用前插入，不打断工具执行" aria-label="立即发送这条消息" onClick={() => sendQueuedMessageNow(item)}><Zap size={11} />立即</button>
-                  <button type="button" data-control="queue-edit" title="编辑这条排队消息" aria-label="编辑排队消息" onClick={() => editQueuedMessage(item)}><Pencil size={12} /></button>
-                  <button type="button" data-control="queue-remove" title="删除这条排队消息" aria-label="删除排队消息" onClick={() => removeQueuedMessage(item)}><Trash2 size={12} /></button>
-                </span>
-              </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {attachments.length > 0 && (
+          <div className="attachment-list" data-composer-zone="attachments">
+            {attachments.map((attachment, index) => (
+              <span className={`attachment-chip${attachment.kind === "image" ? " is-image" : " is-file"}`} key={`${attachment.name}-${index}`} title={attachment.relativePath || attachment.name}>
+                {attachment.kind === "image"
+                  ? <button type="button" className="attachment-chip-preview" title="点击放大预览" aria-label={`放大预览 ${attachment.name}`} onClick={() => setPreviewingAttachment(attachment)}><img src={cachedImageSrc(attachment, attachment.mimeType, attachment.data)} alt="" /></button>
+                  : <FileTypeIcon path={attachment.relativePath || attachment.name} size={14} />}
+                <span>{attachment.name}</span>
+                {attachment.kind === "image" && !modelAcceptsImages && visionFallbackAvailable && <small className="attachment-chip-note" title="当前模型不支持图片，将自动调用视觉模型识别">视觉识别</small>}
+                <button type="button" className="attachment-chip-remove" title="移除附件" aria-label={`移除 ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={12} /></button>
+              </span>
             ))}
           </div>
         )}
-        {attachments.length > 0 && <div className="attachment-list" data-composer-zone="attachments">{attachments.map((attachment, index) => <span className="attachment-chip" key={`${attachment.name}-${index}`}>{attachment.kind === "image" ? <button type="button" className="attachment-chip-preview" title="点击放大预览" aria-label={`放大预览 ${attachment.name}`} onClick={() => setPreviewingAttachment(attachment)}><img src={cachedImageSrc(attachment, attachment.mimeType, attachment.data)} alt="" /></button> : <FileDiff size={12} />}<span>{attachment.name}</span>{attachment.kind === "image" && !modelAcceptsImages && visionFallbackAvailable && <small className="attachment-chip-note" title="当前模型不支持图片，将自动调用视觉模型识别">视觉识别</small>}<button type="button" title="移除附件" aria-label={`移除 ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={12} /></button></span>)}</div>}
         {(readOnlyReason || attachmentError) && <div className="attachment-error" data-composer-zone="error" role="alert">{readOnlyReason && <span title={readOnlyReason}>{readOnlyReason}</span>}{attachmentError && <span>{attachmentError}</span>}{attachmentError && <button type="button" title="关闭提示" aria-label="关闭附件提示" onClick={() => setAttachmentError(undefined)}><X size={12} /></button>}</div>}
         {slashOpen && (
           <div className="slash-menu" role="listbox" aria-label="斜杠指令" data-composer-zone="popup" data-surface="popover" ref={slashMenuRef}>
@@ -2852,45 +3206,75 @@ export const ConversationPane = memo(function ConversationPane({
         {mentionOpen && (
           <div className="slash-menu mention-menu" role="listbox" aria-label="引用工作区文件" data-composer-zone="popup" data-surface="popover" ref={mentionMenuRef}>
             {mentionResults.map((entry, index) => (
-              <button
-                type="button"
-                role="option"
-                aria-selected={index === activeMentionIndex}
-                key={entry.relativePath}
-                className={`slash-menu-item${index === activeMentionIndex ? " active" : ""}`}
+              <div
+                key={`${entry.kind}:${entry.relativePath}`}
+                className={`mention-menu-row${index === activeMentionIndex ? " active" : ""}`}
                 onMouseEnter={() => setMentionIndex(index)}
-                onClick={() => applyMention(entry)}
               >
-                <span className="slash-menu-icon">{entry.kind === "directory" ? <Folder size={14} /> : <File size={14} />}</span>
-                <span className="slash-menu-copy"><strong>{entry.name}</strong><small>{entry.relativePath.includes("/") ? entry.relativePath.slice(0, entry.relativePath.lastIndexOf("/")) : "工作区根目录"}</small></span>
-              </button>
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={index === activeMentionIndex}
+                  className={`slash-menu-item${index === activeMentionIndex ? " active" : ""}`}
+                  onClick={() => applyMention(entry)}
+                >
+                  <span className="slash-menu-icon">{entry.kind === "directory" ? <Folder size={14} className="mention-folder-icon" /> : <File size={14} />}</span>
+                  <span className="slash-menu-copy"><strong>{entry.kind === "directory" ? `${entry.name}/` : entry.name}</strong><small>{entry.relativePath.includes("/") ? entry.relativePath.slice(0, entry.relativePath.lastIndexOf("/")) : "工作区根目录"}</small></span>
+                </button>
+                {entry.kind === "directory" && (
+                  <button
+                    type="button"
+                    className="mention-folder-enter"
+                    title="进入目录选择子文件（或按 →）"
+                    aria-label={`进入目录 ${entry.relativePath}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      drillIntoMentionDirectory(entry);
+                    }}
+                  >
+                    进入
+                    <ChevronRight size={11} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             ))}
           </div>
         )}
 
         <div className="composer-input-row" data-composer-zone="input">
-          {invocations.map((item) => (
-            <span className="composer-skill-chip" key={`${item.kind}:${item.name}`}>
-              {item.kind === "skill" ? <Puzzle size={13} /> : <Zap size={13} />}
-              <strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong>
-              <button
-                type="button"
-                title={item.kind === "skill" ? "取消 Skill" : "取消命令"}
-                aria-label={item.kind === "skill" ? `取消 Skill ${item.name}` : `取消命令 ${item.name}`}
-                onClick={() => setInvocations((current) => current.filter((entry) => !(entry.kind === item.kind && entry.name === item.name)))}
-              ><X size={12} /></button>
-            </span>
-          ))}
-          {mentionedFiles.length > 0 && (
-            <span className="composer-mention-chips">
-              {mentionedFiles.map((entry) => (
-                <span className="composer-skill-chip" key={entry.relativePath} title={entry.relativePath}>
-                  <File size={13} />
-                  <strong>{entry.name}</strong>
-                  <button type="button" title="移除引用" aria-label={`移除引用 ${entry.relativePath}`} onClick={() => setMentionedFiles((current) => current.filter((item) => item.relativePath !== entry.relativePath))}><X size={12} /></button>
+          {(invocations.length > 0 || mentionedFiles.length > 0) && (
+            <div className="composer-chips-tray">
+              {invocations.map((item) => (
+                <span className={`composer-skill-chip is-${item.kind}`} key={`${item.kind}:${item.name}`}>
+                  {item.kind === "skill" ? <Puzzle size={12} /> : <Zap size={12} />}
+                  <strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong>
+                  <button
+                    type="button"
+                    title={item.kind === "skill" ? "取消 Skill" : "取消命令"}
+                    aria-label={item.kind === "skill" ? `取消 Skill ${item.name}` : `取消命令 ${item.name}`}
+                    onClick={() => setInvocations((current) => current.filter((entry) => !(entry.kind === item.kind && entry.name === item.name)))}
+                  ><X size={12} /></button>
                 </span>
               ))}
-            </span>
+              {mentionedFiles.length > 0 && (
+                <span className="composer-mention-chips">
+                  {mentionedFiles.map((entry) => {
+                    const isFolder = entry.kind === "directory";
+                    return (
+                      <span
+                        className={`composer-skill-chip is-mention${isFolder ? " is-folder" : ""}`}
+                        key={`${entry.kind}:${entry.relativePath}`}
+                        title={isFolder ? `${entry.relativePath}/` : entry.relativePath}
+                      >
+                        {isFolder ? <Folder size={13} className="mention-folder-icon" /> : <FileTypeIcon path={entry.relativePath} size={13} />}
+                        <strong>{isFolder ? `${entry.name}/` : entry.name}</strong>
+                        <button type="button" title="移除引用" aria-label={`移除引用 ${entry.relativePath}`} onClick={() => setMentionedFiles((current) => current.filter((item) => !(item.relativePath === entry.relativePath && item.kind === entry.kind)))}><X size={12} /></button>
+                      </span>
+                    );
+                  })}
+                </span>
+              )}
+            </div>
           )}
           <textarea
             ref={textareaRef}

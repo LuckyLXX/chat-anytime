@@ -25,6 +25,7 @@ describe("rich content helpers", () => {
     expect(extractMentionTokens("本条是测试消息 @docs/迭代记录.md")).toEqual({ mentions: ["docs/迭代记录.md"], body: "本条是测试消息" });
     expect(extractMentionTokens("看下 @src/app.ts 和 @docs/架构.md 再改")).toEqual({ mentions: ["src/app.ts", "docs/架构.md"], body: "看下 和 再改" });
     expect(extractMentionTokens("只有引用 @README.md")).toEqual({ mentions: ["README.md"], body: "只有引用" });
+    expect(extractMentionTokens("帮我梳理 @src/main/ 和 @docs/ 里的内容")).toEqual({ mentions: ["src/main/", "docs/"], body: "帮我梳理 和 里的内容" });
   });
 
   it("keeps plain text intact when mentions look like annotations or emails", () => {

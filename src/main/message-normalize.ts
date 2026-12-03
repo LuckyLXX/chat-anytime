@@ -17,6 +17,7 @@ import { messageUuid } from "./message-identity.js";
 import { isAbortedOutcome } from "./run-outcome.js";
 import { parseInvocationPrompt, type InvocationDisplay } from "./invocation-prompt.js";
 import { stripVisionHint } from "./runtime-vision.js";
+import { extractFileAttachmentsBlock, isImageOnlyQueuePlaceholder, type NormalizedFileAttachment } from "../shared/user-message-display.js";
 import type { ChatMessage, MessageBlock } from "../shared/protocol.js";
 
 interface RuntimeCustomMessage {
@@ -44,29 +45,55 @@ export function userMessageText(message: AgentMessage): string {
   return stripVisionHint(text);
 }
 
-function blocksFromMessage(message: AgentMessage, invocation?: InvocationDisplay): MessageBlock[] {
-  if (message.role === "user") {
-    const user = message as UserMessage;
-    if (invocation) {
-      // Skill/命令消息同构：气泡只回显共享的用户要求/参数正文，展开的提示词
-      // （SKILL.md 路径与命令模板本体）只进请求不进展示层。
-      const blocks: MessageBlock[] = invocation.text ? [{ type: "text", text: invocation.text }] : [];
-      if (typeof user.content !== "string") {
-        blocks.push(...user.content.filter((content) => content.type === "image").map((content) => ({ type: "image" as const, data: content.data, mimeType: content.mimeType })));
-      }
-      return blocks;
-    }
-    if (typeof user.content === "string") return [{ type: "text", text: stripVisionHint(user.content) }];
-    // Attached images stay in the transcript (rendered here) even for text-only
-    // conversation models; the vision hint suffix is stripped from display.
-    const blocks = user.content.map((content) =>
-      content.type === "text"
-        ? { type: "text" as const, text: stripVisionHint(content.text) }
-        : { type: "image" as const, data: content.data, mimeType: content.mimeType }
-    );
-    return blocks.filter((block) => block.type !== "text" || block.text.length > 0);
+function mergeFileAttachments(
+  first: readonly NormalizedFileAttachment[],
+  second: readonly NormalizedFileAttachment[]
+): NormalizedFileAttachment[] {
+  if (second.length === 0) return [...first];
+  const seen = new Set(first.map((item) => item.relativePath));
+  const merged = [...first];
+  for (const item of second) {
+    if (seen.has(item.relativePath)) continue;
+    seen.add(item.relativePath);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function normalizeUserParts(
+  message: AgentMessage
+): {
+  blocks: MessageBlock[];
+  invocation: InvocationDisplay | undefined;
+  attachments: NormalizedFileAttachment[];
+} {
+  const user = message as UserMessage;
+  const rawText = userMessageText(message);
+  const outer = extractFileAttachmentsBlock(rawText);
+  const invocation = parseInvocationPrompt(outer.text);
+  const imageBlocks: MessageBlock[] = typeof user.content === "string"
+    ? []
+    : user.content
+      .filter((content) => content.type === "image")
+      .map((content) => ({ type: "image" as const, data: content.data, mimeType: content.mimeType }));
+
+  let cleanText = outer.text;
+  let attachments = outer.attachments;
+  if (invocation) {
+    const inner = extractFileAttachmentsBlock(invocation.text);
+    cleanText = inner.text;
+    attachments = mergeFileAttachments(inner.attachments, outer.attachments);
   }
 
+  const blocks: MessageBlock[] = [];
+  if (cleanText && !isImageOnlyQueuePlaceholder(cleanText, imageBlocks.length > 0)) {
+    blocks.push({ type: "text", text: cleanText });
+  }
+  blocks.push(...imageBlocks);
+  return { blocks, invocation, attachments };
+}
+
+function blocksFromMessage(message: AgentMessage): MessageBlock[] {
   if (message.role === "custom") {
     const custom = message as unknown as RuntimeCustomMessage;
     if (typeof custom.content === "string") return [{ type: "text", text: custom.content }];
@@ -141,7 +168,7 @@ function normalizeOne(message: AgentMessage, index: number, streaming: boolean):
   const cached = normalizedCache.get(message);
   // 流式帧必须拿到 streaming=true 的新对象；同一对象即使被 committed 缓存过也不能复用。
   if (!streaming && cached && cached.index === index) return cached.message;
-  const invocation = message.role === "user" ? parseInvocationPrompt(userMessageText(message)) : undefined;
+  const userParts = message.role === "user" ? normalizeUserParts(message) : undefined;
   // 用户中止不是失败：剥离各家 SDK 的中止英文原文，只留 aborted 标记给渲染
   // 端做中性提示（历史会话同样受益——JSONL 里存着 stopReason）。error 与
   // aborted 互斥。这里用宽版判定：Pi 偶尔把中止落成 stopReason=error + 中止
@@ -152,9 +179,10 @@ function normalizeOne(message: AgentMessage, index: number, streaming: boolean):
     uuid: messageUuid(message, index),
     role: message.role === "custom" ? "extension" : message.role as "user" | "assistant",
     timestamp: message.timestamp ?? Date.now(),
-    blocks: blocksFromMessage(message, invocation),
+    blocks: userParts ? userParts.blocks : blocksFromMessage(message),
     extension: message.role === "custom" ? { customType: (message as unknown as RuntimeCustomMessage).customType, details: cloneProtocolValue((message as unknown as RuntimeCustomMessage).details) } : undefined,
-    invocations: invocation?.invocations,
+    invocations: userParts?.invocation?.invocations,
+    attachments: userParts && userParts.attachments.length > 0 ? userParts.attachments : undefined,
     streaming,
     error: message.role === "assistant" && !aborted ? (message as AssistantMessage).errorMessage : undefined,
     aborted: aborted || undefined

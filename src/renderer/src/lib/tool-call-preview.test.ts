@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildEditDiffs, diffLines, editArgsSummary, languageFromPath, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, writeArgsSummary } from "./tool-call-preview";
+import { buildEditDiffs, diffLines, editArgsSummary, languageFromPath, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, toolCallTargetSummary, writeArgsSummary } from "./tool-call-preview";
 
 describe("parseEditCallArgs", () => {
   it("parses the edits-array form", () => {
@@ -178,5 +178,15 @@ describe("buildEditDiffs / summaries", () => {
   it("renders compact summaries", () => {
     expect(editArgsSummary({ path: "src/app.ts", edits: [{ oldText: "a", newText: "b" }] })).toBe("path: src/app.ts\nedits: 1 处");
     expect(writeArgsSummary({ path: "a.ts", content: "abc" })).toBe("path: a.ts\ncontent: 3 字符");
+  });
+});
+
+describe("toolCallTargetSummary", () => {
+  it("extracts concise target summaries for common tools", () => {
+    expect(toolCallTargetSummary("read", { path: "src/renderer/src/ConversationPane.tsx", offset: 120 })).toBe("…/src/ConversationPane.tsx:120");
+    expect(toolCallTargetSummary("edit", { path: "src/app.ts", edits: [{ oldText: "a", newText: "b" }, { oldText: "c", newText: "d" }] })).toBe("src/app.ts (2 处)");
+    expect(toolCallTargetSummary("bash", { command: "npm test\necho done" })).toBe("npm test");
+    expect(toolCallTargetSummary("grep", { pattern: "message-bubble", path: "src/renderer/src/styles.css" })).toBe('"message-bubble" · …/src/styles.css');
+    expect(toolCallTargetSummary("delegate_agent", { goal: "inspect" })).toBeUndefined();
   });
 });

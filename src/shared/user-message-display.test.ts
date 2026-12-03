@@ -1,0 +1,148 @@
+import { describe, expect, it } from "vitest";
+import {
+  cleanAttachmentDisplayName,
+  extractFileAttachmentsBlock,
+  formatQueuedMessageDisplay,
+  IMAGE_ATTACHMENTS_HEADER,
+  isImageOnlyQueuePlaceholder,
+  parseBrowserPickText,
+  parsePreviewSelectionText
+} from "./user-message-display.js";
+
+describe("user-message-display", () => {
+  it("清洗导入附件的 16 位哈希前缀与路径", () => {
+    expect(cleanAttachmentDisplayName(".pidesktop/attachments/0123456789abcdef-设计稿.docx")).toBe("设计稿.docx");
+    expect(cleanAttachmentDisplayName("src\\renderer\\App.tsx")).toBe("App.tsx");
+    expect(cleanAttachmentDisplayName("README.md")).toBe("README.md");
+  });
+
+  it("剥离结尾的项目文件附件提示词并去重还原列表", () => {
+    const raw = [
+      "请帮我总结这两个文档",
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- .pidesktop/attachments/0123456789abcdef-report.pdf",
+      "- docs/notes.md",
+      "- docs/notes.md"
+    ].join("\n");
+    const result = extractFileAttachmentsBlock(raw);
+    expect(result.text).toBe("请帮我总结这两个文档");
+    expect(result.attachments).toEqual([
+      { kind: "file", name: "report.pdf", relativePath: ".pidesktop/attachments/0123456789abcdef-report.pdf" },
+      { kind: "file", name: "notes.md", relativePath: "docs/notes.md" }
+    ]);
+  });
+
+  it("仅发送文件附件（无正文）也能正确剥离提示词", () => {
+    const raw = "项目文件附件（请使用 read 工具按需读取）：\n- package.json";
+    const result = extractFileAttachmentsBlock(raw);
+    expect(result.text).toBe("");
+    expect(result.attachments).toEqual([{ kind: "file", name: "package.json", relativePath: "package.json" }]);
+  });
+
+  it("剥离图片附件本地路径提示词且不混入文件附件卡片（兼容与文件块同发）", () => {
+    const raw = [
+      "把这张图替换到文档中",
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- docs/report.docx",
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/0123456789abcdef-剪贴板图片.png",
+      "- assets/banner.png"
+    ].join("\n");
+    const result = extractFileAttachmentsBlock(raw);
+    expect(result.text).toBe("把这张图替换到文档中");
+    expect(result.attachments).toEqual([{ kind: "file", name: "report.docx", relativePath: "docs/report.docx" }]);
+    expect(result.imagePaths).toEqual([
+      ".pidesktop/attachments/0123456789abcdef-剪贴板图片.png",
+      "assets/banner.png"
+    ]);
+  });
+
+  it("纯图片发送（无正文）剥离图片路径提示词后正文为空", () => {
+    const raw = `${IMAGE_ATTACHMENTS_HEADER}\n- .pidesktop/attachments/0123456789abcdef-剪贴板图片.png`;
+    const result = extractFileAttachmentsBlock(raw);
+    expect(result.text).toBe("");
+    expect(result.attachments).toEqual([]);
+    expect(result.imagePaths).toEqual([".pidesktop/attachments/0123456789abcdef-剪贴板图片.png"]);
+    expect(formatQueuedMessageDisplay(`${raw}\n\n【附带 1 张图片，请调用 recognize_images 工具识别后再回答。】`)).toEqual({
+      text: "",
+      fileCount: 0,
+      invocationNames: []
+    });
+  });
+
+  it("识别纯图片排队占位文本", () => {
+    expect(isImageOnlyQueuePlaceholder("（图片）", true)).toBe(true);
+    expect(isImageOnlyQueuePlaceholder("（图片）", false)).toBe(false);
+    expect(isImageOnlyQueuePlaceholder("看下这张图", true)).toBe(false);
+  });
+
+  it("解析预览选区修改消息", () => {
+    const raw = [
+      "【预览选区修改】",
+      "来源：docs/plan.md",
+      "",
+      "选中内容：",
+      "第一段内容",
+      "第二行",
+      "",
+      "修改意见：",
+      "把这一段改得更简洁"
+    ].join("\n");
+    expect(parsePreviewSelectionText(raw)).toEqual({
+      source: "docs/plan.md",
+      selectedText: "第一段内容\n第二行",
+      feedback: "把这一段改得更简洁"
+    });
+  });
+
+  it("解析内置浏览器元素拾取消息（含与不含备注）", () => {
+    const withNote = [
+      "【来自内置浏览器】",
+      "页面：https://example.com/login",
+      '元素：<button type="submit"> "登录"',
+      "路径：form > button.primary",
+      "链接：https://example.com/auth",
+      "",
+      "内容：",
+      "登录",
+      "",
+      "把这个按钮改成圆角渐变样式"
+    ].join("\n");
+    expect(parseBrowserPickText(withNote)).toEqual({
+      url: "https://example.com/login",
+      element: '<button type="submit"> "登录"',
+      path: "form > button.primary",
+      href: "https://example.com/auth",
+      snippet: "登录",
+      note: "把这个按钮改成圆角渐变样式"
+    });
+
+    const withoutSnippet = [
+      "【来自内置浏览器】",
+      "页面：https://example.com",
+      "元素：<input>"
+    ].join("\n");
+    expect(parseBrowserPickText(withoutSnippet)).toEqual({
+      url: "https://example.com",
+      element: "<input>",
+      note: ""
+    });
+  });
+
+  it("格式化排队消息显示文本并隐藏 marker 与附件提示词", () => {
+    const json = JSON.stringify({ invocations: [{ kind: "skill", name: "review" }, { kind: "command", name: "fix" }], text: "检查这里\n\n项目文件附件（请使用 read 工具按需读取）：\n- a.ts" });
+    const bytes = new TextEncoder().encode(json);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    const meta = btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+    const raw = `<!-- pidesktop-invoke-display:${meta} -->\n展开提示词\n\n【附带 1 张图片，请调用 recognize_images 工具识别后再回答。】`;
+    expect(formatQueuedMessageDisplay(raw)).toEqual({
+      text: "检查这里",
+      fileCount: 1,
+      invocationNames: ["review", "/fix"]
+    });
+  });
+});

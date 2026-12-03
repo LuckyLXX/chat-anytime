@@ -267,3 +267,89 @@ export function delegateArgsSummary(preview: DelegateCallPreview): string {
   if (preview.modelId) lines.push(`modelId: ${preview.modelId}`);
   return lines.join("\n");
 }
+
+function compactSummaryPath(path: string): string {
+  const normalized = path.trim().replaceAll("\\", "/");
+  const parts = normalized.split("/").filter(Boolean);
+  return parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : normalized;
+}
+
+function truncateInlineSummary(value: string, maxChars: number): string {
+  const firstLine = value.trim().split(/\r?\n/u)[0]?.replace(/\s+/gu, " ").trim() ?? "";
+  if (!firstLine) return "";
+  return firstLine.length > maxChars ? `${firstLine.slice(0, maxChars - 1)}…` : firstLine;
+}
+
+/**
+ * 为折叠态的工具调用节点提取一行紧凑的目标摘要（路径 / 命令 / 查询 / URL），
+ * 让用户无需点开详情就能直观知道工具对什么目标执行了什么动作。
+ */
+export function toolCallTargetSummary(name: string, args: unknown): string | undefined {
+  if (name === "delegate_agent") return undefined;
+  if (!args || typeof args !== "object") return undefined;
+  const record = args as Record<string, unknown>;
+  const str = (key: string): string | undefined => {
+    const val = record[key];
+    return typeof val === "string" && val.trim() ? val.trim() : undefined;
+  };
+
+  if (name === "read") {
+    const p = str("path") ?? str("file_path");
+    if (!p) return undefined;
+    const offset = typeof record.offset === "number" && Number.isFinite(record.offset) ? `:${record.offset}` : "";
+    return `${compactSummaryPath(p)}${offset}`;
+  }
+  if (name === "edit") {
+    const preview = parseEditCallArgs(args);
+    if (!preview?.path) return undefined;
+    const count = preview.edits.length > 1 ? ` (${preview.edits.length} 处)` : "";
+    return `${compactSummaryPath(preview.path)}${count}`;
+  }
+  if (name === "write") {
+    const preview = parseWriteCallArgs(args);
+    return preview?.path ? compactSummaryPath(preview.path) : undefined;
+  }
+  if (name === "bash" || name === "powershell") {
+    const cmd = str("command") ?? str("cmd");
+    return cmd ? truncateInlineSummary(cmd, 68) : undefined;
+  }
+  if (name === "grep") {
+    const pattern = str("pattern") ?? str("query");
+    const p = str("path");
+    if (!pattern) return p ? compactSummaryPath(p) : undefined;
+    const q = truncateInlineSummary(pattern, 38);
+    return p ? `"${q}" · ${compactSummaryPath(p)}` : `"${q}"`;
+  }
+  if (name === "find" || name === "ls") {
+    const target = str("pattern") ?? str("path") ?? str("dir");
+    return target ? compactSummaryPath(target) : undefined;
+  }
+  if (name === "browser_navigate") {
+    const url = str("url");
+    return url ? truncateInlineSummary(url, 64) : undefined;
+  }
+  if (name === "browser_click" || name === "browser_type" || name === "browser_select" || name === "browser_wait") {
+    const target = str("selector") ?? str("ref") ?? str("text") ?? str("url");
+    return target ? truncateInlineSummary(target, 56) : undefined;
+  }
+  if (name === "ssh_exec" || name === "ssh_connect" || name === "ssh_upload" || name === "ssh_download") {
+    const host = str("host") ?? str("hostId");
+    const detail = str("command") ?? str("remotePath") ?? str("localPath");
+    if (host && detail) return `${host} · ${truncateInlineSummary(detail, 48)}`;
+    return host ?? (detail ? truncateInlineSummary(detail, 56) : undefined);
+  }
+  if (name === "memory_search" || name === "memory_save" || name === "memory_get" || name === "memory_forget") {
+    const target = str("query") ?? str("title") ?? str("id");
+    return target ? truncateInlineSummary(target, 56) : undefined;
+  }
+  if (name === "automation_create") {
+    const title = str("name");
+    return title ? truncateInlineSummary(title, 56) : undefined;
+  }
+
+  for (const key of ["path", "file", "filePath", "file_path", "url", "query", "command", "name", "title", "target", "id"]) {
+    const val = str(key);
+    if (val) return key.includes("path") || key === "file" ? compactSummaryPath(val) : truncateInlineSummary(val, 60);
+  }
+  return undefined;
+}
