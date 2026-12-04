@@ -5188,6 +5188,25 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .gallery-panel-options input[type="number"] { min-height: 32px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-input); color: var(--text); font-size: 11.5px; }
 .gallery-publish-body input, .gallery-publish-body select { min-height: 32px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-input); color: var(--text); font-size: 11.5px; }
 .gallery-publish-dialog footer { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 表单字段（.field）：全库只有 .extension-ui-dialog form .field 与 .ssh-host-form .field 两种带前缀写法，
+   作品市场与作品包弹窗里的裸 .field 因此整段落回浏览器原生外观（16px 标签、原生输入框、深色下白描边）。
+   这里按全站表单基准补齐（与 .automation-dialog-body / .general-field 同一套：1px border-strong + 6px 圆角 +
+   surface-input 底 + accent 聚焦描边），选择器带两级前缀，勾选框/单选框不参与。 */
+.gallery-market-form .field, .gallery-package-dialog .field { display: grid; gap: 5px; min-width: 0; margin: 0; color: var(--text-muted); font-size: 11px; font-weight: 600; }
+.gallery-market-form .field > label, .gallery-package-dialog .field > label { margin: 0; color: var(--text-muted); font-size: 11px; font-weight: 600; line-height: 1.4; }
+.gallery-market-form .field input:not([type="checkbox"]):not([type="radio"]), .gallery-market-form .field select, .gallery-market-form .field textarea,
+.gallery-package-dialog .field input:not([type="checkbox"]):not([type="radio"]), .gallery-package-dialog .field select, .gallery-package-dialog .field textarea
+  { width: 100%; min-width: 0; height: 32px; margin: 0; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 6px; outline: 0; background: var(--surface-input); color: var(--text); font: inherit; font-size: 12px; font-weight: 400; }
+.gallery-market-form .field input:not([type="checkbox"]):not([type="radio"]):focus, .gallery-market-form .field select:focus, .gallery-market-form .field textarea:focus,
+.gallery-package-dialog .field input:not([type="checkbox"]):not([type="radio"]):focus, .gallery-package-dialog .field select:focus, .gallery-package-dialog .field textarea:focus
+  { border-color: var(--accent); }
+.gallery-market-form .field ::placeholder, .gallery-package-dialog .field ::placeholder { color: var(--text-muted); }
+.gallery-market-form .field textarea, .gallery-package-dialog .field textarea { height: auto; min-height: 62px; padding: 8px 10px; line-height: 1.6; resize: vertical; }
+/* 行内 code 之前是裸等宽字（没有底色），与同屏的 chip 风格不一致；pre 里的代码块保持原样。 */
+.gallery-market-setup-card :not(pre) > code, .gallery-package-dialog :not(pre) > code { padding: 1px 5px; border-radius: 4px; background: var(--code-surface); color: var(--code-text); font-family: var(--font-mono, ui-monospace, monospace); font-size: 10.5px; }
+/* 「查看对接说明」按钮被 grid 拉满整行宽，按钮不该是通栏的。 */
+.gallery-market-help > button { justify-self: start; }
 /* 「数据…」是作品卡片上的第三个动作（仅面板作品），样式跟运行/继续开发一致；
    右侧的移除按钮靠 margin-left:auto 保持在最右（它在本按钮之后）。 */
 .gallery-card-data { color: var(--text-muted); }
