@@ -375,6 +375,25 @@ check('内置离线 draw.io 引擎资产齐备', () => {
   return `关键文件 ${REQUIRED_DRAWIO.length} 个齐备（app.min.js ${(appSize / 1024 / 1024).toFixed(1)}MB）`
 })
 
+const REQUIRED_GALLERY = [
+  'manifest.json',
+  'chatanytime-docs/index.html',
+  'chatanytime-docs/styles.css',
+  'chatanytime-docs/app.js',
+  'chatanytime-docs/docs-data.js',
+  'chatanytime-docs/cover.svg'
+]
+
+check('内置作品（产品说明手册）资产齐备', () => {
+  const galleryDir = path.join(UNPACKED, 'resources', 'gallery')
+  assert(fs.existsSync(galleryDir), `缺少 ${galleryDir}`)
+  const missing = REQUIRED_GALLERY.filter((p) => !fs.existsSync(path.join(galleryDir, ...p.split('/'))))
+  assert(missing.length === 0, `缺少：${missing.join(', ')}`)
+  const manifest = JSON.parse(fs.readFileSync(path.join(galleryDir, 'manifest.json'), 'utf8'))
+  assert(Array.isArray(manifest.apps) && manifest.apps.length > 0, 'manifest.json 缺少 apps 声明')
+  return `${manifest.apps.length} 个内置作品，${REQUIRED_GALLERY.length} 个关键文件齐备`
+})
+
 check('资产里没有 __pycache__ / .pyc 残留', () => {
   const offenders = []
   for (const sub of ['skills', 'subagents']) {

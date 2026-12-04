@@ -271,4 +271,45 @@ describe("运行中的服务看板（2026-11-12：服务进程改到主进程后
     expect(markup).toContain("底座能力 · AI 对话推理 / 向主会话派发");
     expect(markup).toContain("启动中…");
   });
+
+  it("内置随包作品：显示「内置」徽标与「随包内置」，隐藏继续开发/编辑/移除按钮且不误触跨工作区筛选", () => {
+    const builtinApp: GalleryApp = {
+      id: "builtin-chatanytime-docs",
+      title: "ChatAnyTime 使用手册",
+      description: "产品说明文档",
+      kind: "panel",
+      workspace: "C:/Program Files/ChatAnyTime/resources/gallery/chatanytime-docs",
+      entry: "index.html",
+      panel: { width: 1200, height: 800 },
+      thumb: "builtin:chatanytime-docs/cover.svg",
+      tags: ["官方文档"],
+      createdAt: 0,
+      updatedAt: 0,
+      builtin: true
+    };
+    const markup = renderToStaticMarkup(
+      <GalleryWall
+        apps={[builtinApp]}
+        workspace="D:/ws"
+        onRun={noop}
+        onDevelop={noop}
+        onPublish={noop}
+        onRemove={noop}
+        onReveal={noop}
+        onData={noop}
+        onEdit={noop}
+        onTogglePin={noop}
+        {...wallChrome}
+      />
+    );
+    expect(markup).toContain("gallery-card-builtin-badge");
+    expect(markup).toContain("随包内置");
+    expect(markup).toContain('data-control="gallery-run"');
+    expect(markup).toContain('data-control="gallery-reveal"');
+    expect(markup).not.toContain('data-control="gallery-develop"');
+    expect(markup).not.toContain('data-control="gallery-remove"');
+    expect(markup).not.toContain("gallery-card-edit");
+    expect(markup).not.toContain("gallery-card-pin");
+    expect(markup).not.toContain("仅当前工作区");
+  });
 });

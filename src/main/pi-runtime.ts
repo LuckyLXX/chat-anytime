@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, statSync, watch } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { readFile, readdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from "node:path";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
@@ -107,16 +107,30 @@ import { createPiMcpExtensionLayer, createPidesktopMcpBridge, buildMcpUiContext,
 import { PermissionBroker } from "./permission-broker.js";
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace, writeRecentWorkspaces } from "./recent-workspaces.js";
 import { applyRecentCompletions, loadRecentCompletions, recentCompletionsPath, recordRecentCompletion, saveRecentCompletions, type RecentCompletion } from "./recent-completions.js";
+import { loadBundledGalleryApps, mergeBundledGalleryApps } from "./bundled-gallery.js";
 import {
   assertGalleryPathInside,
+  galleryAppsDirFor,
+  galleryMarketCacheDirFor,
   galleryPathFor,
   galleryThumbsDirFor,
   loadGalleryRepairingIds,
   persistGallery,
+  pruneGalleryManagedApps,
   pruneGalleryThumbs,
   realPathInsideWorkspace,
+  removeGalleryManagedApp,
   removeGalleryThumb
 } from "./gallery-store.js";
+import {
+  commitGalleryPackageImport,
+  exportGalleryPackage,
+  forkGalleryAppToDir,
+  inspectGalleryPackage,
+  previewGalleryExport
+} from "./gallery-package.js";
+import * as galleryMarketClient from "./gallery-market-client.js";
+import { isManagedGalleryApp } from "../shared/gallery.js";
 import {
   galleryAbsolutePath,
   galleryCoverNote,
@@ -306,6 +320,8 @@ const workspaceResources = createWorkspaceResources({
 });
 /** 作品清单（全局跨工作区：一份池子，换工作区也在）；初始化时读盘，变更即写盘 + 推送。 */
 let galleryApps: GalleryApp[] = [];
+/** 随安装包分发的内置作品（只读内存列表，绝不落盘到用户 gallery.json）。 */
+let bundledGalleryApps: GalleryApp[] = [];
 let selectedModel: { provider: string; id: string } | undefined;
 let settings: DesktopSettings | undefined;
 /**
@@ -322,6 +338,8 @@ let bundledSubagentsDir: string | undefined;
 /** 随安装包分发的内置查找工具目录（安装目录 tools，内含 fd / rg 二进制）：Pi 的 find / grep
  * 只认 `<agentDir>/bin` 与系统 PATH，所以启动时同步过去；内网机器下载不到这两个工具。 */
 let bundledToolsDir: string | undefined;
+/** 随安装包分发的内置作品目录（安装目录 gallery，dev 下为仓库 resources/gallery）。 */
+let bundledGalleryDir: string | undefined;
 /** 全角色自动化定时任务与派发任务；随变更重读。 */
 let automationTasks: AutomationTask[] = [];
 /** 全角色自动化运行历史；runs.jsonl 事件流。 */
@@ -1451,7 +1469,7 @@ function emitResourceCatalog(): void {
   const personalStatus = buildPersonalRuntimeStatus();
   post({
     type: "resources",
-    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: galleryApps })
+    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: visibleGalleryApps() })
   });
 }
 
@@ -4722,9 +4740,42 @@ function galleryThumbsPath(): string {
   return galleryThumbsDirFor(getAgentDir());
 }
 
+function galleryAppsPath(): string {
+  return galleryAppsDirFor(getAgentDir());
+}
+
+function galleryMarketCachePath(): string {
+  return galleryMarketCacheDirFor(getAgentDir());
+}
+
+function pruneStaleMarketCache(maxAgeMs = 2 * 60 * 60 * 1000): void {
+  const dir = galleryMarketCachePath();
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - maxAgeMs;
+  for (const name of names) {
+    const target = join(dir, name);
+    try {
+      const info = statSync(target);
+      if (info.mtimeMs < cutoff) rmSync(target, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/** 渲染端与 AI 看到的合并作品列表（用户作品在前，内置随包作品在后）。 */
+function visibleGalleryApps(): GalleryApp[] {
+  return mergeBundledGalleryApps(galleryApps, bundledGalleryApps);
+}
+
 /** 全量推送作品清单（发布/删除/更新/记录运行/启动时）。 */
 function emitGallery(): void {
-  post({ type: "gallery.apps", apps: galleryApps });
+  post({ type: "gallery.apps", apps: visibleGalleryApps() });
 }
 
 /** 封面图片体积上限（显式 cover / 入口图片）：超过就不读，避免把巨大图片丢给离屏缩放。 */
@@ -4848,7 +4899,7 @@ async function backfillGalleryCovers(): Promise<void> {
     changed = true;
   }
   if (!changed) return;
-  galleryApps = persistGallery(galleryFilePath(), galleryApps, galleryThumbsPath());
+  galleryApps = persistGallery(galleryFilePath(), galleryApps, galleryThumbsPath(), galleryAppsPath());
   emitGallery();
 }
 
@@ -4909,7 +4960,7 @@ async function publishGalleryApp(draft: GalleryDraft, workspaceRoot: string | un
     galleryApps = upsertGalleryApp(galleryApps, { ...upserted.app, thumb: cover.thumb, coverSource: cover.source }).list;
   }
 
-  galleryApps = persistGallery(galleryFilePath(), galleryApps, galleryThumbsPath());
+  galleryApps = persistGallery(galleryFilePath(), galleryApps, galleryThumbsPath(), galleryAppsPath());
   if (cover.thumb && previousThumb && previousThumb !== cover.thumb) {
     removeGalleryThumb(galleryThumbsPath(), previousThumb);
   }
@@ -7193,7 +7244,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 发布是写入动作，权限走 write 风险轴（已加进 toolRisk 白名单）。
   const galleryTools = runtimeGallery.buildGalleryTools({
     publish: (draft) => publishGalleryApp(draft, recordWorkspace || undefined),
-    list: () => galleryApps,
+    list: () => visibleGalleryApps(),
     pushPanel: (input) => post({ type: "panel.push", ...input })
   });
   // Jev 快速决策通路（实验性，缺省关闭）：循环在工具层，每一步通过既有 browser RPC
@@ -7657,6 +7708,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   bundledSkillsDir = command.bundledSkillsDir;
   bundledSubagentsDir = command.bundledSubagentsDir;
   bundledToolsDir = command.bundledToolsDir;
+  bundledGalleryDir = command.bundledGalleryDir;
   // 内置 fd / rg 落到 <agentDir>/bin：随包分发、启动即落地，不依赖外网（内网安装时 Pi
   // 自己下载不到，只会每轮卡超时）。同步规则保守：不覆盖用户自己放的版本，详见 bundled-tools.ts。
   syncBundledToolsToAgentDir();
@@ -7679,7 +7731,10 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   // 作品清单：全局一份池子（跨工作区），读盘 + 清掉孤儿缩略图。
   // 读盘 + 顺手修复「缺 id」的历史条目（首版发布路径写过 id:""，见 gallery-store 注释）。
   galleryApps = loadGalleryRepairingIds(galleryFilePath());
+  bundledGalleryApps = loadBundledGalleryApps(bundledGalleryDir);
   void pruneGalleryThumbs(galleryThumbsPath(), galleryApps);
+  void pruneGalleryManagedApps(galleryAppsPath(), galleryApps);
+  pruneStaleMarketCache();
   emitGallery();
   // 存量作品补封面：封面上线前登记的作品只有一个类型图标。延后一点再跑，
   // 一是避开启动高峰，二是等 main 侧的离屏截图通道就绪（它走 RPC）。
@@ -10896,14 +10951,23 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "gallery.remove": {
+      if (bundledGalleryApps.some((candidate) => candidate.id === command.id)) {
+        throw new Error("内置随包作品不支持移除");
+      }
       const { list, removed } = removeGalleryApp(galleryApps, command.id);
       if (!removed) throw new Error("找不到该作品");
-      galleryApps = persistGallery(galleryFilePath(), list, galleryThumbsPath());
+      galleryApps = persistGallery(galleryFilePath(), list, galleryThumbsPath(), galleryAppsPath());
       removeGalleryThumb(galleryThumbsPath(), removed.thumb);
+      if (isManagedGalleryApp(removed)) {
+        removeGalleryManagedApp(galleryAppsPath(), removed.id);
+      }
       emitGallery();
       break;
     }
     case "gallery.update": {
+      if (bundledGalleryApps.some((candidate) => candidate.id === command.id)) {
+        throw new Error("内置随包作品不支持修改");
+      }
       const app = galleryApps.find((candidate) => candidate.id === command.id);
       if (!app) throw new Error("找不到该作品");
       const patchKeys = Object.keys(command.patch ?? {});
@@ -10944,18 +11008,253 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       }
       // 直接按 id 替换而非 upsertGalleryApp：upsert 的 `{ ...existing, ...draft }` 会把显式清空的可选字段（order/description/tags/command/url/runMode）重新复活。
       const replaced = sortGalleryApps(galleryApps.map((candidate) => (candidate.id === app.id ? nextApp : candidate)));
-      galleryApps = persistGallery(galleryFilePath(), replaced, galleryThumbsPath());
+      galleryApps = persistGallery(galleryFilePath(), replaced, galleryThumbsPath(), galleryAppsPath());
       if (previousThumb && previousThumb !== nextApp.thumb) removeGalleryThumb(galleryThumbsPath(), previousThumb);
       emitGallery();
       break;
     }
     case "gallery.run": {
+      // 内置作品只更新内存态 lastRunAt（不写入用户 gallery.json）。
+      if (bundledGalleryApps.some((candidate) => candidate.id === command.id)) {
+        bundledGalleryApps = bundledGalleryApps.map((candidate) => (candidate.id === command.id ? { ...candidate, lastRunAt: Date.now() } : candidate));
+        emitGallery();
+        break;
+      }
       // 记录一次运行（只更新 lastRunAt，不覆盖 updatedAt，避免「最近运行」与「最近修改」混为一谈）。
       const app = galleryApps.find((candidate) => candidate.id === command.id);
       if (!app) throw new Error("找不到该作品");
       const updated = sortGalleryApps(galleryApps.map((candidate) => (candidate.id === app.id ? { ...candidate, lastRunAt: Date.now() } : candidate)));
-      galleryApps = persistGallery(galleryFilePath(), updated, galleryThumbsPath());
+      galleryApps = persistGallery(galleryFilePath(), updated, galleryThumbsPath(), galleryAppsPath());
       emitGallery();
+      break;
+    }
+    // —— 作品包（.catapp）导出 / 导入 / 派生 ——
+    case "gallery.export.preview": {
+      try {
+        const app = visibleGalleryApps().find((candidate) => candidate.id === command.appId);
+        if (!app) throw new Error("找不到该作品");
+        const preview = previewGalleryExport({
+          app,
+          thumbsDir: galleryThumbsPath(),
+          bundledDir: bundledGalleryDir,
+          rootMode: command.rootMode
+        });
+        post({ type: "gallery.package-result", result: { kind: "export-preview", requestId: command.requestId, ok: true, preview } });
+      } catch (error) {
+        post({ type: "gallery.package-result", result: { kind: "export-preview", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery.export": {
+      try {
+        const app = visibleGalleryApps().find((candidate) => candidate.id === command.options.appId);
+        if (!app) throw new Error("找不到该作品");
+        const outcome = await exportGalleryPackage({
+          app,
+          options: command.options,
+          outputPath: command.outputPath,
+          thumbsDir: galleryThumbsPath(),
+          bundledDir: bundledGalleryDir
+        });
+        post({ type: "gallery.package-result", result: { kind: "export", requestId: command.requestId, ok: true, outcome } });
+        post({ type: "gallery.notice", kind: "ok", message: `已导出作品包「${outcome.slug}-${outcome.version}.catapp」（${outcome.fileCount} 个文件）` });
+      } catch (error) {
+        post({ type: "gallery.package-result", result: { kind: "export", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery.import.inspect": {
+      try {
+        const inspect = await inspectGalleryPackage({
+          packagePath: command.packagePath,
+          existingApps: galleryApps,
+          marketBaseUrl: command.marketBaseUrl
+        });
+        post({ type: "gallery.package-result", result: { kind: "import-inspect", requestId: command.requestId, ok: true, inspect } });
+      } catch (error) {
+        post({ type: "gallery.package-result", result: { kind: "import-inspect", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery.import.commit": {
+      try {
+        const previousThumbById = new Map(galleryApps.map((item) => [item.id, item.thumb]));
+        const outcome = await commitGalleryPackageImport({
+          options: command.options,
+          existingApps: galleryApps,
+          appsDir: galleryAppsPath(),
+          thumbsDir: galleryThumbsPath()
+        });
+        const prevThumb = previousThumbById.get(outcome.app.id);
+        const replaced = galleryApps.some((item) => item.id === outcome.app.id)
+          ? sortGalleryApps(galleryApps.map((item) => (item.id === outcome.app.id ? outcome.app : item)))
+          : sortGalleryApps([outcome.app, ...galleryApps]);
+        galleryApps = persistGallery(galleryFilePath(), replaced, galleryThumbsPath(), galleryAppsPath());
+        if (prevThumb && prevThumb !== outcome.app.thumb) removeGalleryThumb(galleryThumbsPath(), prevThumb);
+        // 清理市场下载的临时缓存包（若来自 .market-cache）
+        const cacheDir = resolve(galleryMarketCachePath());
+        const resolvedPkg = resolve(command.options.packagePath);
+        if (resolvedPkg.startsWith(`${cacheDir}${sep}`) || resolvedPkg.startsWith(`${cacheDir}/`)) {
+          try { rmSync(resolvedPkg, { force: true }); } catch { /* ignore */ }
+        }
+        emitGallery();
+        post({ type: "gallery.package-result", result: { kind: "import-commit", requestId: command.requestId, ok: true, outcome } });
+        const actionWord = outcome.upgraded ? "已更新作品" : command.options.source === "market" ? "已从市场安装作品" : "已导入作品";
+        post({ type: "gallery.notice", kind: "ok", message: `${actionWord}「${outcome.app.title}」（v${outcome.app.package?.version ?? "1.0.0"}）` });
+      } catch (error) {
+        post({ type: "gallery.package-result", result: { kind: "import-commit", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery.fork": {
+      try {
+        const sourceApp = visibleGalleryApps().find((candidate) => candidate.id === command.appId);
+        if (!sourceApp) throw new Error("找不到源作品");
+        const outcome = forkGalleryAppToDir({
+          sourceApp,
+          targetParentDir: command.targetParentDir,
+          thumbsDir: galleryThumbsPath(),
+          bundledDir: bundledGalleryDir
+        });
+        galleryApps = persistGallery(galleryFilePath(), sortGalleryApps([outcome.app, ...galleryApps]), galleryThumbsPath(), galleryAppsPath());
+        emitGallery();
+        post({ type: "gallery.package-result", result: { kind: "fork", requestId: command.requestId, ok: true, outcome } });
+        post({ type: "gallery.notice", kind: "ok", message: `已派生「${outcome.app.title}」到 ${outcome.targetDir}` });
+      } catch (error) {
+        post({ type: "gallery.package-result", result: { kind: "fork", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    // —— 自定义作品市场（内网/外网 REST API 与静态 JSON 索引）——
+    case "gallery-market.source.test": {
+      try {
+        const baseUrl = command.baseUrl?.trim();
+        if (!baseUrl) throw new Error("请先填写作品市场地址");
+        const info = await galleryMarketClient.marketPing(baseUrl);
+        const modeLabel = info.mode === "static" ? "静态索引源" : "市场服务";
+        const countLabel = info.workCount !== undefined ? `，共 ${info.workCount} 个作品` : "";
+        const message = `连接成功（${info.name ?? modeLabel}${countLabel}，延迟 ${info.latencyMs}ms）`;
+        post({ type: "gallery-market-result", result: { kind: "source-test", requestId: command.requestId, ok: true, info, message } });
+      } catch (error) {
+        post({ type: "gallery-market-result", result: { kind: "source-test", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery-market.list": {
+      try {
+        const baseUrl = command.baseUrl?.trim();
+        if (!baseUrl) throw new Error("尚未配置作品市场地址");
+        const { total, works, marketName } = await galleryMarketClient.marketList(baseUrl, command.query);
+        post({
+          type: "gallery-market-result",
+          result: { kind: "list", requestId: command.requestId, ok: true, query: command.query, total, works, ...(marketName ? { marketName } : {}) }
+        });
+      } catch (error) {
+        post({ type: "gallery-market-result", result: { kind: "list", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery-market.detail": {
+      try {
+        const baseUrl = command.baseUrl?.trim();
+        if (!baseUrl) throw new Error("尚未配置作品市场地址");
+        const detail = await galleryMarketClient.marketDetail(baseUrl, command.slug, command.version);
+        post({ type: "gallery-market-result", result: { kind: "detail", requestId: command.requestId, ok: true, detail } });
+      } catch (error) {
+        post({ type: "gallery-market-result", result: { kind: "detail", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+      }
+      break;
+    }
+    case "gallery-market.prepare-install": {
+      try {
+        const baseUrl = command.baseUrl?.trim();
+        if (!baseUrl) throw new Error("尚未配置作品市场地址");
+        pruneStaleMarketCache();
+        const downloaded = await galleryMarketClient.marketDownloadPackage(baseUrl, command.slug, command.version);
+        const cacheDir = galleryMarketCachePath();
+        mkdirSync(cacheDir, { recursive: true });
+        const safeFile = `${command.slug.replace(/[^a-zA-Z0-9._-]/gu, "_")}-${Date.now()}.catapp`;
+        const cachePath = join(cacheDir, safeFile);
+        writeFileSync(cachePath, downloaded.bytes);
+        try {
+          const inspect = await inspectGalleryPackage({
+            packagePath: cachePath,
+            existingApps: galleryApps,
+            marketBaseUrl: downloaded.marketBaseUrl
+          });
+          post({
+            type: "gallery-market-result",
+            result: {
+              kind: "prepare-install",
+              requestId: command.requestId,
+              ok: true,
+              slug: command.slug,
+              version: inspect.manifest.version,
+              marketBaseUrl: downloaded.marketBaseUrl,
+              inspect
+            }
+          });
+        } catch (inspectError) {
+          try { rmSync(cachePath, { force: true }); } catch { /* ignore */ }
+          throw inspectError;
+        }
+      } catch (error) {
+        post({
+          type: "gallery-market-result",
+          result: { kind: "prepare-install", requestId: command.requestId, ok: false, slug: command.slug, error: error instanceof Error ? error.message : String(error) }
+        });
+      }
+      break;
+    }
+    case "gallery-market.publish": {
+      const cacheDir = galleryMarketCachePath();
+      const tmpPath = join(cacheDir, `publish-${process.pid}-${Date.now()}.catapp`);
+      try {
+        const baseUrl = command.baseUrl?.trim();
+        if (!baseUrl) throw new Error("尚未配置作品市场地址，请先在「作品墙 → 作品市场」中填写市场地址");
+        const app = visibleGalleryApps().find((candidate) => candidate.id === command.options.appId);
+        if (!app) throw new Error("找不到要上架的作品");
+        mkdirSync(cacheDir, { recursive: true });
+        const exported = await exportGalleryPackage({
+          app,
+          options: command.options,
+          outputPath: tmpPath,
+          thumbsDir: galleryThumbsPath(),
+          bundledDir: bundledGalleryDir
+        });
+        const archiveBytes = await readFile(tmpPath);
+        const uploaded = await galleryMarketClient.marketUploadPackage(baseUrl, archiveBytes, {
+          ...(command.changelog ? { changelog: command.changelog } : {}),
+          ...(command.token ? { token: command.token } : {}),
+          ...(command.overwrite ? { overwrite: true } : {})
+        });
+        post({
+          type: "gallery-market-result",
+          result: {
+            kind: "publish",
+            requestId: command.requestId,
+            ok: true,
+            slug: uploaded.slug,
+            version: uploaded.version,
+            marketBaseUrl: uploaded.marketBaseUrl,
+            ...(uploaded.replaced ? { replaced: true } : {}),
+            fileCount: exported.fileCount,
+            archiveBytes: exported.archiveBytes
+          }
+        });
+        post({
+          type: "gallery.notice",
+          kind: "ok",
+          message: `已将「${command.options.title}」v${uploaded.version} 上架到作品市场`
+        });
+      } catch (error) {
+        post({
+          type: "gallery-market-result",
+          result: { kind: "publish", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }
+        });
+      } finally {
+        try { rmSync(tmpPath, { force: true }); } catch { /* ignore */ }
+      }
       break;
     }
   }

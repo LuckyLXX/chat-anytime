@@ -963,6 +963,15 @@ export function createDemoApi(): DesktopApi {
     async galleryPickPath(): Promise<{ ok: true; relativePath?: string; canceled?: boolean } | { ok: false; message: string }> {
       return { ok: false, message: "演示环境不支持本地文件选择对话框" };
     },
+    async galleryChooseExportPath(): Promise<{ ok: true; filePath?: string; canceled?: boolean }> {
+      return { ok: true, canceled: true };
+    },
+    async galleryChooseImportPackage(): Promise<{ ok: true; filePath?: string; canceled?: boolean }> {
+      return { ok: true, canceled: true };
+    },
+    async galleryChooseForkDirectory(): Promise<{ ok: true; dirPath?: string; canceled?: boolean }> {
+      return { ok: true, canceled: true };
+    },
     async themeImport(): Promise<ThemeImportOutcome> {
       // 演示环境没有文件系统也没有原生对话框：如实告知，不伪造一个成功的导入
       // （与 galleryThumb / galleryAwaitService 同口径的降级态度）。
@@ -1587,6 +1596,73 @@ export function createDemoApi(): DesktopApi {
           emit({
             type: "skill-store-result",
             result: { kind: "source-test", requestId: command.requestId, ok: false, error: "演示环境不会发起真实的内网商店请求；请在桌面应用里测试连接。" } as SkillStoreResult
+          });
+          break;
+        case "gallery.export.preview":
+          emit({
+            type: "gallery.package-result",
+            result: { kind: "export-preview", requestId: command.requestId, ok: false, error: "演示环境不支持打包导出 .catapp 作品包；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery.export":
+          emit({
+            type: "gallery.package-result",
+            result: { kind: "export", requestId: command.requestId, ok: false, error: "演示环境不支持打包导出 .catapp 作品包；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery.import.inspect":
+          emit({
+            type: "gallery.package-result",
+            result: { kind: "import-inspect", requestId: command.requestId, ok: false, error: "演示环境不支持导入 .catapp 作品包；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery.import.commit":
+          emit({
+            type: "gallery.package-result",
+            result: { kind: "import-commit", requestId: command.requestId, ok: false, error: "演示环境不支持导入 .catapp 作品包；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery.fork":
+          emit({
+            type: "gallery.package-result",
+            result: { kind: "fork", requestId: command.requestId, ok: false, error: "演示环境不支持派生作品；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery-market.source.save":
+        case "gallery-market.source.clear":
+          emit({
+            type: "gallery-market-result",
+            result: { kind: "source", requestId: command.requestId, ok: false, error: "演示环境不支持配置作品市场地址；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery-market.source.test":
+          emit({
+            type: "gallery-market-result",
+            result: { kind: "source-test", requestId: command.requestId, ok: false, error: "演示环境不会发起真实的作品市场请求；请在桌面应用里测试连接。" }
+          });
+          break;
+        case "gallery-market.list":
+          emit({
+            type: "gallery-market-result",
+            result: { kind: "list", requestId: command.requestId, ok: false, error: "演示环境不支持连接作品市场；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery-market.detail":
+          emit({
+            type: "gallery-market-result",
+            result: { kind: "detail", requestId: command.requestId, ok: false, error: "演示环境不支持查看作品市场详情；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery-market.prepare-install":
+          emit({
+            type: "gallery-market-result",
+            result: { kind: "prepare-install", requestId: command.requestId, ok: false, slug: command.slug, error: "演示环境不支持从作品市场安装作品；请在桌面应用里使用。" }
+          });
+          break;
+        case "gallery-market.publish":
+          emit({
+            type: "gallery-market-result",
+            result: { kind: "publish", requestId: command.requestId, ok: false, error: "演示环境不支持发布作品到作品市场；请在桌面应用里使用。" }
           });
           break;
         case "command.save": {

@@ -691,6 +691,12 @@ export interface DesktopSettings {
    */
   intranetStore?: SkillStoreIntranetSettings;
   /**
+   * 自定义作品市场连接配置：`{baseUrl, name?}`，内网/外网通用（亦支持静态 .json 索引），缺省 = 未配置。
+   * 由独立的 `gallery-market.source.save/clear` 命令维护（不进 settings.save 的 Pick）；
+   * `baseUrl` 由主进程在转发 `gallery-market.*` 时注入 utility。
+   */
+  galleryMarket?: GalleryMarketSettings;
+  /**
    * IM 通道（2026-11-12 飞书长连接 P1）：总开关 + 各通道配置。
    * 缺省不落这个字段（未配置 = 不建连接）；`normalizeIm`（src/main/settings.ts）
    * 是唯一读入口，`migrateSettings` 必须读回，否则下次任意设置写入会把它抹掉。
@@ -1820,8 +1826,12 @@ export interface ComputerSettings {
 // 运行一律走内置浏览器 + 本地静态服务（单文件/多文件/服务型统一心智）；
 // 数据模型与纯函数在 shared/gallery.ts，渲染端与主进程共用同一套判定。
 // 命名同 automation：**下划线工具名**（gallery_publish），命令用点号。
-import type { GalleryApp as GalleryAppModel, GalleryCapability, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult } from "./gallery.js";
-export type { GalleryApp, GalleryCapability, GalleryDraft, GalleryKind, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus } from "./gallery.js";
+import type { GalleryApp as GalleryAppModel, GalleryAppSource, GalleryCapability, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPackageMeta, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult } from "./gallery.js";
+import type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportInspectResult, GalleryWorkManifest } from "./gallery-package.js";
+import type { GalleryMarketCommand, GalleryMarketPingInfo, GalleryMarketQuery, GalleryMarketResult, GalleryMarketSettings, GalleryMarketSort, GalleryMarketVersion, GalleryMarketWork, GalleryMarketWorkDetail } from "./gallery-market.js";
+export type { GalleryApp, GalleryAppSource, GalleryCapability, GalleryDraft, GalleryKind, GalleryPackageMeta, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus } from "./gallery.js";
+export type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportConflict, GalleryImportConflictMode, GalleryImportInspectResult, GalleryImportSecurityLevel, GalleryWorkManifest } from "./gallery-package.js";
+export type { GalleryMarketCommand, GalleryMarketPingInfo, GalleryMarketQuery, GalleryMarketResult, GalleryMarketSettings, GalleryMarketSort, GalleryMarketVersion, GalleryMarketWork, GalleryMarketWorkDetail } from "./gallery-market.js";
 import type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
 export type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
 
@@ -3514,12 +3524,12 @@ export interface AntigravityProcessStartOptions {
 }
 
 export type RuntimeCommand =
-  /** bundledSkillsDir / bundledSubagentsDir：随安装包分发的内置资产目录（
-   * <安装目录>/skills 与 <安装目录>/subagents，dev 下为仓库 resources/ 下同名目录），
+  /** bundledSkillsDir / bundledSubagentsDir / bundledGalleryDir：随安装包分发的内置资产目录（
+   * <安装目录>/skills、subagents、gallery，dev 下为仓库 resources/ 下同名目录），
    * 由主进程解析（utility 进程无 Electron API）；缺省/不存在时该来源不参与扫描。
    * bundledToolsDir：内置 fd / rg 二进制目录（<安装目录>/tools），utility 侧同步到
    * <agentDir>/bin 供 Pi 的 find / grep 使用——内网机器下载不到它们。 */
-  | { type: "initialize"; settings: DesktopSettings; apiKeys: Record<string, string>; bundledSkillsDir?: string; bundledSubagentsDir?: string; bundledToolsDir?: string }
+  | { type: "initialize"; settings: DesktopSettings; apiKeys: Record<string, string>; bundledSkillsDir?: string; bundledSubagentsDir?: string; bundledToolsDir?: string; bundledGalleryDir?: string }
   | { type: "workspace.open"; path: string }
   /** 仅从最近工作区列表移除，不碰任何会话；当前工作区被 forget 时回落到最近一个存在的工作区。 */
   | { type: "workspace.forget"; path: string }
@@ -3868,6 +3878,18 @@ export type RuntimeCommand =
   | { type: "gallery.update"; id: string; patch: Partial<GalleryAppModel>; cover?: string }
   /** 记录一次运行（lastRunAt + 清单重排）；真正的运行（开浏览器 tab）在渲染端。 */
   | { type: "gallery.run"; id: string }
+  /** `.catapp` 分享导出预览（扫描文件数、体积、自动忽略与敏感文件）。 */
+  | { type: "gallery.export.preview"; requestId: string; appId: string; rootMode?: GalleryExportRootMode }
+  /** `.catapp` 分享打包并落盘到 outputPath。 */
+  | { type: "gallery.export"; requestId: string; options: GalleryExportOptions; outputPath: string }
+  /** `.catapp` 只读安全预检（不落盘，返回清单/封面/权限/冲突）。 */
+  | { type: "gallery.import.inspect"; requestId: string; packagePath: string; marketBaseUrl?: string }
+  /** `.catapp` 原子导入落盘到托管目录 `<agentDir>/pidesktop-gallery/apps/<id>/`。 */
+  | { type: "gallery.import.commit"; requestId: string; options: GalleryImportCommitOptions }
+  /** 将托管作品或内置作品派生复制到指定目录，成为可自由二次开发的本地作品。 */
+  | { type: "gallery.fork"; requestId: string; appId: string; targetParentDir: string }
+  // —— 自定义作品市场（内网/外网通用，与内网 Skill 商店同构）——
+  | GalleryMarketCommand
   // —— 面板作品 AI / 记忆底座桥接（main → utility，不入会话串行队列）——
   | { type: "panel.ai.request"; requestId: string; appId: string; request: PanelAiRequest }
   | { type: "panel.ai.cancel"; requestId: string }
@@ -4056,6 +4078,23 @@ export type RuntimeMessage =
   | { type: "gallery.apps"; apps: GalleryAppModel[] }
   /** 发布结果提示（缩略图成功/降级、以及失败原因）；渲染端 toast。 */
   | { type: "gallery.notice"; kind: "ok" | "warn"; message: string }
+  /** `.catapp` 导出/导入/派生异步结果回执（按 requestId 对齐）。 */
+  | {
+      type: "gallery.package-result";
+      result:
+        | { kind: "export-preview"; requestId: string; ok: true; preview: GalleryExportPreview }
+        | { kind: "export-preview"; requestId: string; ok: false; error: string }
+        | { kind: "export"; requestId: string; ok: true; outcome: GalleryExportResult }
+        | { kind: "export"; requestId: string; ok: false; error: string }
+        | { kind: "import-inspect"; requestId: string; ok: true; inspect: GalleryImportInspectResult }
+        | { kind: "import-inspect"; requestId: string; ok: false; error: string }
+        | { kind: "import-commit"; requestId: string; ok: true; outcome: GalleryImportCommitResult }
+        | { kind: "import-commit"; requestId: string; ok: false; error: string }
+        | { kind: "fork"; requestId: string; ok: true; outcome: GalleryForkResult }
+        | { kind: "fork"; requestId: string; ok: false; error: string };
+    }
+  /** 自定义作品市场响应（配置保存/清除由主进程回推，浏览/详情/下载预检由 utility 回推）。 */
+  | { type: "gallery-market-result"; result: GalleryMarketResult }
   /**
    * 后台服务看板的全量快照（启动 / 就绪 / 退出 / 日志 / 停止后推送，主进程侧节流）。
    *
@@ -4186,6 +4225,12 @@ export interface DesktopApi {
   galleryDataClear(appId: string): Promise<GalleryDataClearResult>;
   /** 在工作区内挑选作品入口文件 / 项目目录 / 封面图片（越出工作区直接拒，不写盘）。 */
   galleryPickPath(input: { workspace: string; mode: "file" | "directory" | "image" }): Promise<{ ok: true; relativePath?: string; canceled?: boolean } | { ok: false; message: string }>;
+  /** 原生保存对话框：选择 `.catapp` 导出保存路径。 */
+  galleryChooseExportPath?(suggestedFileName: string): Promise<{ ok: true; filePath?: string; canceled?: boolean }>;
+  /** 原生打开对话框：选择本地 `.catapp` 作品包进行导入。 */
+  galleryChooseImportPackage?(): Promise<{ ok: true; filePath?: string; canceled?: boolean }>;
+  /** 原生目录选择对话框：将托管/内置作品派生复制到指定工作目录。 */
+  galleryChooseForkDirectory?(): Promise<{ ok: true; dirPath?: string; canceled?: boolean }>;
   /**
    * 主题导入（设置 → 外观的「导入 CSS」/「导入主题目录」）：主进程弹系统选择对话框、
    * 读盘、按 CSS 里的安全相对引用把资产写进 `<agentDir>/pidesktop-themes/current/`，

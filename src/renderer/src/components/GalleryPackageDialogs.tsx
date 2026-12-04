@@ -1,0 +1,720 @@
+import {
+  AlertTriangle,
+  AppWindow,
+  CheckCircle2,
+  Download,
+  FileArchive,
+  FolderOpen,
+  LayoutGrid,
+  Loader2,
+  Package,
+  Server,
+  Share2,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  Store,
+  Terminal,
+  UploadCloud,
+  X
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  GALLERY_CAPABILITY_DESCRIPTIONS,
+  GALLERY_CAPABILITY_LABELS,
+  GALLERY_KIND_LABELS,
+  GALLERY_PANEL_MODE_LABELS,
+  panelMode,
+  type GalleryApp,
+  type GalleryCapability
+} from "../../../shared/gallery";
+import { isStaticMarketUrl } from "../../../shared/gallery-market";
+import {
+  GALLERY_PACKAGE_EXT,
+  normalizeWorkSlug,
+  normalizeWorkVersion,
+  suggestWorkSlug,
+  type GalleryExportPreview,
+  type GalleryExportResult,
+  type GalleryExportRootMode,
+  type GalleryImportConflictMode,
+  type GalleryImportInspectResult
+} from "../../../shared/gallery-package";
+import { useDesktopStore } from "../store";
+import { useOverlayLayer } from "../lib/overlay-layers";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1)} ${units[unit]}`;
+}
+
+function nextReqId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function parseListInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,，、\n]/u)) {
+    const item = part.trim().replace(/^#+/u, "");
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+/**
+ * 「分享作品」导出对话框：打包成标准 `.catapp` 作品包，自动剔除本机路径、依赖目录与敏感文件。
+ */
+export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(): void }): ReactNode {
+  const packageEvent = useDesktopStore((state) => state.galleryPackageEvent);
+  const marketConfig = useDesktopStore((state) => state.galleryMarketSource.config);
+  const marketPublishEvent = useDesktopStore((state) => state.galleryMarket.publishEvent);
+  const [rootMode, setRootMode] = useState<GalleryExportRootMode>("entry-dir");
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [previewError, setPreviewError] = useState<string>();
+  const [preview, setPreview] = useState<GalleryExportPreview>();
+  const previewReqRef = useRef<string>("");
+
+  const [slug, setSlug] = useState(() => app.package?.slug ?? suggestWorkSlug(app.title, app.id));
+  const [version, setVersion] = useState(() => app.package?.version ?? "1.0.0");
+  const [title, setTitle] = useState(app.title);
+  const [author, setAuthor] = useState(app.package?.author ?? "");
+  const [description, setDescription] = useState(app.description ?? "");
+  const [tagsText, setTagsText] = useState((app.tags ?? []).join(", "));
+  const [runtimeHintsText, setRuntimeHintsText] = useState("");
+  const hintsTouchedRef = useRef(false);
+
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string>();
+  const [exported, setExported] = useState<GalleryExportResult>();
+  const exportReqRef = useRef<string>("");
+
+  const [showMarketPublish, setShowMarketPublish] = useState(false);
+  const [marketChangelog, setMarketChangelog] = useState("");
+  const [marketToken, setMarketToken] = useState("");
+  const [marketOverwrite, setMarketOverwrite] = useState(false);
+  const [publishingMarket, setPublishingMarket] = useState(false);
+  const [publishMarketError, setPublishMarketError] = useState<string>();
+  const [publishedMarket, setPublishedMarket] = useState<{ slug: string; version: string; marketBaseUrl: string; replaced?: boolean; fileCount: number; archiveBytes: number }>();
+  const publishReqRef = useRef<string>("");
+
+  const canPublishToMarket = Boolean(marketConfig && !isStaticMarketUrl(marketConfig.baseUrl));
+
+  useOverlayLayer(true);
+
+  useEffect(() => {
+    const reqId = nextReqId("gallery-export-preview");
+    previewReqRef.current = reqId;
+    setPreviewLoading(true);
+    setPreviewError(undefined);
+    void window.piDesktop.send({
+      type: "gallery.export.preview",
+      requestId: reqId,
+      appId: app.id,
+      rootMode
+    }).catch((error) => {
+      if (previewReqRef.current !== reqId) return;
+      setPreviewLoading(false);
+      setPreviewError(error instanceof Error ? error.message : String(error));
+    });
+  }, [app.id, rootMode]);
+
+  useEffect(() => {
+    if (!packageEvent) return;
+    if (packageEvent.kind === "export-preview" && packageEvent.requestId === previewReqRef.current) {
+      setPreviewLoading(false);
+      if (packageEvent.ok) {
+        setPreview(packageEvent.preview);
+        setPreviewError(undefined);
+        if (!hintsTouchedRef.current) {
+          setRuntimeHintsText(packageEvent.preview.runtimeHints.join(", "));
+        }
+      } else {
+        setPreview(undefined);
+        setPreviewError(packageEvent.error);
+      }
+    } else if (packageEvent.kind === "export" && packageEvent.requestId === exportReqRef.current) {
+      setExporting(false);
+      if (packageEvent.ok) {
+        setExported(packageEvent.outcome);
+        setExportError(undefined);
+      } else {
+        setExportError(packageEvent.error);
+      }
+    }
+  }, [packageEvent]);
+
+  useEffect(() => {
+    if (!marketPublishEvent || marketPublishEvent.requestId !== publishReqRef.current) return;
+    setPublishingMarket(false);
+    if (marketPublishEvent.ok) {
+      setPublishedMarket({
+        slug: marketPublishEvent.slug,
+        version: marketPublishEvent.version,
+        marketBaseUrl: marketPublishEvent.marketBaseUrl,
+        replaced: marketPublishEvent.replaced,
+        fileCount: marketPublishEvent.fileCount,
+        archiveBytes: marketPublishEvent.archiveBytes
+      });
+      setPublishMarketError(undefined);
+    } else {
+      setPublishMarketError(marketPublishEvent.error);
+    }
+  }, [marketPublishEvent]);
+
+  const slugValid = Boolean(normalizeWorkSlug(slug));
+  const versionValid = Boolean(normalizeWorkVersion(version));
+  const canExport = !previewLoading && !exporting && !publishingMarket && Boolean(preview) && !preview?.limitError && slugValid && versionValid && Boolean(title.trim());
+
+  const buildExportOptions = () => ({
+    appId: app.id,
+    slug: normalizeWorkSlug(slug)!,
+    version: normalizeWorkVersion(version)!,
+    title: title.trim(),
+    ...(description.trim() ? { description: description.trim() } : {}),
+    ...(author.trim() ? { author: author.trim() } : {}),
+    tags: parseListInput(tagsText),
+    runtimeHints: parseListInput(runtimeHintsText),
+    rootMode: preview!.rootMode
+  });
+
+  const handlePublishToMarket = (): void => {
+    if (!canExport || !preview || !canPublishToMarket) return;
+    const reqId = nextReqId("gallery-market-publish");
+    publishReqRef.current = reqId;
+    setPublishingMarket(true);
+    setPublishMarketError(undefined);
+    setPublishedMarket(undefined);
+    void window.piDesktop.send({
+      type: "gallery-market.publish",
+      requestId: reqId,
+      options: buildExportOptions(),
+      ...(marketChangelog.trim() ? { changelog: marketChangelog.trim() } : {}),
+      ...(marketToken.trim() ? { token: marketToken.trim() } : {}),
+      ...(marketOverwrite ? { overwrite: true } : {})
+    }).catch((error) => {
+      if (publishReqRef.current !== reqId) return;
+      setPublishingMarket(false);
+      setPublishMarketError(error instanceof Error ? error.message : String(error));
+    });
+  };
+
+  const handleSubmit = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    if (!canExport || !preview) return;
+    setExportError(undefined);
+    const normalizedSlug = normalizeWorkSlug(slug)!;
+    const normalizedVersion = normalizeWorkVersion(version)!;
+    const suggestedName = `${normalizedSlug}-${normalizedVersion}${GALLERY_PACKAGE_EXT}`;
+    const picker = window.piDesktop.galleryChooseExportPath;
+    if (!picker) {
+      setExportError("当前环境不支持导出作品包");
+      return;
+    }
+    const chosen = await picker(suggestedName).catch((error) => {
+      setExportError(error instanceof Error ? error.message : String(error));
+      return undefined;
+    });
+    if (!chosen || chosen.canceled || !chosen.filePath) return;
+
+    const reqId = nextReqId("gallery-export");
+    exportReqRef.current = reqId;
+    setExporting(true);
+    setExported(undefined);
+    void window.piDesktop.send({
+      type: "gallery.export",
+      requestId: reqId,
+      outputPath: chosen.filePath,
+      options: {
+        appId: app.id,
+        slug: normalizedSlug,
+        version: normalizedVersion,
+        title: title.trim(),
+        ...(description.trim() ? { description: description.trim() } : {}),
+        ...(author.trim() ? { author: author.trim() } : {}),
+        tags: parseListInput(tagsText),
+        runtimeHints: parseListInput(runtimeHintsText),
+        rootMode: preview.rootMode
+      }
+    }).catch((error) => {
+      if (exportReqRef.current !== reqId) return;
+      setExporting(false);
+      setExportError(error instanceof Error ? error.message : String(error));
+    });
+  };
+
+  return (
+    <div className="modal-backdrop permission-backdrop" onClick={onClose}>
+      <div className="gallery-package-dialog" role="dialog" aria-modal="true" aria-label={`分享作品「${app.title}」`} onClick={(event) => event.stopPropagation()}>
+        <header className="gallery-package-dialog-head">
+          <div className="gallery-package-head-title">
+            <Share2 size={17} />
+            <h2>分享作品 · 导出 {GALLERY_PACKAGE_EXT}</h2>
+          </div>
+          <button className="icon-button" type="button" title="关闭" aria-label="关闭分享弹窗" onClick={onClose}><X size={16} /></button>
+        </header>
+
+        <form className="gallery-package-form" onSubmit={(event) => void handleSubmit(event)}>
+          <div className="gallery-package-body">
+            <div className="gallery-package-summary">
+              <div className="gallery-package-summary-row">
+                <span className="gallery-package-pill">{GALLERY_KIND_LABELS[app.kind]}</span>
+                {preview?.hasCommand ? (
+                  <span className="gallery-package-pill is-warn"><Terminal size={11} />含本地启动命令</span>
+                ) : preview && preview.capabilities.length > 0 ? (
+                  <span className="gallery-package-pill is-cap"><Sparkles size={11} />含平台底座能力</span>
+                ) : (
+                  <span className="gallery-package-pill is-safe"><ShieldCheck size={11} />纯前端 · 开箱即用</span>
+                )}
+                {preview?.hasCover && <span className="gallery-package-pill">已附带封面</span>}
+                {preview?.hasReadme && <span className="gallery-package-pill">已附带 README</span>}
+              </div>
+
+              {previewLoading ? (
+                <div className="gallery-package-loading"><Loader2 size={14} className="spinning" />正在扫描作品目录并检查敏感文件…</div>
+              ) : previewError ? (
+                <div className="gallery-package-error"><AlertTriangle size={14} />{previewError}</div>
+              ) : preview ? (
+                <div className="gallery-package-scan">
+                  <div className="gallery-package-scan-line">
+                    <FolderOpen size={13} />
+                    <span>打包目录：<code>{preview.packageRoot}</code>（共 <strong>{preview.fileCount}</strong> 个文件，未压缩 <strong>{formatBytes(preview.totalBytes)}</strong>，入口 <code>{preview.entryInPackage}</code>）</span>
+                  </div>
+                  {preview.canSwitchToWorkspace && (
+                    <div className="gallery-package-root-switch" role="radiogroup" aria-label="打包范围">
+                      <label>
+                        <input type="radio" name="rootMode" checked={preview.rootMode === "entry-dir"} onChange={() => setRootMode("entry-dir")} />
+                        仅入口所在子目录（推荐，精简干净）
+                      </label>
+                      <label>
+                        <input type="radio" name="rootMode" checked={preview.rootMode === "workspace"} onChange={() => setRootMode("workspace")} />
+                        整个工作区目录（当跨目录引用公共文件时选此项）
+                      </label>
+                    </div>
+                  )}
+                  {preview.skippedDirs.length > 0 && (
+                    <p className="gallery-package-hint">已自动排除目录：{preview.skippedDirs.slice(0, 6).join("、")}{preview.skippedDirs.length > 6 ? ` 等 ${preview.skippedDirs.length} 项` : ""}</p>
+                  )}
+                  {preview.skippedSensitiveFiles.length > 0 && (
+                    <p className="gallery-package-warn-inline">
+                      <ShieldAlert size={13} />为保护隐私，已自动跳过 {preview.skippedSensitiveFiles.length} 个敏感/环境文件：{preview.skippedSensitiveFiles.slice(0, 5).join("、")}
+                    </p>
+                  )}
+                  {preview.limitError && (
+                    <div className="gallery-package-error"><AlertTriangle size={14} />{preview.limitError}</div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="gallery-package-grid">
+              <div className="field">
+                <label htmlFor="gallery-share-slug">作品标识（slug，用于升级与市场匹配）</label>
+                <input id="gallery-share-slug" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="如 pomodoro-pet" />
+                {!slugValid && <span className="field-error">仅限小写字母/数字/连字符/下划线/点，以字母或数字开头</span>}
+              </div>
+              <div className="field">
+                <label htmlFor="gallery-share-version">版本号（semver）</label>
+                <input id="gallery-share-version" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="1.0.0" />
+                {!versionValid && <span className="field-error">需为 x.y.z 格式（如 1.0.0）</span>}
+              </div>
+              <div className="field">
+                <label htmlFor="gallery-share-title">作品标题</label>
+                <input id="gallery-share-title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="作品名称" />
+              </div>
+              <div className="field">
+                <label htmlFor="gallery-share-author">作者（可选）</label>
+                <input id="gallery-share-author" value={author} onChange={(e) => setAuthor(e.target.value)} placeholder="你的昵称或团队名" />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="gallery-share-desc">简介（可选）</label>
+              <textarea id="gallery-share-desc" rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="一句话介绍这个作品的玩法或用途" />
+            </div>
+
+            <div className="gallery-package-grid">
+              <div className="field">
+                <label htmlFor="gallery-share-tags">标签（逗号分隔，最多 8 个）</label>
+                <input id="gallery-share-tags" value={tagsText} onChange={(e) => setTagsText(e.target.value)} placeholder="效率, 桌宠, 面板" />
+              </div>
+              {(app.kind === "server" || Boolean(app.command?.trim())) && (
+                <div className="field">
+                  <label htmlFor="gallery-share-hints">依赖运行环境提示（可选）</label>
+                  <input
+                    id="gallery-share-hints"
+                    value={runtimeHintsText}
+                    onChange={(e) => { hintsTouchedRef.current = true; setRuntimeHintsText(e.target.value); }}
+                    placeholder="如 node>=20, python3"
+                  />
+                </div>
+              )}
+            </div>
+
+            <p className="gallery-package-hint">
+              导出时会自动剥离本机路径、模型绑定与个人面板数据；别人导入后将自动安装到平台托管目录，无需配置开发工作区。
+            </p>
+
+            {canPublishToMarket && marketConfig ? (
+              <div className="gallery-package-summary">
+                <div className="gallery-package-summary-row" style={{ justifyContent: "space-between" }}>
+                  <span className="gallery-package-pill"><Store size={11} />目标市场：{marketConfig.name || marketConfig.baseUrl}</span>
+                  <button type="button" className="secondary-button compact-button" onClick={() => setShowMarketPublish((v) => !v)}>
+                    {showMarketPublish ? "收起上架选项" : "填写更新日志 / 口令"}
+                  </button>
+                </div>
+                {showMarketPublish && (
+                  <div className="gallery-package-grid">
+                    <div className="field">
+                      <label htmlFor="gallery-market-changelog">版本更新日志（可选）</label>
+                      <input id="gallery-market-changelog" value={marketChangelog} onChange={(e) => setMarketChangelog(e.target.value)} placeholder="本次更新了什么" />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="gallery-market-token">上传口令 Token（若服务端已启用）</label>
+                      <input id="gallery-market-token" type="password" value={marketToken} onChange={(e) => setMarketToken(e.target.value)} placeholder="仅本次上传使用，不落盘" />
+                    </div>
+                    <label className="gallery-cap-check" style={{ gridColumn: "1 / -1" }}>
+                      <input type="checkbox" checked={marketOverwrite} onChange={(e) => setMarketOverwrite(e.target.checked)} />
+                      <span>若市场上已存在相同版本号（v{version}），允许覆盖</span>
+                    </label>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <p className="gallery-package-hint">
+                提示：在「作品墙 → 作品市场」配置动态市场服务端地址后，可直接在此一键上架到作品市场。
+              </p>
+            )}
+
+            {exportError && <div className="gallery-package-error"><AlertTriangle size={14} />{exportError}</div>}
+            {publishMarketError && <div className="gallery-package-error"><AlertTriangle size={14} />{publishMarketError}</div>}
+            {exported && (
+              <div className="gallery-package-success">
+                <CheckCircle2 size={15} />
+                <div>
+                  <strong>导出成功</strong>
+                  <div className="gallery-package-success-meta">
+                    <code>{exported.outputPath}</code> · {exported.fileCount} 个文件 · 归档 {formatBytes(exported.archiveBytes)}
+                  </div>
+                </div>
+              </div>
+            )}
+            {publishedMarket && (
+              <div className="gallery-package-success">
+                <CheckCircle2 size={15} />
+                <div>
+                  <strong>{publishedMarket.replaced ? "已覆盖更新到作品市场" : "已成功上架到作品市场"}</strong>
+                  <div className="gallery-package-success-meta">
+                    <code>{publishedMarket.slug}</code> v{publishedMarket.version} → <code>{publishedMarket.marketBaseUrl}</code>（{publishedMarket.fileCount} 个文件，{formatBytes(publishedMarket.archiveBytes)}）
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <footer className="gallery-package-footer">
+            <button type="button" className="secondary-button" onClick={onClose}>{exported || publishedMarket ? "完成" : "取消"}</button>
+            <button type="submit" className={canPublishToMarket ? "secondary-button" : "primary-button"} disabled={!canExport}>
+              {exporting ? <><Loader2 size={13} className="spinning" />正在打包…</> : <><FileArchive size={13} />导出 {GALLERY_PACKAGE_EXT}</>}
+            </button>
+            {canPublishToMarket && (
+              <button type="button" className="primary-button" disabled={!canExport} onClick={handlePublishToMarket}>
+                {publishingMarket ? <><Loader2 size={13} className="spinning" />正在上架…</> : <><UploadCloud size={13} />发布到作品市场</>}
+              </button>
+            )}
+          </footer>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+export interface GalleryImportDialogProps {
+  /** 本地导入：传入磁盘路径，弹窗自动发起只读安全预检。 */
+  packagePath?: string;
+  /** 市场安装：下载并预检完成的结果直接传入，跳过二次预检。 */
+  initialInspect?: GalleryImportInspectResult;
+  source: "imported" | "market";
+  marketBaseUrl?: string;
+  onImported?(app: GalleryApp): void;
+  onClose(): void;
+}
+
+/**
+ * 「导入作品」安全确认对话框（本地 `.catapp` 导入与作品市场安装共用同一套门禁）：
+ * - 展示作品清单、封面、文件数、README 摘要；
+ * - 面板底座能力允许用户逐项勾选授权；
+ * - 含本地启动命令的作品强制展示完整命令并要求显式勾选信任；
+ * - 同 slug 冲突时支持「覆盖升级（保留原 appId 与面板数据）」或「安装为新副本」。
+ */
+export function GalleryImportDialog({ packagePath, initialInspect, source, marketBaseUrl, onImported, onClose }: GalleryImportDialogProps): ReactNode {
+  const packageEvent = useDesktopStore((state) => state.galleryPackageEvent);
+  const [inspectLoading, setInspectLoading] = useState(!initialInspect);
+  const [inspectError, setInspectError] = useState<string>();
+  const [inspect, setInspect] = useState<GalleryImportInspectResult | undefined>(initialInspect);
+  const inspectReqRef = useRef<string>("");
+
+  const [approvedCaps, setApprovedCaps] = useState<GalleryCapability[]>(() => initialInspect?.manifest.capabilities ? [...initialInspect.manifest.capabilities] : []);
+  const [trustCommand, setTrustCommand] = useState(false);
+  const [conflictMode, setConflictMode] = useState<GalleryImportConflictMode>("upgrade");
+  const [showReadme, setShowReadme] = useState(false);
+  const [committing, setCommitting] = useState(false);
+  const [commitError, setCommitError] = useState<string>();
+  const commitReqRef = useRef<string>("");
+
+  useOverlayLayer(true);
+
+  useEffect(() => {
+    if (initialInspect) {
+      setInspect(initialInspect);
+      setInspectLoading(false);
+      setApprovedCaps(initialInspect.manifest.capabilities ? [...initialInspect.manifest.capabilities] : []);
+      setConflictMode(initialInspect.conflict && initialInspect.conflict.existingKind !== initialInspect.manifest.kind ? "copy" : "upgrade");
+      return;
+    }
+    if (!packagePath) return;
+    const reqId = nextReqId("gallery-import-inspect");
+    inspectReqRef.current = reqId;
+    setInspectLoading(true);
+    setInspectError(undefined);
+    void window.piDesktop.send({
+      type: "gallery.import.inspect",
+      requestId: reqId,
+      packagePath,
+      ...(marketBaseUrl ? { marketBaseUrl } : {})
+    }).catch((error) => {
+      if (inspectReqRef.current !== reqId) return;
+      setInspectLoading(false);
+      setInspectError(error instanceof Error ? error.message : String(error));
+    });
+  }, [packagePath, initialInspect, marketBaseUrl]);
+
+  useEffect(() => {
+    if (!packageEvent) return;
+    if (packageEvent.kind === "import-inspect" && packageEvent.requestId === inspectReqRef.current) {
+      setInspectLoading(false);
+      if (packageEvent.ok) {
+        setInspect(packageEvent.inspect);
+        setInspectError(undefined);
+        setApprovedCaps(packageEvent.inspect.manifest.capabilities ? [...packageEvent.inspect.manifest.capabilities] : []);
+        setConflictMode(packageEvent.inspect.conflict && packageEvent.inspect.conflict.existingKind !== packageEvent.inspect.manifest.kind ? "copy" : "upgrade");
+      } else {
+        setInspect(undefined);
+        setInspectError(packageEvent.error);
+      }
+    } else if (packageEvent.kind === "import-commit" && packageEvent.requestId === commitReqRef.current) {
+      setCommitting(false);
+      if (packageEvent.ok) {
+        onImported?.(packageEvent.outcome.app);
+        onClose();
+      } else {
+        setCommitError(packageEvent.error);
+      }
+    }
+  }, [packageEvent, onClose, onImported]);
+
+  const manifest = inspect?.manifest;
+  const hasCommand = Boolean(manifest?.service?.command?.trim());
+  const declaredCaps = manifest?.kind === "panel" ? (manifest.capabilities ?? []) : [];
+  const kindMismatchConflict = Boolean(inspect?.conflict && manifest && inspect.conflict.existingKind !== manifest.kind);
+
+  const canCommit = useMemo(() => {
+    if (!inspect || !manifest || inspectLoading || committing) return false;
+    if (hasCommand && !trustCommand) return false;
+    if (kindMismatchConflict && conflictMode === "upgrade") return false;
+    return true;
+  }, [inspect, manifest, inspectLoading, committing, hasCommand, trustCommand, kindMismatchConflict, conflictMode]);
+
+  const toggleCap = (cap: GalleryCapability): void => {
+    setApprovedCaps((prev) => (prev.includes(cap) ? prev.filter((item) => item !== cap) : [...prev, cap]));
+  };
+
+  const handleConfirm = (): void => {
+    if (!canCommit || !inspect) return;
+    const reqId = nextReqId("gallery-import-commit");
+    commitReqRef.current = reqId;
+    setCommitting(true);
+    setCommitError(undefined);
+    void window.piDesktop.send({
+      type: "gallery.import.commit",
+      requestId: reqId,
+      options: {
+        packagePath: inspect.packagePath,
+        ...(declaredCaps.length > 0 ? { approvedCapabilities: approvedCaps } : {}),
+        ...(hasCommand ? { trustCommand } : {}),
+        conflictMode,
+        ...(conflictMode === "upgrade" && inspect.conflict ? { targetAppId: inspect.conflict.existingAppId } : {}),
+        source,
+        ...(source === "market" && marketBaseUrl ? { marketBaseUrl } : {})
+      }
+    }).catch((error) => {
+      if (commitReqRef.current !== reqId) return;
+      setCommitting(false);
+      setCommitError(error instanceof Error ? error.message : String(error));
+    });
+  };
+
+  return (
+    <div className="modal-backdrop permission-backdrop" onClick={onClose}>
+      <div className="gallery-package-dialog" role="dialog" aria-modal="true" aria-label={source === "market" ? "安装市场作品" : "导入作品包"} onClick={(event) => event.stopPropagation()}>
+        <header className="gallery-package-dialog-head">
+          <div className="gallery-package-head-title">
+            {source === "market" ? <Download size={17} /> : <Package size={17} />}
+            <h2>{source === "market" ? "安装作品市场作品" : `导入作品包（${GALLERY_PACKAGE_EXT}）`}</h2>
+          </div>
+          <button className="icon-button" type="button" title="关闭" aria-label="关闭导入弹窗" onClick={onClose}><X size={16} /></button>
+        </header>
+
+        <div className="gallery-package-body">
+          {inspectLoading ? (
+            <div className="gallery-package-loading"><Loader2 size={16} className="spinning" />正在解压校验作品包完整性与路径安全性…</div>
+          ) : inspectError ? (
+            <div className="gallery-package-error"><AlertTriangle size={16} />{inspectError}</div>
+          ) : inspect && manifest ? (
+            <>
+              <div className="gallery-import-hero">
+                <div className="gallery-import-cover">
+                  {inspect.coverDataUrl
+                    ? <img src={inspect.coverDataUrl} alt="" />
+                    : <span>{manifest.kind === "server" ? <Server size={24} /> : manifest.kind === "panel" ? <AppWindow size={24} /> : <LayoutGrid size={24} />}</span>}
+                </div>
+                <div className="gallery-import-meta">
+                  <div className="gallery-import-title-row">
+                    <strong>{manifest.title}</strong>
+                    <span className="gallery-package-pill">v{manifest.version}</span>
+                    <span className="gallery-package-pill">
+                      {manifest.kind === "panel" && panelMode(manifest.panel) !== "window"
+                        ? `面板 · ${GALLERY_PANEL_MODE_LABELS[panelMode(manifest.panel)]}`
+                        : GALLERY_KIND_LABELS[manifest.kind]}
+                    </span>
+                  </div>
+                  <div className="gallery-import-sub">
+                    <code>{manifest.slug}</code>
+                    {manifest.author && <> · 作者：{manifest.author}</>}
+                    {" · "}{inspect.fileCount} 个文件（{formatBytes(inspect.totalBytes)}）
+                  </div>
+                  {manifest.description && <p className="gallery-import-desc">{manifest.description}</p>}
+                  {manifest.tags && manifest.tags.length > 0 && (
+                    <div className="gallery-card-tags">
+                      {manifest.tags.map((tag) => <span key={tag} className="gallery-card-tag">#{tag}</span>)}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {inspect.securityLevel === "safe" && (
+                <div className="gallery-security-box is-safe">
+                  <ShieldCheck size={16} />
+                  <div>
+                    <strong>纯前端作品 · 沙箱安全运行</strong>
+                    <p>不包含本地启动命令，也不申请 AI 或记忆读写权限。安装到平台托管目录后即可直接运行。</p>
+                  </div>
+                </div>
+              )}
+
+              {declaredCaps.length > 0 && (
+                <div className="gallery-security-box is-cap">
+                  <Sparkles size={16} />
+                  <div className="gallery-security-content">
+                    <strong>该面板作品申请以下平台底座能力（可按需勾选授权）</strong>
+                    <div className="gallery-cap-checks">
+                      {declaredCaps.map((cap) => (
+                        <label key={cap} className="gallery-cap-check">
+                          <input type="checkbox" checked={approvedCaps.includes(cap)} onChange={() => toggleCap(cap)} />
+                          <span>
+                            <strong>{GALLERY_CAPABILITY_LABELS[cap]}</strong>（<code>{cap}</code>）— {GALLERY_CAPABILITY_DESCRIPTIONS[cap]}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {hasCommand && manifest.service && (
+                <div className="gallery-security-box is-danger">
+                  <ShieldAlert size={16} />
+                  <div className="gallery-security-content">
+                    <strong>高风险提示：该作品包含本机启动命令</strong>
+                    <p>当你手动点击「运行」时，平台会在托管目录中执行以下本地命令（导入后不会自动运行）：</p>
+                    <pre className="gallery-command-preview"><code>{manifest.service.command}</code></pre>
+                    {manifest.service.url && <div className="gallery-package-hint">服务/探活地址：<code>{manifest.service.url}</code></div>}
+                    {manifest.service.runtimeHints && manifest.service.runtimeHints.length > 0 && (
+                      <div className="gallery-package-hint">运行环境要求：{manifest.service.runtimeHints.join("、")}</div>
+                    )}
+                    <label className="gallery-trust-check">
+                      <input type="checkbox" checked={trustCommand} onChange={(e) => setTrustCommand(e.target.checked)} />
+                      <span>我已检查上述命令并信任该作品来源，确认允许导入</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {inspect.conflict && (
+                <div className="gallery-conflict-box">
+                  <strong>检测到已安装同标识作品「{inspect.conflict.existingTitle}」{inspect.conflict.existingVersion ? `（v${inspect.conflict.existingVersion}）` : ""}</strong>
+                  <div className="gallery-conflict-options">
+                    <label className={kindMismatchConflict ? "is-disabled" : ""}>
+                      <input
+                        type="radio"
+                        name="conflictMode"
+                        disabled={kindMismatchConflict}
+                        checked={conflictMode === "upgrade"}
+                        onChange={() => setConflictMode("upgrade")}
+                      />
+                      <span>
+                        <strong>覆盖升级（推荐）</strong>：沿用原作品 ID，保留面板已存的 <code>localStorage / IndexedDB</code> 数据（自动备份旧版本目录）
+                        {kindMismatchConflict && <em>（类型不同，无法直接覆盖）</em>}
+                      </span>
+                    </label>
+                    <label>
+                      <input
+                        type="radio"
+                        name="conflictMode"
+                        checked={conflictMode === "copy"}
+                        onChange={() => setConflictMode("copy")}
+                      />
+                      <span><strong>安装为新副本</strong>：分配独立目录与独立存储，与旧版共存</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {inspect.readme && (
+                <div className="gallery-readme-toggle">
+                  <button type="button" className="secondary-button compact-button" onClick={() => setShowReadme((v) => !v)}>
+                    {showReadme ? "收起作品说明（README）" : "查看作品说明（README）"}
+                  </button>
+                  {showReadme && <pre className="gallery-readme-pre">{inspect.readme}</pre>}
+                </div>
+              )}
+
+              {commitError && <div className="gallery-package-error"><AlertTriangle size={14} />{commitError}</div>}
+            </>
+          ) : null}
+        </div>
+
+        <footer className="gallery-package-footer">
+          <button type="button" className="secondary-button" onClick={onClose}>取消</button>
+          <button type="button" className="primary-button" disabled={!canCommit} onClick={handleConfirm}>
+            {committing
+              ? <><Loader2 size={13} className="spinning" />正在安装…</>
+              : inspect?.conflict && conflictMode === "upgrade"
+                ? <><Download size={13} />确认覆盖升级</>
+                : <><Download size={13} />确认导入到作品墙</>}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}

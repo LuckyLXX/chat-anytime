@@ -1,0 +1,238 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import JSZip from "jszip";
+import { afterEach, describe, expect, it } from "vitest";
+import type { GalleryApp } from "../shared/gallery.js";
+import {
+  commitGalleryPackageImport,
+  exportGalleryPackage,
+  inspectGalleryPackage
+} from "./gallery-package.js";
+import {
+  marketDetail,
+  marketDownloadPackage,
+  marketList,
+  marketPing,
+  marketUploadPackage
+} from "./gallery-market-client.js";
+import { galleryAppsDirFor, galleryThumbsDirFor, writeGalleryThumb } from "./gallery-store.js";
+
+// 直接导入独立服务端模块做真 HTTP 闭环验证
+// @ts-expect-error 独立服务端为纯 ESM .mjs，无 .d.ts 声明
+import { createMarketServer } from "../../services/gallery-market-server/src/app.mjs";
+
+const tempDirs: string[] = [];
+const activeServers: Array<{ close: (cb?: () => void) => void }> = [];
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function startTestMarket(opts: { uploadToken?: string; basePath?: string; marketName?: string } = {}) {
+  const dataDir = tempDir("market-data-");
+  const { server } = createMarketServer({
+    dataDir,
+    marketName: opts.marketName ?? "测试内网作品市场",
+    uploadToken: opts.uploadToken ?? "",
+    basePath: opts.basePath ?? ""
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  activeServers.push(server);
+  const port = (server.address() as AddressInfo).port;
+  const prefix = opts.basePath ? `/${opts.basePath.replace(/^\/+|\/+$/gu, "")}` : "";
+  return { baseUrl: `http://127.0.0.1:${port}${prefix}`, dataDir, server };
+}
+
+afterEach(async () => {
+  while (activeServers.length > 0) {
+    const srv = activeServers.pop()!;
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+  while (tempDirs.length > 0) {
+    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("自托管作品市场服务端 ↔ 桌面端真实 HTTP 端到端闭环", () => {
+  it("打包 → Token 鉴权上架 → 列表/详情/封面 → 下载校验 → 安全导入 → 升级 → 下架", async () => {
+    const { baseUrl } = await startTestMarket({
+      uploadToken: "secret-team-token",
+      basePath: "/works",
+      marketName: "研发部作品市场"
+    });
+
+    // 1. 内置 Web 页面可访问 + ping 返回正确元数据
+    const webRes = await fetch(`${baseUrl}/`);
+    expect(webRes.status).toBe(200);
+    expect(await webRes.text()).toContain("研发部作品市场");
+
+    const ping = await marketPing(baseUrl);
+    expect(ping.mode).toBe("api");
+    expect(ping.name).toBe("研发部作品市场");
+    expect(ping.supportsUpload).toBe(true);
+    expect(ping.requiresToken).toBe(true);
+    expect(ping.workCount).toBe(0);
+
+    // 2. 创作者在本地导出 v1.0.0 .catapp
+    const authorWs = tempDir("author-ws-");
+    writeFileSync(join(authorWs, "index.html"), "<!doctype html><h1>Pomodoro v1</h1>", "utf8");
+    writeFileSync(join(authorWs, "README.md"), "# 番茄计时器\n轻量面板工具", "utf8");
+    const authorAgent = tempDir("author-agent-");
+    const authorThumbs = galleryThumbsDirFor(authorAgent);
+    writeGalleryThumb(authorThumbs, "gallery-p1.png", Buffer.from("png-cover-v1"));
+
+    const authorApp: GalleryApp = {
+      id: "author-p1",
+      title: "番茄计时器",
+      description: "专注倒计时面板",
+      kind: "panel",
+      workspace: authorWs,
+      entry: "index.html",
+      panel: { mode: "window", width: 320, height: 240 },
+      capabilities: ["ai.complete"],
+      thumb: "gallery-p1.png",
+      tags: ["效率", "面板"],
+      createdAt: 1,
+      updatedAt: 1
+    };
+
+    const pkgV1Path = join(tempDir("pkg-v1-"), "pomodoro-1.0.0.catapp");
+    await exportGalleryPackage({
+      app: authorApp,
+      options: { appId: authorApp.id, slug: "pomodoro", version: "1.0.0", title: "番茄计时器", author: "Bob" },
+      outputPath: pkgV1Path,
+      thumbsDir: authorThumbs
+    });
+    const pkgV1Bytes = readFileSync(pkgV1Path);
+
+    // 3. 未带 Token 上架必须被 401 拒绝
+    await expect(marketUploadPackage(baseUrl, pkgV1Bytes)).rejects.toThrow("401");
+
+    // 4. 带正确 Token 上架 v1.0.0 成功
+    const up1 = await marketUploadPackage(baseUrl, pkgV1Bytes, {
+      token: "secret-team-token",
+      changelog: "首个版本发布"
+    });
+    expect(up1.slug).toBe("pomodoro");
+    expect(up1.version).toBe("1.0.0");
+    expect(up1.replaced).toBe(false);
+
+    // 5. 同版本未勾 overwrite 必须被 409 拒绝；勾 overwrite 允许覆盖
+    await expect(marketUploadPackage(baseUrl, pkgV1Bytes, { token: "secret-team-token" })).rejects.toThrow("409");
+    const up1Overwrite = await marketUploadPackage(baseUrl, pkgV1Bytes, { token: "secret-team-token", overwrite: true });
+    expect(up1Overwrite.replaced).toBe(true);
+
+    // 6. 发布 v1.1.0，验证版本排序与列表/详情/封面读取
+    writeFileSync(join(authorWs, "index.html"), "<!doctype html><h1>Pomodoro v1.1</h1>", "utf8");
+    const pkgV2Path = join(tempDir("pkg-v2-"), "pomodoro-1.1.0.catapp");
+    await exportGalleryPackage({
+      app: authorApp,
+      options: { appId: authorApp.id, slug: "pomodoro", version: "1.1.0", title: "番茄计时器", author: "Bob" },
+      outputPath: pkgV2Path,
+      thumbsDir: authorThumbs
+    });
+    await marketUploadPackage(baseUrl, readFileSync(pkgV2Path), {
+      token: "secret-team-token",
+      changelog: "支持自定义时长"
+    });
+
+    const listed = await marketList(baseUrl, { sortBy: "updated_at", order: "desc", page: 1, pageSize: 20, pureFrontend: true });
+    expect(listed.total).toBe(1);
+    expect(listed.works[0]?.version).toBe("1.1.0");
+    expect(listed.works[0]?.coverUrl).toContain(`${baseUrl}/api/v1/works/pomodoro/cover`);
+
+    const coverRes = await fetch(listed.works[0]!.coverUrl!);
+    expect(coverRes.status).toBe(200);
+    expect(coverRes.headers.get("content-type")).toBe("image/png");
+
+    const detail = await marketDetail(baseUrl, "pomodoro");
+    expect(detail.versions.map((v) => v.version)).toEqual(["1.1.0", "1.0.0"]);
+    expect(detail.readme).toContain("番茄计时器");
+
+    // 7. 另一位用户下载并走客户端完整安全预检 + 原子导入
+    const downloaded = await marketDownloadPackage(baseUrl, "pomodoro", "1.1.0");
+    const dlCachePath = join(tempDir("dl-cache-"), "pomodoro-1.1.0.catapp");
+    writeFileSync(dlCachePath, downloaded.bytes);
+
+    const receiverAgent = tempDir("receiver-agent-");
+    const inspect = await inspectGalleryPackage({
+      packagePath: dlCachePath,
+      existingApps: [],
+      marketBaseUrl: baseUrl
+    });
+    expect(inspect.manifest.version).toBe("1.1.0");
+    expect(inspect.securityLevel).toBe("capabilities");
+
+    const installed = await commitGalleryPackageImport({
+      options: {
+        packagePath: dlCachePath,
+        approvedCapabilities: ["ai.complete"],
+        source: "market",
+        marketBaseUrl: baseUrl
+      },
+      existingApps: [],
+      appsDir: galleryAppsDirFor(receiverAgent),
+      thumbsDir: galleryThumbsDirFor(receiverAgent)
+    });
+    expect(installed.app.source).toBe("market");
+    expect(installed.app.package?.marketBaseUrl).toBe(baseUrl);
+    expect(readFileSync(join(installed.app.workspace, "index.html"), "utf8")).toContain("Pomodoro v1.1");
+
+    // 下载计数已自增为 1
+    const afterDl = await marketDetail(baseUrl, "pomodoro");
+    expect(afterDl.downloads).toBe(1);
+
+    // 8. 等长篡改包内容上传被服务端 sha256 校验严格拒绝
+    const badZip = await JSZip.loadAsync(pkgV1Bytes);
+    badZip.file("files/index.html", "<!doctype html><h1>Pomodoro XX</h1>");
+    const badBytes = await badZip.generateAsync({ type: "nodebuffer" });
+    await expect(marketUploadPackage(baseUrl, badBytes, { token: "secret-team-token", overwrite: true })).rejects.toThrow("sha256");
+
+    // 9. DELETE 下架（需鉴权）
+    const delFail = await fetch(`${baseUrl}/api/v1/works/pomodoro`, { method: "DELETE" });
+    expect(delFail.status).toBe(401);
+    const delOk = await fetch(`${baseUrl}/api/v1/works/pomodoro`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer secret-team-token" }
+    });
+    expect(delOk.status).toBe(200);
+    const afterDel = await marketList(baseUrl, { sortBy: "updated_at", order: "desc", page: 1, pageSize: 20 });
+    expect(afterDel.total).toBe(0);
+    expect(existsSync(join(installed.app.workspace, "index.html"))).toBe(true); // 客户端已安装副本不受市场下架影响
+  });
+
+  it("Web 门户 multipart/form-data 表单上传正常工作", async () => {
+    const { baseUrl } = await startTestMarket();
+    const ws = tempDir("mp-ws-");
+    writeFileSync(join(ws, "index.html"), "<h1>Web Upload</h1>", "utf8");
+    const app: GalleryApp = {
+      id: "mp-1",
+      title: "表单上传作品",
+      kind: "file",
+      workspace: ws,
+      entry: "index.html",
+      createdAt: 1,
+      updatedAt: 1
+    };
+    const out = join(tempDir("mp-out-"), "form-work-1.0.0.catapp");
+    await exportGalleryPackage({
+      app,
+      options: { appId: app.id, slug: "form-work", version: "1.0.0", title: "表单上传作品" },
+      outputPath: out,
+      thumbsDir: tempDir("mp-thumbs-")
+    });
+
+    const fd = new FormData();
+    fd.append("file", new Blob([new Uint8Array(readFileSync(out))], { type: "application/octet-stream" }), "form-work-1.0.0.catapp");
+    fd.append("changelog", "通过 Web 表单上传");
+    const res = await fetch(`${baseUrl}/api/v1/works`, { method: "POST", body: fd });
+    expect(res.status).toBe(201);
+    const body = await res.json() as { ok: boolean; data: { slug: string; version: string } };
+    expect(body.ok).toBe(true);
+    expect(body.data.slug).toBe("form-work");
+  });
+});

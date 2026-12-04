@@ -35,6 +35,7 @@ import type {
   MemorySettings,
   ImSettings,
   SkillStoreIntranetSettings,
+  GalleryMarketSettings,
   SshSettings,
   ProviderModelSettings,
   ProviderSettings,
@@ -471,6 +472,30 @@ export function normalizeIntranetStore(value: unknown): SkillStoreIntranetSettin
   return { baseUrl, ...(name ? { name } : {}) };
 }
 
+/**
+ * 自定义作品市场配置规范化（`settings.galleryMarket`）：
+ * 内网/外网通用，允许 http/https 绝对地址（可带路径前缀或以 `.json` 结尾的静态索引）；
+ * 去掉尾部斜杠、拒绝查询参数与锚点。`migrateSettings` 必须读回，否则会被任意设置写入抹掉。
+ */
+export function normalizeGalleryMarket(value: unknown): GalleryMarketSettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const baseUrlRaw = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
+  if (!baseUrlRaw) return undefined;
+  const baseUrl = baseUrlRaw.replace(/\/+$/u, "");
+  if (!/^https?:\/\//iu.test(baseUrl)) return undefined;
+  try {
+    const parsed = new URL(baseUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    if (!parsed.hostname) return undefined;
+    if (parsed.search || parsed.hash) return undefined;
+  } catch {
+    return undefined;
+  }
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 60) : undefined;
+  return { baseUrl, ...(name ? { name } : {}) };
+}
+
 // —— 每助手工作区记忆 + 默认工作区（2026-09-03 方案 B）——
 
 /**
@@ -685,6 +710,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     // Antigravity CLI 接入（`antigravity.settings.save` 是唯一写入口）：migrateSettings 是唯一读入口。
     antigravity: normalizeAntigravityCliSettings(source.antigravity),
     intranetStore: normalizeIntranetStore(source.intranetStore),
+    galleryMarket: normalizeGalleryMarket(source.galleryMarket),
     im: normalizeIm(source.im),
     personal: normalizePersonalSettings(source.personal),
     remote: normalizeRemoteSettings(source.remote),

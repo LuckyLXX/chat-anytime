@@ -1,0 +1,16 @@
+{
+  "name": "chatanytime-gallery-market-server",
+  "version": "1.0.0",
+  "description": "Self-hosted Gallery Market server for ChatAnyTime (.catapp packages)",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.2"
+  }
+}

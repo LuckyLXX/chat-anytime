@@ -51,3 +51,11 @@ export function resolveBundledToolsDir(appPath: string, isPackaged: boolean, exi
 export function resolveBundledDrawioDir(appPath: string, isPackaged: boolean, exists: (path: string) => boolean = existsSync): string | undefined {
   return resolveBundledDir(appPath, isPackaged, "drawio", exists);
 }
+
+/**
+ * 内置作品目录（打包 `<安装目录>/gallery`，dev `<repo>/resources/gallery`）：
+ * 通过 `manifest.json` 显式声明随包作品（如产品使用手册文档站），运行时只读合并进作品墙。
+ */
+export function resolveBundledGalleryDir(appPath: string, isPackaged: boolean, exists: (path: string) => boolean = existsSync): string | undefined {
+  return resolveBundledDir(appPath, isPackaged, "gallery", exists);
+}

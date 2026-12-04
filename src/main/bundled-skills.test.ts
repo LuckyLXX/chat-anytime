@@ -1,6 +1,6 @@
 import { join, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
-import { resolveBundledDrawioDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
 
 describe("resolveBundledSkillsDir", () => {
   it("maps the packaged asar path to <resources>/skills", () => {
@@ -53,5 +53,13 @@ describe("resolveBundledSkillsDir", () => {
     expect(resolveBundledDrawioDir(join("D:", "code", "PiDesktop"), false, () => true)).toBe(resolve(join("D:", "code", "PiDesktop", "resources", "drawio")));
     expect(resolveBundledDrawioDir(join("D:", "code", "PiDesktop"), false, () => false)).toBeUndefined();
     expect(packaged).not.toBe(resolveBundledToolsDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true));
+  });
+
+  it("resolves the bundled gallery dir with the same layout rules", () => {
+    const packaged = resolveBundledGalleryDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true);
+    expect(packaged).toBe(resolve(join("C:", "Program Files", "ChatAnyTime", "resources", "gallery")));
+    expect(resolveBundledGalleryDir(join("D:", "code", "PiDesktop"), false, () => true)).toBe(resolve(join("D:", "code", "PiDesktop", "resources", "gallery")));
+    expect(resolveBundledGalleryDir(join("D:", "code", "PiDesktop"), false, () => false)).toBeUndefined();
+    expect(packaged).not.toBe(resolveBundledDrawioDir(join("C:", "Program Files", "ChatAnyTime", "resources", "app.asar"), true, () => true));
   });
 });

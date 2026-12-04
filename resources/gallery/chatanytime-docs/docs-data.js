@@ -1,0 +1,1135 @@
+/* ChatAnyTime 产品说明文档内容库（v2.4.0，共 5 大板块 · 19 篇完整指南） */
+window.CHATANYTIME_DOCS = {
+  version: "2.4.0",
+  groups: [
+    {
+      id: "start",
+      title: "快速开始",
+      pages: ["welcome", "quickstart"]
+    },
+    {
+      id: "basics",
+      title: "基础与日常工作流",
+      pages: ["general", "workspace", "preview", "appearance"]
+    },
+    {
+      id: "ai",
+      title: "模型与智能体体系",
+      pages: ["models", "agents", "subagents-team", "personal"]
+    },
+    {
+      id: "extensions",
+      title: "工具、知识与扩展生态",
+      pages: ["gallery", "memory", "mcp", "skills", "commands"]
+    },
+    {
+      id: "connect",
+      title: "连接、远程与自动化",
+      pages: ["im-remote", "ssh-computer", "automation-hooks-usage", "reference-faq"]
+    }
+  ],
+  pages: {
+    /* ==================== 1. 欢迎与产品概览 ==================== */
+    welcome: {
+      id: "welcome",
+      group: "快速开始",
+      title: "欢迎使用 ChatAnyTime",
+      badge: "首页",
+      keywords: ["概览", "介绍", "架构", "主界面", "导览", "产品说明"],
+      html: `
+        <section class="hero-banner">
+          <span class="hero-eyebrow">ChatAnyTime 桌面 AI 工作台 · v2.4.0 官方使用手册</span>
+          <h1 class="hero-title">把大模型、本地工程、扩展工具与作品交付放进同一张工作台</h1>
+          <p class="hero-desc">
+            ChatAnyTime 是基于 Pi Agent 运行时的全功能桌面 AI 工作台。你可以在本地安全地连接任意模型服务商、定制专属 Agent 角色、挂载 MCP 与 Skill 扩展、把 AI 产出的成果一键沉淀到作品墙，还能通过定时任务、飞书通道与手机远程持续协作。
+          </p>
+          <div class="hero-actions">
+            <a class="btn-primary" href="#/quickstart">5 分钟快速上手 →</a>
+            <a class="btn-secondary" href="#/models">第一步：配置模型服务</a>
+            <a class="btn-secondary" href="#/agents">第二步：配置 Agent 角色</a>
+          </div>
+        </section>
+
+        <h2 id="core-pillars">核心能力全景</h2>
+        <div class="card-grid">
+          <a class="feature-card" href="#/models">
+            <div class="feature-card-top"><span class="feature-card-tag">01 基础</span></div>
+            <h4>多模型与精细调优</h4>
+            <p>内置主流服务商与自定义 OpenAI / Anthropic 兼容中转站，单模型可独立覆写上下文窗口、输出上限、思考等级与识图能力。</p>
+          </a>
+          <a class="feature-card" href="#/agents">
+            <div class="feature-card-top"><span class="feature-card-tag">02 智能体</span></div>
+            <h4>角色 · 子智能体 · 团队</h4>
+            <p>为研发、写作、运维分别打造专属 Agent 角色；复杂任务可委派只读/可写子智能体，或启动多 Agent Team 协作看板。</p>
+          </a>
+          <a class="feature-card" href="#/mcp">
+            <div class="feature-card-top"><span class="feature-card-tag">03 扩展</span></div>
+            <h4>MCP · Skill · 自定义命令</h4>
+            <p>支持 stdio / HTTP / OAuth 的 MCP 工具热应用；内置 10 项开箱技能，支持公开 Skill 商店与企业内网 LanSkills 商店。</p>
+          </a>
+          <a class="feature-card" href="#/gallery">
+            <div class="feature-card-top"><span class="feature-card-tag">04 交付</span></div>
+            <h4>作品墙 Gallery</h4>
+            <p>把 AI 做的网页、后台服务与桌面独立面板（窗口 / 桌宠 / 贴边抽屉）沉淀成可反复运行、可一键继续开发的一等公民。</p>
+          </a>
+          <a class="feature-card" href="#/memory">
+            <div class="feature-card-top"><span class="feature-card-tag">05 知识</span></div>
+            <h4>双库长期记忆</h4>
+            <p>基于 SQLite + FTS5 的原子级记忆系统，清晰区分项目知识库与个人偏好库，跨会话自动召回并防重复污染。</p>
+          </a>
+          <a class="feature-card" href="#/automation-hooks-usage">
+            <div class="feature-card-top"><span class="feature-card-tag">06 自动</span></div>
+            <h4>自动化 · IM · 远程控制</h4>
+            <p>Cron 定时任务工作台、飞书长连接与自定义通道、手机端 E2EE 远程、SSH 批量运维、桌面控制与全维度 Token 用量统计。</p>
+          </a>
+        </div>
+
+        <h2 id="ui-anatomy">主界面四大区域导览</h2>
+        <p>第一次打开 ChatAnyTime，可以先记住主窗口的四个区域，所有功能都在这四处就近触达：</p>
+        <div class="ui-mockup">
+          <div class="ui-mockup-bar">
+            <span class="ui-mockup-dots"><i></i><i></i><i></i></span>
+            <span>顶栏：工作区切换 · 作品下拉 · 个人总控 · 分屏 · 浏览器 · 设置（Ctrl+,）</span>
+            <span>v2.4.0</span>
+          </div>
+          <div class="ui-mockup-grid">
+            <div class="ui-zone">
+              <div class="ui-zone-title">左侧栏 · 话题与导航</div>
+              <ul>
+                <li>新建话题（<code>Ctrl+N</code>）</li>
+                <li>全文搜索历史会话</li>
+                <li>「运行中」与「已完成」分区</li>
+                <li>按工作区分组与置顶/归档</li>
+                <li>工作区文件树浏览</li>
+              </ul>
+            </div>
+            <div class="ui-zone">
+              <div class="ui-zone-title">中央 · 对话与作品墙</div>
+              <ul>
+                <li>空会话首屏直达「作品墙」</li>
+                <li>流式回复 / Div 气泡 / 思考过程</li>
+                <li>单命令中止与文件 Checkpoint 回滚</li>
+                <li>底部输入栏：模型切换、角色切换、附件、<code>/</code> 命令、待办与记忆坞</li>
+              </ul>
+            </div>
+            <div class="ui-zone">
+              <div class="ui-zone-title">右侧 · 预览与终端</div>
+              <ul>
+                <li>内置浏览器（书签 / 下载 / 选区引用）</li>
+                <li>Markdown / Office / HTML 预览</li>
+                <li>离线 Draw.io 流程图编辑</li>
+                <li>真 PTY 内置终端与 SSH 面板</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout tip">
+          <div class="callout-title">高效提示：记住这两个快捷键就能玩转全局</div>
+          <p>按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 打开应用内<strong>命令面板</strong>（直达任意设置页、切换工作区、运行作品墙项目）；按 <kbd>Ctrl</kbd> + <kbd>,</kbd> 随时开关<strong>设置</strong>面板。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 2. 5 分钟快速上手 ==================== */
+    quickstart: {
+      id: "quickstart",
+      group: "快速开始",
+      title: "5 分钟快速上手",
+      badge: "必读",
+      keywords: ["快速开始", "新手", "第一步", "配置模型", "配置角色", "上手", "入门", "引导", "checklist"],
+      html: `
+        <h1>5 分钟快速上手</h1>
+        <p class="doc-lead">
+          首次安装 ChatAnyTime 后，只需要完成下面 <strong>4 个步骤</strong>（核心就是「先配模型 → 再配角色 → 选好工作区 → 开始对话」），即可完整释放所有桌面 AI 能力。你可以随时勾选下方进度清单，状态会自动保存。
+        </p>
+
+        <section class="checklist-card" data-checklist="quickstart">
+          <div class="checklist-head">
+            <strong>新手初始化进度清单</strong>
+            <div class="checklist-meta">
+              <span data-checklist-count>0 / 4 已完成</span>
+              <button type="button" class="text-btn" data-checklist-reset>重置进度</button>
+            </div>
+          </div>
+          <div class="checklist-bar"><div class="checklist-bar-fill" data-checklist-fill></div></div>
+          <div class="checklist-items">
+            <label class="checklist-item">
+              <input type="checkbox" data-check-id="qs-model">
+              <span>
+                <span class="checklist-item-title">第一步：配置至少一个模型服务并启用模型</span>
+                <span class="checklist-item-sub">设置 → 模型服务：填写 API 密钥，拉取或手动添加模型并保存</span>
+              </span>
+            </label>
+            <label class="checklist-item">
+              <input type="checkbox" data-check-id="qs-agent">
+              <span>
+                <span class="checklist-item-title">第二步：检查或新建你的常用 Agent 角色</span>
+                <span class="checklist-item-sub">设置 → Agent 角色：绑定默认模型、写清系统提示词并配置技能与工具权限</span>
+              </span>
+            </label>
+            <label class="checklist-item">
+              <input type="checkbox" data-check-id="qs-workspace">
+              <span>
+                <span class="checklist-item-title">第三步：打开项目工作区并选定访问模式</span>
+                <span class="checklist-item-sub">新建/打开本地目录；日常研发推荐「工作区访问」或「每次询问」</span>
+              </span>
+            </label>
+            <label class="checklist-item">
+              <input type="checkbox" data-check-id="qs-chat">
+              <span>
+                <span class="checklist-item-title">第四步：发出第一条任务并体验右侧预览与作品墙</span>
+                <span class="checklist-item-sub">试试输入 <code>/</code> 呼出技能与命令，或让 AI 写一个小页面并发布到作品墙</span>
+              </span>
+            </label>
+          </div>
+        </section>
+
+        <h2 id="step-1">第一步：配置模型服务</h2>
+        <div class="stepper">
+          <div class="step-card">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <h3>进入「设置 → 模型服务」</h3>
+              <div class="step-path">顶栏设置图标（或按 Ctrl+,） → 模型与智能体 → 模型服务</div>
+              <p>左侧栏分为<strong>自定义服务商</strong>（支持中转站、私有部署、Ollama / OneAPI / vLLM 等 OpenAI 或 Anthropic 兼容端点）和<strong>内置服务商</strong>（OpenAI、Anthropic、Google Gemini 等官方预设）。</p>
+              <ul>
+                <li><strong>使用官方服务商</strong>：在左侧点选服务商 → 填入 <strong>API 密钥</strong> → 在下方「可用模型」勾选想用的模型 → 点击底部<strong>「保存设置」</strong>。</li>
+                <li><strong>使用自定义中转站 / 企业内网网关</strong>：点击左下角<strong>「+ 新增服务」</strong> → 填写服务名称、接口地址（如 <code>https://your-gateway/v1</code>）、选择默认 API 协议（<code>openai-completions</code> / <code>anthropic-messages</code> 等）并填入 API 密钥 → 点<strong>「拉取模型」</strong>自动同步列表，或手动添加模型 ID → 勾选启用并保存。</li>
+              </ul>
+              <p>详细调优（上下文窗口、思考等级、识图能力标记）见 <a href="#/models">模型服务完整指南 →</a></p>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout info">
+          <div class="callout-title">关于视觉识别（图片兜底）</div>
+          <p>如果你主力使用的文本模型本身不支持看图，可以前往 <strong>设置 → 通用 → 视觉识别（图片兜底）</strong> 指定一个具备图片输入能力的辅助模型。之后发图时，ChatAnyTime 会自动引导助手调用视觉识别工具，无需手动切换主模型。</p>
+        </div>
+
+        <h2 id="step-2">第二步：配置 Agent 角色</h2>
+        <div class="stepper">
+          <div class="step-card">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <h3>进入「设置 → Agent 角色」打造专属助手</h3>
+              <div class="step-path">设置（Ctrl+,） → 模型与智能体 → Agent 角色</div>
+              <p>在 ChatAnyTime 中，<strong>角色（Agent）= 人设提示词 + 默认模型与思考等级 + 启用的 Skill / MCP + 工具权限边界</strong>。建议至少配好 2~3 个常用角色（如「全栈研发」「文档写作」「只读代码审查」）：</p>
+              <ol>
+                <li>点击左侧<strong>「+ 新建角色」</strong>（或在默认角色上直接修改），设置名称、简介与头像。</li>
+                <li>在<strong>「人格与系统提示词」</strong>卡片中写清工作风格（例如：先读代码再改、交付前运行测试、回答简洁等）。</li>
+                <li>在<strong>「对话行为」</strong>卡片中绑定该角色的<strong>默认模型</strong>、<strong>思考等级</strong>与 <strong>Div 气泡模式</strong>（研发推荐关闭或智能判断，展示类问答可开启）。</li>
+                <li>在<strong>「技能」「扩展能力」「内建工具权限」</strong>卡片中按需勾选该角色能用到的 Skill、MCP Server、浏览器/SSH 能力与读写工具。</li>
+                <li>点击顶部固定操作栏的<strong>「保存」</strong>即可立即生效。</li>
+              </ol>
+              <p>更多角色管理技巧见 <a href="#/agents">Agent 角色管理指南 →</a></p>
+            </div>
+          </div>
+        </div>
+
+        <h2 id="step-3">第三步：选择工作区与访问权限模式</h2>
+        <div class="stepper">
+          <div class="step-card">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <h3>打开你的项目目录，并明确 AI 的操作边界</h3>
+              <div class="step-path">顶栏工作区按钮 / 左侧栏 → 打开工作区；设置 → 通用 → 访问模式</div>
+              <p>ChatAnyTime 以<strong>工作区（Workspace）</strong>为边界管理代码读取、编辑、终端命令与项目级记忆。你也可以在 <strong>设置 → 通用 → 默认工作区</strong> 中预设一个日常目录，这样新建话题无需每次重新选文件夹。</p>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th>访问模式</th><th>行为说明</th><th>推荐场景</th></tr>
+                  </thead>
+                  <tbody>
+                    <tr><td><strong>只读（read-only）</strong></td><td>仅允许读文件与搜索，禁止修改文件与执行写入类命令</td><td>代码审计、学习陌生仓库、架构分析</td></tr>
+                    <tr><td><strong>每次询问（ask）</strong></td><td>每次写入文件、执行命令或越界读取都会弹出权限确认卡</td><td>初次使用、处理敏感或高风险目录</td></tr>
+                    <tr><td><strong>工作区访问（workspace）</strong></td><td>当前工作区内的读写与常规命令自动放行，越界仍会询问</td><td><strong>日常开发最推荐</strong>，效率与安全兼顾</td></tr>
+                    <tr><td><strong>完全访问（full）</strong></td><td>工作区内外读写与命令全自动放行（仍受钩子拦截保护）</td><td>需要频繁改全局配置或跨目录联调的熟练用户</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <h2 id="step-4">第四步：发出第一条对话并串联高效工具</h2>
+        <div class="stepper">
+          <div class="step-card">
+            <span class="step-num">4</span>
+            <div class="step-body">
+              <h3>在输入框试试这些高效动作</h3>
+              <div class="step-path">主对话区底部输入框</div>
+              <ul>
+                <li><strong>随时切模型 / 切角色</strong>：直接在输入框工具条里切换当前会话使用的模型、思考等级或 Agent 角色。</li>
+                <li><strong>输入 <code>/</code> 呼出技能与命令菜单</strong>：例如输入 <code>/skill:</code> 指定某个技能，或使用自定义斜杠命令模板。</li>
+                <li><strong>粘贴图片或拖入文件</strong>：直接截图 <code>Ctrl+V</code> 粘贴到输入框，或从工作区拖入文件作为上下文。</li>
+                <li><strong>打开底部「待办」与「记忆」坞</strong>：实时查看 AI 拆解的任务清单、正在跑的后台终端，以及本项目的长期记忆条目。</li>
+                <li><strong>把成果沉淀进作品墙</strong>：让 AI 帮你做一个 HTML 工具、看板或独立桌面面板，完成后说一句「发布到作品墙」，以后打开应用就能一键运行。</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="callout tip">
+          <div class="callout-title">接下来推荐阅读</div>
+          <p>完成初始化后，建议按你的使用重点浏览：<a href="#/workspace">对话工作区与计划模式</a> · <a href="#/gallery">作品墙玩法</a> · <a href="#/mcp">接入 MCP 工具</a> · <a href="#/automation-hooks-usage">定时自动化任务</a>。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 3. 通用设置与权限体系 ==================== */
+    general: {
+      id: "general",
+      group: "基础与日常工作流",
+      title: "通用设置与权限体系",
+      keywords: ["通用", "权限", "访问模式", "能力总闸", "默认工作区", "视觉识别", "jev", "快捷键", "思考过程", "作品墙开关"],
+      html: `
+        <h1>通用设置与权限体系</h1>
+        <p class="doc-lead">
+          <strong>设置 → 通用</strong> 集中管理应用级的默认参数、安全权限闸口、全局能力开关与快捷操作，顶部支持按分区快速锚点跳转。
+        </p>
+
+        <h2 id="dialog-permissions">对话与权限</h2>
+        <ul>
+          <li><strong>默认模型与默认思考等级</strong>：当所选 Agent 角色未单独指定模型时，新建会话将自动采用这里的全局默认模型与思考等级（如 <code>off</code> / <code>low</code> / <code>medium</code> / <code>high</code>）。</li>
+          <li><strong>默认访问模式</strong>：决定新会话启动时的权限级别（只读 / 每次询问 / 工作区访问 / 完全访问）；你也可以在单条会话内按需临时调整。</li>
+          <li><strong>安全边界设计</strong>：即便处于高权限模式，你依然可以通过 <a href="#/automation-hooks-usage#hooks">钩子 Hooks</a> 的 <code>block</code> 规则硬拦截危险命令（如 <code>git push --force</code>）。</li>
+        </ul>
+
+        <h2 id="default-workspace">默认工作区与界面开关</h2>
+        <ul>
+          <li><strong>默认工作区</strong>：可指定一个固定目录作为新话题的默认落点；留空时将使用应用内置默认目录，确保无需手动选文件夹也能立刻开聊。</li>
+          <li><strong>展示思考过程</strong>：控制对话流中是否展示推理模型的思考链（Thinking）折叠区。</li>
+          <li><strong>空会话首屏显示作品墙</strong>：开启后，打开空白新话题时主区域直接呈现你的作品墙网格；关闭则显示简洁的欢迎语。</li>
+        </ul>
+
+        <h2 id="capability-switches">能力总闸（全局下架开关）</h2>
+        <p>ChatAnyTime 对高影响能力采用「<strong>总闸 + 细粒度开关</strong>」双保险，避免无谓的上下文开销与误操作：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>总闸项</th><th>控制的工具族</th><th>生效规则与说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>浏览器自动化</strong></td><td><code>browser_*</code></td><td>开启后 AI 可在内置浏览器中打开网页、点击表单、提取内容与截图。</td></tr>
+              <tr><td><strong>SSH 远程操作</strong></td><td><code>ssh_*</code></td><td>仅控制 AI 工具；关闭后不影响你自己在右侧 SSH 面板中手动连接主机。子项可配「自动信任新主机指纹」与「允许 AI 传入密码」（默认关闭）。</td></tr>
+              <tr><td><strong>电脑控制</strong></td><td><code>computer_*</code></td><td>桌面级窗口操作能力。<strong>总闸开启后，还必须在具体会话顶栏显式开启</strong>才会向模型注入工具，防止普通对话误触桌面。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="vision-fallback">视觉识别（图片兜底）</h2>
+        <p>当你正在使用纯文本模型（如某些代码专用或轻量推理模型），但又想在对话里发截图时：</p>
+        <ol>
+          <li>在 <strong>设置 → 通用 → 视觉识别（图片兜底）</strong> 中启用开关。</li>
+          <li>选择一个已配置且支持图片输入（<code>imageInput</code>）的多模态模型作为视觉助手。</li>
+          <li>（可选）填写自定义识图提示词，例如要求优先提取报错堆栈或 UI 布局信息。</li>
+        </ol>
+        <p>启用后，图片仍会完整保留在你的对话记录中；遇到不支持图片的模型时，系统会在传输层自动处理并引导其调用 <code>recognize_images</code> 工具读图。</p>
+
+        <h2 id="jev-quick-decision">Jev 快速决策（实验性）</h2>
+        <p>集成 TypeSafe System One（Jev）快速结构化决策能力，默认关闭（关闭状态下<strong>零 Token 前缀开销</strong>）。如需试用，可在通用页展开「Jev 快速决策」卡片，配置端点、API 密钥（独立安全保存）、模型与最大步数，并点击「测试连接」验证连通性。</p>
+
+        <h2 id="shortcuts-card">快捷键总览</h2>
+        <p>通用页底部内置了窗口内快捷键与全局呼出热键开关（<code>Ctrl+Shift+Space</code> 随时从任意系统窗口唤回 ChatAnyTime 命令面板）。完整快捷键列表见 <a href="#/reference-faq#shortcuts">快捷键速查表 →</a></p>
+      `
+    },
+
+    /* ==================== 4. 对话工作区与协作体验 ==================== */
+    workspace: {
+      id: "workspace",
+      group: "基础与日常工作流",
+      title: "对话工作区与协作体验",
+      keywords: ["会话", "分屏", "上下文", "待办", "todo", "计划模式", "plan", "回滚", "checkpoint", "气泡", "div", "中止"],
+      html: `
+        <h1>对话工作区与协作体验</h1>
+        <p class="doc-lead">
+          ChatAnyTime 的核心工作区围绕「多任务并行不卡顿、长对话不丢历史、改动可控可回滚」设计，让你像使用 IDE 一样高效地与 AI 协作。
+        </p>
+
+        <h2 id="multi-session">多会话并行与侧栏管理</h2>
+        <ul>
+          <li><strong>真正的后台并行</strong>：切换话题不会中止正在生成的会话——每个活跃会话在后台独立运行。你可以让 A 话题跑测试重构，同时切到 B 话题写方案。</li>
+          <li><strong>「运行中」与「已完成」分区</strong>：后台正在跑的普通话题和自动化任务会醒目地出现在顶部「运行中」区；后台刚跑完的会话会归入「已完成」分区，点进去查看后自动消红点，不错过任何异步结果。</li>
+          <li><strong>全文会话搜索</strong>：左侧栏支持按标题与历史消息内容搜索过往话题，并支持置顶与归档整理。</li>
+          <li><strong>分屏协作（Split View）</strong>：点击顶栏分屏图标，可将主区拆成左右双对话窗格，两个窗格可绑定不同工作区与不同角色同步推进。</li>
+        </ul>
+
+        <h2 id="composer-tools">输入栏与单步控制</h2>
+        <ul>
+          <li><strong>停止单条命令 vs 中止整轮回复</strong>：当 AI 执行的某个终端命令卡住（如误跑了监听服务），可在该工具卡片上点击<strong>「停止此命令」</strong>——这只会中断这一条命令并把结果交回给 AI 继续思考，而不会打断整个回答流程；点输入框旁的红色停止键则中止当前整轮回复。</li>
+          <li><strong>交互式提问卡（Question Panel）</strong>：当 AI 需要你做方案二选一或多选确认时，会自动渲染结构化选择卡，直接点选即可回复，省去长段打字。</li>
+          <li><strong>上下文中心（Context Center）</strong>：点击输入栏左下角的上下文占比指示器，可查看当前会话 Token 构成（系统提示 / 工具定义 / 历史消息 / 附件），并支持手动触发上下文压缩（Compaction），压缩仅精简发给模型的上下文，<strong>完整聊天历史永远保留在时间线里</strong>。</li>
+          <li><strong>待办与记忆坞（Panel Dock）</strong>：锚定在输入栏底部，一键弹出当前会话的 <strong>Todo 待办清单</strong>（含正在执行的后台终端）与<strong>长期记忆列表</strong>，不再遮挡正文。</li>
+        </ul>
+
+        <h2 id="plan-checkpoint">计划模式（Plan Mode）与单文件回滚（Checkpoint）</h2>
+        <h3>计划模式：先对齐方案，再动手写代码</h3>
+        <p>处理跨模块重构或架构设计时，可让 AI 进入计划模式起草实施文档。AI 完成方案并调用 <code>exit_plan_mode</code> 后，系统会弹出审核界面，提供 <strong>4 个清晰出口</strong>：</p>
+        <ol>
+          <li><strong>批准实施</strong>：将方案归档到 <code>&lt;工作区&gt;/docs/plans/</code>，并在当前会话立刻开始执行。</li>
+          <li><strong>移交新会话</strong>：归档方案并自动新开一个干净上下文的话题按计划实施，避免前期调研占用窗口。</li>
+          <li><strong>保留文档不实施</strong>：仅保存方案文档，暂不改代码。</li>
+          <li><strong>不批准（附修改意见）</strong>：打回给 AI 按你的补充意见继续修订。</li>
+        </ol>
+
+        <h3>单文件回滚（Checkpoint）</h3>
+        <p>每当 AI 修改工作区里已存在的文件前，系统会自动留存文件级快照。如果你对某次修改不满意，可以直接在改动记录上点击<strong>「回滚该文件」</strong>，精准恢复单文件到改前状态，不回卷对话记录、也不影响其它已完成的文件。</p>
+
+        <h2 id="div-bubble">Div 气泡模式（富排版回复）</h2>
+        <p>在 <strong>设置 → Agent 角色 → 对话行为</strong> 中可为每个角色独立配置 Div 气泡模式：</p>
+        <ul>
+          <li><strong>关闭（off）</strong>：标准 Markdown 流式排版，适合高频代码交互。</li>
+          <li><strong>智能判断（auto）</strong>：普通问答走 Markdown，适合卡片/对比/总结展示时自动使用结构化排版气泡。</li>
+          <li><strong>始终开启（always）</strong>：全部最终回复都以精美排版的 HTML 卡片气泡呈现，并自动适配当前浅色/深色主题变量。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 5. 右侧预览、浏览器与绘图 ==================== */
+    preview: {
+      id: "preview",
+      group: "基础与日常工作流",
+      title: "右侧预览、浏览器与绘图",
+      keywords: ["浏览器", "预览", "drawio", "流程图", "终端", "pty", "markdown", "office", "artifact", "选区引用", "书签"],
+      html: `
+        <h1>右侧预览、浏览器与绘图</h1>
+        <p class="doc-lead">
+          右侧多标签预览区把网页浏览、文档阅读、架构绘图和本地终端无缝集成在对话旁边，让你不必在十几个桌面窗口之间来回切屏。
+        </p>
+
+        <h2 id="builtin-browser">内置浏览器（Ctrl+Shift+B）</h2>
+        <ul>
+          <li><strong>完整 Chromium 浏览体验</strong>：支持多标签、地址栏导航、前进/后退/刷新、书签收藏与下载管理，本地作品墙网页也默认在这里运行。</li>
+          <li><strong>移动端 / 多设备视口模拟</strong>：地址栏右侧可一键切换桌面、平板与手机视口宽度，调试响应式前端页面非常顺手。</li>
+          <li><strong>划词选区一键引用</strong>：在预览文档或网页里选中任意段落，会浮出快捷引用条，一键将所选内容带来源地引用到左侧对话输入框中让 AI 解释或改写。</li>
+          <li><strong>与 AI 协同操作</strong>：在通用设置开启「浏览器自动化」后，AI 可以直接接管标签页进行页面巡检、表单填写、元素检查与截图反馈。</li>
+        </ul>
+
+        <h2 id="doc-artifact-preview">多格式文件与 Artifact 预览</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>内容类型</th><th>支持能力</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Markdown 文档</strong></td><td>支持实时渲染预览、右侧大纲导航、数学公式（KaTeX）、Mermaid 图表放大弹窗，以及所见即所得编辑。</td></tr>
+              <tr><td><strong>Office 文档</strong></td><td>直接预览 <code>.docx</code>（Word）、<code>.xlsx</code>（Excel 表格）与 <code>.pptx</code>（演示文稿），无需切外部软件。</td></tr>
+              <tr><td><strong>HTML / SVG Artifact</strong></td><td>AI 生成的交互式原型、数据可视化或完整 HTML/SVG 文档在沙箱预览中安全渲染，并支持即时刷新。</td></tr>
+              <tr><td><strong>图片与代码 Diff</strong></td><td>图片支持灯箱缩放浏览；代码变更支持结构化 Diff 对比视图。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="offline-drawio">内置离线 Draw.io 绘图引擎</h2>
+        <p>ChatAnyTime 随安装包内置了完整的离线 <strong>draw.io（diagrams.net）</strong> 前端引擎，无需联网即可：</p>
+        <ul>
+          <li>直接在右侧预览并编辑工作区里的 <code>.drawio</code> / <code>.drawio.svg</code> 架构图、流程图、泳道图与 ER 图；</li>
+          <li>结合内置技能 <code>/skill:drawio</code>，让 AI 按规范生成带自动布局校验的流程图，并在右侧打开实时微调。</li>
+        </ul>
+
+        <h2 id="builtin-terminal">真 PTY 内置终端</h2>
+        <p>右侧栏可随时新建本地交互式终端标签（基于真 PTY + xterm.js）：</p>
+        <ul>
+          <li>支持完整 ANSI 色彩、交互式 CLI（如 vim / git rebase / npm dev）以及 Nerd Font 图标字体显示；</li>
+          <li>你在内置终端中亲手输入的命令<strong>直接以本机用户身份执行，不经过 AI 权限确认门</strong>；</li>
+          <li>与 AI 工具执行的命令清晰隔离，互不干扰。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 6. 外观与主题定制 ==================== */
+    appearance: {
+      id: "appearance",
+      group: "基础与日常工作流",
+      title: "外观与主题定制",
+      keywords: ["外观", "主题", "暗黑", "深色", "壁纸", "毛玻璃", "css", "密度", "圆角", "主题创作"],
+      html: `
+        <h1>外观与主题定制</h1>
+        <p class="doc-lead">
+          前往 <strong>设置 → 外观</strong>，可以自由定制 ChatAnyTime 的明暗模式、预设皮肤、界面密度、壁纸毛玻璃与自定义 CSS 主题包。
+        </p>
+
+        <h2 id="theme-basics">基础视觉调节</h2>
+        <ul>
+          <li><strong>明暗模式</strong>：支持浅色、深色与「跟随系统」，启动窗口背景色也会同步匹配，告别白屏闪烁。</li>
+          <li><strong>主题预设与外观风格</strong>：内置多套精选配色预设，可显式覆盖界面风格与对话阅读区样式。</li>
+          <li><strong>界面密度与圆角</strong>：按屏幕尺寸与阅读偏好调节紧凑/舒适密度、组件圆角与聊天气泡样式。</li>
+          <li><strong>背景壁纸与毛玻璃透明度</strong>：支持导入本地背景图片并精细调节玻璃拟态透明度与模糊度。</li>
+        </ul>
+
+        <h2 id="custom-css-assets">自定义 CSS 与主题资产管理</h2>
+        <ul>
+          <li>你可以直接导入现成的 <code>.css</code> 主题文件或完整主题目录（包含背景图与自定义字体）。</li>
+          <li>主题图片与字体会作为真实静态文件保存在 <code>&lt;agentDir&gt;/pidesktop-themes/</code> 目录下，经本地专用协议加载（不膨胀 <code>settings.json</code>，单文件上限 8MB、单主题上限 32MB、CSS 上限 512KB）。</li>
+          <li>界面关键区域均带有稳定的 <code>data-pane</code> / <code>data-control</code> 语义钩子，便于编写高兼容性的自定义皮肤。</li>
+        </ul>
+
+        <div class="callout tip">
+          <div class="callout-title">让 AI 帮你设计专属主题</div>
+          <p>ChatAnyTime 内置了<strong>「主题创作器」技能</strong>（<code>/skill:pidesktop-theme-creator</code>）。只要在对话里说「帮我做一套赛博青绿/暖纸手账风格的 ChatAnyTime 主题」，AI 就会按照官方主题契约编写、校验对比度并帮你生成可直接导入的主题包。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 7. 模型服务 ==================== */
+    models: {
+      id: "models",
+      group: "模型与智能体体系",
+      title: "模型服务（Providers & Models）",
+      badge: "核心",
+      keywords: ["模型", "provider", "api key", "中转站", "openai", "anthropic", "claude", "gemini", "上下文窗口", "思考等级", "imageInput"],
+      html: `
+        <h1>模型服务（Providers &amp; Models）</h1>
+        <p class="doc-lead">
+          <strong>设置 → 模型服务</strong> 是使用 ChatAnyTime 的起点。你可以在这里同时接入多家官方模型服务商、企业私有网关或第三方聚合中转站，并对单个模型进行精细参数覆写。
+        </p>
+
+        <h2 id="provider-types">内置服务商 vs 自定义服务商</h2>
+        <div class="card-grid cols-2">
+          <div class="feature-card">
+            <div class="feature-card-top"><span class="feature-card-tag">开箱即用</span></div>
+            <h4>内置服务商</h4>
+            <p>预置 OpenAI、Anthropic Claude、Google Gemini、DeepSeek 等常见官方端点与模型目录。只需填入 API 密钥、勾选要展示的模型并保存即可。</p>
+          </div>
+          <div class="feature-card">
+            <div class="feature-card-top"><span class="feature-card-tag">灵活扩展</span></div>
+            <h4>自定义服务商（+ 新增服务）</h4>
+            <p>支持任意中转站、内网 LiteLLM / OneAPI / vLLM / Ollama。自定义名称、Base URL、默认 API 协议（OpenAI Completions / Responses / Anthropic Messages / Google GenAI）与密钥，一键「拉取模型」。</p>
+          </div>
+        </div>
+
+        <h2 id="custom-provider">添加自定义服务商的标准步骤</h2>
+        <ol>
+          <li>打开 <strong>设置 → 模型服务</strong>，点击左侧服务商栏底部的<strong>「+ 新增服务」</strong>。</li>
+          <li>填写<strong>服务名称</strong>（例如「公司内部网关」或「我的中转站」）。</li>
+          <li>填写<strong>接口地址（Base URL）</strong>，注意通常需包含协议与版本前缀（如 <code>https://api.example.com/v1</code>）。</li>
+          <li>选择该网关使用的<strong>默认 API 协议</strong>（多数聚合站选 <code>openai-completions</code>；Claude 专属转发选 <code>anthropic-messages</code>）。</li>
+          <li>填入 <strong>API 密钥</strong>（密钥仅安全保存在本机运行态，绝不随对话日志外泄）。</li>
+          <li>点击<strong>「拉取模型」</strong>自动从服务端获取可用模型列表；如果服务端未开放 <code>/models</code> 接口，可在右侧直接<strong>手动添加模型 ID</strong>。</li>
+          <li>勾选你日常要用的模型（避免下拉列表过长），点击底部<strong>「保存设置」</strong>。</li>
+        </ol>
+
+        <h2 id="model-overrides">单模型精细配置（铅笔编辑按钮）</h2>
+        <p>在「可用模型」列表中，点击任意模型行右侧的<strong>铅笔图标</strong>，可以对目录默认值进行精准覆写：</p>
+        <ul>
+          <li><strong>上下文窗口（Context Window）与最大输出（Max Tokens）</strong>：当新模型发布或中转站限额不同时手动修正，修改会自动同步到新建会话、切模型、恢复会话与子智能体调用全链路。</li>
+          <li><strong>图片输入能力（Image Input）</strong>：显式声明该模型是否原生支持多模态看图。标记关闭的模型在遇到图片附件时会自动触发 <a href="#/general#vision-fallback">视觉识别兜底</a>。</li>
+          <li><strong>单模型 API 协议</strong>：同一聚合站下，可为个别模型单独覆盖协议（例如 GPT 走 OpenAI 协议、Claude 走 Anthropic 协议）。</li>
+          <li><strong>思考等级映射（Thinking Level Map）</strong>：为支持推理力度的模型自定义各档思考等级对应的底层参数。</li>
+        </ul>
+
+        <div class="callout warn">
+          <div class="callout-title">常见排查：为什么下拉框里找不到刚加的模型？</div>
+          <p>请确认两件事：① 在「模型服务」页的可用模型列表中，该模型左侧的<strong>复选框已勾选启用</strong>；② 已点击底部<strong>「保存设置」</strong>按钮（取消弹窗会回滚未保存的草稿）。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 8. Agent 角色管理 ==================== */
+    agents: {
+      id: "agents",
+      group: "模型与智能体体系",
+      title: "Agent 角色管理",
+      badge: "核心",
+      keywords: ["agent", "角色", "助手", "人设", "系统提示词", "头像", "工具权限", "技能覆盖", "归档"],
+      html: `
+        <h1>Agent 角色管理</h1>
+        <p class="doc-lead">
+          角色（Agent Profile）决定了 AI 「是谁、用什么模型、懂哪些技能、能动哪些工具」。把不同工作场景拆分成清晰的角色，能显著降低系统提示词负担并提升回答准确率。
+        </p>
+
+        <h2 id="agent-cards">角色编辑器的 6 张配置卡片</h2>
+        <p>进入 <strong>设置 → Agent 角色</strong>，左侧管理角色列表（带「使用中」徽标与搜索框，支持新建、复制与归档），右侧分为 6 个清晰分区，顶部固定保存条随时落盘：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>配置卡片</th><th>核心字段</th><th>配置建议</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>1. 身份</strong></td><td>角色名称、简介、自定义头像（本地上传图片）</td><td>起直观好辨认的名字，如「前端架构师」「周报助手」「运维专家」。</td></tr>
+              <tr><td><strong>2. 人格与系统提示词</strong></td><td>System Prompt 文本</td><td>写清角色定位、输出格式偏好、硬性约束（如「修改代码前必须先读相关测试」），保持精炼稳定以最大化提示词缓存命中率。</td></tr>
+              <tr><td><strong>3. 对话行为</strong></td><td>默认模型、默认思考等级、Div 气泡模式</td><td>给轻量任务角色配快速便宜的模型，给攻坚研发角色配强推理模型与 <code>high</code> 思考等级。</td></tr>
+              <tr><td><strong>4. 技能（Skill）</strong></td><td>搜索过滤 + 全选 / 全不选 / 恢复默认</td><td>仅勾选该角色相关的 Skill（注意：在全局「Skill」页停用的技能不会对任何角色生效）。</td></tr>
+              <tr><td><strong>5. 扩展能力</strong></td><td>浏览器 / SSH / 各 MCP Server 角色级开关</td><td>按最小权限原则分配，例如写作角色可以关闭 SSH 与数据库 MCP。</td></tr>
+              <tr><td><strong>6. 内建工具权限</strong></td><td><code>read</code> / <code>bash</code> / <code>powershell</code> / <code>edit</code> / <code>write</code> / <code>grep</code> / <code>find</code> / <code>ls</code></td><td>纯分析/评审角色只保留只读工具（<code>read</code>/<code>grep</code>/<code>find</code>/<code>ls</code>）；Windows 下 <code>powershell</code> 默认关闭，有需要再手动勾选。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="agent-best-practices">角色规划实战建议</h2>
+        <ul>
+          <li><strong>一专多能，而非万能大杂烩</strong>：给一个角色挂载几十个无关 MCP 和 Skill 会拉长请求前缀并分散注意力；按「开发 / 审查 / 写作 / 运维」拆分 3~5 个角色体验最好。</li>
+          <li><strong>善用「复制角色」</strong>：先打磨好一个基础研发角色，再通过「复制」快速派生出不同项目或不同模型的变体。</li>
+          <li><strong>IM 通道按角色选模型</strong>：当你把某个角色绑定给飞书或自定义 IM 通道时，通道新建的会话会严格使用该角色配置的默认模型，不受主界面当前选中角色影响。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 9. 子智能体与团队协作 ==================== */
+    "subagents-team": {
+      id: "subagents-team",
+      group: "模型与智能体体系",
+      title: "子智能体与团队协作",
+      keywords: ["子智能体", "子代理", "subagent", "委派", "codex", "team", "团队", "lead", "任务看板", "协作"],
+      html: `
+        <h1>子智能体（Subagents）与团队协作（Team）</h1>
+        <p class="doc-lead">
+          当任务需要大规模代码调研、独立测试验证或多模块并行攻坚时，ChatAnyTime 提供两种多智能体协作机制：轻量委派型的<strong>子智能体（Subagent）</strong>，以及多成员编排型的<strong>团队模式（Team）</strong>。
+        </p>
+
+        <h2 id="builtin-subagents">内置子智能体与职责分工</h2>
+        <p>在 <strong>设置 → 子智能体</strong> 中，开箱内置 4 个职责清晰的子智能体（支持为每个内置子智能体独立覆写执行模型与思考等级）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>内置子智能体</th><th>权限类型</th><th>典型用途</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>explorer</code></td><td>只读调研</td><td>快速穿梭大仓库定位文件、梳理调用链与架构事实，不污染主会话上下文。</td></tr>
+              <tr><td><code>code-reviewer</code></td><td>只读审查</td><td>按代码规范与缺陷清单独立审查改动，输出带行号证据的评审结论。</td></tr>
+              <tr><td><code>tester</code></td><td>可写 / 执行</td><td>编写或补齐单元测试、运行验证脚本并回报详细失败诊断。</td></tr>
+              <tr><td><code>general-purpose</code></td><td>全能可写</td><td>承接独立子模块的端到端实现任务。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="custom-subagents">自定义子智能体与 Codex CLI 集成</h2>
+        <ul>
+          <li><strong>自定义子智能体</strong>：可在设置页直接管理，或编辑全局 <code>&lt;agentDir&gt;/pidesktop-subagents.json</code> / 项目 <code>&lt;工作区&gt;/.pidesktop-subagents.json</code> 定义专属子代理（含提示词、模型、可用工具与浏览器权限）。</li>
+          <li><strong>隔离与可视化</strong>：主会话委派子智能体后，可在对话流中实时展开<strong>委派执行记录（Delegation Transcript）</strong>查看每步工具调用与结果；子智能体默认不继承主会话的钩子与 MCP，保持轻快干净。</li>
+          <li><strong>Codex CLI 接入</strong>：在「子智能体」设置页底部可配置本机已安装的 OpenAI Codex CLI 作为外部协同执行引擎，统一纳入委派工作流。</li>
+        </ul>
+
+        <h2 id="team-mode">多智能体团队模式（Team）</h2>
+        <p>面对超大型特性开发（例如同时改后端接口、前端界面与自动化测试），可在会话内开启 <strong>Team 模式</strong>：</p>
+        <ul>
+          <li><strong>Lead 统一编排</strong>：由主会话担任 <code>Lead</code>，负责拆解任务、生成（spawn）多名团队成员、分配任务、必要时打断（interrupt）或重派（reassign）。</li>
+          <li><strong>团队看板（Team Board）与协作图谱（Team Graph）</strong>：直观查看全部成员状态、任务依赖关系与实时产出，无需在终端里盲等。</li>
+          <li><strong>状态一致性</strong>：团队任务列表采用原子快照更新，避免多成员并发抢单或状态覆盖。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 10. 个人总控 ==================== */
+    personal: {
+      id: "personal",
+      group: "模型与智能体体系",
+      title: "个人总控（Personal Mode）",
+      keywords: ["个人总控", "总控", "personal", "项目路由", "派单", "审批回传", "并行批次", "主线会话"],
+      html: `
+        <h1>个人总控（Personal Mode）</h1>
+        <p class="doc-lead">
+          如果你每天同时推进好几个代码仓库和日常事务，不想反复切工作区找话题，可以开启<strong>个人总控</strong>：用一个「主线总控助手」作为唯一总入口，统一收单、路由到对应项目后台执行，再把结果汇聚回传给你。
+        </p>
+
+        <h2 id="personal-workflow">个人总控怎么运作</h2>
+        <ol>
+          <li><strong>配置项目路由</strong>：在 <strong>设置 → 个人总控</strong> 中登记你的常用项目名称、关键词与本地工作区路径，并为每个项目指定默认承接的 Agent 角色。</li>
+          <li><strong>单一入口下达任务</strong>：在主线总控会话里用自然语言说「去项目 A 修一下登录超时，同时让项目 B 生成本周发版说明」。</li>
+          <li><strong>自动拆单与并行派发</strong>：总控助手自动识别目标项目，在对应工作区后台并发拉起子任务，并在顶部展示<strong>并行批次汇聚进度</strong>。</li>
+          <li><strong>统一审批回传</strong>：当后台项目任务触发权限确认或需要人工决策时，审批请求会集中回传到你的主线界面（以及已开启的消息通道），一站式批复即可继续推进。</li>
+        </ol>
+
+        <h2 id="personal-channel-switch">与对外消息通道的联动总开关</h2>
+        <p>个人总控页提供<strong>「对外消息通道总开关」</strong>（默认开启）：</p>
+        <ul>
+          <li>开启时，你在飞书或自定义 IM 里给机器人发的消息可直接路由给个人总控，手机上也能遥控多项目派单与审批；</li>
+          <li>临时想专注本地工作、彻底暂停对外接收时，一键关闭总开关即可将全部通道置为挂起（<code>suspended</code>），同时保留你的主通道配置，重新打开瞬间恢复。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 11. 作品墙 Gallery ==================== */
+    gallery: {
+      id: "gallery",
+      group: "工具、知识与扩展生态",
+      title: "作品墙（Gallery）",
+      badge: "亮点",
+      keywords: ["作品墙", "gallery", "发布", "网页", "服务", "面板", "panel", "桌宠", "抽屉", "底座能力", "继续开发"],
+      html: `
+        <h1>作品墙（Gallery）</h1>
+        <p class="doc-lead">
+          AI 写出来的工具、报表、小网站和桌面挂件，不该沉在聊天记录里被遗忘。<strong>作品墙</strong>把这些成果登记为「可反复一键运行、可随时继续迭代」的桌面一等公民——你此刻正在阅读的这份产品手册，正是作为随包内置的<strong>独立面板窗口</strong>运行在作品墙中的！
+        </p>
+
+        <h2 id="gallery-kinds">三种作品形态</h2>
+        <div class="card-grid">
+          <div class="feature-card">
+            <div class="feature-card-top"><span class="feature-card-tag">file · 网页</span></div>
+            <h4>单页 / 静态网站</h4>
+            <p>指向 HTML / 静态站点目录。点击「运行」自动通过本机 loopback 静态服务在内置浏览器打开，相对资源、Fetch、localStorage 全可用。</p>
+          </div>
+          <div class="feature-card">
+            <div class="feature-card-top"><span class="feature-card-tag">server · 服务</span></div>
+            <h4>全栈 / 后台服务</h4>
+            <p>登记项目目录 + 启动命令 + 服务地址。进程由主进程后台托管（关掉浏览器标签也不杀进程），支持「打开页面」和「纯后台进程」两种模式。</p>
+          </div>
+          <div class="feature-card">
+            <div class="feature-card-top"><span class="feature-card-tag">panel · 面板</span></div>
+            <h4>独立桌面面板</h4>
+            <p>脱离主界面独立存活的小窗口，支持 3 种形态：<strong>标准窗口（window）</strong>、<strong>透明无边框桌宠（pet）</strong>、<strong>屏幕贴边抽屉（drawer）</strong>。</p>
+          </div>
+        </div>
+
+        <h2 id="gallery-publish">如何发布与「继续开发」</h2>
+        <ul>
+          <li><strong>让 AI 一键发布（推荐）</strong>：AI 写完作品后，直接说「帮我发布到作品墙」，AI 会调用 <code>gallery_publish</code> 工具自动校验入口、截取 16:10 封面并登记。</li>
+          <li><strong>手动登记</strong>：在作品墙或顶栏「作品」下拉菜单点击<strong>「登记新作品」</strong>，选择类型、路径、标题、标签与封面即可。</li>
+          <li><strong>闭环「继续开发」</strong>：想给已发布的旧作品加新功能？在卡片上点<strong>「继续开发」</strong>，系统会自动切到该作品所属工作区并把上下文注入输入框，改完重新发布会原地更新同一张卡片（保留原 ID 与面板本地数据），绝不产生重复卡片。</li>
+          <li><strong>跨工作区全局池</strong>：作品墙清单全局跨工作区共享，并支持按类型、标签、关键词与「仅当前工作区」快速筛选。</li>
+        </ul>
+
+        <h2 id="panel-capabilities">面板作品的「平台底座能力」</h2>
+        <p>独立面板（<code>kind: "panel"</code>）拥有固定的本地持久化 origin（<code>pidesktop-file://w-&lt;id&gt;</code>，重启不丢 localStorage / IndexedDB，可在卡片点「数据…」查看占用或清空），还可以在编辑信息中按需显式授权 4 项平台底座能力（默认全关，零越权）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>底座能力</th><th>说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>ai.complete</code></td><td><strong>零 Key 复用本机模型推理</strong>：面板无需填写任何 API Key，即可流式调用 ChatAnyTime 已配置的模型（密钥留在主进程，支持作品级指定默认模型与思考等级）。</td></tr>
+              <tr><td><code>session.send</code></td><td>允许面板把整理好的内容一键写入主界面输入框或派发到新话题继续处理。</td></tr>
+              <tr><td><code>memory.read</code></td><td>允许面板只读检索当前项目记忆库与助手长期记忆库。</td></tr>
+              <tr><td><code>memory.write</code></td><td>允许面板向记忆库沉淀原子记忆（同样受字数、来源依据与查重门禁保护）。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="services-board">运行中的服务看板</h2>
+        <p>服务型作品启动后会在作品墙顶部的<strong>「运行中的服务」看板</strong>集中展示，支持查看实时输出日志、打开页面、重启与一键停止；应用退出时会自动清理所有由平台启动的进程树，不留僵尸后台进程。</p>
+      `
+    },
+
+    /* ==================== 12. 长期记忆 ==================== */
+    memory: {
+      id: "memory",
+      group: "工具、知识与扩展生态",
+      title: "长期记忆（Memory）",
+      keywords: ["记忆", "memory", "项目库", "助手库", "sqlite", "fts5", "记忆中心", "memory_save", "memory_search"],
+      html: `
+        <h1>长期记忆（Memory）</h1>
+        <p class="doc-lead">
+          ChatAnyTime 内置 v5 原子级长期记忆系统（基于原生 SQLite + FTS5 全文检索），让 AI 真正记住你的代码库踩坑结论、架构决策与个人协作偏好，而不会因为开新话题就「失忆」。
+        </p>
+
+        <h2 id="dual-stores">双库清晰归属</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>记忆库</th><th>磁盘落点</th><th>该存什么</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>项目记忆库</strong></td><td><code>&lt;工作区&gt;/.pidesktop/memory.db</code></td><td>项目架构决策、模块约定、踩坑复盘、真实实测结论（换任何角色进入该仓库都能共享读取）。</td></tr>
+              <tr><td><strong>助手记忆库</strong></td><td><code>&lt;agentDir&gt;/pidesktop-memory/memory.db</code></td><td>你的跨项目个人偏好、沟通风格、工作流纪律与常用工具习惯。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="memory-governance">防污染门禁与记忆中心</h2>
+        <ul>
+          <li><strong>三道写入门禁</strong>：每条记忆必须声明类型（<code>kind</code>）、填写事实依据（<code>evidence</code>），正文硬限制在 800 字以内且写前自动查重；过时结论通过取代链（<code>supersedes</code>）演进，避免记忆库越用越乱。</li>
+          <li><strong>会话内零摩擦召回</strong>：每次会话开始时会按预算自动注入高价值快照，对话中 AI 也可主动使用 <code>memory_search</code> / <code>memory_get</code> 按关键词或代码锚点按需检索。</li>
+          <li><strong>记忆面板 &amp; 全页记忆中心</strong>：点击输入框底部的<strong>「记忆」</strong>按钮可快速浏览活跃条目，点进<strong>「记忆中心」</strong>可按库/类型/状态筛选、编辑、归档，并运行「记忆健康诊断」与一键整理（内置 <code>/skill:memory-organize</code>）。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 13. MCP Server 扩展 ==================== */
+    mcp: {
+      id: "mcp",
+      group: "工具、知识与扩展生态",
+      title: "MCP Server 扩展",
+      keywords: ["mcp", "server", "stdio", "http", "oauth", "codemode", "bearerTokenEnv", "mcp.json", "热应用"],
+      html: `
+        <h1>MCP Server 扩展</h1>
+        <p class="doc-lead">
+          通过 <strong>Model Context Protocol（MCP）</strong>，你可以把数据库、内部 Wiki、浏览器检索、Figma、Jira、企业网关等任意外部工具接入 ChatAnyTime。设置页内的增删改全部<strong>热应用生效，无需重建会话</strong>。
+        </p>
+
+        <h2 id="mcp-setup">配置入口与作用域</h2>
+        <ul>
+          <li><strong>图形界面管理（推荐）</strong>：打开 <strong>设置 → MCP Server</strong>，可视化新增、启停、查看连接状态与工具清单、一键发起 OAuth 授权或清除凭据。</li>
+          <li><strong>配置文件位置（支持带注释的 JSONC）</strong>：
+            <ul>
+              <li>全局（所有工作区可见）：<code>&lt;agentDir&gt;/mcp.json</code></li>
+              <li>当前项目（同名覆盖全局）：<code>&lt;工作区&gt;/.mcp.json</code></li>
+            </ul>
+          </li>
+        </ul>
+
+        <h2 id="mcp-examples">常用接入配置示例（stdio / HTTP / OAuth）</h2>
+        <pre data-lang="jsonc"><code>{
+  "mcpServers": {
+    // 1. 本地命令（stdio）
+    "context7": {
+      "command": "npx",
+      "args": ["-y", "@upstash/context7-mcp"]
+    },
+    // 2. 远程 HTTP + OAuth 浏览器登录授权（凭据跨重启自动刷新）
+    "company-wiki": {
+      "url": "https://mcp.example.com/mcp",
+      "auth": "oauth"
+    },
+    // 3. 远程 HTTP + 环境变量 Token（推荐：密钥不落明文）
+    "internal-api": {
+      "url": "https://mcp.example.com/internal",
+      "bearerTokenEnv": "INTERNAL_MCP_TOKEN",
+      "timeout": 180
+    },
+    // 4. 自定义网关头（支持 \${ENV_NAME} 引用系统环境变量）
+    "gateway": {
+      "url": "https://gw.example.com/mcp",
+      "headers": { "X-API-Key": "\${MY_GATEWAY_KEY}" }
+    }
+  }
+}</code></pre>
+
+        <h2 id="mcp-exposure">工具暴露三态（省 Token 利器）</h2>
+        <p>当单个 MCP Server 暴露几十上百个工具时，全部塞进上下文会浪费大量 Token。ChatAnyTime 为每个服务器提供三档暴露策略：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>状态</th><th>效果</th><th>适用场景</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>停用（disabled）</strong></td><td>不连接、不产生任何工具定义</td><td>暂时不用的服务</td></tr>
+              <tr><td><strong>脚本模式（codemode）</strong></td><td>将整组工具按需折叠为统一脚本调用入口，极大节省上下文前缀</td><td>工具数量庞大（如 20+ 工具）的综合平台 MCP</td></tr>
+              <tr><td><strong>直接暴露（direct）</strong></td><td>工具以 <code>mcp__&lt;服务器&gt;__&lt;工具&gt;</code> 直接暴露给模型</td><td>高频核心工具（3~10 个工具以内）</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout info">
+          <div class="callout-title">提示：验证认证是否真正有效</div>
+          <p>部分远程 MCP 服务端在握手列表阶段不校验 Key（此时面板也会显示「已连接」），实际错误会在首次调用工具时返回 401。配置完凭据后，建议让 AI 试调一次只读工具确认畅通。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 14. Skill 技能与商店 ==================== */
+    skills: {
+      id: "skills",
+      group: "工具、知识与扩展生态",
+      title: "Skill 技能与商店",
+      keywords: ["skill", "技能", "商店", "skillhub", "lanskills", "内网商店", "内置技能", "skill-creator"],
+      html: `
+        <h1>Skill 技能与商店</h1>
+        <p class="doc-lead">
+          <strong>Skill（技能）</strong>是按需加载的标准作业程序（SOP）与配套脚本包。系统提示词只放极短的名称与触发描述，真正命中任务时模型才会去读完整正文，因此可以放心挂载大量技能而几乎不增加基础 Token 消耗。
+        </p>
+
+        <h2 id="skill-sources">4 级来源与覆盖优先级</h2>
+        <p>当存在同名技能时，高优先级来源自动覆盖低优先级（由低到高）：</p>
+        <ol>
+          <li><strong>共享目录</strong>：<code>~/.agents/skills/&lt;slug&gt;/SKILL.md</code></li>
+          <li><strong>随包内置</strong>：安装目录 <code>resources/skills/&lt;slug&gt;/</code>（只读随软件升级，切勿直接修改安装目录）</li>
+          <li><strong>用户全局</strong>：<code>&lt;agentDir&gt;/pidesktop-skills/&lt;slug&gt;/SKILL.md</code></li>
+          <li><strong>当前项目（最高）</strong>：<code>&lt;工作区&gt;/.pidesktop-skills/&lt;slug&gt;/SKILL.md</code></li>
+        </ol>
+
+        <h2 id="bundled-skills">10 个随包内置开箱技能</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>调用名</th><th>核心用途</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>/skill:chatanytime-config</code></td><td>让 AI 帮你编写或排查 MCP、自定义命令、钩子、子智能体配置文件</td></tr>
+              <tr><td><code>/skill:chatanytime-skill-creator</code></td><td>从零设计、编写、校验、评测与优化新的 Skill</td></tr>
+              <tr><td><code>/skill:gallery-publish</code></td><td>规范构建与发布网页 / 服务 / 面板作品到作品墙</td></tr>
+              <tr><td><code>/skill:generative-ui</code></td><td>生成带离线 Tailwind 渲染的高质感交互式内联微件</td></tr>
+              <tr><td><code>/skill:drawio</code></td><td>生成并自动校验合法布局的离线 <code>.drawio</code> 架构图与流程图</td></tr>
+              <tr><td><code>/skill:pidesktop-theme-creator</code></td><td>按官方主题契约设计、检查对比度并预览自定义软件皮肤</td></tr>
+              <tr><td><code>/skill:automation</code></td><td>辅助编排定时任务 Cron 排期与自动化工作流</td></tr>
+              <tr><td><code>/skill:memory-organize</code></td><td>对长期记忆库做去重合并、健康体检与清理归档</td></tr>
+              <tr><td><code>/skill:web-tasks</code></td><td>驱动内置浏览器完成多步网页信息采集与交互任务</td></tr>
+              <tr><td><code>/skill:computer-use</code></td><td>桌面级窗口截图、定位与安全点击/输入自动化</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="skill-stores">公开 Skill 商店 &amp; 企业内网 Skill 商店</h2>
+        <ul>
+          <li><strong>设置 → Skill 商店</strong>：浏览公开 SkillHub 社区技能，查看源码清单与 SHA-256 校验，一键安装到「用户全局」或「仅当前项目」（原子落盘，失败自动回滚不留半套文件）。</li>
+          <li><strong>设置 → 内网 Skill 商店</strong>：针对无外网的企业团队，填入管理员提供的自建 <strong>LanSkills</strong> 服务地址，即可像公开商店一样浏览、安装与更新团队私有技能。两个商店账本独立隔离，不会互相误覆盖。</li>
+          <li><strong>全局启停与角色精细控制</strong>：先在 <strong>设置 → Skill</strong> 控制全局启停，再在 <a href="#/agents">Agent 角色</a> 页为不同角色勾选所需技能；日常对话中打 <code>/skill:&lt;名称&gt;</code> 即可强制触发。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 15. 自定义斜杠命令 ==================== */
+    commands: {
+      id: "commands",
+      group: "工具、知识与扩展生态",
+      title: "自定义斜杠命令（Commands）",
+      keywords: ["命令", "斜杠命令", "slash", "模板", "ARGUMENTS", "pidesktop-commands"],
+      html: `
+        <h1>自定义斜杠命令（Commands）</h1>
+        <p class="doc-lead">
+          把你高频重复使用的提示词存成 Markdown 模板文件，在对话框输入 <code>/命令名</code> 即可瞬间展开，像代码片段一样高效。
+        </p>
+
+        <h2 id="command-format">目录与模板写法</h2>
+        <ul>
+          <li><strong>全局目录</strong>：<code>&lt;agentDir&gt;/pidesktop-commands/&lt;命令名&gt;.md</code></li>
+          <li><strong>项目目录（优先覆盖全局）</strong>：<code>&lt;工作区&gt;/.pidesktop-commands/&lt;命令名&gt;.md</code></li>
+          <li><strong>命名规则</strong>：支持中英文、数字、<code>_</code> 与 <code>-</code>；<strong>禁止包含冒号 <code>:</code></strong>（避免与 <code>/skill:</code> 冲突）。</li>
+          <li><strong>参数占位符</strong>：在正文中写 <code>$ARGUMENTS</code> 或 <code>\${ARGUMENTS}</code>，发送时自动替换为你跟在命令后面的参数；若未写占位符，参数会自动追加到模板末尾。</li>
+        </ul>
+
+        <h2 id="command-example">实用模板示例：<code>审查.md</code></h2>
+        <pre data-lang="markdown"><code>---
+description: 按缺陷清单审查指定文件或目录
+---
+
+请仔细审查以下范围的代码：\$ARGUMENTS
+
+1. 先读取完整实现与关联测试，禁止凭文件名臆测。
+2. 只汇报有确凿证据的问题，逐条列出「文件:行号 → 缺陷 → 影响 → 修复建议」。
+3. 明确区分「必改缺陷」与「可选风格建议」。
+4. 结尾给出明确结论：可直接提交 / 修复后再提交。</code></pre>
+
+        <div class="callout tip">
+          <div class="callout-title">热更新与管理</div>
+          <p>你可以在 <strong>设置 → 自定义命令</strong> 图形化查看与管理已有模板。修改已有命令正文后<strong>下一次发送立即热生效</strong>；新增或删除命令文件后，在设置页点一次「重载资源」即可出现在 <code>/</code> 菜单中。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 16. 消息通道与移动端远程 ==================== */
+    "im-remote": {
+      id: "im-remote",
+      group: "连接、远程与自动化",
+      title: "消息通道（IM）与移动端远程",
+      keywords: ["飞书", "feishu", "im", "消息通道", "自定义通道", "移动端", "手机", "扫码", "配对", "e2ee", "中继", "远程"],
+      html: `
+        <h1>消息通道（IM）与移动端远程</h1>
+        <p class="doc-lead">
+          离开电脑工位后，你依然可以通过<strong>飞书机器人 / 企业内网 IM 桥接</strong>，或使用<strong>手机端扫码远程</strong>随时向本机 ChatAnyTime 派发任务、查看进度与批复权限。
+        </p>
+
+        <h2 id="im-feishu">飞书长连接通道</h2>
+        <p>前往 <strong>设置 → 消息通道</strong>，无需公网域名或内网穿透（采用飞书 WebSocket 长连接模式）：</p>
+        <ol>
+          <li>在飞书开放平台创建企业自建应用，开启机器人能力与长连接接收消息事件，获取 <code>App ID</code> 与 <code>App Secret</code>。</li>
+          <li>在 ChatAnyTime 新增飞书通道，填入凭据（密钥通过系统 <code>safeStorage</code> 加密保存在本地 <code>credentials.json</code>）。</li>
+          <li>绑定负责回复的 <strong>Agent 角色</strong>与默认工作区，并配置<strong>允许访问的用户/群白名单</strong>（默认 deny-first 安全策略，空白名单不会响应陌生人）。</li>
+          <li>启用通道后，消息会自动映射为 <code>&lt;通道名&gt; · &lt;对方&gt;</code> 会话，回复自动适配飞书纯文本/Markdown 卡片格式。</li>
+        </ol>
+
+        <h2 id="im-custom">自定义内网消息桥接通道</h2>
+        <p>如果你的团队使用企业微信、钉钉、云之家或自研 IM，可在 <strong>设置 → 消息通道</strong> 中新增<strong>自定义通道</strong>，接入轻量桥接脚本（仓库内置协议文档 <code>docs/im-channel-protocol.md</code> 与示例脚本 <code>docs/im-channel-bridge-example.mjs</code>）。若鉴权已在上游网关完成，自定义通道支持勾选「放行所有 peerId」。</p>
+
+        <h2 id="remote-mobile">移动端远程（扫码配对 · 端到端加密）</h2>
+        <p>前往 <strong>设置 → 移动端远程</strong>，无需安装复杂客户端，用手机浏览器或配套端扫码即可安全连回本机桌面端：</p>
+        <ul>
+          <li><strong>两种连接模式</strong>：
+            <ul>
+              <li><strong>局域网直连（LAN）</strong>：手机与电脑在同一 Wi-Fi 下毫秒级直连，零外部服务器经过；</li>
+              <li><strong>中继模式（Relay）</strong>：外出跨网访问时通过中继转发，全程启用<strong>端到端加密（E2EE）</strong>，中继服务器无法解密任何对话内容。</li>
+            </ul>
+          </li>
+          <li><strong>设备管理</strong>：随时查看已配对设备清单、在线状态，并支持一键吊销单台设备授权。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 17. SSH 远程与桌面控制 ==================== */
+    "ssh-computer": {
+      id: "ssh-computer",
+      group: "连接、远程与自动化",
+      title: "SSH 远程与桌面控制",
+      keywords: ["ssh", "sftp", "批量执行", "主机", "指纹", "密码", "computer use", "电脑控制", "桌面自动化"],
+      html: `
+        <h1>SSH 远程与桌面控制</h1>
+        <p class="doc-lead">
+          除了操作本机代码仓库，ChatAnyTime 还内置了企业级 <strong>SSH / SFTP 远程运维工作台</strong>与带多重安全护栏的<strong>电脑桌面控制（Computer Use）</strong>能力。
+        </p>
+
+        <h2 id="ssh-module">SSH 主机管理、SFTP 与多机批量执行</h2>
+        <ul>
+          <li><strong>右侧 SSH 面板</strong>：集中管理常用服务器主机清单（支持私钥、密码、跳板与端口配置），一键打开交互式 SSH 终端与可视化 <strong>SFTP 文件浏览器</strong>（上传 / 下载 / 编辑远端文件）。</li>
+          <li><strong>多机批量执行（SSH Batch）</strong>：勾选多台目标服务器即可并发执行巡检或发布命令，实时推送逐机进度摘要；涉及危险命令时强制触发 UI + 主进程双门确认，杜绝误删生产环境。</li>
+          <li><strong>AI 辅助运维安全机制</strong>：
+            <ul>
+              <li>AI 侧提供完整的 <code>ssh_*</code> 工具族（连接、执行、上传下载、日志巡检与故障分诊卡片），受通用设置「SSH 远程操作」总闸控制；</li>
+              <li><strong>密码不进对话记录</strong>：默认禁止 AI 在参数中明文传密码，需认证时弹出本机安全密码输入卡由人手输入（仅在显式开启特殊开关时才放开）；</li>
+              <li>首次连接未知主机时严格校验 SSH 指纹，防止中间人攻击。</li>
+            </ul>
+          </li>
+        </ul>
+
+        <h2 id="computer-use">电脑控制（Computer Use）</h2>
+        <p>当你需要让 AI 帮你在没有 API 的传统桌面软件里填表、点按钮或做跨应用采集时，可以启用电脑控制能力：</p>
+        <ol>
+          <li><strong>第一道闸（全局）</strong>：确保 <strong>设置 → 通用 → 能力总闸 → 电脑控制</strong> 已开启。</li>
+          <li><strong>第二道闸（会话级，默认关闭）</strong>：在具体对话窗格顶部显式打开「电脑控制」开关，此时才会向模型注入 <code>computer_*</code> 工具。</li>
+        </ol>
+        <div class="callout warn">
+          <div class="callout-title">安全护栏说明</div>
+          <p>电脑控制内置前台窗口守卫（<code>ForegroundGuard</code>）与目标窗口坐标边界校验：坐标落在目标窗口外自动拒点，键盘输入前先核对前台焦点，避免失控误触其它桌面软件；操作期间屏幕会弹出状态提示条，随时可中止接管。</p>
+        </div>
+      `
+    },
+
+    /* ==================== 18. 自动化任务、钩子与用量统计 ==================== */
+    "automation-hooks-usage": {
+      id: "automation-hooks-usage",
+      group: "连接、远程与自动化",
+      title: "自动化任务、钩子与用量统计",
+      keywords: ["自动化", "定时任务", "cron", "工作台", "钩子", "hooks", "拦截", "通知", "用量", "token", "热力图", "成本"],
+      html: `
+        <h1>自动化任务、钩子（Hooks）与用量统计</h1>
+        <p class="doc-lead">
+          把重复工作交给后台定时跑，用事件钩子守住工程质量底线，并用可视化仪表盘透明掌握每一分 Token 消耗。
+        </p>
+
+        <h2 id="automation-center">自动化任务工作台</h2>
+        <p>从 <strong>设置 → 自动化任务</strong> 可设置全局最大并发数与默认超时，并一键进入全页<strong>「任务工作台」</strong>：</p>
+        <ul>
+          <li><strong>标准 5 字段 Cron 排期</strong>：如 <code>0 9 * * 1-5</code>（每个工作日早 9 点自动运行），也支持随时手动「立即运行」或由 AI 通过 <code>automation_*</code> 工具帮你编排。</li>
+          <li><strong>完整能力接入</strong>：每条任务可绑定指定工作区、Agent 角色、触发 Skill、委派子智能体或 Team 模式，支持设置单次超时、失败自动重试、错峰补跑策略（<code>skip</code> / <code>catchup</code>）与按日复用会话（<code>daily</code>）。</li>
+          <li><strong>同工作区互斥锁</strong>：调度器保证同一工作区或同一任务不会并发撞车，跳过状态记为中性的 <code>skipped</code>。</li>
+          <li><strong>实时可见与流水回放</strong>：正在执行的后台任务会带 ⚡ 标记出现在侧栏「运行中」区，全部历史运行记录与输出可在工作台内就地回放。</li>
+        </ul>
+
+        <h2 id="hooks">钩子（Hooks）：事件驱动的质量门禁与通知</h2>
+        <p>前往 <strong>设置 → 钩子</strong> 可开启总开关、管理规则并审批项目级钩子（项目级规则按内容指纹信任，仓库里规则一旦改动会自动回到待批状态，防止恶意仓库静默执行脚本）。</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>事件（event）</th><th>触发时机</th><th>典型动作（notify / http / block / command）</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>session_start</code></td><td>会话创建完成时</td><td>执行环境准备脚本</td></tr>
+              <tr><td><code>tool_call</code></td><td>工具执行前（唯一支持拦截）</td><td><code>block</code> 正则拦截危险命令，或 <code>command</code> 阻塞式检查</td></tr>
+              <tr><td><code>tool_execution_end</code></td><td>单次工具执行结束后</td><td>写完代码自动跑 Prettier / ESLint 格式化</td></tr>
+              <tr><td><code>agent_end</code></td><td>整轮回复彻底结束时</td><td>发送系统桌面通知或 Webhook 推送到手机（含耗时与 Token）</td></tr>
+              <tr><td><code>turn_end</code></td><td>单次模型调用小轮结束</td><td>细粒度监控与审计日志采集</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <pre data-lang="jsonc"><code>// 全局 &lt;agentDir&gt;/pidesktop-hooks.json 或项目 &lt;工作区&gt;/.pidesktop-hooks.json
+{
+  "hooks": [
+    {
+      "name": "禁止强制推送",
+      "event": "tool_call",
+      "matcher": "^(bash|powershell)$",
+      "action": { "kind": "block", "deny": ["git\\\\s+push[^\\\\n]*--force"] }
+    },
+    {
+      "name": "回复完成桌面提醒",
+      "event": "agent_end",
+      "action": {
+        "kind": "notify",
+        "title": "ChatAnyTime",
+        "body": "「{sessionTitle}」已{result}（耗时 {duration}）"
+      }
+    }
+  ]
+}</code></pre>
+
+        <h2 id="usage-stats">用量统计（Usage）</h2>
+        <p>前往 <strong>设置 → 用量统计</strong>，无需翻账单即可直观复盘本机 AI 使用情况：</p>
+        <ul>
+          <li><strong>年度活跃热力图</strong>：按日呈现高频使用节奏；</li>
+          <li><strong>多维 Token 明细</strong>：按天、按模型、按会话拆分输入 / 输出 / 缓存命中（Cache Read &amp; Write）Token 消耗与估算费用，帮你快速识别哪些工作流最省成本。</li>
+        </ul>
+      `
+    },
+
+    /* ==================== 19. 快捷键、配置目录与常见问题 ==================== */
+    "reference-faq": {
+      id: "reference-faq",
+      group: "连接、远程与自动化",
+      title: "快捷键、配置目录与常见问题",
+      badge: "速查",
+      keywords: ["快捷键", "配置目录", "路径", "faq", "排障", "不生效", "settings.json", "agentDir", "重载"],
+      html: `
+        <h1>快捷键、配置目录与常见问题（FAQ）</h1>
+        <p class="doc-lead">
+          日常高频快捷键、磁盘配置路径地图与排障锦囊，遇到问题来这里 30 秒定位答案。
+        </p>
+
+        <h2 id="shortcuts">快捷键速查表</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>快捷键</th><th>作用域</th><th>功能说明</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>K</kbd></td><td>窗口内</td><td>打开 / 关闭全局命令面板（搜设置项、切话题、运行作品墙项目）</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>N</kbd></td><td>窗口内</td><td>在当前工作区新建话题（分屏时替换焦点窗格）</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>B</kbd></td><td>窗口内</td><td>打开或切换到内置浏览器并聚焦地址栏</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>,</kbd></td><td>窗口内</td><td>打开 / 收起设置面板</td></tr>
+              <tr><td><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>Space</kbd></td><td>系统全局（需在通用页开启）</td><td>在任意桌面应用中一键唤回 ChatAnyTime 命令面板</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 id="config-map">配置文件目录地图</h2>
+        <p>Windows 下 <code>&lt;agentDir&gt;</code> 默认为 <code>C:\\Users\\&lt;用户名&gt;\\.pi\\agent</code>（macOS / Linux 为 <code>~/.pi/agent</code>）：</p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>配置 / 数据项</th><th>全局路径</th><th>当前项目路径（优先）</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>MCP 服务器</strong></td><td><code>&lt;agentDir&gt;/mcp.json</code></td><td><code>&lt;工作区&gt;/.mcp.json</code></td></tr>
+              <tr><td><strong>Skill 技能</strong></td><td><code>&lt;agentDir&gt;/pidesktop-skills/&lt;slug&gt;/SKILL.md</code></td><td><code>&lt;工作区&gt;/.pidesktop-skills/&lt;slug&gt;/SKILL.md</code></td></tr>
+              <tr><td><strong>自定义斜杠命令</strong></td><td><code>&lt;agentDir&gt;/pidesktop-commands/&lt;名&gt;.md</code></td><td><code>&lt;工作区&gt;/.pidesktop-commands/&lt;名&gt;.md</code></td></tr>
+              <tr><td><strong>钩子 Hooks</strong></td><td><code>&lt;agentDir&gt;/pidesktop-hooks.json</code></td><td><code>&lt;工作区&gt;/.pidesktop-hooks.json</code></td></tr>
+              <tr><td><strong>子智能体</strong></td><td><code>&lt;agentDir&gt;/pidesktop-subagents.json</code></td><td><code>&lt;工作区&gt;/.pidesktop-subagents.json</code></td></tr>
+              <tr><td><strong>长期记忆库</strong></td><td><code>&lt;agentDir&gt;/pidesktop-memory/memory.db</code></td><td><code>&lt;工作区&gt;/.pidesktop/memory.db</code></td></tr>
+              <tr><td><strong>作品墙清单</strong></td><td><code>&lt;agentDir&gt;/pidesktop-gallery/gallery.json</code></td><td>全局跨工作区共享</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="callout danger">
+          <div class="callout-title">不要手工编辑应用内部数据文件</div>
+          <p>请勿在运行期间手改 <code>%APPDATA%\\chat-anytime\\settings.json</code>、<code>credentials.json</code>、<code>memory.db</code> 或 <code>gallery.json</code>——它们由应用内存态托管，手动改动可能在下一次保存时被覆盖。模型、角色与外观请直接在软件「设置」面板里调整。</p>
+        </div>
+
+        <h2 id="faq">高频常见问题（FAQ）</h2>
+
+        <details class="doc-details" open>
+          <summary>我手工修改了 mcp.json / Skill / 自定义命令，为什么没有立刻生效？</summary>
+          <div class="details-body">
+            <p>磁盘上的资源配置文件默认不做后台文件轮询监听：在设置页里点击<strong>「重载资源」</strong>（或新开话题）即可刷新目录。注意：直接在设置页 UI 中增删 MCP 是热生效的；修改已有 Skill 或自定义命令正文后，下次调用也会直接读取最新内容。</p>
+          </div>
+        </details>
+
+        <details class="doc-details">
+          <summary>为什么给模型发截图，它却说看不到图片？</summary>
+          <div class="details-body">
+            <p>请检查两处：① 前往 <strong>设置 → 模型服务</strong>，点开该模型的铅笔编辑按钮，确认「支持图片输入（imageInput）」已正确勾选；② 如果该模型本身是纯文本模型，请前往 <strong>设置 → 通用 → 视觉识别（图片兜底）</strong> 启用并指定一个支持看图的辅助模型。</p>
+          </div>
+        </details>
+
+        <details class="doc-details">
+          <summary>为什么 AI 读写用户目录（如 ~/.pi/agent）时总弹权限确认？</summary>
+          <div class="details-body">
+            <p>这是正常的安全防护：<code>~/.pi/agent</code> 位于当前项目工作区之外，因此在「每次询问」和「工作区访问」模式下属于越界读写，会弹窗请你把关。如果只是想给当前项目配规则，建议优先放到工作区内的 <code>.mcp.json</code> / <code>.pidesktop-skills/</code> 路径下，零权限摩擦。</p>
+          </div>
+        </details>
+
+        <details class="doc-details">
+          <summary>作品墙里的服务型作品关闭浏览器标签页后还在跑吗？怎么停？</summary>
+          <div class="details-body">
+            <p>是的！服务型作品的进程由主进程在后台托管，关闭浏览标签页不会误杀服务，方便你随时重开页面。想要查看日志、重启或彻底停止，请打开<strong>作品墙顶部的「运行中的服务」看板</strong>一键操作；退出 ChatAnyTime 主程序时也会自动清理全部后台进程。</p>
+          </div>
+        </details>
+
+        <details class="doc-details">
+          <summary>企业无外网环境下可以使用哪些功能？</summary>
+          <div class="details-body">
+            <p>ChatAnyTime 对离线 / 内网环境做了深度适配：随安装包内置了 <code>fd</code> / <code>rg</code> 代码检索二进制、完整的离线 <strong>draw.io</strong> 绘图前端、离线 Tailwind 微件运行时、这份随包离线产品手册，以及支持对接企业自建 <strong>LanSkills 内网 Skill 商店</strong>、私有 OpenAI 兼容网关与自定义内网 IM 桥接通道。</p>
+          </div>
+        </details>
+      `
+    }
+  }
+};

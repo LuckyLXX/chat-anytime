@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ChatAnyTime 产品说明与使用手册</title>
+  <meta name="description" content="ChatAnyTime 桌面 AI 工作台官方使用手册：5 分钟快速开始、模型服务、Agent 角色、子智能体、MCP、Skill、作品墙、记忆、自动化与远程协作完整指南。">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- 顶部导航栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="menu-toggle" class="icon-btn mobile-only" type="button" aria-label="展开文档目录" title="目录">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <a class="brand-link" href="#/welcome" aria-label="ChatAnyTime 使用手册首页">
+          <svg class="brand-mark" width="28" height="28" viewBox="0 0 64 64" role="img" aria-hidden="true">
+            <defs>
+              <linearGradient id="caBrandGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#2F80F7"/>
+                <stop offset="100%" stop-color="#2BD48F"/>
+              </linearGradient>
+            </defs>
+            <rect x="0" y="0" width="64" height="64" rx="14.4" fill="url(#caBrandGrad)"/>
+            <g fill="none" stroke="#ffffff" stroke-width="46" stroke-linecap="round" stroke-linejoin="round" transform="scale(0.125)">
+              <path d="M234.5 178.2 A95 95 0 1 0 234.5 333.8"/>
+              <path d="M285 354 L355 158 L425 354"/>
+              <path d="M302 298 L408 298"/>
+            </g>
+          </svg>
+          <span class="brand-name">ChatAnyTime</span>
+          <span class="brand-sub">Docs</span>
+        </a>
+        <span class="version-pill" title="当前手册对应软件版本">v2.4.0</span>
+      </div>
+
+      <div class="topbar-center">
+        <button id="search-trigger" class="search-trigger" type="button" aria-label="搜索全部文档">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>搜索模块、设置项、快捷键或配置…</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <nav class="topbar-links" aria-label="快捷入口">
+          <a href="#/quickstart" data-top-route="quickstart">快速开始</a>
+          <a href="#/models" data-top-route="models">模型与角色</a>
+          <a href="#/reference-faq" data-top-route="reference-faq">速查与 FAQ</a>
+        </nav>
+        <button id="theme-toggle" class="icon-btn" type="button" aria-label="切换浅色或深色主题" title="切换深浅主题">
+          <svg class="icon-sun" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg class="icon-moon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- 主三栏容器 -->
+    <div class="docs-layout">
+      <!-- 左侧导航目录 -->
+      <aside id="sidebar" class="sidebar" aria-label="文档导航">
+        <div class="sidebar-filter-wrap">
+          <input id="sidebar-filter" class="sidebar-filter" type="search" placeholder="筛选目录…" aria-label="筛选文档目录">
+        </div>
+        <nav id="sidebar-nav" class="sidebar-nav"></nav>
+        <div class="sidebar-footer">
+          <div class="sidebar-footer-title">随包离线文档</div>
+          <div class="sidebar-footer-desc">零外网依赖 · 随 ChatAnyTime 版本自动更新</div>
+        </div>
+      </aside>
+
+      <!-- 中间正文阅读区 -->
+      <main id="main-content" class="main-content" tabindex="-1">
+        <article class="doc-article">
+          <div id="doc-breadcrumb" class="doc-breadcrumb"></div>
+          <div id="doc-body" class="doc-body"></div>
+          <nav id="doc-pager" class="doc-pager" aria-label="上下篇导航"></nav>
+          <footer class="doc-footer">
+            <span>ChatAnyTime 产品说明手册 · 对应桌面端 v2.4.0</span>
+            <button id="back-to-top" class="text-btn" type="button">返回顶部 ↑</button>
+          </footer>
+        </article>
+      </main>
+
+      <!-- 右侧本页目录（On This Page） -->
+      <aside class="toc-aside" aria-label="本页目录">
+        <div class="toc-sticky">
+          <div class="toc-title">本页目录</div>
+          <nav id="toc-nav" class="toc-nav"></nav>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 全局搜索弹窗（Ctrl+K） -->
+  <div id="search-modal" class="search-modal" role="dialog" aria-modal="true" aria-label="全文搜索文档" hidden>
+    <div class="search-dialog">
+      <div class="search-input-row">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="search-input" type="search" placeholder="输入关键词搜索全站文档（如：模型、角色、MCP、飞书、快捷键）…" autocomplete="off" spellcheck="false">
+        <button id="search-close" class="kbd-btn" type="button">Esc</button>
+      </div>
+      <div id="search-results" class="search-results" role="listbox"></div>
+      <div class="search-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>Enter</kbd> 跳转</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+      </div>
+    </div>
+  </div>
+
+  <script src="./docs-data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

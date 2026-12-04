@@ -112,6 +112,7 @@ import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/galle
 import { GalleryMenu } from "./components/GalleryMenu";
 import { GalleryWall } from "./components/GalleryWall";
 import { GalleryDataDialog, GalleryEditDialog, GalleryPublishDialog, GalleryRemoveDialog, GalleryWallDialog } from "./components/GalleryDialogs";
+import { GalleryImportDialog, GalleryShareDialog } from "./components/GalleryPackageDialogs";
 import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
 import { SessionSearchResults } from "./components/SessionSearchResults";
@@ -1611,6 +1612,55 @@ export function App(): ReactNode {
   const [galleryEditingApp, setGalleryEditingApp] = useState<GalleryApp>();
   /** 「移除作品」二次确认目标（防误点垃圾桶清空面板数据）。 */
   const [galleryRemovingApp, setGalleryRemovingApp] = useState<GalleryApp>();
+  /** 「分享作品」导出 `.catapp` 对话框的目标作品。 */
+  const [galleryShareApp, setGalleryShareApp] = useState<GalleryApp>();
+  /** 「导入作品」安全确认对话框目标（支持本地 .catapp 与作品市场下载包）。 */
+  const [galleryImportTarget, setGalleryImportTarget] = useState<{
+    packagePath?: string;
+    initialInspect?: import("../../shared/protocol").GalleryImportInspectResult;
+    source: "imported" | "market";
+    marketBaseUrl?: string;
+  }>();
+  const importGalleryPackage = useCallback(async (packagePath?: string): Promise<void> => {
+    if (packagePath) {
+      setGalleryImportTarget({ packagePath, source: "imported" });
+      return;
+    }
+    const picker = window.piDesktop.galleryChooseImportPackage;
+    if (!picker) {
+      setMessageActionError("当前环境不支持导入 .catapp 作品包");
+      return;
+    }
+    try {
+      const chosen = await picker();
+      if (chosen.canceled || !chosen.filePath) return;
+      setGalleryImportTarget({ packagePath: chosen.filePath, source: "imported" });
+    } catch (error) {
+      setMessageActionError(error instanceof Error ? error.message : "选择作品包失败");
+    }
+  }, []);
+  const forkGalleryApp = useCallback(async (app: GalleryApp): Promise<void> => {
+    const picker = window.piDesktop.galleryChooseForkDirectory;
+    if (!picker) {
+      setMessageActionError("当前环境不支持派生作品");
+      return;
+    }
+    try {
+      const chosen = await picker();
+      if (chosen.canceled || !chosen.dirPath) return;
+      await window.piDesktop.send({
+        type: "gallery.fork",
+        requestId: `gallery-fork-${Date.now()}`,
+        appId: app.id,
+        targetParentDir: chosen.dirPath
+      });
+    } catch (error) {
+      setMessageActionError(error instanceof Error ? error.message : "派生作品失败");
+    }
+  }, []);
+  const openMarketPreparedInstall = useCallback((inspect: import("../../shared/protocol").GalleryImportInspectResult, marketBaseUrl: string): void => {
+    setGalleryImportTarget({ initialInspect: inspect, source: "market", marketBaseUrl });
+  }, []);
   /** 空态作品墙（landing）：与弹窗共用同一份渲染，只是容器不同。 */
   const renderGalleryLanding = useCallback((): ReactNode => (
     <GalleryWall
@@ -1626,12 +1676,16 @@ export function App(): ReactNode {
       onData={setGalleryDataApp}
       onEdit={setGalleryEditingApp}
       onTogglePin={togglePinGalleryApp}
+      onShare={setGalleryShareApp}
+      onImportPackage={(path) => void importGalleryPackage(path)}
+      onFork={(app) => void forkGalleryApp(app)}
+      onMarketPreparedInstall={openMarketPreparedInstall}
       onOpenServicePage={openGalleryServicePage}
       onStopService={(service) => void stopGalleryService(service)}
       onRestartService={(service) => void restartGalleryService(service)}
       onStopAllServices={() => void stopAllGalleryServices()}
     />
-  ), [galleryApps, galleryServices, startingGalleryIds, activeWorkspace, runGalleryApp, developGalleryApp, revealGalleryApp, openGalleryDraft, togglePinGalleryApp, openGalleryServicePage, stopGalleryService, restartGalleryService, stopAllGalleryServices]);
+  ), [galleryApps, galleryServices, startingGalleryIds, activeWorkspace, runGalleryApp, developGalleryApp, revealGalleryApp, openGalleryDraft, togglePinGalleryApp, importGalleryPackage, forkGalleryApp, openMarketPreparedInstall, openGalleryServicePage, stopGalleryService, restartGalleryService, stopAllGalleryServices]);
   /**
    * 空态首页是否注入作品墙（通用设置 →「界面」的开关，缺省展示）。
    *
@@ -4082,12 +4136,26 @@ export function App(): ReactNode {
           onData={(app) => { setGalleryWallOpen(false); setGalleryDataApp(app); }}
           onEdit={(app) => setGalleryEditingApp(app)}
           onTogglePin={togglePinGalleryApp}
+          onShare={setGalleryShareApp}
+          onImportPackage={(path) => void importGalleryPackage(path)}
+          onFork={(app) => void forkGalleryApp(app)}
+          onMarketPreparedInstall={openMarketPreparedInstall}
           onPublish={() => { setGalleryWallOpen(false); openGalleryDraft(); }}
           onOpenServicePage={openGalleryServicePage}
           onStopService={(service) => void stopGalleryService(service)}
           onRestartService={(service) => void restartGalleryService(service)}
           onStopAllServices={() => void stopAllGalleryServices()}
           onClose={() => setGalleryWallOpen(false)}
+        />
+      )}
+      {galleryShareApp && <GalleryShareDialog app={galleryShareApp} onClose={() => setGalleryShareApp(undefined)} />}
+      {galleryImportTarget && (
+        <GalleryImportDialog
+          packagePath={galleryImportTarget.packagePath}
+          initialInspect={galleryImportTarget.initialInspect}
+          source={galleryImportTarget.source}
+          marketBaseUrl={galleryImportTarget.marketBaseUrl}
+          onClose={() => setGalleryImportTarget(undefined)}
         />
       )}
       {galleryDataApp && <GalleryDataDialog app={galleryDataApp} onClose={() => setGalleryDataApp(undefined)} />}

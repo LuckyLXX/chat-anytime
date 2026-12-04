@@ -101,6 +101,10 @@
       {
         "from": "resources/drawio",
         "to": "drawio"
+      },
+      {
+        "from": "resources/gallery",
+        "to": "gallery"
       }
     ],
     "asarUnpack": [

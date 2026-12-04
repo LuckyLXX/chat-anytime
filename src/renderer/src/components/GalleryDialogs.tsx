@@ -13,6 +13,7 @@ import {
   PANEL_MODES,
   galleryPanelServicePairError,
   galleryRunMode,
+  isManagedGalleryApp,
   panelEffectiveAlwaysOnTop,
   panelMode as resolvePanelMode,
   type GalleryApp,
@@ -25,7 +26,7 @@ import {
   type GalleryPanelOptions,
   type GalleryServiceRecord
 } from "../../../shared/gallery";
-import type { ModelOption, ThinkingLevel } from "../../../shared/protocol";
+import type { GalleryImportInspectResult, ModelOption, ThinkingLevel } from "../../../shared/protocol";
 import { THINKING_LEVELS, supportedThinkingLevels } from "../../../shared/thinking-levels";
 import { GalleryWall } from "./GalleryWall";
 import { useOverlayLayer } from "../lib/overlay-layers";
@@ -62,7 +63,7 @@ function parseTagInput(raw: string): string[] {
  * 顶栏下拉的「打开作品墙」在任何时刻都能打开同一份内容（同一个 GalleryWall）。
  */
 
-export function GalleryWallDialog({ apps, workspace, services, startingAppIds, onRun, onDevelop, onRemove, onReveal, onData, onEdit, onTogglePin, onPublish, onOpenServicePage, onStopService, onRestartService, onStopAllServices, onClose }: {
+export function GalleryWallDialog({ apps, workspace, services, startingAppIds, onRun, onDevelop, onRemove, onReveal, onData, onEdit, onTogglePin, onShare, onImportPackage, onFork, onMarketPreparedInstall, onPublish, onOpenServicePage, onStopService, onRestartService, onStopAllServices, onClose }: {
   apps: GalleryApp[];
   workspace?: string;
   /** 后台服务看板（与空态作品墙共用同一个 GalleryWall）。 */
@@ -75,6 +76,10 @@ export function GalleryWallDialog({ apps, workspace, services, startingAppIds, o
   onData(app: GalleryApp): void;
   onEdit?(app: GalleryApp): void;
   onTogglePin?(app: GalleryApp): void;
+  onShare?(app: GalleryApp): void;
+  onImportPackage?(packagePath?: string): void;
+  onFork?(app: GalleryApp): void;
+  onMarketPreparedInstall?(inspect: GalleryImportInspectResult, marketBaseUrl: string): void;
   onPublish(): void;
   onOpenServicePage(service: GalleryServiceRecord): void;
   onStopService(service: GalleryServiceRecord): void;
@@ -107,6 +112,10 @@ export function GalleryWallDialog({ apps, workspace, services, startingAppIds, o
             onData={onData}
             onEdit={onEdit}
             onTogglePin={onTogglePin}
+            onShare={onShare}
+            onImportPackage={onImportPackage}
+            onFork={onFork}
+            onMarketPreparedInstall={onMarketPreparedInstall}
             onOpenServicePage={onOpenServicePage}
             onStopService={onStopService}
             onRestartService={onRestartService}
@@ -797,9 +806,15 @@ export function GalleryRemoveDialog({ app, liveServicesCount, onConfirm, onClose
           <h2>从作品墙移除「{app.title}」？</h2>
         </header>
         <div className="gallery-remove-body">
-          <p className="gallery-data-hint">
-            只会从作品墙移除这张卡片，工作区里的源代码文件<strong>不会被删除</strong>。
-          </p>
+          {isManagedGalleryApp(app) ? (
+            <p className="gallery-data-hint">
+              将卸载该{app.source === "market" ? "作品市场" : "已导入"}作品，并<strong>删除平台托管目录中的文件</strong>（不会影响你的任何其他工作区）。
+            </p>
+          ) : (
+            <p className="gallery-data-hint">
+              只会从作品墙移除这张卡片，工作区里的源代码文件<strong>不会被删除</strong>。
+            </p>
+          )}
           {app.kind === "panel" && (
             <p className="gallery-remove-warn">
               注意：面板作品移除后会关闭已打开的面板窗口，并永久清空其隔离存储（<code>localStorage</code> / <code>IndexedDB</code>）。

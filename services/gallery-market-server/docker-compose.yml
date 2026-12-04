@@ -1,0 +1,17 @@
+services:
+  gallery-market:
+    build: .
+    container_name: chatanytime-gallery-market
+    restart: unless-stopped
+    ports:
+      - "8788:8788"
+    environment:
+      MARKET_NAME: "团队作品市场"
+      # 设置后，上传与下架需要携带 Bearer Token；留空则内网开放上传
+      UPLOAD_TOKEN: ""
+      # 可选：挂载在反向代理子路径下（如 /works）
+      BASE_PATH: ""
+      # 单包大小上限（字节，默认 50MB）
+      MAX_PACKAGE_BYTES: "52428800"
+    volumes:
+      - ./data:/data

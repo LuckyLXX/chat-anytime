@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatMessage, PermissionRequest, QuestionRequest, RuntimeCommand, RuntimeSnapshot, SessionPaneSnapshot, SessionSearchHit, ToolExecution, Todo, UsageStats } from "../../shared/protocol.js";
-import { currentPermissionRequest, currentQuestionRequest, dropPaneStates, mergeQuestionRequests, mergeRecentWorkspacesPreservingIdentity, mergeSessionsPreservingIdentity, pruneParkedPanels, resetActiveSessionBaselines, useDesktopStore } from "./store.js";
+import { applyGalleryMarketMessage, currentPermissionRequest, currentQuestionRequest, dropPaneStates, EMPTY_GALLERY_MARKET_STATE, mergeQuestionRequests, mergeRecentWorkspacesPreservingIdentity, mergeSessionsPreservingIdentity, pruneParkedPanels, resetActiveSessionBaselines, useDesktopStore } from "./store.js";
 
 function permission(id: string, sessionId: string): PermissionRequest {
   return {
@@ -1250,5 +1250,52 @@ describe("initialize 水合", () => {
       host.piDesktop = original;
       host.window = originalWindow;
     }
+  });
+});
+
+describe("作品市场状态归约（applyGalleryMarketMessage）", () => {
+  it("按 requestId 丢弃过期列表结果，并在切换市场源时重置浏览态", () => {
+    const baseState = {
+      galleryMarket: { ...EMPTY_GALLERY_MARKET_STATE, listLoading: true, listRequestId: "req-2" },
+      galleryMarketSource: { saving: true }
+    };
+
+    expect(applyGalleryMarketMessage(baseState, {
+      kind: "list",
+      requestId: "req-1",
+      ok: true,
+      query: { sortBy: "updated_at", order: "desc", page: 1, pageSize: 20 },
+      total: 1,
+      works: []
+    })).toEqual({});
+
+    const next = applyGalleryMarketMessage(baseState, {
+      kind: "list",
+      requestId: "req-2",
+      ok: true,
+      query: { sortBy: "updated_at", order: "desc", page: 1, pageSize: 20 },
+      total: 1,
+      marketName: "团队市场",
+      works: [{
+        slug: "demo",
+        title: "示例",
+        kind: "panel",
+        version: "1.0.0",
+        tags: [],
+        capabilities: [],
+        hasCommand: false,
+        downloads: 5
+      }]
+    });
+    expect(next.galleryMarket?.listLoading).toBe(false);
+    expect(next.galleryMarket?.listWorks).toHaveLength(1);
+    expect(next.galleryMarket?.marketName).toBe("团队市场");
+
+    const switched = applyGalleryMarketMessage(
+      { galleryMarket: next.galleryMarket!, galleryMarketSource: { saving: true } },
+      { kind: "source", requestId: "req-3", ok: true, config: { baseUrl: "http://new.local" } }
+    );
+    expect(switched.galleryMarketSource?.config?.baseUrl).toBe("http://new.local");
+    expect(switched.galleryMarket?.listWorks).toEqual([]);
   });
 });

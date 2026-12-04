@@ -129,6 +129,36 @@ export const PANEL_MAX_WIDTH = 1600;
 export const PANEL_MIN_HEIGHT = 120;
 export const PANEL_MAX_HEIGHT = 1400;
 
+export type GalleryAppSource = "local" | "imported" | "market";
+
+export const GALLERY_APP_SOURCES: readonly GalleryAppSource[] = ["local", "imported", "market"];
+
+/** 托管/分发元数据（仅 imported / market 作品存在）。 */
+export interface GalleryPackageMeta {
+  /** 作品包稳定标识（同作品覆盖升级与市场安装态匹配的键）。 */
+  slug: string;
+  /** semver 版本号（如 1.0.0）。 */
+  version: string;
+  /** 作者显示名。 */
+  author?: string;
+  /** 市场基地址（仅 source="market" 时写入，用于区分不同市场源）。 */
+  marketBaseUrl?: string;
+  /** 导入/安装的 .catapp 包体 sha256 摘要。 */
+  sha256?: string;
+  /** 安装或最后升级时间戳。 */
+  installedAt: number;
+}
+
+export function galleryAppSource(app: Pick<GalleryApp, "source" | "builtin">): GalleryAppSource {
+  if (app.source === "imported" || app.source === "market") return app.source;
+  return "local";
+}
+
+/** 是否为平台托管在 `<agentDir>/pidesktop-gallery/apps/<id>` 下的作品（导入或市场安装）。 */
+export function isManagedGalleryApp(app: Pick<GalleryApp, "source" | "builtin">): boolean {
+  return app.builtin !== true && (app.source === "imported" || app.source === "market");
+}
+
 export interface GalleryApp {
   id: string;
   title: string;
@@ -175,6 +205,12 @@ export interface GalleryApp {
   lastRunAt?: number;
   /** 手动排序权重（缺省按 updatedAt 倒序）。 */
   order?: number;
+  /** 随包分发的内置只读作品（不落盘到用户 gallery.json，随应用版本自动更新）。 */
+  builtin?: boolean;
+  /** 作品来源：缺省/local 为用户开发工作区引用；imported/market 为平台托管目录。 */
+  source?: GalleryAppSource;
+  /** 托管/分发元数据（仅 imported / market 存在）。 */
+  package?: GalleryPackageMeta;
 }
 
 /** 发布请求（AI 工具与实体按钮共用同一形状）。 */
@@ -233,6 +269,10 @@ export const GALLERY_KIND_LABELS: Record<GalleryKind, string> = {
 export const MAX_GALLERY_APPS = 200;
 
 const KINDS: readonly GalleryKind[] = ["file", "server", "panel"];
+
+export function createGalleryAppId(): string {
+  return randomAppId();
+}
 
 function randomAppId(): string {
   const crypto = globalThis.crypto;
@@ -509,7 +549,30 @@ export function normalizeGalleryApp(value: unknown): GalleryApp | undefined {
   if (lastRunAt !== undefined) app.lastRunAt = lastRunAt;
   const order = finite(record.order);
   if (order !== undefined) app.order = order;
+  const source = trimmed(record.source) as GalleryAppSource | undefined;
+  if (source === "imported" || source === "market") {
+    app.source = source;
+    const pkg = normalizeGalleryPackageMeta(record.package);
+    if (pkg) app.package = pkg;
+  }
   return app;
+}
+
+function normalizeGalleryPackageMeta(value: unknown): GalleryPackageMeta | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const slug = trimmed(raw.slug);
+  const version = trimmed(raw.version);
+  if (!slug || !version) return undefined;
+  const installedAt = finite(raw.installedAt) ?? Date.now();
+  const meta: GalleryPackageMeta = { slug, version, installedAt };
+  const author = trimmed(raw.author);
+  if (author) meta.author = author;
+  const marketBaseUrl = trimmed(raw.marketBaseUrl);
+  if (marketBaseUrl) meta.marketBaseUrl = marketBaseUrl;
+  const sha256 = trimmed(raw.sha256);
+  if (sha256 && /^[a-f0-9]{64}$/iu.test(sha256)) meta.sha256 = sha256.toLowerCase();
+  return meta;
 }
 
 /** 同一入口的判等键：工作区 + 类型 + 入口（大小写不敏感，Windows 盘符/路径大小写会漂）。
@@ -558,7 +621,7 @@ export function removeGalleryApp(list: readonly GalleryApp[], id: string): { lis
 }
 
 /**
- * 默认排序：显式 order 升序在前，其余按 updatedAt 倒序（最近动过的排前面）。
+ * 默认排序：显式 order 升序在前；其余先排用户作品（按 updatedAt 倒序），内置随包作品排在用户作品之后。
  * 键不稳定时用 id 兜底，保证同一份输入永远产出同一顺序（测试与渲染都依赖这点）。
  */
 export function sortGalleryApps(list: readonly GalleryApp[]): GalleryApp[] {
@@ -570,6 +633,9 @@ export function sortGalleryApps(list: readonly GalleryApp[]): GalleryApp[] {
       if (rightOrder === undefined) return -1;
       if (leftOrder !== rightOrder) return leftOrder - rightOrder;
     }
+    const leftBuiltin = left.builtin === true;
+    const rightBuiltin = right.builtin === true;
+    if (leftBuiltin !== rightBuiltin) return leftBuiltin ? 1 : -1;
     if (right.updatedAt !== left.updatedAt) return right.updatedAt - left.updatedAt;
     return left.id.localeCompare(right.id);
   });

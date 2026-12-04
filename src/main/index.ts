@@ -2,13 +2,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { extname, join, resolve } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
-import { resolveBundledDrawioDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { BUNDLED_GALLERY_THUMB_PREFIX, readBundledGalleryThumb } from "./bundled-gallery.js";
 import { isDrawioAssetUrl, serveDrawioAsset } from "./drawio-protocol.js";
-import { migrateSettings, mergeBrowserSettings, normalizeIntranetStore, normalizeJev, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
+import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
 import { normalizePersonalSettings, normalizePersonalWorkspaceKey } from "../shared/personal.js";
@@ -36,6 +37,7 @@ import { createShellLauncher, GalleryServiceRunner, killProcessTree } from "./ga
 import { CodexProcessSupervisor } from "./codex-process.js";
 import { AntigravityProcessSupervisor } from "./antigravity-process.js";
 import { galleryAbsolutePath, galleryEntryFromAbsolute, normalizeGalleryPanelOptions, type GalleryDataClearResult, type GalleryDataResult, type GalleryServiceRecord, type GalleryServiceStartRequest, type GalleryServiceStartResult } from "../shared/gallery.js";
+import { GALLERY_COVER_MIME } from "../shared/gallery-package.js";
 import { supportedThinkingLevels } from "../shared/thinking-levels.js";
 import { createPanelStateCache } from "./panel-state.js";
 import { panelBoundsPathFor } from "./panel-bounds.js";
@@ -1194,6 +1196,48 @@ function enrichSkillStoreCommand(command: RuntimeCommand): RuntimeCommand {
   }
 }
 
+/**
+ * 自定义作品市场地址配置由主进程独占（与内网 Skill 商店完全同构）：
+ * - 落 `settings.galleryMarket`（`normalizeGalleryMarket` 唯一读入口，`migrateSettings` 读回）；
+ * - 浏览/详情/预检安装/测连命令转发前由主进程注入 `baseUrl`。
+ */
+function handleGalleryMarketCommand(command: RuntimeCommand): boolean {
+  if (command.type !== "gallery-market.source.save" && command.type !== "gallery-market.source.clear") return false;
+  const settings = loadSettings();
+  const previous = { ...settings };
+  if (command.type === "gallery-market.source.save") {
+    const config = normalizeGalleryMarket({ baseUrl: command.baseUrl, ...(command.name ? { name: command.name } : {}) });
+    if (!config) {
+      pushRuntimeMessage({
+        type: "gallery-market-result",
+        result: { kind: "source", requestId: command.requestId, ok: false, error: "作品市场地址不合法：必须是 http:// 或 https:// 开头的绝对地址（可带路径前缀或以 .json 结尾，不要带查询参数）" }
+      });
+      return true;
+    }
+    settings.galleryMarket = config;
+    pushRuntimeMessage({ type: "gallery-market-result", result: { kind: "source", requestId: command.requestId, ok: true, config } });
+  } else {
+    delete settings.galleryMarket;
+    pushRuntimeMessage({ type: "gallery-market-result", result: { kind: "source", requestId: command.requestId, ok: true } });
+  }
+  persistSettings().schedule(diffSettings(previous, settings));
+  return true;
+}
+
+function enrichGalleryMarketCommand(command: RuntimeCommand): RuntimeCommand {
+  switch (command.type) {
+    case "gallery-market.list":
+    case "gallery-market.detail":
+    case "gallery-market.prepare-install":
+    case "gallery-market.publish":
+      return { ...command, baseUrl: command.baseUrl?.trim() || loadSettings().galleryMarket?.baseUrl };
+    case "gallery-market.source.test":
+      return { ...command, baseUrl: command.baseUrl?.trim() || loadSettings().galleryMarket?.baseUrl };
+    default:
+      return command;
+  }
+}
+
 // 桌面通知是主进程专属能力（utility 进程没有 Electron API），钩子的 notify
 // 动作经 hook-notify 推送到达这里；该消息不转发渲染器。聊天软件同款免打扰
 // 语义：通知关于用户正在查看的会话（激活或分屏格子中可见，由 utility 端以
@@ -1544,10 +1588,13 @@ function startRuntime(): void {
   // 而 Pi 只认 <agentDir>/bin（内网机器下载不到这两个工具，只能靠随包内置）。
   const bundledToolsDir = resolveBundledToolsDir(app.getAppPath(), app.isPackaged);
   if (!bundledToolsDir) console.warn("未找到内置查找工具目录（resources/tools），find/grep 将回退到系统 PATH 或联网下载");
+  // 内置作品目录（<安装目录>/gallery，dev 下是仓库 resources/gallery）：
+  // 显式 manifest.json 声明随包内置作品（如产品说明手册），运行时只读合并，不写用户 gallery.json。
+  const bundledGalleryDir = resolveBundledGalleryDir(app.getAppPath(), app.isPackaged);
   // 主题资产不过 IPC（2026-09-26）：资产已落成磁盘文件（<agentDir>/pidesktop-themes/），
   // 渲染端按作用域拼 pidesktop-file://theme URL 直接读盘，完全不消费 base64；
   // 只剩「超限/写盘失败」的迁移残留会被投影剥掉。utility 侧压根不读 appearance。
-  sendToRuntime({ type: "initialize", settings: settingsForRenderer(settings), apiKeys: runtimeApiKeys(), bundledSkillsDir, bundledSubagentsDir, bundledToolsDir });
+  sendToRuntime({ type: "initialize", settings: settingsForRenderer(settings), apiKeys: runtimeApiKeys(), bundledSkillsDir, bundledSubagentsDir, bundledToolsDir, bundledGalleryDir });
 }
 function createWindow(): void {
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
@@ -2307,8 +2354,14 @@ function registerIpc(): void {
   //    直接回 data URL（已缩到 1024 宽，单张 100–300 KB）。
   ipcMain.handle("gallery:thumb", async (_event, fileName: string): Promise<string | undefined> => {
     if (typeof fileName !== "string" || !fileName.trim()) return undefined;
+    if (fileName.startsWith(BUNDLED_GALLERY_THUMB_PREFIX)) {
+      const bundled = readBundledGalleryThumb(resolveBundledGalleryDir(app.getAppPath(), app.isPackaged), fileName);
+      return bundled ? `data:${bundled.mime};base64,${bundled.data.toString("base64")}` : undefined;
+    }
     const data = readGalleryThumb(galleryThumbsDirFor(resolveGalleryAgentDir()), fileName);
-    return data ? `data:image/png;base64,${data.toString("base64")}` : undefined;
+    if (!data) return undefined;
+    const mime = GALLERY_COVER_MIME[extname(fileName).toLowerCase()] ?? "image/png";
+    return `data:${mime};base64,${data.toString("base64")}`;
   });
   ipcMain.handle("gallery:open-panel", async (_event, input: { id?: unknown; title?: unknown; workspace?: unknown; filePath?: unknown; panel?: unknown; reload?: unknown; runToken?: unknown } | undefined): Promise<{ ok: boolean; message?: string; stale?: boolean }> => {
     const id = typeof input?.id === "string" ? input.id.trim() : "";
@@ -2378,6 +2431,40 @@ function registerIpc(): void {
     if (real !== true) return { ok: false, message: "所选路径通过链接指向工作区外，无法使用" };
     return { ok: true, relativePath: relative };
   });
+  ipcMain.handle("gallery:choose-export-path", async (_event, suggestedFileName: unknown): Promise<{ ok: true; filePath?: string; canceled?: boolean }> => {
+    const rawName = typeof suggestedFileName === "string" && suggestedFileName.trim() ? suggestedFileName.trim() : "work.catapp";
+    const fileName = rawName.toLowerCase().endsWith(".catapp") ? rawName : `${rawName}.catapp`;
+    const options: Electron.SaveDialogOptions = {
+      title: "导出 ChatAnyTime 作品包（.catapp）",
+      defaultPath: fileName,
+      filters: [{ name: "ChatAnyTime 作品包", extensions: ["catapp"] }]
+    };
+    const result = mainWindow ? await dialog.showSaveDialog(mainWindow, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) return { ok: true, canceled: true };
+    const finalPath = result.filePath.toLowerCase().endsWith(".catapp") ? result.filePath : `${result.filePath}.catapp`;
+    return { ok: true, filePath: finalPath };
+  });
+  ipcMain.handle("gallery:choose-import-package", async (): Promise<{ ok: true; filePath?: string; canceled?: boolean }> => {
+    const options: Electron.OpenDialogOptions = {
+      title: "选择要导入的作品包（.catapp）",
+      properties: ["openFile"],
+      filters: [{ name: "ChatAnyTime 作品包", extensions: ["catapp", "zip"] }]
+    };
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+    const picked = result.filePaths[0];
+    if (result.canceled || !picked) return { ok: true, canceled: true };
+    return { ok: true, filePath: picked };
+  });
+  ipcMain.handle("gallery:choose-fork-directory", async (): Promise<{ ok: true; dirPath?: string; canceled?: boolean }> => {
+    const options: Electron.OpenDialogOptions = {
+      title: "选择派生作品的目标文件夹",
+      properties: ["openDirectory", "createDirectory"]
+    };
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+    const picked = result.filePaths[0];
+    if (result.canceled || !picked) return { ok: true, canceled: true };
+    return { ok: true, dirPath: picked };
+  });
   ipcMain.handle("terminal:command", (_event, command: TerminalCommand): void => {
     if (!isTerminalCommand(command)) throw new Error("终端命令无效");
     terminalManager.handle(command);
@@ -2442,6 +2529,14 @@ function registerIpc(): void {
     if (handleRemoteCommand(command)) return;
     // 内网商店地址配置只由主进程落盘/回推，不进流程队列，也不转发 utility。
     if (handleIntranetStoreCommand(command)) return;
+    // 作品市场地址配置只由主进程落盘/回推，不转发 utility。
+    if (handleGalleryMarketCommand(command)) return;
+    // 删除作品前先关闭其活跃面板窗口并停掉关联后台服务，避免 Windows 删除托管目录时遇到文件句柄占用。
+    if (command.type === "gallery.remove") {
+      panelWindows?.close(command.id);
+      releasePanelOwnerServices(command.id);
+      if (galleryServices) galleryServices.stop(command.id);
+    }
     // 分屏 watch 订阅由协调器统一计数，避免桌面最大化或切格时把手机观察掐断。
     if (command.type === "session.watch") {
       for (const emitted of remoteWatchCoordinator.setDesktopWatch(command.sessionId, command.watch, command.hidden)) {
@@ -2450,6 +2545,7 @@ function registerIpc(): void {
       return;
     }
     updateSettings(command);
+    command = enrichGalleryMarketCommand(command);
     sendToRuntime(enrichSkillStoreCommand(command));
   });
 }

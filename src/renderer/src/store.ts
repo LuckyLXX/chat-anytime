@@ -13,6 +13,12 @@ import type {
   CustomProviderModel,
   DesktopSettings,
   GalleryApp,
+  GalleryImportInspectResult,
+  GalleryMarketPingInfo,
+  GalleryMarketResult,
+  GalleryMarketSettings,
+  GalleryMarketWork,
+  GalleryMarketWorkDetail,
   GalleryServiceRecord,
   HookEventName,
   ImStatus,
@@ -562,6 +568,151 @@ export function applySkillStoreMessage(
   return intranet ? { intranetStore: next.skillStore } : { skillStore: next.skillStore };
 }
 
+/** 作品市场连接配置与测试状态（与 intranetSource 同构）。 */
+export interface GalleryMarketSourceState {
+  config?: GalleryMarketSettings;
+  saving: boolean;
+  error?: string;
+  test?: { requestId: string; ok: boolean; message: string; info?: GalleryMarketPingInfo; at: number };
+}
+
+/** 作品市场浏览/详情/准备安装的状态切片。 */
+export interface GalleryMarketState {
+  listLoading: boolean;
+  listRequestId?: string;
+  listError?: string;
+  listWorks: GalleryMarketWork[];
+  listTotal: number;
+  marketName?: string;
+  detailLoading: boolean;
+  detailRequestId?: string;
+  detailError?: string;
+  detailWork?: GalleryMarketWorkDetail;
+  preparingSlug?: string;
+  prepareRequestId?: string;
+  prepareError?: string;
+  preparedInstall?: {
+    requestId: string;
+    slug: string;
+    version: string;
+    marketBaseUrl: string;
+    inspect: GalleryImportInspectResult;
+    at: number;
+  };
+  /** 最近一次一键发布到作品市场的回执（分享弹窗按 requestId 认领）。 */
+  publishEvent?: (Extract<GalleryMarketResult, { kind: "publish" }> & { at: number });
+}
+
+export const EMPTY_GALLERY_MARKET_STATE: GalleryMarketState = {
+  listLoading: false,
+  listWorks: [],
+  listTotal: 0,
+  detailLoading: false
+};
+
+/** 作品市场结果归约纯函数（按 requestId 丢弃过期结果）。 */
+export function applyGalleryMarketMessage(
+  state: Pick<DesktopState, "galleryMarket" | "galleryMarketSource">,
+  result: GalleryMarketResult
+): Partial<Pick<DesktopState, "galleryMarket" | "galleryMarketSource">> {
+  if (result.kind === "source") {
+    if (!result.ok) {
+      return { galleryMarketSource: { ...state.galleryMarketSource, saving: false, error: result.error } };
+    }
+    return {
+      galleryMarketSource: {
+        ...state.galleryMarketSource,
+        saving: false,
+        error: undefined,
+        ...(result.config ? { config: result.config } : { config: undefined })
+      },
+      // 切换或清空市场地址后复位浏览态，避免看到上一个市场的缓存列表。
+      galleryMarket: { ...EMPTY_GALLERY_MARKET_STATE }
+    };
+  }
+  if (result.kind === "source-test") {
+    return {
+      galleryMarketSource: {
+        ...state.galleryMarketSource,
+        saving: false,
+        test: {
+          requestId: result.requestId,
+          ok: result.ok,
+          message: result.ok ? result.message : result.error,
+          ...(result.ok ? { info: result.info } : {}),
+          at: Date.now()
+        }
+      }
+    };
+  }
+  if (result.kind === "list") {
+    if (state.galleryMarket.listRequestId && result.requestId !== state.galleryMarket.listRequestId) return {};
+    if (!result.ok) {
+      return { galleryMarket: { ...state.galleryMarket, listLoading: false, listError: result.error } };
+    }
+    return {
+      galleryMarket: {
+        ...state.galleryMarket,
+        listLoading: false,
+        listError: undefined,
+        listWorks: result.works,
+        listTotal: result.total,
+        ...(result.marketName ? { marketName: result.marketName } : {})
+      }
+    };
+  }
+  if (result.kind === "detail") {
+    if (state.galleryMarket.detailRequestId && result.requestId !== state.galleryMarket.detailRequestId) return {};
+    if (!result.ok) {
+      return { galleryMarket: { ...state.galleryMarket, detailLoading: false, detailError: result.error } };
+    }
+    return {
+      galleryMarket: {
+        ...state.galleryMarket,
+        detailLoading: false,
+        detailError: undefined,
+        detailWork: result.detail
+      }
+    };
+  }
+  if (result.kind === "prepare-install") {
+    if (state.galleryMarket.prepareRequestId && result.requestId !== state.galleryMarket.prepareRequestId) return {};
+    if (!result.ok) {
+      return {
+        galleryMarket: {
+          ...state.galleryMarket,
+          preparingSlug: undefined,
+          prepareError: result.error
+        }
+      };
+    }
+    return {
+      galleryMarket: {
+        ...state.galleryMarket,
+        preparingSlug: undefined,
+        prepareError: undefined,
+        preparedInstall: {
+          requestId: result.requestId,
+          slug: result.slug,
+          version: result.version,
+          marketBaseUrl: result.marketBaseUrl,
+          inspect: result.inspect,
+          at: Date.now()
+        }
+      }
+    };
+  }
+  if (result.kind === "publish") {
+    return {
+      galleryMarket: {
+        ...state.galleryMarket,
+        publishEvent: { ...result, at: Date.now() }
+      }
+    };
+  }
+  return {};
+}
+
 interface DesktopState {
   ready: boolean;
   /** 正在运行的版本（来自主进程 bootstrap 的 `app.getVersion()`）：设置弹窗左栏底部常驻展示。 */
@@ -690,6 +841,12 @@ interface DesktopState {
   intranetStore: SkillStoreState;
   /** 内网商店连接配置与测试状态。 */
   intranetSource: IntranetStoreConnectionState;
+  /** 自定义作品市场浏览与下载预检状态。 */
+  galleryMarket: GalleryMarketState;
+  /** 自定义作品市场连接配置与测试状态。 */
+  galleryMarketSource: GalleryMarketSourceState;
+  /** 最近一次作品包导出/导入/派生回执（弹窗按 requestId 认领）。 */
+  galleryPackageEvent?: Extract<RuntimeMessage, { type: "gallery.package-result" }>["result"] & { at: number };
   /** IM 通道当前状态（主进程网关快照；bootstrap 与 im.status 推送同源）。 */
   imStatus?: ImStatus;
   /** 移动端远程桥接状态与配对回执（主进程推送）。 */
@@ -972,6 +1129,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   skillStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [] },
   intranetStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [] },
   intranetSource: { saving: false },
+  galleryMarket: { ...EMPTY_GALLERY_MARKET_STATE },
+  galleryMarketSource: { saving: false },
+  galleryPackageEvent: undefined,
   imStatus: undefined,
   remoteStatus: undefined,
   remoteSave: undefined,
@@ -1024,6 +1184,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       customProviderKeyConfigured: Boolean(bootstrap.settings.providers.find((provider) => provider.id === "chatanytime-openai-compatible")?.keyConfigured),
       jevKeyConfigured: Boolean(bootstrap.settings.jevKeyConfigured),
       intranetSource: { saving: false, ...(bootstrap.settings.intranetStore ? { config: bootstrap.settings.intranetStore } : {}) },
+      galleryMarketSource: { saving: false, ...(bootstrap.settings.galleryMarket ? { config: bootstrap.settings.galleryMarket } : {}) },
       imStatus: bootstrap.imStatus ?? get().imStatus,
       remoteStatus: bootstrap.remoteStatus ?? get().remoteStatus,
       customModels: bootstrap.settings.providers.find((provider) => provider.id === "chatanytime-openai-compatible")?.models ?? []
@@ -1485,6 +1646,12 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       case "gallery.services":
         // 全量替换（主进程侧已节流）；看板只做投影，不缓存任何进程状态。
         set({ galleryServices: message.services });
+        break;
+      case "gallery.package-result":
+        set({ galleryPackageEvent: { ...message.result, at: Date.now() } });
+        break;
+      case "gallery-market-result":
+        set((state) => applyGalleryMarketMessage(state, message.result));
         break;
       case "skill-store-result":
         set((state) => applySkillStoreMessage(state, message.result));

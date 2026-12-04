@@ -37,13 +37,14 @@ function runTitle(app: GalleryApp): string {
 }
 
 function recentLabel(app: GalleryApp): string {
-  if (!app.lastRunAt) return GALLERY_KIND_LABELS[app.kind];
+  const kindPrefix = app.builtin ? `内置 · ${GALLERY_KIND_LABELS[app.kind]}` : GALLERY_KIND_LABELS[app.kind];
+  if (!app.lastRunAt) return kindPrefix;
   const minutes = Math.floor((Date.now() - app.lastRunAt) / 60_000);
-  if (minutes < 1) return `${GALLERY_KIND_LABELS[app.kind]} · 刚刚运行`;
-  if (minutes < 60) return `${GALLERY_KIND_LABELS[app.kind]} · ${minutes} 分钟前`;
+  if (minutes < 1) return `${kindPrefix} · 刚刚运行`;
+  if (minutes < 60) return `${kindPrefix} · ${minutes} 分钟前`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${GALLERY_KIND_LABELS[app.kind]} · ${hours} 小时前`;
-  return `${GALLERY_KIND_LABELS[app.kind]} · ${Math.floor(hours / 24)} 天前`;
+  if (hours < 24) return `${kindPrefix} · ${hours} 小时前`;
+  return `${kindPrefix} · ${Math.floor(hours / 24)} 天前`;
 }
 
 export function GalleryMenu({ apps, onRun, onDevelop, onOpenWall, onPublish, runningServices = 0, onMenuOpenChange }: GalleryMenuProps): ReactNode {
@@ -119,9 +120,11 @@ export function GalleryMenu({ apps, onRun, onDevelop, onOpenWall, onPublish, run
                     <strong>{app.title}</strong>
                     <span className="gallery-pop-meta">{recentLabel(app)}</span>
                   </button>
-                  <button type="button" className="gallery-pop-develop" data-control="gallery-develop" title={`继续开发「${app.title}」（改完用同一作品重新发布，才会更新这张卡）`} aria-label={`继续开发 ${app.title}`} onClick={() => { toggle(false); onDevelop(app); }}>
-                    <Hammer size={12} />
-                  </button>
+                  {!app.builtin && (
+                    <button type="button" className="gallery-pop-develop" data-control="gallery-develop" title={`继续开发「${app.title}」（改完用同一作品重新发布，才会更新这张卡）`} aria-label={`继续开发 ${app.title}`} onClick={() => { toggle(false); onDevelop(app); }}>
+                      <Hammer size={12} />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

@@ -1,0 +1,18 @@
+{
+  "apps": [
+    {
+      "id": "builtin-chatanytime-docs",
+      "title": "ChatAnyTime 使用手册",
+      "description": "随软件内置的完整产品说明文档：5 分钟快速开始（配置模型 → 配置角色）、全模块使用指南、配置文件地图与常见问题。",
+      "kind": "panel",
+      "dir": "chatanytime-docs",
+      "entry": "index.html",
+      "thumb": "cover.svg",
+      "panel": {
+        "width": 1200,
+        "height": 800
+      },
+      "tags": ["官方文档", "快速开始", "使用手册"]
+    }
+  ]
+}
