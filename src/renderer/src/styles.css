@@ -3889,6 +3889,55 @@ html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel 
 [data-theme-wallpaper="true"] .preview-image {
   background: color-mix(in srgb, var(--surface-detail) var(--panel-alpha, 100%), transparent);
 }
+/* 终端 / SSH 终端跟随「面板透明度」（2026-12-04 用户报「开了背景透明度，终端和 SSH 不生效」）。
+   根因有四层，缺一层就「代码写了但壁纸还是被挡死」：
+   ① `.terminal-pane` / `.terminal-shell` / `.terminal-xterm` 自己的底色是不透明 `--code-surface`；
+   ② xterm.css 把 `.xterm-viewport` 写死成 `background-color: #000`；
+   ③ xterm.js 把 `theme.background` 以**内联** `style.backgroundColor` 写到
+      `.xterm-scrollable-element`，普通声明压不过内联，必须 `!important`；
+   ④ 祖先链与内部各层的 alpha 会**相乘**（见下方两条 ⚠️）。
+   （另：`allowTransparency` 在 xterm 6.0.0 的 bundle 里**没有消费点**，靠它开透明是无效的。）
+
+   ⚠️ 祖先链必须先清透：终端夹在 `.content-preview-panel`（--panel-bg-preview）与
+   `.content-preview-body`（--surface-muted）两层半透明底色中间，三层 alpha 相乘后
+   终端实际不透明度会从 60% 涨到 89%（Chromium 实测），50% 滑块几乎看不出效果。
+   `:has(.terminal-pane)` 只清空「当前 tab 就是终端」时那两层，其他 tab 不受影响。
+
+   ⚠️ 底色只能由**一层**承担：终端内部从外到内有
+   pane → shell → xterm → viewport / scrollable / screen 共七层 DOM，
+   全部带 alpha 会层层相乘（0.6 的五次方 → 实测 99%，等于没做）。
+   所以颜色只给 `.terminal-pane`，其余六层一律 `transparent !important`
+   （viewport 要压 xterm.css 的 `#000`，scrollable 要压 xterm.js 的内联底色）。
+   下限 60%：命令输出整屏文字，比侧栏/顶栏更需要底色兜底，用户拍板不低于 60%。 */
+[data-theme-wallpaper="true"] .content-preview-panel:has(.terminal-pane),
+[data-theme-wallpaper="true"] .content-preview-body:has(.terminal-pane) {
+  background: transparent;
+}
+/* 唯一的底色层。 */
+[data-theme-wallpaper="true"] .terminal-pane {
+  background: color-mix(in srgb, var(--code-surface) max(var(--panel-alpha, 100%), 60%), transparent);
+}
+/* 终端内部七层里除 pane 外的六层：全部清透，绝不能再叠 alpha。 */
+[data-theme-wallpaper="true"] .terminal-shell,
+[data-theme-wallpaper="true"] .terminal-xterm,
+[data-theme-wallpaper="true"] .terminal-xterm .xterm,
+[data-theme-wallpaper="true"] .terminal-xterm .xterm-viewport,
+[data-theme-wallpaper="true"] .terminal-xterm .xterm-scrollable-element,
+[data-theme-wallpaper="true"] .terminal-xterm .xterm-screen {
+  background: transparent !important;
+}
+/* SSH 终端的次级条：操作条 / 文件抽屉 / 分隔条 / 文件面板 / 断线状态条，同样跟随面板透明度。 */
+[data-theme-wallpaper="true"] .ssh-actions-bar,
+[data-theme-wallpaper="true"] .ssh-files-drawer,
+[data-theme-wallpaper="true"] .ssh-files-splitter,
+[data-theme-wallpaper="true"] .ssh-files,
+[data-theme-wallpaper="true"] .terminal-status-bar {
+  background: color-mix(in srgb, var(--surface) var(--panel-alpha, 100%), transparent);
+}
+/* 覆盖层（连接中 / 指纹确认 / 密码卡）底色跟随终端同一下限。 */
+[data-theme-wallpaper="true"] .terminal-overlay {
+  background: color-mix(in srgb, var(--code-surface) max(var(--panel-alpha, 100%), 60%), transparent);
+}
 [data-theme-wallpaper="true"] .workspace-main,
 [data-theme-wallpaper="true"] .conversation-pane { background: transparent; }
 [data-theme-wallpaper="true"] .sidebar,
