@@ -274,6 +274,7 @@ describe("runtime-personal", () => {
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("中置信度");
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("低置信度");
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain('accessMode="read-only"');
+    expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("涉及 SSH/终端/浏览器查询或操作时严禁降权到 `read-only`");
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("纯路由纪律");
     expect(PERSONAL_CONCIERGE_SYSTEM_PROMPT).toContain("personal_route_upsert");
   });

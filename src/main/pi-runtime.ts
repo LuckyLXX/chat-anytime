@@ -203,7 +203,8 @@ import {
   normalizePersonalSettings,
   normalizePersonalWorkspaceKey,
   PERSONAL_BUILTIN_AGENT_ID,
-  PERSONAL_HOME_DIR_NAME
+  PERSONAL_HOME_DIR_NAME,
+  resolvePersonalReworkAccessMode
 } from "../shared/personal.js";
 import * as runtimePersonal from "./runtime-personal.js";
 import {
@@ -366,8 +367,6 @@ const automationReworkContexts = new Map<string, AutomationReworkContext>();
 const automationWorkerReports = new Map<string, runtimePersonal.PersonalWorkerReportPayload>();
 /** 后台派发任务已创建的 Git Worktree 快照（键为 task.id）。 */
 const automationActiveWorktrees = new Map<string, { path: string; branch?: string }>();
-/** 已中途推过一次的待拍板问题去重集合（taskId:question）。 */
-const deliveredMidTaskQuestions = new Set<string>();
 /** Personal 运行态持久化可靠性存储（暂停态 / 活跃中断登记 / rework 持久化 / 回报 Outbox / 观察建议 / 批次汇聚）。 */
 let personalReliability: PersonalReliabilityStore | undefined;
 let callbackOutboxTimer: ReturnType<typeof setInterval> | undefined;
@@ -431,6 +430,8 @@ interface SessionRuntimeRecord {
   personalMode?: boolean;
   /** Personal 总控在当前回合连发多个 task_dispatch 时共享的隐式批次 id（回合结束清零）。 */
   personalDispatchTurnBatchId?: string;
+  /** 任务级访问权限覆盖（可变绑定：后台会话被续跑或复用时同步至最新任务权限，避免锁死在首次创建时的旧模式）。 */
+  accessModeOverride?: AccessMode;
   /** Personal 后台派发任务的权限转发元信息（带 replyTo 的后台工作区会话持有）。 */
   dispatchPermission?: ExecutionPrincipal["dispatch"];
   /** Personal 后台派发任务的结构化回报回调（可变绑定，原会话续跑/重试时无缝切换至新一轮）。 */
@@ -2036,6 +2037,7 @@ async function reuseDailyAutomationSession(
   if (live) {
     if (resolve(live.workspace).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
     if (runActive(live)) return undefined;
+    live.accessModeOverride = task.accessMode;
     return live;
   }
   const file = await findSessionFileById([sessionDir], candidate.sessionId);
@@ -2073,6 +2075,7 @@ async function reopenAutomationSessionById(
   if (live) {
     if (resolve(live.workspace).toLowerCase() !== resolve(runWorkspace).toLowerCase()) return undefined;
     if (runActive(live)) return undefined;
+    live.accessModeOverride = task.accessMode;
     live.dispatchPermission = dispatchPermission;
     if (onWorkerReport) live.onWorkerReport = onWorkerReport;
     return live;
@@ -2097,6 +2100,24 @@ async function reopenAutomationSessionById(
     ...(onWorkerReport ? { onWorkerReport } : {})
   });
   return liveSessions.get(targetSessionId);
+}
+
+/** 将占位 `"personal-main"` 解析为当前存活个人主线会话的真实 sessionId，确保权限确认弹窗能准确浮出到总控视图。 */
+function resolveLivePersonalReplyTarget(fallback?: AutomationReplyTarget): AutomationReplyTarget {
+  const livePersonal = (activeRuntime?.personalMode ? activeRuntime : undefined)
+    ?? [...liveSessions.values()].find((candidate) => candidate.personalMode);
+  if (!livePersonal) {
+    return fallback ?? { sessionId: "personal-main", source: "personal" };
+  }
+  const sessionFile = livePersonal.session.sessionManager.getSessionFile();
+  return {
+    sessionId: livePersonal.session.sessionId,
+    ...(sessionFile ? { sessionPath: sessionFile } : (fallback?.sessionPath ? { sessionPath: fallback.sessionPath } : {})),
+    agentId: livePersonal.agent.id,
+    ...(livePersonal.im?.sessionKey ? { imSessionKey: livePersonal.im.sessionKey } : (fallback?.imSessionKey ? { imSessionKey: fallback.imSessionKey } : {})),
+    source: "personal",
+    ...(fallback?.batchId ? { batchId: fallback.batchId } : {})
+  };
 }
 
 /** 调度/手动/派发运行入口：有 sessionId 走会话投递，否则走后台会话执行。 */
@@ -2184,10 +2205,13 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     ? task.model
     : (subagentModel ?? runAgent.defaultModel ?? settings?.model);
   const sessionDir = agentWorkspaceSessionDir(getAgentDir(), runAgent.id, runWorkspace);
-  const effectiveReplyTo: AutomationReplyTarget | undefined = task.replyTo
+  const rawReplyTo: AutomationReplyTarget | undefined = task.replyTo
     ?? (task.reportToPersonal && settings?.personal?.enabled
       ? { sessionId: "personal-main", source: "personal" }
       : undefined);
+  const effectiveReplyTo: AutomationReplyTarget | undefined = rawReplyTo?.source === "personal" && rawReplyTo.sessionId === "personal-main"
+    ? resolveLivePersonalReplyTarget(rawReplyTo)
+    : rawReplyTo;
   const maxAttempts = 1 + Math.min(3, Math.max(0, task.maxRetries ?? 0));
   const transientBudget = effectiveReplyTo ? 2 : 0;
   const timeoutMinutes = task.timeoutMinutes !== undefined ? task.timeoutMinutes : automationConfig.defaultTimeoutMinutes;
@@ -2196,46 +2220,41 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   const shouldCompleteOneShot = !rework && task.schedule.kind !== "cron" && (task.kind === "dispatch" || trigger === "cron");
   const beforeGit = await snapshotWorkspaceGitState(runWorkspace);
 
-  const dispatchPermission: ExecutionPrincipal["dispatch"] | undefined = task.replyTo
+  const dispatchPermission: ExecutionPrincipal["dispatch"] | undefined = effectiveReplyTo
     ? {
         taskId: recordTaskId,
         taskName: task.name,
         agentName: runAgent.name,
         workspace: runWorkspace,
-        replySessionId: task.replyTo.sessionId,
-        ...(task.replyTo.imSessionKey ? { imSessionKey: task.replyTo.imSessionKey } : {})
+        replySessionId: effectiveReplyTo.sessionId,
+        ...(effectiveReplyTo.imSessionKey ? { imSessionKey: effectiveReplyTo.imSessionKey } : {})
       }
     : undefined;
   const dispatchPermissionTimeoutMs = dispatchPermission ? IM_DEFAULT_APPROVAL_TIMEOUT_MS : undefined;
+  const deliveredQuestionsInRun = new Set<string>();
 
   const onWorkerReport: SessionRuntimeRecord["onWorkerReport"] | undefined = effectiveReplyTo
     ? (payload) => {
         automationWorkerReports.set(task.id, payload);
         emitAutomationQueue();
-        if (payload.humanQuestion?.trim()) {
-          const dedupeKey = `${recordTaskId}:${payload.humanQuestion.trim()}`;
-          if (!deliveredMidTaskQuestions.has(dedupeKey)) {
-            deliveredMidTaskQuestions.add(dedupeKey);
-            if (deliveredMidTaskQuestions.size > 200) {
-              const first = deliveredMidTaskQuestions.values().next().value;
-              if (first) deliveredMidTaskQuestions.delete(first);
-            }
-            enqueuePersonalCallback(effectiveReplyTo, {
-              runId: `question-${recordTaskId}-${Date.now()}`,
-              taskId: recordTaskId,
-              taskName: task.name,
-              agentName: runAgent.name,
-              workspace: runWorkspace,
-              status: "ok",
-              durationMs: Date.now() - startedAt,
-              ...(rework ? { round: rework.round } : {}),
-              workerOutcome: payload.state,
-              humanQuestion: payload.humanQuestion,
-              ...(payload.questionOptions ? { questionOptions: payload.questionOptions } : {}),
-              ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
-              preview: payload.summary
-            }, { debounceMs: PERSONAL_URGENT_DEBOUNCE_MS });
-          }
+        const question = payload.humanQuestion?.trim();
+        if (question && !deliveredQuestionsInRun.has(question)) {
+          deliveredQuestionsInRun.add(question);
+          enqueuePersonalCallback(effectiveReplyTo, {
+            runId: `question-${recordTaskId}-${Date.now()}`,
+            taskId: recordTaskId,
+            taskName: task.name,
+            agentName: runAgent.name,
+            workspace: runWorkspace,
+            status: "ok",
+            durationMs: Date.now() - startedAt,
+            ...(rework ? { round: rework.round } : {}),
+            workerOutcome: payload.state,
+            humanQuestion: payload.humanQuestion,
+            ...(payload.questionOptions ? { questionOptions: payload.questionOptions } : {}),
+            ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
+            preview: payload.summary
+          }, { debounceMs: PERSONAL_URGENT_DEBOUNCE_MS });
         }
       }
     : undefined;
@@ -2520,7 +2539,14 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       ...(mergedPreview ? { preview: mergedPreview } : {}),
       ...(finalError ? { error: finalError } : {})
     };
-    handlePersonalTaskSettled(effectiveReplyTo, recordTaskId, finalOutcome, callbackPayload);
+    const settledQuestion = workerReport?.humanQuestion?.trim();
+    const alreadyDeliveredUrgent = Boolean(
+      settledQuestion
+      && deliveredQuestionsInRun.has(settledQuestion)
+      && finalOutcome === "ok"
+      && workerReport?.state !== "handback"
+    );
+    handlePersonalTaskSettled(effectiveReplyTo, recordTaskId, finalOutcome, callbackPayload, { alreadyDeliveredUrgent });
   }
 }
 
@@ -2871,7 +2897,14 @@ function rejectAndReworkAutomationRun(
   const nextRound = (run.round ?? 1) + 1;
   const reworkTaskId = `rework:${run.id}:${nextRound}`;
   const now = Date.now();
-  const effectiveReplyTo = replyToOverride ?? linkedTask?.replyTo ?? (run.reportedToPersonal && settings?.personal?.enabled ? { sessionId: "personal-main", source: "personal" as const } : undefined);
+  const rawEffectiveReplyTo = replyToOverride ?? linkedTask?.replyTo ?? (run.reportedToPersonal && settings?.personal?.enabled ? resolveLivePersonalReplyTarget() : undefined);
+  const effectiveReplyTo = rawEffectiveReplyTo?.source === "personal" && rawEffectiveReplyTo.sessionId === "personal-main"
+    ? resolveLivePersonalReplyTarget(rawEffectiveReplyTo)
+    : rawEffectiveReplyTo;
+  const resolvedWorkspace = resolve(targetWorkspace);
+  const reworkAccessMode: AccessMode = effectiveReplyTo?.source === "personal"
+    ? resolvePersonalReworkAccessMode(settings?.personal, resolvedWorkspace)
+    : (linkedTask?.accessMode ?? "full");
   const reworkTask: AutomationTask = {
     id: reworkTaskId,
     name: run.taskName,
@@ -2879,9 +2912,9 @@ function rejectAndReworkAutomationRun(
     schedule: { kind: "at", scheduledAt: now },
     prompt: options.isRetry && linkedTask?.prompt ? linkedTask.prompt : trimmed,
     agentId: resolvedAgent.id,
-    workspace: resolve(targetWorkspace),
+    workspace: resolvedWorkspace,
     ...(linkedTask?.model ? { model: linkedTask.model } : {}),
-    accessMode: linkedTask?.accessMode ?? (effectiveReplyTo ? effectivePersonalWorkerAccessMode(settings?.personal) : "full"),
+    accessMode: reworkAccessMode,
     ...(run.teamMode || linkedTask?.teamMode ? { teamMode: true } : {}),
     ...(linkedTask?.timeoutMinutes !== undefined ? { timeoutMinutes: linkedTask.timeoutMinutes } : {}),
     ...(effectiveReplyTo ? { replyTo: effectiveReplyTo } : {}),
@@ -3580,11 +3613,22 @@ function handlePersonalTaskSettled(
   replyTo: AutomationReplyTarget,
   taskId: string,
   finalOutcome: "ok" | "error" | "aborted",
-  payload: runtimePersonal.PersonalTaskCallbackInput
+  payload: runtimePersonal.PersonalTaskCallbackInput,
+  options: { alreadyDeliveredUrgent?: boolean } = {}
 ): void {
   const skip = runtimePersonal.shouldSkipPersonalCallback(payload);
   const urgent = !skip && runtimePersonal.isUrgentPersonalCallback(payload);
   const batchId = replyTo.batchId ?? personalReliability?.findBatchByTaskId(taskId)?.batchId;
+
+  // 同一运行内已由 onWorkerReport 实时推送过完全相同的待拍板问题：
+  // 仍推进批次结算计数避免整批卡住，但不再重复投递二次催促回调。
+  if (options.alreadyDeliveredUrgent) {
+    if (batchId && personalReliability) {
+      personalReliability.recordBatchTaskOutcome(batchId, taskId, { status: finalOutcome });
+      evaluatePersonalBatchFlush(batchId);
+    }
+    return;
+  }
 
   if (!batchId || !personalReliability) {
     if (!skip) {
@@ -6832,7 +6876,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     sessionHolder,
     recordWorkspace,
     recordAgent,
-    options.accessModeOverride ? () => options.accessModeOverride! : undefined,
+    () => recordBox?.accessModeOverride ?? options.accessModeOverride ?? accessMode,
     () => recordBox?.im?.approvalTimeoutMs ?? options.permissionTimeoutMs,
     () => recordBox?.dispatchPermission ?? options.dispatchPermission
   );
@@ -7364,6 +7408,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     ...(options.sessionOrigin ? { origin: options.sessionOrigin } : {}),
     ...(options.im ? { im: { ...options.im } } : {}),
     ...(options.personalMode ? { personalMode: true } : {}),
+    ...(options.accessModeOverride ? { accessModeOverride: options.accessModeOverride } : {}),
     ...(options.dispatchPermission ? { dispatchPermission: options.dispatchPermission } : {}),
     ...(options.onWorkerReport ? { onWorkerReport: options.onWorkerReport } : {}),
     readOnlyReason: readOnlyReasonFor(recordWorkspace),
@@ -10888,6 +10933,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           automationWorkerReports.set(command.taskId, { ...currentReport, humanQuestion: undefined, questionOptions: undefined });
           emitAutomationQueue();
         }
+        // 拍板答复直接唤醒运行中会话时，同步刷新会话权限至当前路由/全局上限，避免困在首次降权模式。
+        live.accessModeOverride = resolvePersonalReworkAccessMode(settings?.personal, live.workspace);
         await live.session.prompt(`[用户拍板答复]\n${answer}`, { streamingBehavior: "steer" });
         emitState();
         emitPaneStateFor(live);

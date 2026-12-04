@@ -21,6 +21,7 @@ import {
   resolvePersonalAvatar,
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
+  resolvePersonalReworkAccessMode,
   resolvePersonalTagline
 } from "./personal.js";
 import type { AgentProfile, ImChannelConfig, ImSettings } from "./protocol.js";
@@ -146,6 +147,21 @@ describe("shared/personal", () => {
     expect(effectivePersonalWorkerAccessMode(undefined)).toBe(PERSONAL_DEFAULT_WORKER_ACCESS_MODE);
     expect(effectivePersonalWorkerAccessMode({ enabled: true })).toBe("workspace");
     expect(effectivePersonalWorkerAccessMode({ enabled: true, workerAccessMode: "full" })).toBe("full");
+  });
+
+  it("resolvePersonalReworkAccessMode aligns rework to current route or global worker ceiling", () => {
+    const personal = {
+      enabled: true,
+      workerAccessMode: "full" as const,
+      routes: [
+        { id: "r1", name: "运维", aliases: [], workspace: "D:\\架构运维工作", accessMode: "full" as const },
+        { id: "r2", name: "只读库", aliases: [], workspace: "D:\\readonly-repo", accessMode: "read-only" as const }
+      ]
+    };
+    expect(resolvePersonalReworkAccessMode(personal, "d:/架构运维工作/")).toBe("full");
+    expect(resolvePersonalReworkAccessMode(personal, "D:/readonly-repo")).toBe("read-only");
+    expect(resolvePersonalReworkAccessMode(personal, "D:/unrouted")).toBe("full");
+    expect(resolvePersonalReworkAccessMode({ enabled: true }, "D:/unrouted")).toBe("workspace");
   });
 
   it("resolvePersonalPrimaryChannel converges only when Personal Mode is enabled", () => {

@@ -333,6 +333,18 @@ export function effectivePersonalWorkerAccessMode(personal?: PersonalModeSetting
     : PERSONAL_DEFAULT_WORKER_ACCESS_MODE;
 }
 
+/**
+ * 解析 Personal 后台任务续跑 / 拍板答复时的生效访问权限：
+ * 始终对齐当前命中路由或全局的宿主配置，既严守用户配置的上限，也不被首次派单时的模型降权或旧设置永久锁死。
+ */
+export function resolvePersonalReworkAccessMode(
+  personal: PersonalModeSettings | undefined,
+  workspace: string | undefined
+): AccessMode {
+  const routeMode = findPersonalRouteByWorkspace(personal?.routes, workspace)?.accessMode;
+  return routeMode ?? effectivePersonalWorkerAccessMode(personal);
+}
+
 /** 解析个人总控对用户展示的头像（显式自定义头像 > 绑定角色头像 > undefined）。 */
 export function resolvePersonalAvatar(
   agents: readonly AgentProfile[] | undefined,

@@ -544,7 +544,7 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         workspace: Type.Optional(Type.String({ description: "目标工作区绝对路径；缺省使用当前会话工作区" })),
         agentId: Type.Optional(Type.String({ description: "目标执行角色 id；缺省使用当前角色" })),
         model: Type.Optional(Type.Object({ provider: Type.String(), id: Type.String() }, { description: "可选模型覆盖" })),
-        accessMode: Type.Optional(Type.String({ description: "read-only | ask | workspace | full（总控模式下只可降权，不可超过路由/全局上限）" })),
+        accessMode: Type.Optional(Type.String({ description: "可选：read-only | ask | workspace | full；默认留空直接继承路由/全局上限（read-only 会拦截 SSH/命令/浏览器，需用 SSH 或命令时勿传 read-only）" })),
         routing_note: Type.Optional(Type.String({ description: "可选路由背景/约束（≤160字，不写实现方案）" })),
         proactive: Type.Optional(Type.Boolean({ description: "是否为主动建议派单（观察模式下会先转建议卡待人工确认）" })),
         skillName: Type.Optional(Type.String({ description: "可选绑定技能名" })),

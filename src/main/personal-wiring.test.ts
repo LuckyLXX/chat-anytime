@@ -325,6 +325,10 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("async function allSessionScopes()");
     expect(runtime).toContain("function isPersonalSessionTarget(");
     expect(runtime).toContain("function syncPersonalMainSessionPointer(");
+    expect(runtime).toContain("function resolveLivePersonalReplyTarget(");
+    expect(runtime).toContain("resolvePersonalReworkAccessMode(settings?.personal");
+    expect(runtime).toContain("live.accessModeOverride = task.accessMode;");
+    expect(runtime).toContain("options.alreadyDeliveredUrgent");
   });
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {
