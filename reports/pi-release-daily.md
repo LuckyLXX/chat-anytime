@@ -478,6 +478,55 @@
 
 **Release**：https://github.com/earendil-works/pi/releases/tag/v1.7.0 ｜ 共 1 个新版本
 
+## 2026-12-04 · v1.8.0（2026-12-03T12:41:14Z 发布）
+
+**✨ 新功能**
+
+- MCP 支持 `2026-07-28` 无状态修订版：对拒绝 `initialize` 的服务器自动改用该协议，`mcp.json` 也可显式写 `"protocol": "2026-07-28"`；仍按 `initialize` 开场的既有服务器不受影响。
+- `mcp.json` 发布 JSON schema，加一行 `"$schema": "https://pi.dev/schemas/mcp.schema.json"` 即得编辑器校验与补全。
+- llama.cpp 路由器自动加载模型时，`/model` 会列出 Hugging Face 缓存与 `--models-dir` 里的未加载模型，不再只列预设；选中模型在首个请求时加载。
+- codemode 图片生成支持仅在 `POST /images` 提供服务的 OpenRouter 图像模型（新 API `openrouter-images`）。
+- 扩展新增 `pi.appendUsage()`，可记录会话消息之外的模型用量（如子代理），页脚成本与会话统计会计入。
+- codemode `models.classify()` 新增 OpenCode Go/Zen 的 `jev-1.14`、`gemini-decision-1`、`gpt-6-luna-decision`，以及 Baseten 决策模型（bison-1、groundhog-1、elephant-1、mammoth-1、joey-1）。
+- 新增 `SessionManager.getCustomSessionDir()`，返回自定义会话目录或 `undefined`。
+
+**⚠️ 破坏性变更**
+
+- Windows 上 Git Bash 等 `bash.exe` 的 `getShellConfig()` 返回 `commandTransport: "env"`：命令写入新导出的 `SHELL_COMMAND_ENV_VAR` 指定环境变量，扩展若仍拼到 `args` 会直接报错（WSL 启动器除外）。
+- `SessionManager.open(path)` 不带 `sessionDir` 时，`/new`、`/fork`、`/clone` 改到该会话 cwd 的默认目录，不再落到被打开文件所在目录；`usesDefaultSessionDir()` 语义随之改为「是否给了自定义目录」。
+- OpenRouter chat-completions 图片 API 由 `openrouter-images` 改名为 `openrouter-chat-images`；`openrouter-images` 现在专指 `POST /images`，1.7.0 存入模型库的条目加载时自动迁移。
+
+**📝 变更与默认值**
+
+- `opencode` 默认模型由已移除的 `kimi-k2.7-code` 改为 `kimi-k3.1-pro`。
+- `cross-spawn` 升到 7.1.2 修 GHSA-ghv9-86vm-4v8m（Windows 经 `cmd.exe` 启动批处理文件的命令注入）；Windows 上 MCP `command` 内嵌参数（如 `"npx -y foo"`）现在整体加引号后失败，参数应放 `args`。
+- `minimatch` 升到 11.0.9 修三个 GHSA（长通配符编译慢、模式缓存占内存）；模型选择、包过滤与 Windows `find` 的通配展开超过 10 万个模式改为报错而非挂死。
+
+**🐛 修复**
+
+- Git Bash 下超过约 8 KB、或由换行分隔无空格单词组成的 bash 命令只执行一部分却返回退出码 0。
+- 终端未发 SIGHUP 就消失（如 Windows 控制台宿主退出）时 pi 立即退出、不保存被中断的回合；现在执行与 SIGHUP 相同的清理，最多 5 秒后以 129 退出并说明退出原因，非来自终端的 `EPIPE`/`EIO` 改报为崩溃而非静默退出。
+- 换工作目录后恢复的会话被误判为使用自定义 `--session-dir`：`/new`、`/fork`、`/clone` 存进旧项目目录、`/resume` 只列该目录、恢复提示多出 `--session-dir`；打开会话也不再顺带建目录。
+- 预填输入框（`/model <词>`、`/login <provider>`、会话重命名、`/tree` 标签、扩展输入对话框）光标落在文本之前，`/model son` 再输入 `net` 会搜 `netson`；清空或预填后 undo 跳值、kill/yank 混入旧文本。
+- `/tree` 分支摘要漏掉被选中的用户/自定义消息（摘要里看不出废弃分支要做什么）；选中恰好是叶子节点的消息不再无反应，改为移到父节点并把文本放回编辑器。
+- xterm `modifyOtherKeys`（xterm、tmux、VS Code、GNOME Terminal、Apple Terminal）下大写字母、`"`、`:` 输不进对话框与搜索框，`/tree` 搜索忽略按键；Shift+Backspace / Shift+Delete 在对话框与 `/tree` 搜索里无反应。
+- 同一 tick 内两个 `prompt()` 打到空闲会话，第二个报 `Agent is already processing a prompt`；现在按 `streamingBehavior` 排入首个回合。
+- HTML 导出丢失会话成本里的 `$`，内嵌 highlight.js 被 `$$`/`$&` 当替换模式改坏。
+- 每个已加载 skill 在每条活跃会话里都常驻整份 `SKILL.md` 占内存。
+- 同一进程内第二次 `/login` OpenAI Codex / Anthropic / Radius 报 `State mismatch.` 并卡到超时。
+- OpenAI Codex WebSocket 会话在上下文增长、输出限额收窄后每回合重发全量历史。
+- 提示层修复：DeepSeek 提示更新发送形式错误（`deepseek-flash` 丢缓存前缀、`deepseek-v4-pro` 未合并前导提示）；Groq 因模型省略可选参数报 HTTP 400 `missing properties`；Gemini 3+ 在返回 URL-safe base64 thought signature 的兼容主机上跟问工具调用报 `400 INVALID_ARGUMENT`；Claude 经 OpenRouter/Bifrost（`openai-completions`）的 thinking signature 被丢弃或跨条目合并。
+- 该重试却没重试的：Google `MALFORMED_RESPONSE`、Bedrock `Too many tokens` 限流、网关 `upstream SSE stream failed`；OpenCode Go 请求体超限（`decoded body exceeds 50331648 bytes`）改为触发压缩而非重试。
+- codemode `models.classify()` 与 `models.generateImages()` 未传当前 session ID；脚本里声明 `const tools` / `console` 报 `SyntaxError: invalid redefinition of parameter name`。
+- GNU screen 下继承的 `COLORTERM` 声称 truecolor 导致 TUI 无颜色，现在默认走 256 色，需 `PI_TRUE_COLOR=1` 或 `terminal.trueColor` 显式开启。
+- `@` 文件补全把以 `-` 开头的查询当 `fd` 选项，`@-test` 无结果、`@-u` 反而列出被忽略文件。
+- `pi auth print-api-key` / `print-bearer-token` 带 `--model` 不带 `--provider`（密钥来自环境变量或 `models.json` 的 `apiKey`）报 `Model "..." not found`。
+- WSL 检测统一回落到 `/proc/version`，从 systemd 用户服务等无 WSL 环境变量的终端启动时也生效（Windows 键位默认值、`/mnt/<drive>` 仓库的分支轮询）。
+- `/login llama.cpp` 在目录刷新完成前就报「没有已加载模型」；未设上下文大小的 llama.cpp 模型不再默认 128000，改用路由上报的训练上下文长度。
+- 引用列表的引号在圆点后掉色，引用内 HTML/LaTeX 块不跟随引用配色。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.8.0 ｜ 共 1 个新版本
+
 ---
 2026-11-27 | v1.7.0 | 2026-11-27T17:01:43Z
 
@@ -486,3 +535,5 @@
 2026-12-01 | v1.7.0 | 无更新（沿用上次发布时间 2026-11-27T17:01:43Z）
 
 2026-12-03 | v1.7.0 | 无更新（沿用上次发布时间 2026-11-27T17:01:43Z）
+
+2026-12-04 | v1.8.0 | 2026-12-03T12:41:14Z
