@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AccessMode } from "../shared/protocol.js";
+import { PermissionBroker } from "./permission-broker.js";
 import { pathLeavesWorkspace, permissionAction, permissionNeedsApproval, permissionScope, toolRisk } from "./permissions.js";
+import { createPermissionExtension, formatPermissionDenyReason } from "./runtime-permissions.js";
 
 describe("desktop tool permissions", () => {
   const workspace = "D:\\projects\\sample";
@@ -133,5 +137,64 @@ describe("desktop tool permissions", () => {
     expect(toolRisk(workspace, "browser_save_image", { selector: "img.hero" })).toBeUndefined();
     expect(toolRisk(workspace, "browser_save_image", { url: "https://example.com/a.png" })).toBeUndefined();
     expect(toolRisk(workspace, "browser_screenshot", { selector: "img.hero" })).toBeUndefined();
+  });
+
+  it("reports accurate deny reasons by settle cause instead of blaming user rejection", async () => {
+    expect(formatPermissionDenyReason("mode", "read-only", "ssh_connect")).toContain("read-only");
+    expect(formatPermissionDenyReason("mode", "read-only", "ssh_connect")).toContain("未向用户弹出授权卡");
+    expect(formatPermissionDenyReason("timeout", "workspace", "ssh_connect")).toContain("超时");
+    expect(formatPermissionDenyReason("cancel", "workspace", "ssh_connect")).toContain("取消");
+    expect(formatPermissionDenyReason("user", "workspace", "ssh_connect")).toBe("用户已在 PiDesktop 中拒绝此操作");
+
+    const emitted: string[] = [];
+    const broker = new PermissionBroker((req) => { emitted.push(req.id); });
+    let currentMode: AccessMode = "read-only";
+    let timeoutMs: number | undefined;
+    let toolCallHandler: ((event: { toolName: string; input: Record<string, unknown>; toolCallId: string }) => Promise<unknown>) | undefined;
+    const ext = createPermissionExtension(
+      {
+        broker,
+        workspace: () => workspace,
+        accessMode: () => currentMode,
+        session: () => ({ sessionId: "sess-1" } as never),
+        agent: () => undefined,
+        permissionTimeoutMs: () => timeoutMs
+      },
+      () => undefined
+    );
+    const fakeApi = {
+      on: (event: string, handler: typeof toolCallHandler) => {
+        if (event === "tool_call") toolCallHandler = handler;
+      }
+    } as unknown as ExtensionAPI;
+    if (typeof ext === "function") ext(fakeApi);
+    else ext.factory(fakeApi);
+
+    // read-only 模式直接按 mode 拦截：不发弹窗，且明确告知模型是受限模式拦截而非用户点击拒绝。
+    const modeBlocked = await toolCallHandler!({ toolName: "ssh_connect", input: { host: "12.103.29.132" }, toolCallId: "tc-1" });
+    expect(emitted).toEqual([]);
+    expect(modeBlocked).toMatchObject({ block: true, reason: expect.stringContaining("read-only") });
+    expect((modeBlocked as { reason: string }).reason).not.toContain("用户已在 PiDesktop 中拒绝");
+
+    // workspace 模式下等待审批超时：明确告知超时而非用户点击拒绝。
+    vi.useFakeTimers();
+    try {
+      currentMode = "workspace";
+      timeoutMs = 5_000;
+      const pending = toolCallHandler!({ toolName: "ssh_connect", input: { host: "12.103.29.132" }, toolCallId: "tc-2" });
+      expect(emitted).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      const timeoutBlocked = await pending;
+      expect(timeoutBlocked).toMatchObject({ block: true, reason: expect.stringContaining("超时") });
+      expect((timeoutBlocked as { reason: string }).reason).not.toContain("用户已在 PiDesktop 中拒绝");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 用户真实点击拒绝：仍返回用户拒绝原因。
+    timeoutMs = undefined;
+    const userPending = toolCallHandler!({ toolName: "ssh_connect", input: { host: "12.103.29.132" }, toolCallId: "tc-3" });
+    broker.resolve(emitted.at(-1)!, "deny");
+    expect(await userPending).toEqual({ block: true, reason: "用户已在 PiDesktop 中拒绝此操作" });
   });
 });

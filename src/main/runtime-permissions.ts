@@ -8,7 +8,7 @@ import type { AgentSession, ExtensionAPI, InlineExtension } from "@earendil-work
 import type { AccessMode, AgentProfile, ExecutionPrincipal, PermissionDecision } from "../shared/protocol.js";
 import { toolLabel } from "../shared/locale.js";
 import { toolRisk } from "./permissions.js";
-import type { PermissionBroker, PermissionSettlement } from "./permission-broker.js";
+import type { PermissionBroker, PermissionSettleCause, PermissionSettlement } from "./permission-broker.js";
 
 export function summarizeArgs(toolName: string, args: Record<string, unknown>): string {
   if (toolName === "bash" || toolName === "powershell") return String(args.command ?? "执行命令");
@@ -109,6 +109,27 @@ export function requestPermission(deps: PermissionGateDeps, toolName: string, ar
 }
 
 /**
+ * 按真实收场原因生成给模型的拒绝说明，避免把 `read-only` 自动拦截或无人审批超时
+ * 谎报成「用户点击了拒绝」，误导后台助手反复让用户重新点授权卡。
+ */
+export function formatPermissionDenyReason(
+  cause: PermissionSettleCause | undefined,
+  accessMode: AccessMode,
+  toolName: string
+): string {
+  if (cause === "mode") {
+    return `当前会话处于受限权限模式（${accessMode}），系统已直接拦截 ${toolName}（未向用户弹出授权卡）。如需执行此操作，需要以更高权限重新派发或切换会话访问模式。`;
+  }
+  if (cause === "timeout") {
+    return `权限确认卡片等待超时（用户未在超时窗口内响应，并非主动拒绝），本次 ${toolName} 已自动取消。`;
+  }
+  if (cause === "cancel") {
+    return `本次 ${toolName} 的权限确认因会话中止或状态重置而取消（并非用户点击拒绝）。`;
+  }
+  return "用户已在 PiDesktop 中拒绝此操作";
+}
+
+/**
  * The permission gate extension. `onApiBound` receives the ExtensionAPI at
  * bind time — pi-runtime uses the captured handle to hot-reload MCP tools via
  * registerTool() without recreating the session.
@@ -123,8 +144,13 @@ export function createPermissionExtension(deps: PermissionGateDeps, onApiBound: 
         const args = event.input as Record<string, unknown>;
         const risk = toolRisk(deps.workspace(), event.toolName, args);
         if (!risk) return undefined;
-        const decision = await requestPermission(deps, event.toolName, args, event.toolCallId);
-        if (decision === "deny") return { block: true, reason: "用户已在 PiDesktop 中拒绝此操作" };
+        let settled: PermissionSettlement | undefined;
+        const decision = await requestPermission(deps, event.toolName, args, event.toolCallId, "root-agent", {
+          onSettled: (settlement) => { settled = settlement; }
+        });
+        if (decision === "deny") {
+          return { block: true, reason: formatPermissionDenyReason(settled?.cause, deps.accessMode(), event.toolName) };
+        }
         return undefined;
       });
     }
