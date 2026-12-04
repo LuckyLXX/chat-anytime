@@ -35,6 +35,11 @@ const tree: Record<string, SshRemoteEntry[]> = {
 let container: HTMLDivElement;
 let root: Root;
 let listener: ((event: SshEventData) => void) | undefined;
+let errors: string[];
+/** 拖入文件 → 磁盘路径的映射（模拟 webUtils.getPathForFile：只有真磁盘文件才有路径）。 */
+let pathsByFileName: Record<string, string>;
+/** 抛异常的取路径实现（模拟 webUtils 对非磁盘来源抛错），用于钉住 try/catch 不崩。 */
+let throwOnPathFor: boolean;
 
 const ssh = vi.fn(async (command: { type: string; path?: string }) => {
   if (command.type === "sftp.list") {
@@ -47,6 +52,9 @@ const ssh = vi.fn(async (command: { type: string; path?: string }) => {
 beforeEach(() => {
   ssh.mockClear();
   listener = undefined;
+  errors = [];
+  throwOnPathFor = false;
+  pathsByFileName = {};
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -61,7 +69,12 @@ beforeEach(() => {
         };
       },
       chooseSshUploadFiles: async () => [] as string[],
-      revealInExplorer: async () => undefined
+      revealInExplorer: async () => undefined,
+      // Electron 32+ 已移除 File.path，拖入文件只能经 preload 的 webUtils.getPathForFile 取路径。
+      getPathForFile: (file: File) => {
+        if (throwOnPathFor) throw new Error("not a disk file");
+        return pathsByFileName[file.name] ?? "";
+      }
     }
   });
 });
@@ -73,7 +86,7 @@ afterEach(() => {
 });
 
 async function mount(workspace: string | undefined = "D:/ws"): Promise<void> {
-  await act(async () => root.render(<SshFilesPanel terminalId="t" workspace={workspace} onError={() => {}} />));
+  await act(async () => root.render(<SshFilesPanel terminalId="t" workspace={workspace} onError={(message) => { errors.push(message); }} />));
 }
 
 function row(name: string): HTMLButtonElement {
@@ -175,5 +188,68 @@ describe("SshFilesPanel 行为回归", () => {
     });
     await act(async () => {});
     expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t", path: HOME });
+  });
+});
+
+describe("SshFilesPanel 拖入上传", () => {
+  async function drop(files: File[]): Promise<void> {
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: { files, types: ["Files"] } });
+    act(() => {
+      container.querySelector<HTMLDivElement>(".ssh-files")!.dispatchEvent(event);
+    });
+    await act(async () => {});
+  }
+
+  it("拖入磁盘文件：经 getPathForFile 取到路径并发起 sftp.upload（Electron 32+ 已无 File.path）", async () => {
+    await mount();
+    await act(async () => {});
+    pathsByFileName = { "本地笔记.txt": "D:/桌面/本地笔记.txt" };
+    await drop([new File(["hello"], "本地笔记.txt", { type: "text/plain" })]);
+
+    expect(ssh).toHaveBeenCalledWith({
+      type: "sftp.upload",
+      terminalId: "t",
+      transferId: expect.stringMatching(/^ui-upload-/u),
+      remoteDir: HOME,
+      localPaths: ["D:/桌面/本地笔记.txt"]
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it("多文件拖入：有路径的照传，没有磁盘路径的（剪贴板位图等）被跳过而不是整批报错了事", async () => {
+    await mount();
+    await act(async () => {});
+    pathsByFileName = { "a.txt": "D:/桌面/a.txt", "b.txt": "D:/桌面/b.txt" };
+    await drop([
+      new File(["a"], "a.txt", { type: "text/plain" }),
+      new File(["x"], "剪贴板图片.png", { type: "image/png" }),
+      new File(["b"], "b.txt", { type: "text/plain" })
+    ]);
+
+    expect(ssh).toHaveBeenCalledWith(expect.objectContaining({
+      type: "sftp.upload",
+      localPaths: ["D:/桌面/a.txt", "D:/桌面/b.txt"]
+    }));
+    expect(errors).toEqual([]);
+  });
+
+  it("一个都取不到路径：只提示改用上传按钮，不发空上传", async () => {
+    await mount();
+    await act(async () => {});
+    await drop([new File(["x"], "剪贴板图片.png", { type: "image/png" })]);
+
+    expect(ssh).not.toHaveBeenCalledWith(expect.objectContaining({ type: "sftp.upload" }));
+    expect(errors).toEqual(["未能读取拖入文件的本地路径，请改用上方「上传」按钮选择文件"]);
+  });
+
+  it("getPathForFile 抛错：当作无路径处理，不让抽屉崩掉", async () => {
+    await mount();
+    await act(async () => {});
+    throwOnPathFor = true;
+    await drop([new File(["x"], "外部.txt", { type: "text/plain" })]);
+
+    expect(ssh).not.toHaveBeenCalledWith(expect.objectContaining({ type: "sftp.upload" }));
+    expect(errors).toEqual(["未能读取拖入文件的本地路径，请改用上方「上传」按钮选择文件"]);
   });
 });

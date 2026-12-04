@@ -294,9 +294,20 @@ export function SshFilesPanel({ terminalId, workspace, initialPath, onError }: {
     event.preventDefault();
     setDragOver(false);
     if (!pathRef.current || busy) return;
-    const dropped = Array.from(event.dataTransfer?.files ?? [])
-      .map((file) => (file as File & { path?: string }).path ?? "")
-      .filter((filePath) => filePath.length > 0);
+    // 拖入文件的本地路径必须走 preload 的 `webUtils.getPathForFile`：**Electron 32 起
+    // `File.path` 已从 DOM File 上移除**（本仓 electron 43），再读 `file.path` 永远是
+    // undefined ⇒ 初版这里把每一个拖入的文件都判成「无路径」并只报错（用户 2026-12-04 报）。
+    // 与 ConversationPane 的附件拖入同一条取路径通路，别再退回 `file.path`。
+    const dropped: string[] = [];
+    for (const file of Array.from(event.dataTransfer?.files ?? [])) {
+      let filePath = "";
+      try {
+        filePath = window.piDesktop.getPathForFile?.(file)?.trim() ?? "";
+      } catch {
+        filePath = "";
+      }
+      if (filePath) dropped.push(filePath);
+    }
     if (dropped.length === 0) {
       onError("未能读取拖入文件的本地路径，请改用上方「上传」按钮选择文件");
       return;
