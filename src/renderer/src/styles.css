@@ -3741,10 +3741,21 @@ html[data-theme-effective="dark"] .office-pptx-stage { background: #1c1f26; }
 .theme-preview-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; background: var(--border); }
 .theme-preview-pane { position: relative; isolation: isolate; min-width: 0; min-height: 0; color: var(--text); background: var(--surface-muted); color-scheme: light; }
 .theme-preview-pane::before { position: absolute; z-index: 0; inset: 0; pointer-events: none; background-image: var(--chat-bg-image); background-position: var(--chat-bg-position); background-size: var(--chat-bg-size); background-repeat: var(--chat-bg-repeat); content: ""; opacity: var(--chat-bg-opacity); }
-.theme-preview-pane > * { position: relative; z-index: 1; }
+.theme-preview-pane > * { position: relative; z-index: 2; }
+/* 主题装饰层在预览里的落点（公开主题 API 的 --pi-layer-* / --pi-overlay-*）：夹在壁纸（::before，z=0）与界面内容（z=2）之间，与真实外壳「壁纸之上、界面之下」的口径一致；overlay 画在界面之上。 */
+.theme-preview-pane > .theme-preview-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
+.theme-preview-pane > .theme-preview-layer[data-layer-kind="overlay"] { z-index: 3; }
 .theme-preview-pane[data-theme-effective="dark"] { color-scheme: dark; }
 .theme-preview-pane-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); color: var(--text); background: var(--surface); }
 .theme-preview-pane-header strong { font-size: 10px; }.theme-preview-pane-header small { color: var(--text-muted); font-size: 8px; }
+.theme-preview-shell { display: grid; grid-template-columns: 34px minmax(0, 1fr); min-width: 0; }
+.theme-preview-sidebar { display: flex; flex-direction: column; gap: 5px; padding: 9px 6px; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--panel-bg-sidebar, var(--surface-muted)) var(--panel-alpha, 100%), transparent); }
+.theme-preview-sidebar i { display: block; height: 4px; border-radius: 99px; background: var(--text-muted); opacity: .32; }
+.theme-preview-sidebar i:first-child { background: var(--accent); opacity: .9; }
+.theme-preview-main { display: flex; flex-direction: column; min-width: 0; }
+.theme-preview-composer { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 8px 8px; padding: 6px 7px; border: 1px solid var(--border-strong); border-radius: var(--radius-composer, 10px); background: color-mix(in srgb, var(--panel-bg-composer, var(--surface)) var(--panel-alpha, 100%), transparent); box-shadow: var(--shadow-sm); }
+.theme-preview-composer span { height: 4px; width: 46%; border-radius: 99px; background: var(--text-muted); opacity: .4; }
+.theme-preview-composer i { width: 14px; height: 14px; border-radius: var(--ui-control-radius, 6px); background: var(--accent); }
 .theme-preview-body { height: 460px; padding: 10px; overflow: auto; }
 .theme-preview-user-bubble { width: fit-content; max-width: 92%; margin: 0 0 9px auto; padding: 6px 8px; border: 1px solid var(--user-bubble-border); border-radius: 10px; color: var(--text-on-user-bubble); background: var(--user-bubble); font-size: 9px; line-height: 1.35; }
 .theme-preview-body .rich-content { font-size: 10px; line-height: 1.45; }
@@ -3763,6 +3774,12 @@ html[data-theme-effective="dark"] .office-pptx-stage { background: #1c1f26; }
 .theme-preview-body .mermaid-source summary { padding: 5px 8px; font-size: 8px; }
 .theme-preview-body .mermaid-source pre { max-height: 100px; padding: 7px 8px; font-size: 8px; }
 .theme-preview-body .html-bubble { padding: 2px 4px; }
+/* assistant 气泡壳：真实界面靠 `.message-assistant .message-body` 与 wallpaper / chatStyle 规则上色，预览里必须复用同一套标记才看得到「气泡透明度」与「对话阅读形态」。这里只缩尺寸，不改外观语义。 */
+.theme-preview-body .message { grid-template-columns: 18px minmax(0, 1fr); gap: 6px; width: 100%; padding: 0; animation: none; }
+.theme-preview-body .message + .message { border-top: 0; }
+.theme-preview-body .message-avatar { width: 18px; height: 18px; border-radius: 5px; font-size: 8px; }
+.theme-preview-body .message-body { font-size: 10px; line-height: 1.45; }
+.theme-preview-body .message-assistant .message-body { padding: 8px 9px; border-radius: var(--radius-bubble-ai, 10px); }
 
 /* Derived tokens must be declared inside each pane so nested overrides resolve
    against that pane instead of the root theme. */

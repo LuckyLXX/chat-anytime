@@ -388,6 +388,15 @@ export interface AppearanceSettings {
   /** 内联资产（迁移残留，见 ThemeAssetMap：正常情况资产在磁盘目录里）。 */
   customCssAssets?: ThemeAssetMap;
   customThemes: CustomThemeDefinition[];
+  /**
+   * 当前 `customCss` 是从哪条已保存主题**改出来**的（主题 id）。
+   *
+   * 资产的存放目录按「主题 id」走，而主题 id 只能由 CSS 文本等值反推——一旦用户在
+   * 文本域里改了已保存主题的一个字符，等值就断了，资产作用域会掉回草稿槽 `current/`，
+   * 壁纸与字体随即 404（2026-12-05 修复）。显式记下编辑来源，作用域才能跟着 id 走。
+   * 缺省 = 当前 CSS 不是从某条主题改出来的（全新导入的草稿 / 内置主题）。
+   */
+  customCssThemeId?: string;
   wallpaperOpacity?: WallpaperOpacityOverrides;
   bubbleOpacity?: BubbleOpacityOverrides;
   panelOpacity?: PanelOpacityOverrides;

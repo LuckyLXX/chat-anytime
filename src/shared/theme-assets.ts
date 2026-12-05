@@ -133,11 +133,17 @@ export function resolveThemeAssetUrls(css: string, scope: string): string {
 }
 
 /**
- * 当前生效的作用域：CSS 内容等于某条自定义主题 → 该主题 id（资产在 `<id>/`），
- * 否则是导入后未保存成主题的草稿 → `current`。
+ * 当前生效的作用域：优先取「编辑来源主题」（`customCssThemeId`），其次 CSS 内容等于
+ * 某条自定义主题 → 该主题 id（资产在 `<id>/`），否则是导入后未保存成主题的草稿 → `current`。
  * 与主进程的对账口径（`reconcileThemeAssetDirs`）必须一致。
+ *
+ * 为什么要有 `customCssThemeId`（2026-12-05）：作用域原本只按 CSS **文本等值**判定，于是
+ * 「选中带资产的主题 A → 在文本域改一个字符」立刻掉回草稿槽 `current/`，而文件实际在
+ * `<A>/` → 壁纸与字体静默 404。编辑来源必须跟着**主题 id** 走，而不是文本。
  */
-export function activeThemeScope(appearance: Pick<AppearanceSettings, "customCss" | "customThemes">): string {
+export function activeThemeScope(appearance: Pick<AppearanceSettings, "customCss" | "customThemes" | "customCssThemeId">): string {
+  const originId = appearance.customCssThemeId;
+  if (originId && appearance.customThemes.some((theme) => theme.id === originId)) return originId;
   return appearance.customThemes.find((theme) => theme.css === appearance.customCss)?.id ?? THEME_ASSET_CURRENT_SCOPE;
 }
 

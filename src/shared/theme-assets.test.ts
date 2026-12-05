@@ -131,7 +131,7 @@ describe("resolveThemeAssetUrls：安全相对引用改写成协议 URL", () => 
   });
 });
 
-describe("activeThemeScope：CSS 等值命中主题则用主题 id，否则 current", () => {
+describe("activeThemeScope：优先编辑来源 id，其次 CSS 等值命中，否则 current", () => {
   const themes = [
     { id: "custom-a", name: "A", css: ":root { --accent: red; }" },
     { id: "custom-b", name: "B", css: ":root { --accent: blue; }" }
@@ -144,5 +144,19 @@ describe("activeThemeScope：CSS 等值命中主题则用主题 id，否则 curr
   it("未命中（导入中的草稿 / 空 CSS）→ current", () => {
     expect(activeThemeScope({ customCss: ":root { --accent: green; }", customThemes: themes })).toBe(THEME_ASSET_CURRENT_SCOPE);
     expect(activeThemeScope({ customCss: "", customThemes: themes })).toBe(THEME_ASSET_CURRENT_SCOPE);
+  });
+
+  it("从已保存主题改出来的 CSS（文本已不等值）仍走该主题 id（回归：原先掉回 current → 壁纸 404）", () => {
+    expect(activeThemeScope({ customCss: ":root { --accent: red; /* 改了一个字符 */ }", customThemes: themes, customCssThemeId: "custom-a" })).toBe("custom-a");
+  });
+
+  it("编辑来源 id 优先于文本等值（两者指向不同主题时以 id 为准）", () => {
+    expect(activeThemeScope({ customCss: themes[1]!.css, customThemes: themes, customCssThemeId: "custom-a" })).toBe("custom-a");
+  });
+
+  it("编辑来源 id 悬空（主题已删 / 脏值）→ 落回文本等值判定", () => {
+    expect(activeThemeScope({ customCss: themes[1]!.css, customThemes: themes, customCssThemeId: "custom-gone" })).toBe("custom-b");
+    expect(activeThemeScope({ customCss: "草稿", customThemes: themes, customCssThemeId: "" })).toBe(THEME_ASSET_CURRENT_SCOPE);
+    expect(activeThemeScope({ customCss: "草稿", customThemes: [], customCssThemeId: "custom-a" })).toBe(THEME_ASSET_CURRENT_SCOPE);
   });
 });

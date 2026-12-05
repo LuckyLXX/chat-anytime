@@ -43,7 +43,9 @@ import type {
   ThemePresetId,
   ThinkingLevel,
   VisionSettings,
-  WallpaperOpacityOverrides
+  WallpaperOpacityOverrides,
+  BubbleOpacityOverrides,
+  PanelOpacityOverrides
 } from "../shared/protocol.js";
 
 export const BUILTIN_TOOLS: BuiltinToolName[] = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
@@ -124,6 +126,24 @@ function clampOpacity(value: unknown): number | undefined {
       ? Number(value)
       : Number.NaN;
   return Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : undefined;
+}
+
+/**
+ * 透明度覆盖（气泡 / 面板）的读回口径：只保留 `light` / `dark` 两个键里的有限数字，
+ * 钳到 0–1；其余（缺失 / 脏值 / 旧嵌套形状）一律丢弃，全空则不写字段。
+ *
+ * 与 `normalizeWallpaperOpacity` 分开是有意的：后者还要兼容历史 `themeOverrides`
+ * 的嵌套形状（`{ light: { wallpaperOpacity } }`），气泡/面板从来没有那种旧格式。
+ */
+export function normalizeOpacityOverrides(value: unknown): BubbleOpacityOverrides & PanelOpacityOverrides | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const source = value as Record<string, unknown>;
+  const result: { light?: number; dark?: number } = {};
+  for (const mode of ["light", "dark"] as const) {
+    const opacity = clampOpacity(source[mode]);
+    if (opacity !== undefined) result[mode] = opacity;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
 }
 
 /**
@@ -661,8 +681,20 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
   const customCss = typeof appearanceSource.customCss === "string" ? appearanceSource.customCss : defaults.appearance.customCss;
   const customCssAssets = normalizeThemeAssets(appearanceSource.customCssAssets);
   const customThemes = normalizeCustomThemes(appearanceSource.customThemes);
+  // 编辑来源主题 id（2026-12-05）：资产作用域靠它跟着主题 id 走（见 protocol 的字段注释）。
+  // 只认「确实还在主题库里」的 id——normalizeCustomThemes 会给重复 id 加后缀，悬空 id 一律丢弃，
+  // 让 activeThemeScope 落回「CSS 文本等值」判定。
+  const customCssThemeId = typeof appearanceSource.customCssThemeId === "string"
+    && customThemes.some((theme) => theme.id === appearanceSource.customCssThemeId)
+    ? appearanceSource.customCssThemeId
+    : undefined;
   const wallpaperOpacity = normalizeWallpaperOpacity(appearanceSource.wallpaperOpacity)
     ?? normalizeWallpaperOpacity(appearanceSource.themeOverrides);
+  // 气泡 / 面板透明度与壁纸透明度同款纪律（2026-12-05）：这两个字段由外观页滑块写入
+  // （`AppearanceSettings.tsx`），曾因这里漏读而「重启即丢 + 下一次任意设置写入把它们
+  // 从磁盘一并抹掉」，且全程零报错。migrateSettings 是唯一读入口，必须逐字段读回。
+  const bubbleOpacity = normalizeOpacityOverrides(appearanceSource.bubbleOpacity);
+  const panelOpacity = normalizeOpacityOverrides(appearanceSource.panelOpacity);
   const tune = normalizeInterfaceTuning(appearanceSource.tune);
   // 毛玻璃档位必须原样读回：migrateSettings 是唯一读入口，漏读一个字段 = 下一次
   // 任何设置写入（persistSettings 整包写回）就把它从磁盘抹掉（同 pinnedSessionPaths 纪律）。
@@ -695,7 +727,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     agents: normalizedAgents,
     currentAgentId,
     shortcuts: normalizeShortcuts(source.shortcuts),
-    appearance: { theme, themePreset, customCss, ...(Object.keys(customCssAssets).length > 0 ? { customCssAssets } : {}), customThemes, ...(wallpaperOpacity ? { wallpaperOpacity } : {}), ...(tune ? { tune } : {}), ...(blur ? { blur } : {}), motion: appearanceSource.motion !== false, showThinking: appearanceSource.showThinking !== false, showGalleryWall: appearanceSource.showGalleryWall !== false },
+    appearance: { theme, themePreset, customCss, ...(Object.keys(customCssAssets).length > 0 ? { customCssAssets } : {}), customThemes, ...(customCssThemeId ? { customCssThemeId } : {}), ...(wallpaperOpacity ? { wallpaperOpacity } : {}), ...(bubbleOpacity ? { bubbleOpacity } : {}), ...(panelOpacity ? { panelOpacity } : {}), ...(tune ? { tune } : {}), ...(blur ? { blur } : {}), motion: appearanceSource.motion !== false, showThinking: appearanceSource.showThinking !== false, showGalleryWall: appearanceSource.showGalleryWall !== false },
     vision: normalizeVision(source.vision),
     memory: normalizeMemory(source.memory),
     hooks: normalizeHooks(source.hooks),

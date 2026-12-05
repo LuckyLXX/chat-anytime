@@ -7,6 +7,7 @@ import { PALETTE_HOTKEY, PALETTE_HOTKEY_LABEL } from "../../shared/shortcuts";
 import { APP_SHORTCUT_LABELS, type AppShortcutCommand } from "./lib/keyboard-shortcuts";
 import { ModelSelect } from "./components/ModelSelect";
 import { selectableCatalogModels } from "./lib/model-list";
+import { committedAppearance } from "./lib/appearance-commit";
 import { useDesktopStore } from "./store";
 
 /**
@@ -284,6 +285,13 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
   function onSubmit(event: FormEvent): void {
     event.preventDefault();
     const nextSettings = structuredClone(settings);
+    // 外观页的草稿（改到一半的主题 / 滑块 / CSS）不能跟着「保存通用设置」写进磁盘：
+    // 只提交「已落盘外观」+ 本页自己负责的两个开关（展示思考过程 / 空态作品墙）。
+    // 弹窗没开时 committedAppearance() 为 undefined = store 本身，行为与从前一致。
+    const committed = committedAppearance();
+    if (committed) {
+      nextSettings.appearance = { ...committed, showThinking: settings.appearance.showThinking, showGalleryWall: settings.appearance.showGalleryWall };
+    }
     void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
     // 通知父级「已保存」：父级负责 markSettingsSaved（刷新取消回滚基线）并关闭弹窗。
     onSaved(nextSettings);

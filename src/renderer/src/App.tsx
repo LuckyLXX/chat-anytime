@@ -156,6 +156,7 @@ import { useChatOverlayRegion } from "./lib/chat-overlay-region";
 import { isSoftwareRenderer, readWebglRenderer, resolveBlurEnabled } from "./lib/graphics-tier";
 import { showGalleryWallLanding } from "./lib/landing-gallery";
 import { settingsAfterDialogClose } from "./lib/settings-rollback";
+import { appearanceCommitOpen, closeAppearanceCommit, committedAppearance, openAppearanceCommit, updateAppearanceCommit } from "./lib/appearance-commit";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { HooksSettings } from "./HooksSettings";
 import { selectableCatalogModels } from "./lib/model-list";
@@ -433,7 +434,7 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
 }
 
 
-function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onInvokeSkill, onOpenWorkbench }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onInvokeSkill?(skillName: string, prompt?: string): void; onOpenWorkbench(): void }): ReactNode {
+function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onInvokeSkill, onOpenWorkbench, registerClose }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onInvokeSkill?(skillName: string, prompt?: string): void; onOpenWorkbench(): void; registerClose?(close: (() => void) | undefined): void }): ReactNode {
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
   const [skillInitialView, setSkillInitialView] = useState<"detail" | "overview">("detail");
   const [navQuery, setNavQuery] = useState("");
@@ -445,6 +446,13 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
   const navContext = useMemo(() => resolveSettingsNavContext(tab), [tab]);
   const filteredNavGroups = useMemo(() => filterSettingsNavGroups(navQuery), [navQuery]);
   const initialSettingsRef = useRef<import("../../shared/protocol").DesktopSettings>(structuredClone(settings));
+  // 弹窗打开期间持有「已落盘外观」：弹窗外的保存（命令面板切访问模式 / 切主题）只能提交它，
+  // 弹窗里的外观草稿不会跟着无关保存写进磁盘（见 lib/appearance-commit.ts）。
+  const committedAppearanceRef = useRef<import("../../shared/protocol").AppearanceSettings>(structuredClone(settings.appearance));
+  useEffect(() => {
+    openAppearanceCommit(committedAppearanceRef.current);
+    return () => closeAppearanceCommit();
+  }, []);
   const [agentList, setAgentList] = useState<AgentProfile[]>(settings.agents);
   const [selectedAgentId, setSelectedAgentId] = useState(settings.currentAgentId);
   // 列表「使用中」徽标读快照的 agentId（运行时真值），而不是 settings.currentAgentId
@@ -457,12 +465,42 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
   const configuredModels = selectableCatalogModels(models).filter((model) => model.configured);
   function closeSettings(): void {
     // 回滚弹窗草稿，但主进程已落盘的 IM 通道配置取 live 值（否则「保存成功、重进就没了」）。
-    useDesktopStore.setState({ settings: settingsAfterDialogClose(initialSettingsRef.current, useDesktopStore.getState().settings) });
+    // appearance 一律回到**已落盘**那份（弹窗打开时记下、每次真保存推进）：草稿必须彻底丢弃，
+    // 不能因为弹窗期间别的保存写过 appearance 就把半成品留在内存里。
+    const restored = settingsAfterDialogClose(initialSettingsRef.current, useDesktopStore.getState().settings);
+    restored.appearance = structuredClone(committedAppearanceRef.current);
+    useDesktopStore.setState({ settings: restored });
     onClose();
   }
-  function markSettingsSaved(nextSettings: import("../../shared/protocol").DesktopSettings): void {
+  // 窗口内 Ctrl+, 收起设置时也必须走同一条回滚（2026-12-05）：它此前直接
+  // setSettingsOpen(false)，外观草稿原封不动留在 store 里继续生效，而下次打开时
+  // initialSettingsRef 会把这份草稿当成新基线——用户再也回不到打开前的样子。
+  // 用 ref 桥接而不是把回滚逻辑搬去 App：SettingsDialog 是 ExitWrap 的子树（单实例），
+  // 卸载时必须归还 undefined，避免留下指向已卸载组件的闭包。
+  const closeSettingsRef = useRef(closeSettings);
+  closeSettingsRef.current = closeSettings;
+  useEffect(() => {
+    registerClose?.(() => closeSettingsRef.current());
+    return () => registerClose?.(undefined);
+  }, [registerClose]);
+  /**
+   * 刷新取消回滚基线，并把 store 同步成刚提交的这份。
+   *
+   * `appearanceSaved` = 这次提交**真的带着 appearance 落盘**（外观页保存 / 通用页整包保存）。
+   * 为 false 时（只提交了模型服务 / Jev / 视觉 / 角色等）基线里的 appearance 必须保持打开
+   * 时的已提交值：否则「外观页改了一半 → 切到通用页保存 Jev → 点取消」会把外观草稿当成
+   * 已保存内容留在内存里，随后任何一次无关的 settings.save 就把它写进磁盘（2026-12-05）。
+   * store 仍写 live（含未提交草稿），这条规则只约束基线。
+   */
+  function markSettingsSaved(nextSettings: import("../../shared/protocol").DesktopSettings, options: { appearanceSaved?: boolean } = {}): void {
     const saved = structuredClone(nextSettings);
-    initialSettingsRef.current = saved;
+    initialSettingsRef.current = options.appearanceSaved === true
+      ? saved
+      : { ...saved, appearance: structuredClone(initialSettingsRef.current.appearance) };
+    if (options.appearanceSaved === true) {
+      committedAppearanceRef.current = structuredClone(saved.appearance);
+      updateAppearanceCommit(saved.appearance);
+    }
     useDesktopStore.setState({ settings: saved });
   }
 
@@ -622,7 +660,7 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
             <div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div>
           </nav>
           <div className="settings-content">
-            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={markSettingsSaved} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} initialView={skillInitialView} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings onOpenSkillUsage={() => { setSkillInitialView("overview"); setTab("skills"); }} /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onCancel={closeSettings} />}
+            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); onClose(); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); onClose(); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} initialView={skillInitialView} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings onOpenSkillUsage={() => { setSkillInitialView("overview"); setTab("skills"); }} /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); onClose(); }} onCancel={closeSettings} />}
           </div>
         </div>
       </section>
@@ -875,6 +913,18 @@ export function App(): ReactNode {
     if (paletteOpenTick > 0) setPaletteOpen(true);
   }, [paletteOpenTick]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // SettingsDialog 把自己那条带基线回滚的 closeSettings 交上来（见组件里的 registerClose）。
+  // Ctrl+, 收起与「打开工作台 / 记忆 / 上下文中心」都会关设置，必须走它；直接
+  // setSettingsOpen(false) 会让外观草稿留在 store 里继续生效，且下次打开时被当成新基线。
+  const closeSettingsDialogRef = useRef<(() => void) | undefined>(undefined);
+  const registerSettingsClose = useCallback((close: (() => void) | undefined): void => {
+    closeSettingsDialogRef.current = close;
+  }, []);
+  /** 关设置统一出口：优先走 SettingsDialog 那条带基线回滚的 closeSettings。 */
+  const dismissSettings = useCallback((): void => {
+    if (closeSettingsDialogRef.current) closeSettingsDialogRef.current();
+    else { setSettingsOpen(false); setSettingsInitialTab(undefined); }
+  }, []);
   // 图形档位只探测一次（惰性初始化）：软件渲染与否在进程生命周期内不变，而每次 App
   // 重渲染都建一个 WebGL 上下文是没必要的开销。诊断钩子见 lib/graphics-tier.ts。
   const [softwareRendering] = useState(() => isSoftwareRenderer(readWebglRenderer()));
@@ -972,11 +1022,11 @@ export function App(): ReactNode {
     setAutomationCenterOpen(true);
     setMemoryCenterOpen(false);
     setContextCenterOpen(false);
-    setSettingsOpen(false);
+    dismissSettings();
     setPreviewOpened(false);
     setPreviewAddMenuOpen(false);
     markAutomationAttentionSeen();
-  }, [markAutomationAttentionSeen]);
+  }, [markAutomationAttentionSeen, dismissSettings]);
   function closeAutomationCenter(): void {
     setAutomationCenterOpen(false);
   }
@@ -986,10 +1036,10 @@ export function App(): ReactNode {
     setMemoryCenterOpen(true);
     setAutomationCenterOpen(false);
     setContextCenterOpen(false);
-    setSettingsOpen(false);
+    dismissSettings();
     setPreviewOpened(false);
     setPreviewAddMenuOpen(false);
-  }, []);
+  }, [dismissSettings]);
   function closeMemoryCenter(): void {
     setMemoryCenterOpen(false);
     setMemoryCenterEntryId(undefined);
@@ -999,7 +1049,7 @@ export function App(): ReactNode {
     setContextCenterOpen(true);
     setMemoryCenterOpen(false);
     setAutomationCenterOpen(false);
-    setSettingsOpen(false);
+    dismissSettings();
     setPreviewOpened(false);
     setPreviewAddMenuOpen(false);
   }
@@ -3330,7 +3380,10 @@ export function App(): ReactNode {
     useDesktopStore.setState({ settings: next });
     void window.piDesktop.send({
       type: "settings.save",
-      settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: next.appearance, browser: next.browser, computer: next.computer, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts }
+      // 设置弹窗开着时，外观页的草稿（改到一半的主题/滑块）不能跟着这次无关保存写进磁盘：
+      // 只提交「已落盘外观」（弹窗关闭时 = store 本身）。否则点「取消」只回滚内存，磁盘已是草稿，
+      // 重启后「取消掉的改动又回来了」（2026-12-05 修）。
+      settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: committedAppearance() ?? next.appearance, browser: next.browser, computer: next.computer, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts }
     }).catch((error: unknown) => {
       useDesktopStore.setState({ settings });
       setMessageActionError(error instanceof Error ? error.message : "访问模式切换失败");
@@ -3338,9 +3391,14 @@ export function App(): ReactNode {
   }
 
   function saveTheme(theme: "system" | "light" | "dark"): void {
-    const nextAppearance = { ...settings.appearance, theme };
+    // 设置弹窗开着时只改「已落盘外观」的明暗模式：弹窗里的外观草稿不能被一次面板切换
+    // 悄悄落盘（点「取消」就回滚不掉了），也不该因为改了别的而丢掉。
+    const base = committedAppearance() ?? settings.appearance;
+    const nextAppearance = { ...base, theme };
     useDesktopStore.setState({ settings: { ...settings, appearance: nextAppearance } });
-    void window.piDesktop.send({ type: "appearance.save", appearance: nextAppearance }).catch((error: unknown) => {
+    void window.piDesktop.send({ type: "appearance.save", appearance: nextAppearance }).then(() => {
+      updateAppearanceCommit(nextAppearance);
+    }).catch((error: unknown) => {
       useDesktopStore.setState({ settings });
       setMessageActionError(error instanceof Error ? error.message : "主题切换失败");
     });
@@ -3371,7 +3429,7 @@ export function App(): ReactNode {
       if (command === "settings") {
         event.preventDefault();
         setPaletteOpen(false);
-        if (settingsOpenRef.current) { setSettingsOpen(false); setSettingsInitialTab(undefined); }
+        if (settingsOpenRef.current) dismissSettings();
         else shortcutActionsRef.current.openSettings();
         return;
       }
@@ -4116,7 +4174,7 @@ export function App(): ReactNode {
         </div>
       </main>
 
-      {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onInvokeSkill={invokeSkillInComposer} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
+      {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} registerClose={registerSettingsClose} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onInvokeSkill={invokeSkillInComposer} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
       {permissionPresence.rendered && (() => { const permission = permissionPresence.value; return permission ? <ExitWrap exiting={permissionPresence.exiting}><PermissionDialog request={permission} sessionTitle={sessionSummaries.find((item) => item.id === permission.principal.sessionId)?.title} /></ExitWrap> : null; })()}
       {transcriptPresence.rendered && (() => { const transcriptTarget = transcriptPresence.value; return transcriptTarget ? <ExitWrap exiting={transcriptPresence.exiting}><DelegationTranscript delegation={transcriptTarget} onClose={() => setTranscriptTarget(undefined)} onOpenArtifact={openArtifactPreview} /></ExitWrap> : null; })()}
       {galleryWallOpen && (

@@ -129,6 +129,7 @@ KNOWN_CONTROLS = frozenset({
     "appearance-clear-css",
     "appearance-save-theme",
     "appearance-chat-style",
+    "appearance-blur",
     "appearance-save",
     "subagent-add",
     "subagent-save",

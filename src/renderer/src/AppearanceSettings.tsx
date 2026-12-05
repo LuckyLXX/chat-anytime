@@ -1,5 +1,5 @@
 import { Download, RotateCcw, Save, Trash2 } from "lucide-react";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type {
   AppearanceBlurMode,
   AppearanceSettings as AppearanceSettingsValue,
@@ -9,10 +9,11 @@ import type {
   ThemeMode
 } from "../../shared/protocol";
 import { RichContent } from "./components/RichContent";
+import { AgentAvatar } from "./components/AgentAvatar";
 import { activeThemeScope, resolveThemeAssetUrls } from "../../shared/theme-assets";
 import type { ThemeImportOutcome } from "../../shared/theme-assets";
-import { BUILTIN_THEMES, bubbleOpacityCss, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
-import { customCssHasWallpaper } from "./lib/theme-runtime";
+import { BUILTIN_THEMES, bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
+import { customCssHasWallpaper, resolveEffectiveChatStyle } from "./lib/theme-runtime";
 import { useDesktopStore } from "./store";
 
 /**
@@ -64,9 +65,13 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
   const [themeImportError, setThemeImportError] = useState<string>();
   const [themeImportNote, setThemeImportNote] = useState<string>();
   const [themeImporting, setThemeImporting] = useState(false);
+  const [appearanceSaveError, setAppearanceSaveError] = useState<string>();
+  const [appearanceSaving, setAppearanceSaving] = useState(false);
   const initialCustomTheme = settings.appearance.customThemes.find((theme) => theme.css === settings.appearance.customCss);
   const [customThemeName, setCustomThemeName] = useState(initialCustomTheme?.name ?? "");
-  const [editingCustomThemeId, setEditingCustomThemeId] = useState<string | undefined>(initialCustomTheme?.id);
+  const [editingCustomThemeId, setEditingCustomThemeId] = useState<string | undefined>(
+    initialCustomTheme?.id ?? settings.appearance.customCssThemeId
+  );
 
   const appearance = settings.appearance;
   const effectiveThemeMode: ThemeMode = appearance.theme === "light"
@@ -116,7 +121,7 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
 
   function resetWallpaperOpacity(): void {
     const current = settings.appearance.wallpaperOpacity;
-    if (!current?.[opacityMode]) return;
+    if (typeof current?.[opacityMode] !== "number") return;
     const wallpaperOpacity = structuredClone(current);
     delete wallpaperOpacity[opacityMode];
     updateAppearance(Object.keys(wallpaperOpacity).length > 0 ? { wallpaperOpacity } : { wallpaperOpacity: undefined });
@@ -129,7 +134,7 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
 
   function resetBubbleOpacity(): void {
     const current = settings.appearance.bubbleOpacity;
-    if (!current?.[opacityMode]) return;
+    if (typeof current?.[opacityMode] !== "number") return;
     const bubbleOpacity = structuredClone(current);
     delete bubbleOpacity[opacityMode];
     updateAppearance(Object.keys(bubbleOpacity).length > 0 ? { bubbleOpacity } : { bubbleOpacity: undefined });
@@ -142,7 +147,7 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
 
   function resetPanelOpacity(): void {
     const current = settings.appearance.panelOpacity;
-    if (!current?.[opacityMode]) return;
+    if (typeof current?.[opacityMode] !== "number") return;
     const panelOpacity = structuredClone(current);
     delete panelOpacity[opacityMode];
     updateAppearance(Object.keys(panelOpacity).length > 0 ? { panelOpacity } : { panelOpacity: undefined });
@@ -165,7 +170,8 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
       }
       setCustomThemeName(result.name ?? "");
       setEditingCustomThemeId(undefined);
-      updateAppearance({ customCss: result.css ?? "" });
+      // 新导入的是独立草稿（资产在草稿槽 current/），与库里任何主题无关。
+      updateAppearance({ customCss: result.css ?? "", customCssThemeId: undefined });
       setThemeImportNote(importSummary(result));
     } catch (error) {
       setThemeImportError(error instanceof Error ? error.message : "主题导入失败");
@@ -190,9 +196,9 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
       : [...currentThemes, nextTheme];
     setEditingCustomThemeId(nextTheme.id);
     setCustomThemeName(nextTheme.name);
-    updateAppearance({ customThemes: nextThemes });
+    updateAppearance({ customThemes: nextThemes, customCssThemeId: nextTheme.id });
     setThemeImportNote(undefined);
-    // 活动资产从草稿槽 current/ 归到 <id>/ **立刻做**：作用域已随 CSS 等值命中变成
+    // 活动资产从草稿槽 current/ 归到 <id>/ **立刻做**：作用域已随 customCssThemeId 变成
     // 主题 id，等到「保存外观设置」才归位的话，这中间壁纸会 404。
     void window.piDesktop.themePromote(nextTheme.id).catch(() => undefined);
   }
@@ -201,19 +207,24 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
     setEditingCustomThemeId(theme.id);
     setCustomThemeName(theme.name);
     setThemeImportNote(undefined);
-    updateAppearance({ customCss: theme.css });
+    updateAppearance({ customCss: theme.css, customCssThemeId: theme.id });
   }
 
   function deleteCustomTheme(theme: CustomThemeDefinition): void {
     const nextThemes = settings.appearance.customThemes.filter((item) => item.id !== theme.id);
-    const isActive = editingCustomThemeId === theme.id || (!editingCustomThemeId && settings.appearance.customCss === theme.css);
-    setEditingCustomThemeId(undefined);
-    if (isActive) {
+    // 只有「当前生效的 CSS 就是这条主题」才连带清空编辑器（那是用户正在看的东西）。
+    // 「正在编辑它但 CSS 已改过」不能清：用户在文本域里写了半天，删的是库条目，不是草稿
+    // （2026-12-05 修：原先 isActive 把 editingCustomThemeId 也算上，一删就把编辑器清空）。
+    const isLive = settings.appearance.customCss === theme.css;
+    setEditingCustomThemeId(isLive ? undefined : editingCustomThemeId);
+    if (isLive) {
       setCustomThemeName("");
-      updateAppearance({ customCss: "", customThemes: nextThemes });
+      updateAppearance({ customCss: "", customCssThemeId: undefined, customThemes: nextThemes });
       return;
     }
-    updateAppearance({ customThemes: nextThemes });
+    // 资产作用域跟着编辑来源走：来源被删了就落回「按 CSS 文本等值判定」。
+    const originDropped = settings.appearance.customCssThemeId === theme.id;
+    updateAppearance({ customThemes: nextThemes, ...(originDropped ? { customCssThemeId: undefined } : {}) });
   }
 
   function exportCustomCss(): void {
@@ -228,11 +239,22 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
-  function onSubmit(event: FormEvent): void {
+  async function onSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
+    if (appearanceSaving) return;
     const nextSettings = structuredClone(settings);
-    void window.piDesktop.send({ type: "appearance.save", appearance: nextSettings.appearance });
-    onSaved(nextSettings);
+    setAppearanceSaving(true);
+    setAppearanceSaveError(undefined);
+    try {
+      // 等主进程真的落盘才关弹窗：原先 void send + 立即 onSaved，磁盘写失败时用户只看到
+      // 「保存成功、重启就没了」（2026-12-05 修）。
+      await window.piDesktop.send({ type: "appearance.save", appearance: nextSettings.appearance });
+      onSaved(nextSettings);
+    } catch (error) {
+      setAppearanceSaveError(error instanceof Error ? error.message : "保存外观设置失败");
+    } finally {
+      setAppearanceSaving(false);
+    }
   }
 
   return (
@@ -400,13 +422,14 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
                 <span className="appearance-card-actions">
                   <button className="secondary-button compact-button" type="button" data-control="appearance-import-css" disabled={themeImporting} onClick={() => void importTheme("css")}>导入 CSS</button>
                   <button className="secondary-button compact-button" type="button" data-control="appearance-import-theme" disabled={themeImporting} onClick={() => void importTheme("dir")}>导入主题目录</button>
-                  <button className="secondary-button compact-button" type="button" data-control="appearance-clear-css" onClick={() => { setEditingCustomThemeId(undefined); setCustomThemeName(""); setThemeImportError(undefined); setThemeImportNote(undefined); updateAppearance({ customCss: "" }); }}>清空</button>
+                  <button className="secondary-button compact-button" type="button" data-control="appearance-clear-css" onClick={() => { setEditingCustomThemeId(undefined); setCustomThemeName(""); setThemeImportError(undefined); setThemeImportNote(undefined); updateAppearance({ customCss: "", customCssThemeId: undefined }); }}>清空</button>
                 </span>
               </div>
               <div className="appearance-card-body">
-                <label className="custom-css-field"><textarea value={settings.appearance.customCss} spellCheck={false} rows={10} placeholder={":root[data-theme-effective=\"dark\"] {\n  --accent: #8b5cf6;\n}"} aria-label="自定义 CSS" onChange={(event) => useDesktopStore.setState({ settings: { ...settings, appearance: { ...settings.appearance, customCss: event.target.value } } })} /></label>
+                <label className="custom-css-field"><textarea value={settings.appearance.customCss} spellCheck={false} rows={10} placeholder={":root[data-theme-effective=\"dark\"] {\n  --accent: #8b5cf6;\n}"} aria-label="自定义 CSS" onChange={(event) => updateAppearance({ customCss: event.target.value })} /></label>
                 {themeImportError && <p className="form-error appearance-import-error">{themeImportError}</p>}
                 {themeImportNote && <p className="appearance-hint appearance-import-note">{themeImportNote}</p>}
+                {appearanceSaveError && <p className="form-error appearance-import-error" role="alert">{appearanceSaveError}</p>}
                 <CustomThemeLibrary customCss={settings.appearance.customCss} customThemes={settings.appearance.customThemes} customThemeName={customThemeName} editingCustomThemeId={editingCustomThemeId} onNameChange={setCustomThemeName} onSave={saveCustomTheme} onExport={exportCustomCss} onApply={applyCustomTheme} onDelete={deleteCustomTheme} />
               </div>
             </section>
@@ -418,7 +441,7 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
 
       <footer className="appearance-page-footer">
         <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
-        <button className="primary-button" type="submit" data-control="appearance-save">保存外观设置</button>
+        <button className="primary-button" type="submit" data-control="appearance-save" disabled={appearanceSaving}>{appearanceSaving ? "保存中…" : "保存外观设置"}</button>
       </footer>
     </form>
   );
@@ -473,9 +496,12 @@ const DEFAULT_BUBBLE_OPACITY = 0.8;
 // Panel translucency keeps the theme's own --panel-bg by default (100%).
 const DEFAULT_PANEL_OPACITY = 1;
 
-/** 主题预览（从 App.tsx 平移，仅本页使用）：深浅两栏共用同一份富内容。 */
-function ThemePreview({ appearance }: { appearance: AppearanceSettingsValue }): ReactNode {
-  const previewContent = `**实时主题预览**
+/**
+ * 预览正文（模块级常量）：内容恒定，RichContent 的 memo 才能命中——原先它每次渲染都新建
+ * 字符串，连同每次渲染新建的 onOpenArtifact 回调一起让 memo 失效，拖一下透明度滑块
+ * 两栏预览就全量重渲染（2026-12-05 修）。
+ */
+const PREVIEW_CONTENT = `**实时主题预览**
 
 Markdown、表格、代码、公式和图表会共用当前主题变量。
 
@@ -497,8 +523,38 @@ flowchart LR
 \`\`\`
 
 <assistant_html><div><strong>HTML 片段</strong><p>安全清洗后仍保留布局和交互样式。</p></div></assistant_html>`;
-  const previewCss = `${themePreviewCss(appearance.themePreset)}\n${scopeCustomThemeCssForPreview(resolveThemeAssetUrls(appearance.customCss, activeThemeScope(appearance)))}\n${wallpaperOpacityCss(appearance.wallpaperOpacity, ".theme-preview-scope[data-theme-custom]")}\n${bubbleOpacityCss(appearance.bubbleOpacity, ".theme-preview-scope[data-theme-custom]")}\n${panelOpacityCss(appearance.panelOpacity, ".theme-preview-scope[data-theme-custom]")}`;
+
+/** 预览里点开 Artifact 没有意义；稳定引用（同样是为了让 memo 生效）。 */
+function previewOpenArtifact(): void {
+  /* 预览不打开 Artifact */
+}
+
+/**
+ * 主题预览（从 App.tsx 平移，仅本页使用）：深浅两栏共用同一份富内容。
+ *
+ * 2026-12-05 改造：原先每栏只有「1 个用户气泡 + 裸 Markdown」，于是四项外观能力在预览里
+ * **完全看不出来**——对话阅读形态（规则挂在 assistant 气泡上）、气泡透明度（同上）、面板
+ * 透明度（挂在侧栏 / 输入框上）、主题装饰层（`--pi-layer-*` / `--pi-overlay-*`）。现在每栏
+ * 是一套迷你外壳：迷你侧栏 + assistant 气泡（真实 `.message-assistant` / `data-role` /
+ * `data-part` 结构）+ 输入框骨架 + 装饰层，并把**生效**的阅读形态写进 `data-ui-chat-style`
+ * （与 App 写 `<html>` 的口径同源），让「右侧实时预览」名副其实。
+ */
+function ThemePreview({ appearance }: { appearance: AppearanceSettingsValue }): ReactNode {
+  const previewCss = useMemo(() => {
+    // 阅读形态覆盖：显式选择原样注入（与 App 同一口径）；「跟随主题」时真实界面走
+    // `html[data-ui-chat-style="editorial"]` 的全局规则，而预览栏不是 <html>，那组规则够不着，
+    // 所以这里按**生效**形态补一条 editorial 覆盖，否则「跟随主题 + 内置主题」在预览里仍显示卡片。
+    const chatStyle = appearance.tune?.chatStyle ?? (resolveEffectiveChatStyle(appearance) === "editorial" ? "editorial" : undefined);
+    return `${themePreviewCss(appearance.themePreset)}
+${scopeCustomThemeCssForPreview(resolveThemeAssetUrls(appearance.customCss, activeThemeScope(appearance)))}
+${wallpaperOpacityCss(appearance.wallpaperOpacity, ".theme-preview-scope[data-theme-custom]")}
+${bubbleOpacityCss(appearance.bubbleOpacity, ".theme-preview-scope[data-theme-custom]")}
+${panelOpacityCss(appearance.panelOpacity, ".theme-preview-scope[data-theme-custom]")}
+${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
+  }, [appearance.themePreset, appearance.customCss, appearance.customThemes, appearance.customCssThemeId, appearance.wallpaperOpacity, appearance.bubbleOpacity, appearance.panelOpacity, appearance.tune?.chatStyle]);
+  const layers = useMemo(() => collectThemeLayers(appearance.customCss), [appearance.customCss]);
   const hasWallpaper = customCssHasWallpaper(appearance.customCss);
+  const chatStyle = resolveEffectiveChatStyle(appearance);
   const panes = [
     { id: "dark", label: "深色", effective: "dark" },
     { id: "light", label: "浅色", effective: "light" }
@@ -509,9 +565,26 @@ flowchart LR
       <div className="theme-preview-header"><span className="theme-preview-dot" /><strong>Pi Desktop</strong><small>深浅模式实时预览</small></div>
       <div className="theme-preview-modes">
         {panes.map((pane) => (
-          <section className="theme-preview-pane theme-preview-scope" data-theme={pane.effective} data-theme-effective={pane.effective} data-theme-preset={appearance.themePreset} data-theme-custom="true" data-theme-wallpaper={hasWallpaper ? "true" : undefined} key={pane.id}>
+          <section className="theme-preview-pane theme-preview-scope" data-theme={pane.effective} data-theme-effective={pane.effective} data-theme-preset={appearance.themePreset} data-theme-custom="true" data-theme-wallpaper={hasWallpaper ? "true" : undefined} data-ui-chat-style={chatStyle} key={pane.id}>
+            {layers.map(({ kind, name }) => (
+              <div key={`${kind}:${name}`} className="theme-preview-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
+            ))}
             <header className="theme-preview-pane-header"><strong>{pane.label}模式</strong><small>富内容输出</small></header>
-            <div className="theme-preview-body"><div className="theme-preview-user-bubble">用户消息：主题色也会实时更新</div><RichContent streaming={false} artifactPrefix={`theme-preview-${pane.id}`} onOpenArtifact={() => undefined}>{previewContent}</RichContent></div>
+            <div className="theme-preview-shell">
+              <aside className="theme-preview-sidebar" aria-hidden="true"><i /><i /><i /></aside>
+              <div className="theme-preview-main">
+                <div className="theme-preview-body">
+                  <div className="theme-preview-user-bubble">用户消息：主题色也会实时更新</div>
+                  <article className="message message-assistant" data-role="assistant">
+                    <AgentAvatar name="Pi" className="message-avatar pi-avatar" part="avatar" />
+                    <div className="message-body message-bubble" data-part="bubble">
+                      <div className="assistant-share-content"><RichContent streaming={false} artifactPrefix={`theme-preview-${pane.id}`} onOpenArtifact={previewOpenArtifact}>{PREVIEW_CONTENT}</RichContent></div>
+                    </div>
+                  </article>
+                </div>
+                <div className="theme-preview-composer" aria-hidden="true"><span /><i /></div>
+              </div>
+            </div>
           </section>
         ))}
       </div>
@@ -536,7 +609,7 @@ function CustomThemeLibrary({ customCss, customThemes, customThemeName, editingC
   return (
     <div className="custom-theme-library">
       <div className="custom-theme-library-heading">
-        <label className="custom-theme-name-field">当前 CSS 主题名称<input value={customThemeName} placeholder="例如：午夜玻璃" onChange={(event) => onNameChange(event.target.value)} /></label>
+        <label className="custom-theme-name-field">当前 CSS 主题名称<input value={customThemeName} placeholder="例如：午夜玻璃" onChange={(event) => onNameChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (customCss.trim()) onSave(); } }} /></label>
         <div className="custom-theme-library-actions"><button className="secondary-button compact-button" type="button" data-control="appearance-save-theme" disabled={!customCss.trim()} onClick={onSave}><Save size={13} />保存当前主题</button><button className="secondary-button compact-button" type="button" title="只导出 CSS 文本；图片/字体资产不包含（主题资产已落盘到 agentDir，可自行复制该目录）" disabled={!customCss.trim()} onClick={onExport}><Download size={13} />导出 CSS</button></div>
       </div>
       {customThemes.length > 0 ? (

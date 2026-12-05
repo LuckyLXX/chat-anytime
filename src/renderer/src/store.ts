@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { applyResumeStatePatch, applyRuntimeStatePatch, applySessionStatePatch } from "../../shared/snapshot-patch";
 import { MAX_SESSION_BASELINES, createSessionBaselineCache } from "../../shared/session-baseline-cache";
 import { DEFAULT_AUTOMATION_CONFIG } from "../../shared/automation";
+import { appearanceCommitOpen, committedAppearance } from "./lib/appearance-commit";
 import type {
   AutomationConfig,
   AutomationQueueState,
@@ -1247,9 +1248,15 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         set({ snapshot: next, parkedPanels, ...(opening !== state.openingSession ? { openingSession: opening } : {}) });
         break;
       }
-      case "settings":
-        set({ settings: message.settings });
+      case "settings": {
+        // 主进程回推的权威快照（settings.save / codex / antigravity 落盘后）。
+        // 设置弹窗开着时**不覆盖 appearance**：那份是外观页正在编辑的草稿，覆盖它等于
+        // 把用户改到一半的东西瞬移回旧值（然后点「保存外观设置」又把旧值写回去）。
+        // 已落盘外观由弹窗自己的保存路径推进（updateAppearanceCommit）。
+        const live = get().settings;
+        set({ settings: appearanceCommitOpen() && committedAppearance() ? { ...message.settings, appearance: live.appearance } : message.settings });
         break;
+      }
       case "session.opening":
         set({ openingSession: { path: message.path, ...(message.sessionId ? { sessionId: message.sessionId } : {}), at: Date.now() } });
         break;

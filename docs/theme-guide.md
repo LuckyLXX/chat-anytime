@@ -125,7 +125,7 @@
 | 模型服务页：新增服务 / 删除服务 / 保存 / 拉取模型 | `model-provider-add` / `model-provider-delete` / `model-save` / `model-refresh` |
 | 模型行：手动添加 / 思考等级 / 思考等级面板开关 | `model-add` / `model-thinking-levels` / `model-thinking-panel` |
 | 技能与工具页：重载资源 / 添加 MCP / 保存 MCP / 添加命令 / 保存命令 | `resource-reload` / `mcp-add` / `mcp-save` / `command-add` / `command-save` |
-| 外观页：导入 CSS / 导入主题目录 / 清空 / 保存当前主题 / 对话阅读形态 / 保存外观设置 | `appearance-import-css` / `appearance-import-theme` / `appearance-clear-css` / `appearance-save-theme` / `appearance-chat-style` / `appearance-save` |
+| 外观页：导入 CSS / 导入主题目录 / 清空 / 保存当前主题 / 对话阅读形态 / 保存外观设置 | `appearance-import-css` / `appearance-import-theme` / `appearance-clear-css` / `appearance-save-theme` / `appearance-chat-style` / `appearance-blur` / `appearance-save` |
 | 顶栏：打开命令面板 | `command-palette-open` |
 | 子智能体页：新建 / 保存 / 内置定义允许浏览器自动化 | `subagent-add` / `subagent-save` / `subagent-browser-tools` |
 | 钩子页：总闸 / 新建 / 保存 / 项目规则信任 / 最近运行记录 / 模板 | `hooks-enable` / `hooks-add` / `hooks-save` / `hooks-trust` / `hooks-run-log` / `hooks-template` |

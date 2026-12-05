@@ -452,7 +452,14 @@ export function migrateInlineThemeAssets(raw: unknown, themesDir: string): Theme
 
   let nextAppearance: Record<string, unknown> = { ...appearance, customThemes: nextThemes };
   if (cssAssets) {
-    const activeId = rawThemes
+    // 活动资产的作用域与渲染端 activeThemeScope 同一口径：优先「编辑来源主题 id」，
+    // 其次 CSS 等值命中的主题 id，否则草稿槽（2026-12-05 之前只看等值，编辑过的
+    // 已存主题会把活动资产写进草稿槽，而渲染端按 id 取图 → 404）。
+    const originId = typeof appearance.customCssThemeId === "string"
+      && rawThemes.some((theme) => isPlainRecord(theme) && theme.id === appearance.customCssThemeId)
+      ? appearance.customCssThemeId
+      : undefined;
+    const activeId = originId ?? rawThemes
       .filter(isPlainRecord)
       .find((theme) => theme.css === appearance.customCss)?.id;
     const scope = typeof activeId === "string" ? themeAssetScopeName(activeId) ?? THEME_ASSET_CURRENT_SCOPE : THEME_ASSET_CURRENT_SCOPE;

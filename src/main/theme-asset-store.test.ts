@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AppearanceSettings } from "../shared/protocol.js";
-import { parseThemeAssetUrl, resolveThemeAssetUrls } from "../shared/theme-assets.js";
+import { parseThemeAssetUrl, resolveThemeAssetUrls, activeThemeScope } from "../shared/theme-assets.js";
 import { readSettingsFile, settingsPath, appearanceAssetsPath, writeSettingsFile } from "./settings-store.js";
 import { migrateSettings } from "./settings.js";
 import {
@@ -216,6 +216,22 @@ describe("promoteThemeScope / reconcileThemeAssetDirs：草稿槽与主题目录
     reconcileThemeAssetDirs(themesDir, previous, next);
     expect(existsSync(join(themesDir, "current"))).toBe(false);
     expect(existsSync(join(themesDir, "custom-a"))).toBe(true);
+    rmSync(work, { recursive: true, force: true });
+  });
+
+  it("编辑已保存主题的 CSS（文本已不等值）→ 资产留在主题目录，草稿槽不误删主题目录（回归：壁纸 404）", () => {
+    const work = tempDir("pi-theme-reconcile-edit-");
+    const themesDir = themeAssetsDirFor(join(work, "agent"));
+    writeFile(themesDir, "custom-a/bg.png", PNG_BYTES);
+    const previous = appearanceOf([{ id: "custom-a", css: "A" }]);
+    // 文本域改了一个字符：CSS 不再等值，但 customCssThemeId 仍指向 custom-a。
+    const next: AppearanceSettings = { ...appearanceOf([{ id: "custom-a", css: "A" }]), customCss: "A /* 改过 */ :root { --chat-bg-image: url(bg.png); }", customCssThemeId: "custom-a" };
+    reconcileThemeAssetDirs(themesDir, previous, next);
+    expect(existsSync(join(themesDir, "custom-a", "bg.png"))).toBe(true);
+    // 作用域跟着主题 id 走 → 草稿槽视为无用，清掉；主题目录绝不能被当孤儿删掉。
+    expect(existsSync(join(themesDir, "current"))).toBe(false);
+    expect(activeThemeScope(next)).toBe("custom-a");
+    expect(resolveThemeAssetUrls(next.customCss, activeThemeScope(next))).toContain("/custom-a/");
     rmSync(work, { recursive: true, force: true });
   });
 });

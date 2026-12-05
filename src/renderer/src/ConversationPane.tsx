@@ -119,6 +119,7 @@ import { isAutomationSessionSummary } from "../../shared/session-origin";
 import { AgentAvatar } from "./components/AgentAvatar";
 import { selectableCatalogModels } from "./lib/model-list";
 import { currentQuestionRequest, useDesktopStore } from "./store";
+import { committedAppearance } from "./lib/appearance-commit";
 import { PanelDock } from "./PanelDock";
 import { TeamStrip } from "./components/TeamStrip";
 import { TeamBoard } from "./components/TeamBoard";
@@ -2867,7 +2868,9 @@ export const ConversationPane = memo(function ConversationPane({
     const nextSettings = { ...settings, accessMode: value };
     useDesktopStore.setState({ settings: nextSettings });
     try {
-      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
+      // 设置弹窗开着时（正常点不到这里，但程序化触发可能发生）不能把外观草稿顺手写盘：
+      // 只提交「已落盘外观」，弹窗关闭时 = store 本身（见 lib/appearance-commit.ts）。
+      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: committedAppearance() ?? nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
     } catch (error) {
       useDesktopStore.setState({ settings: previousSettings });
       onActionError(error instanceof Error ? error.message : "访问模式切换失败");
