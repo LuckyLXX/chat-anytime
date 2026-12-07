@@ -1,14 +1,21 @@
-import { mkdtemp, readdir, readFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { saveBrowserScreenshot } from "./browser-screenshot.js";
 
 const SCREENSHOT_PATTERN = /^browser-.*\.(png|jpg)$/u;
+const createdTempDirs: string[] = [];
 
 async function workspace(): Promise<string> {
-  return mkdtemp(join(tmpdir(), "pidesktop-shot-"));
+  const dir = await mkdtemp(join(tmpdir(), "pidesktop-shot-"));
+  createdTempDirs.push(dir);
+  return dir;
 }
+
+afterEach(async () => {
+  await Promise.all(createdTempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
 
 describe("saveBrowserScreenshot", () => {
   it("writes the capture into .pidesktop/screenshots and returns a workspace-relative path", async () => {
