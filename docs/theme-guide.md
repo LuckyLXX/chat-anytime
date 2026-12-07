@@ -33,7 +33,7 @@
 
 类名属于实现细节，可能随版本变化；以下属性是稳定契约，结构化主题请只依赖它们：
 
-**区域钩子 `data-pane`**：`sidebar` `topbar` `workspace` `work-area` `conversation` `timeline` `composer` `composer-status-stack` `task-panel` `memory-panel` `preview` `terminal` `ssh` `ssh-files` `question-panel` `settings-dialog` `permission-dialog` `landing` `turn-minimap` `markdown-outline` `gallery-menu` `gallery-wall` `gallery-services` `automation-settings` `automation-dialog` `automation-center` `memory-center` `context-center` `agent-settings` `general-settings` `model-settings` `resource-settings` `skill-store` `intranet-skill-store` `im-channel-settings` `appearance-settings` `subagent-settings` `hooks-settings` `usage-settings` `personal-drawer` `personal-worker-banner` `personal-settings`
+**区域钩子 `data-pane`**：`sidebar` `topbar` `workspace` `work-area` `conversation` `timeline` `composer` `composer-status-stack` `task-panel` `memory-panel` `preview` `terminal` `ssh` `ssh-files` `question-panel` `settings-dialog` `permission-dialog` `landing` `turn-minimap` `markdown-outline` `gallery-menu` `gallery-wall` `gallery-services` `automation-settings` `automation-dialog` `automation-center` `memory-center` `context-center` `agent-settings` `general-settings` `model-settings` `resource-settings` `skill-store` `intranet-skill-store` `im-channel-settings` `appearance-settings` `theme-store` `subagent-settings` `hooks-settings` `usage-settings` `personal-drawer` `personal-worker-banner` `personal-settings`
 
 > `landing` 是空态构图（未打开工作区 / 未开始对话时的居中提示块，含图标与主按钮），主题可据其做"着陆页"式重设计。
 
@@ -78,7 +78,7 @@
 
 > `hooks-settings` 是设置页「钩子」tab（2026-09-23 重设计）——`.resource-page` 骨架，页头右侧是「启用钩子」总闸（`data-control="hooks-enable"`，`data-control="hooks-add"` 是新建）；正文两张卡片（规则 / 新建·编辑），规则卡里 `.hook-event-legend` 是事件说明表；项目级规则显示指纹审批状态，`data-control="hooks-trust"` 用于批准或撤销信任；每条规则行内显示最近一次运行（来源/耗时/摘要，`.hook-run-status`）与 `data-control="hooks-run-log"` 展开的最近 3 次记录；新建卡顶部是模板区 `.hook-templates`（`data-control="hooks-template"`）；底部动作条同 `subagent-settings`。
 
-> `appearance-settings` 是设置页「外观」tab（2026-09-23 重设计，2026-11-30 补齐统一页头 `.appearance-page-head`）——两列：左列四张 `.appearance-card`（默认主题 / 界面微调 / 透明度 / 自定义 CSS）+ 右列 sticky 实时预览（`.appearance-preview`，列宽 `minmax(340px, 46%)`，`.theme-preview-body` 高 460px）+ 固定底栏 `.appearance-page-footer`。
+> `appearance-settings` 是设置页「外观」tab（2026-09-23 重设计，2026-11-30 补齐统一页头 `.appearance-page-head`，2026-12-06 将主题切换与导入收拢进独立「主题商店」弹窗）——两列：左列四张 `.appearance-card`（默认主题 / 主题商店入口 / 界面微调 / 透明度）+ 右列 sticky 实时预览（`.appearance-preview`，列宽 `minmax(340px, 46%)`，`.theme-preview-body` 高 460px）+ 固定底栏 `.appearance-page-footer`。`theme-store` 是「主题商店」弹窗（`data-pane="theme-store"`，位于设置弹窗上层 `z-index: 60`），每卡上方展示浅色 / 深色壁纸，下方展示对应气泡配色，支持一键导入 CSS / 主题目录、点选即时预览与点「应用」（`data-control="theme-store-apply"`）落盘。
 
 > `usage-settings` 是设置页「用量统计」tab（2026-09-23 重设计）——纯只读页：顶部固定条（标题 + 范围筛选 `data-control="usage-agent-filter"` + 刷新）+ 可滚动正文（三张总览卡 `.usage-summary-card` + 四张 `.usage-card`：活跃热力 / 按天 / 按模型 / 最近会话）；**没有操作条**。
 
@@ -125,7 +125,7 @@
 | 模型服务页：新增服务 / 删除服务 / 保存 / 拉取模型 | `model-provider-add` / `model-provider-delete` / `model-save` / `model-refresh` |
 | 模型行：手动添加 / 思考等级 / 思考等级面板开关 | `model-add` / `model-thinking-levels` / `model-thinking-panel` |
 | 技能与工具页：重载资源 / 添加 MCP / 保存 MCP / 添加命令 / 保存命令 | `resource-reload` / `mcp-add` / `mcp-save` / `command-add` / `command-save` |
-| 外观页：导入 CSS / 导入主题目录 / 清空 / 保存当前主题 / 对话阅读形态 / 保存外观设置 | `appearance-import-css` / `appearance-import-theme` / `appearance-clear-css` / `appearance-save-theme` / `appearance-chat-style` / `appearance-blur` / `appearance-save` |
+| 外观页与主题商店：打开主题商店 / 应用主题 / 导入 CSS / 导入主题目录 / 清空 / 保存当前主题 / 对话阅读形态 / 模糊特效 / 保存外观设置 | `appearance-open-theme-store` / `theme-store-apply` / `appearance-import-css` / `appearance-import-theme` / `appearance-clear-css` / `appearance-save-theme` / `appearance-chat-style` / `appearance-blur` / `appearance-save` |
 | 顶栏：打开命令面板 | `command-palette-open` |
 | 子智能体页：新建 / 保存 / 内置定义允许浏览器自动化 | `subagent-add` / `subagent-save` / `subagent-browser-tools` |
 | 钩子页：总闸 / 新建 / 保存 / 项目规则信任 / 最近运行记录 / 模板 | `hooks-enable` / `hooks-add` / `hooks-save` / `hooks-trust` / `hooks-run-log` / `hooks-template` |

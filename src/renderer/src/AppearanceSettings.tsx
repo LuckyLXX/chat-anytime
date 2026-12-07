@@ -1,77 +1,52 @@
-import { Download, RotateCcw, Save, Trash2 } from "lucide-react";
+import { Palette, RotateCcw } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type {
   AppearanceBlurMode,
   AppearanceSettings as AppearanceSettingsValue,
-  CustomThemeDefinition,
   DesktopSettings,
   InterfaceTuning,
   ThemeMode
 } from "../../shared/protocol";
-import { RichContent } from "./components/RichContent";
-import { AgentAvatar } from "./components/AgentAvatar";
 import { activeThemeScope, resolveThemeAssetUrls } from "../../shared/theme-assets";
-import type { ThemeImportOutcome } from "../../shared/theme-assets";
+import { AgentAvatar } from "./components/AgentAvatar";
+import { RichContent } from "./components/RichContent";
+import { ThemeStoreDialog } from "./components/ThemeStoreDialog";
 import { BUILTIN_THEMES, bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
 import { customCssHasWallpaper, resolveEffectiveChatStyle } from "./lib/theme-runtime";
+import { STORE_BUILTIN_THEMES, buildThemeStoreItems, extractThemePalette, resolveActiveStoreTheme } from "./lib/theme-store";
 import { useDesktopStore } from "./store";
 
 /**
- * 外观页（设置页「外观」tab，2026-09-23 从 App.tsx 抽出并重排）。
+ * 外观页（设置页「外观」tab）。
  *
- * 原实现塞在 App.tsx 里：`<form className="appearance-settings">` 内一段
- * `appearance-grid`（左内容 / 右预览）+ 页尾的自定义 CSS 与主题库，全部字段共用
- * `.settings-dialog label` 的 `margin: 15px 18px` 与一串自带 18px 外边距的旧类
- * （.theme-color-settings / .custom-css-heading / .custom-theme-library…），保存钮
- * 在滚动内容尾部；预览列宽是 `minmax(230px, 34%)`，在 920px 弹窗里实际只有
- * 约 230px 宽（深浅两栏各 115px）。
- *
- * 本轮按分区卡片体系重排：
- * ① 左列四张卡片：主题与预设 / 界面微调 / 透明度 / 自定义 CSS（含主题库）；
- * ② 右列预览改为 sticky 常驻并加宽——弹窗在本页也走 settings-wide（1080px），
- *    预览列 `minmax(340px, 46%)`，预览体高度 390→460（用户要求「预览稍微大一点」）；
- * ③ 「取消 / 保存外观设置」固定在弹窗底部，滚动收进 `.appearance-page-body`；
- * ④ 新增主题钩子 `data-pane="appearance-settings"` 与 data-control
- *    "appearance-import-css" / "appearance-import-theme" / "appearance-clear-css"
- *    / "appearance-save-theme" / "appearance-save"。
- *
- * 数据流与旧实现一致：即时生效的字段仍直接写 store（取消对话框由父级
- * initialSettingsRef 回滚），提交仍是 `appearance.save` 整包发 settings.appearance。
- * 壁纸判定（customCssHasWallpaper）抽到 lib/theme-runtime.ts，App 外壳与本页同源引用。
- *
- * 2026-09-26 主题资产落磁盘：导入不再由渲染端读目录/读文件——`themeImport(kind)`
- * 让主进程弹对话框、读盘、把 CSS 引用的资产写进 `<agentDir>/pidesktop-themes/current/`，
- * 本页只拿 CSS 文本与统计（资产落盘数/未命中的引用）；`themePromote(id)` 在「保存当前
- * 主题」时把草稿槽归到该主题 id 下。资产全程不过渲染端、不过 IPC。
- *
- * 刻意移除：本页原先重复的「展示思考过程」开关（通用页「界面」卡已声明归属）。
+ * 分区结构：
+ * ① 左列四张卡片：默认主题 / 主题商店入口 / 界面微调 / 透明度；
+ * ② 右列 sticky 实时预览（`.appearance-preview`）；
+ * ③ 自定义主题与 CSS 管理独立收拢到「主题商店」弹窗（`ThemeStoreDialog.tsx`），
+ *    在商店里可按卡片浏览内置与自定义主题、查看背景配色标注、实时切换并点击「应用」落盘；
+ * ④ 「取消 / 保存外观设置」固定在底部，提交走 `appearance.save`。
  */
 
 interface AppearanceSettingsProps {
   settings: DesktopSettings;
   /** 「保存外观设置」提交后回调：父级刷新回滚基线并关闭弹窗。 */
   onSaved(nextSettings: DesktopSettings): void;
+  /** 主题商店「应用」落盘后回调：推进已提交外观基线，但不关闭设置弹窗。 */
+  onThemeApplied?(nextSettings: DesktopSettings): void;
   /** 「取消」：父级回滚到打开时的设置快照并关闭弹窗。 */
   onCancel(): void;
 }
 
-export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSettingsProps): ReactNode {
+export function AppearanceSettings({ settings, onSaved, onThemeApplied, onCancel }: AppearanceSettingsProps): ReactNode {
   const [opacityMode, setOpacityMode] = useState<ThemeMode>(() => {
     const { theme } = settings.appearance;
     if (theme === "light") return "light";
     if (theme === "dark") return "dark";
     return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   });
-  const [themeImportError, setThemeImportError] = useState<string>();
-  const [themeImportNote, setThemeImportNote] = useState<string>();
-  const [themeImporting, setThemeImporting] = useState(false);
+  const [themeStoreOpen, setThemeStoreOpen] = useState(false);
   const [appearanceSaveError, setAppearanceSaveError] = useState<string>();
   const [appearanceSaving, setAppearanceSaving] = useState(false);
-  const initialCustomTheme = settings.appearance.customThemes.find((theme) => theme.css === settings.appearance.customCss);
-  const [customThemeName, setCustomThemeName] = useState(initialCustomTheme?.name ?? "");
-  const [editingCustomThemeId, setEditingCustomThemeId] = useState<string | undefined>(
-    initialCustomTheme?.id ?? settings.appearance.customCssThemeId
-  );
 
   const appearance = settings.appearance;
   const effectiveThemeMode: ThemeMode = appearance.theme === "light"
@@ -88,6 +63,17 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
   const panelOpacityOverride = appearance.panelOpacity?.[opacityMode];
   const panelOpacity = panelOpacityOverride ?? DEFAULT_PANEL_OPACITY;
   const panelOpacityPercent = Math.round(panelOpacity * 100);
+
+  const storeItems = useMemo(() => buildThemeStoreItems(appearance.customThemes), [appearance.customThemes]);
+  const activeStoreMatch = useMemo(() => resolveActiveStoreTheme(appearance, effectiveThemeMode, storeItems), [appearance, effectiveThemeMode, storeItems]);
+  const activeStorePalette = useMemo(
+    () => extractThemePalette(
+      appearance.customCss,
+      effectiveThemeMode,
+      activeStoreMatch?.item.assetScope ?? activeThemeScope(appearance)
+    ),
+    [appearance, effectiveThemeMode, activeStoreMatch]
+  );
 
   /** 即时生效的草稿写入（细节同旧实现：整包替换 appearance，取消由父级快照回滚）。 */
   function updateAppearance(patch: Partial<AppearanceSettingsValue>): void {
@@ -153,92 +139,6 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
     updateAppearance(Object.keys(panelOpacity).length > 0 ? { panelOpacity } : { panelOpacity: undefined });
   }
 
-  /**
-   * 导入主题（目录 / 单个 CSS）：**全部文件工作在主进程**——它弹选择对话框、读盘、
-   * 按 CSS 里的安全相对引用把资产写进草稿槽 `<agentDir>/pidesktop-themes/current/`，
-   * 渲染端只拿到 CSS 文本与统计（导入不再由渲染端读盘：资产全程不过渲染端、不过 IPC）。
-   */
-  async function importTheme(kind: "dir" | "css"): Promise<void> {
-    setThemeImportError(undefined);
-    setThemeImportNote(undefined);
-    setThemeImporting(true);
-    try {
-      const result = await window.piDesktop.themeImport(kind);
-      if (!result.ok) {
-        if (!result.canceled) setThemeImportError(result.message ?? "主题导入失败");
-        return;
-      }
-      setCustomThemeName(result.name ?? "");
-      setEditingCustomThemeId(undefined);
-      // 新导入的是独立草稿（资产在草稿槽 current/），与库里任何主题无关。
-      updateAppearance({ customCss: result.css ?? "", customCssThemeId: undefined });
-      setThemeImportNote(importSummary(result));
-    } catch (error) {
-      setThemeImportError(error instanceof Error ? error.message : "主题导入失败");
-    } finally {
-      setThemeImporting(false);
-    }
-  }
-
-  function saveCustomTheme(): void {
-    const css = settings.appearance.customCss;
-    if (!css.trim()) return;
-    const currentThemes = settings.appearance.customThemes;
-    const existingIndex = editingCustomThemeId ? currentThemes.findIndex((theme) => theme.id === editingCustomThemeId) : -1;
-    const existing = existingIndex >= 0 ? currentThemes[existingIndex] : undefined;
-    const nextTheme: CustomThemeDefinition = {
-      id: existing?.id ?? createCustomThemeId(),
-      name: customThemeName.trim() || existing?.name || `自定义主题 ${currentThemes.length + 1}`,
-      css
-    };
-    const nextThemes = existingIndex >= 0
-      ? currentThemes.map((theme, index) => index === existingIndex ? nextTheme : theme)
-      : [...currentThemes, nextTheme];
-    setEditingCustomThemeId(nextTheme.id);
-    setCustomThemeName(nextTheme.name);
-    updateAppearance({ customThemes: nextThemes, customCssThemeId: nextTheme.id });
-    setThemeImportNote(undefined);
-    // 活动资产从草稿槽 current/ 归到 <id>/ **立刻做**：作用域已随 customCssThemeId 变成
-    // 主题 id，等到「保存外观设置」才归位的话，这中间壁纸会 404。
-    void window.piDesktop.themePromote(nextTheme.id).catch(() => undefined);
-  }
-
-  function applyCustomTheme(theme: CustomThemeDefinition): void {
-    setEditingCustomThemeId(theme.id);
-    setCustomThemeName(theme.name);
-    setThemeImportNote(undefined);
-    updateAppearance({ customCss: theme.css, customCssThemeId: theme.id });
-  }
-
-  function deleteCustomTheme(theme: CustomThemeDefinition): void {
-    const nextThemes = settings.appearance.customThemes.filter((item) => item.id !== theme.id);
-    // 只有「当前生效的 CSS 就是这条主题」才连带清空编辑器（那是用户正在看的东西）。
-    // 「正在编辑它但 CSS 已改过」不能清：用户在文本域里写了半天，删的是库条目，不是草稿
-    // （2026-12-05 修：原先 isActive 把 editingCustomThemeId 也算上，一删就把编辑器清空）。
-    const isLive = settings.appearance.customCss === theme.css;
-    setEditingCustomThemeId(isLive ? undefined : editingCustomThemeId);
-    if (isLive) {
-      setCustomThemeName("");
-      updateAppearance({ customCss: "", customCssThemeId: undefined, customThemes: nextThemes });
-      return;
-    }
-    // 资产作用域跟着编辑来源走：来源被删了就落回「按 CSS 文本等值判定」。
-    const originDropped = settings.appearance.customCssThemeId === theme.id;
-    updateAppearance({ customThemes: nextThemes, ...(originDropped ? { customCssThemeId: undefined } : {}) });
-  }
-
-  function exportCustomCss(): void {
-    const css = settings.appearance.customCss;
-    if (!css.trim()) return;
-    const fileName = `${(customThemeName.trim() || "chatanytime-theme").replace(/[<>:"/\\|?*\x00-\x1F]/gu, "-").slice(0, 80)}.css`;
-    const url = URL.createObjectURL(new Blob([css], { type: "text/css;charset=utf-8" }));
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = fileName;
-    anchor.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
-  }
-
   async function onSubmit(event: FormEvent): Promise<void> {
     event.preventDefault();
     if (appearanceSaving) return;
@@ -257,19 +157,26 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
     }
   }
 
+  const activeThemeLabel = activeStoreMatch
+    ? `${activeStoreMatch.item.name}${activeStoreMatch.modified ? "（已修改）" : ""}`
+    : "未保存的自定义主题";
+  const activeThemeBadge = activeStoreMatch
+    ? (activeStoreMatch.item.source === "builtin" ? activeStoreMatch.item.tags[0] ?? "内置" : "自定义")
+    : "草稿";
+
   return (
     <form className="appearance-page" data-pane="appearance-settings" onSubmit={onSubmit}>
       <header className="appearance-page-head">
         <span className="appearance-page-title">
           <strong>外观与主题</strong>
-          <small>选择明暗模式、微调密度与圆角、调整透明度或加载自定义 CSS，右侧实时预览</small>
+          <small>选择明暗模式、从主题商店一键切换主题，或微调密度、圆角与透明度，右侧实时预览</small>
         </span>
       </header>
       <div className="appearance-page-body">
         <div className="appearance-columns">
           <div className="appearance-column">
             <section className="appearance-card" aria-label="默认主题">
-              <div className="appearance-card-head"><strong>默认主题</strong><small>内置默认浅色与默认黑色双主题，可跟随系统自动切换；自定义 CSS 可叠加或覆盖</small></div>
+              <div className="appearance-card-head"><strong>默认主题</strong><small>内置默认浅色与默认黑色双主题，可跟随系统自动切换；可在主题商店中叠加或切换其它主题</small></div>
               <div className="appearance-card-body">
                 <div className="appearance-field">
                   <span>外观模式</span>
@@ -337,6 +244,68 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="appearance-card" aria-label="主题商店">
+              <div className="appearance-card-head">
+                <strong>主题商店</strong>
+                <small>浏览内置主题与自定义主题，预览背景配色并一键应用</small>
+              </div>
+              <div className="appearance-card-body">
+                <div className="theme-store-entry">
+                  <div className="theme-store-entry-info">
+                    <div className="theme-store-entry-title">
+                      <strong>{activeThemeLabel}</strong>
+                      <span className="builtin-theme-badge">{activeThemeBadge}</span>
+                    </div>
+                    <small>
+                      已内置 {STORE_BUILTIN_THEMES.length} 套主题 · 我的主题 {appearance.customThemes.length} 套
+                    </small>
+                    <div className="theme-store-entry-bubbles" aria-label="当前主题气泡配色">
+                      <span
+                        className="theme-store-entry-bubble user"
+                        style={{
+                          backgroundColor: activeStorePalette.userBubble,
+                          borderColor: activeStorePalette.userBubbleBorder,
+                          color: activeStorePalette.textOnUserBubble
+                        }}
+                      >
+                        用户气泡
+                      </span>
+                      <span
+                        className="theme-store-entry-bubble ai"
+                        style={{
+                          backgroundColor: activeStorePalette.aiBubble,
+                          borderColor: activeStorePalette.aiBubbleBorder,
+                          color: activeStorePalette.text
+                        }}
+                      >
+                        <i style={{ backgroundColor: activeStorePalette.accent }} aria-hidden="true" />
+                        AI 气泡
+                      </span>
+                    </div>
+                  </div>
+                  <div className="theme-store-entry-actions">
+                    <button
+                      type="button"
+                      className="primary-button compact-button"
+                      data-control="appearance-open-theme-store"
+                      onClick={() => setThemeStoreOpen(true)}
+                    >
+                      <Palette size={14} />打开主题商店
+                    </button>
+                    {appearance.customCss.trim().length > 0 && (
+                      <button
+                        type="button"
+                        className="secondary-button compact-button"
+                        onClick={() => updateAppearance({ customCss: "", customCssThemeId: undefined })}
+                      >
+                        恢复默认
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -412,25 +381,7 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
                 <div className="theme-opacity-row"><label htmlFor="theme-bubble-opacity">气泡透明度</label><input id="theme-bubble-opacity" type="range" min="40" max="100" step="1" value={bubbleOpacityPercent} aria-valuetext={`${bubbleOpacityPercent}%`} onChange={(event) => updateBubbleOpacity(Number(event.target.value) / 100)} /><output>{bubbleOpacityPercent}%</output><button className="icon-button theme-color-reset" type="button" disabled={bubbleOpacityOverride === undefined} title="恢复默认气泡透明度（80%）" aria-label="恢复默认气泡透明度" onClick={resetBubbleOpacity}><RotateCcw size={14} /></button></div>
                 <div className="theme-opacity-row"><label htmlFor="theme-panel-opacity">面板透明度</label><input id="theme-panel-opacity" type="range" min="40" max="100" step="1" value={panelOpacityPercent} aria-valuetext={`${panelOpacityPercent}%`} onChange={(event) => updatePanelOpacity(Number(event.target.value) / 100)} /><output>{panelOpacityPercent}%</output><button className="icon-button theme-color-reset" type="button" disabled={panelOpacityOverride === undefined} title="恢复默认面板透明度（100%）" aria-label="恢复默认面板透明度" onClick={resetPanelOpacity}><RotateCcw size={14} /></button></div>
                 <p className="appearance-hint">颜色完全由主题 CSS 决定，主题未设置壁纸时背景透明度不生效。</p>
-              </div>
-            </section>
-
-            <section className="appearance-card" aria-label="自定义 CSS">
-              <div className="appearance-card-head">
-                <strong>自定义 CSS</strong>
-                <small>原样应用（只做旧变量别名映射与模式选择器重定作用域）</small>
-                <span className="appearance-card-actions">
-                  <button className="secondary-button compact-button" type="button" data-control="appearance-import-css" disabled={themeImporting} onClick={() => void importTheme("css")}>导入 CSS</button>
-                  <button className="secondary-button compact-button" type="button" data-control="appearance-import-theme" disabled={themeImporting} onClick={() => void importTheme("dir")}>导入主题目录</button>
-                  <button className="secondary-button compact-button" type="button" data-control="appearance-clear-css" onClick={() => { setEditingCustomThemeId(undefined); setCustomThemeName(""); setThemeImportError(undefined); setThemeImportNote(undefined); updateAppearance({ customCss: "", customCssThemeId: undefined }); }}>清空</button>
-                </span>
-              </div>
-              <div className="appearance-card-body">
-                <label className="custom-css-field"><textarea value={settings.appearance.customCss} spellCheck={false} rows={10} placeholder={":root[data-theme-effective=\"dark\"] {\n  --accent: #8b5cf6;\n}"} aria-label="自定义 CSS" onChange={(event) => updateAppearance({ customCss: event.target.value })} /></label>
-                {themeImportError && <p className="form-error appearance-import-error">{themeImportError}</p>}
-                {themeImportNote && <p className="appearance-hint appearance-import-note">{themeImportNote}</p>}
                 {appearanceSaveError && <p className="form-error appearance-import-error" role="alert">{appearanceSaveError}</p>}
-                <CustomThemeLibrary customCss={settings.appearance.customCss} customThemes={settings.appearance.customThemes} customThemeName={customThemeName} editingCustomThemeId={editingCustomThemeId} onNameChange={setCustomThemeName} onSave={saveCustomTheme} onExport={exportCustomCss} onApply={applyCustomTheme} onDelete={deleteCustomTheme} />
               </div>
             </section>
           </div>
@@ -443,6 +394,14 @@ export function AppearanceSettings({ settings, onSaved, onCancel }: AppearanceSe
         <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
         <button className="primary-button" type="submit" data-control="appearance-save" disabled={appearanceSaving}>{appearanceSaving ? "保存中…" : "保存外观设置"}</button>
       </footer>
+
+      <ThemeStoreDialog
+        open={themeStoreOpen}
+        settings={settings}
+        effectiveMode={effectiveThemeMode}
+        onApplied={(nextSettings) => onThemeApplied?.(nextSettings)}
+        onClose={() => setThemeStoreOpen(false)}
+      />
     </form>
   );
 }
@@ -530,20 +489,10 @@ function previewOpenArtifact(): void {
 }
 
 /**
- * 主题预览（从 App.tsx 平移，仅本页使用）：深浅两栏共用同一份富内容。
- *
- * 2026-12-05 改造：原先每栏只有「1 个用户气泡 + 裸 Markdown」，于是四项外观能力在预览里
- * **完全看不出来**——对话阅读形态（规则挂在 assistant 气泡上）、气泡透明度（同上）、面板
- * 透明度（挂在侧栏 / 输入框上）、主题装饰层（`--pi-layer-*` / `--pi-overlay-*`）。现在每栏
- * 是一套迷你外壳：迷你侧栏 + assistant 气泡（真实 `.message-assistant` / `data-role` /
- * `data-part` 结构）+ 输入框骨架 + 装饰层，并把**生效**的阅读形态写进 `data-ui-chat-style`
- * （与 App 写 `<html>` 的口径同源），让「右侧实时预览」名副其实。
+ * 主题预览（深浅两栏共用同一份富内容）。
  */
 function ThemePreview({ appearance }: { appearance: AppearanceSettingsValue }): ReactNode {
   const previewCss = useMemo(() => {
-    // 阅读形态覆盖：显式选择原样注入（与 App 同一口径）；「跟随主题」时真实界面走
-    // `html[data-ui-chat-style="editorial"]` 的全局规则，而预览栏不是 <html>，那组规则够不着，
-    // 所以这里按**生效**形态补一条 editorial 覆盖，否则「跟随主题 + 内置主题」在预览里仍显示卡片。
     const chatStyle = appearance.tune?.chatStyle ?? (resolveEffectiveChatStyle(appearance) === "editorial" ? "editorial" : undefined);
     return `${themePreviewCss(appearance.themePreset)}
 ${scopeCustomThemeCssForPreview(resolveThemeAssetUrls(appearance.customCss, activeThemeScope(appearance)))}
@@ -590,62 +539,4 @@ ${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
       </div>
     </div>
   );
-}
-
-interface CustomThemeLibraryProps {
-  customCss: string;
-  customThemes: CustomThemeDefinition[];
-  customThemeName: string;
-  editingCustomThemeId?: string;
-  onNameChange(name: string): void;
-  onSave(): void;
-  onExport(): void;
-  onApply(theme: CustomThemeDefinition): void;
-  onDelete(theme: CustomThemeDefinition): void;
-}
-
-/** 自定义主题库（从 App.tsx 平移，仅本页使用）。 */
-function CustomThemeLibrary({ customCss, customThemes, customThemeName, editingCustomThemeId, onNameChange, onSave, onExport, onApply, onDelete }: CustomThemeLibraryProps): ReactNode {
-  return (
-    <div className="custom-theme-library">
-      <div className="custom-theme-library-heading">
-        <label className="custom-theme-name-field">当前 CSS 主题名称<input value={customThemeName} placeholder="例如：午夜玻璃" onChange={(event) => onNameChange(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (customCss.trim()) onSave(); } }} /></label>
-        <div className="custom-theme-library-actions"><button className="secondary-button compact-button" type="button" data-control="appearance-save-theme" disabled={!customCss.trim()} onClick={onSave}><Save size={13} />保存当前主题</button><button className="secondary-button compact-button" type="button" title="只导出 CSS 文本；图片/字体资产不包含（主题资产已落盘到 agentDir，可自行复制该目录）" disabled={!customCss.trim()} onClick={onExport}><Download size={13} />导出 CSS</button></div>
-      </div>
-      {customThemes.length > 0 ? (
-        <div className="custom-theme-list">
-          {customThemes.map((theme) => (
-            <div className={`custom-theme-item${editingCustomThemeId === theme.id ? " active" : ""}`} key={theme.id}>
-              <button className="custom-theme-select" type="button" onClick={() => onApply(theme)}>
-                <span className="custom-theme-swatch" aria-hidden="true" />
-                <span><strong>{theme.name}</strong><small>{theme.css.trim().split("\n")[0]?.slice(0, 56) || "空 CSS"}</small></span>
-              </button>
-              <button className="icon-button custom-theme-delete" type="button" title={`删除主题 ${theme.name}`} aria-label={`删除主题 ${theme.name}`} onClick={() => onDelete(theme)}><Trash2 size={14} /></button>
-            </div>
-          ))}
-        </div>
-      ) : <p className="custom-theme-empty">保存后的 CSS 主题会出现在这里，可随时点击切换并实时预览。</p>}
-    </div>
-  );
-}
-
-function createCustomThemeId(): string {
-  if (typeof globalThis.crypto?.randomUUID === "function") return `custom-${globalThis.crypto.randomUUID()}`;
-  return `custom-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-/** 导入结果的一句话摘要（资产落盘统计 + 未命中的引用 + 下一步提示）。 */
-function importSummary(result: ThemeImportOutcome): string {
-  const parts: string[] = [];
-  parts.push(result.assetCount ? `已落盘 ${result.assetCount} 个资产（${formatBytes(result.bytes ?? 0)}）` : "主题未引用资产文件");
-  if (result.missing?.length) parts.push(`有 ${result.missing.length} 个引用没找到：${result.missing.slice(0, 3).join("、")}`);
-  if (result.skipped?.length) parts.push(`已跳过不支持的格式：${result.skipped.slice(0, 3).join("、")}`);
-  parts.push("点「保存当前主题」收进主题库");
-  return parts.join("；");
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }

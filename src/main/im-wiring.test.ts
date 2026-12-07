@@ -310,10 +310,10 @@ describe("主题契约五处镜像", () => {
       expect(themeVariables).toContain(control);
       expect(themeCheck).toContain(`"${control}"`);
     }
-    expect(themeSkill).toContain("主要区域（41）");
-    expect(themeSkill).toContain("关键控件（144）");
-    expect(themeVariables).toContain("`data-pane`（41）");
-    expect(themeVariables).toContain("`data-control`（144）");
+    expect(themeSkill).toContain("主要区域（42）");
+    expect(themeSkill).toContain("关键控件（146）");
+    expect(themeVariables).toContain("`data-pane`（42）");
+    expect(themeVariables).toContain("`data-control`（146）");
     expect(themeCheck).toContain('"im-channel-settings"');
     expect(themeCheck).toContain('"im-channel-enable"');
   });

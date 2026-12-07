@@ -147,8 +147,8 @@ describe("渲染端接线", () => {
       expect(read(mirror)).toContain("intranet-skill-store");
     }
     const skillDoc = read("../../resources/skills/pidesktop-theme-creator/SKILL.md");
-    expect(skillDoc).toContain("主要区域（41）");
-    expect(skillDoc).toContain("关键控件（144）");
+    expect(skillDoc).toContain("主要区域（42）");
+    expect(skillDoc).toContain("关键控件（146）");
     const checkTheme = read("../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py");
     expect(checkTheme).toContain('"intranet-store-url"');
   });

@@ -23,6 +23,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const read = (relative: string): string => readFileSync(join(here, relative), "utf8").replace(/\r\n?/gu, "\n");
 
 const appearance = read("../renderer/src/AppearanceSettings.tsx");
+const themeStore = read("../renderer/src/components/ThemeStoreDialog.tsx");
 const app = read("../renderer/src/App.tsx");
 const store = read("../renderer/src/store.ts");
 const general = read("../renderer/src/GeneralSettings.tsx");
@@ -46,27 +47,26 @@ describe("② 资产作用域跟编辑来源主题 id（改一个字符不再 40
     expect(protocol).toContain("customCssThemeId?: string;");
   });
 
-  it("应用 / 保存 / 导入 / 清空 / 删除都维护 customCssThemeId", () => {
-    expect(appearance).toContain("updateAppearance({ customCss: theme.css, customCssThemeId: theme.id })");
-    expect(appearance).toContain("updateAppearance({ customThemes: nextThemes, customCssThemeId: nextTheme.id })");
-    expect(appearance).toContain("updateAppearance({ customCss: result.css ?? \"\", customCssThemeId: undefined })");
+  it("应用 / 导入 / 删除 / 恢复默认都维护 customCssThemeId", () => {
+    expect(themeStore).toContain("updateAppearance({ customCss: theme.css, customCssThemeId: theme.id })");
+    expect(themeStore).toContain("updateAppearance({ customThemes: nextThemes, customCss: nextTheme.css, customCssThemeId: nextTheme.id })");
+    expect(themeStore).toContain("updateAppearance({ customCss: \"\", customCssThemeId: undefined, customThemes: nextThemes })");
     expect(appearance).toContain("updateAppearance({ customCss: \"\", customCssThemeId: undefined })");
-    // 文本域只改 CSS，不动来源 id（改动后仍是「从该主题改出来的」）。
-    expect(appearance).toContain("updateAppearance({ customCss: event.target.value })");
   });
 });
 
-describe("③ 主题名输入框的回车不再提交整页表单", () => {
-  it("拦下 Enter 并改为保存当前主题", () => {
-    expect(appearance).toMatch(/onKeyDown=\{\(event\) => \{ if \(event\.key === "Enter"\) \{ event\.preventDefault\(\); if \(customCss\.trim\(\)\) onSave\(\); \} \}\}/u);
+describe("③ 主题商店不再内嵌冗余的自定义 CSS 编辑器", () => {
+  it("只提供导入与卡片切换，无 CSS 编辑文本域与名称回车误提交风险", () => {
+    expect(themeStore).not.toContain("<textarea");
+    expect(themeStore).not.toContain("custom-theme-name-field");
   });
 });
 
 describe("④ 删除正在编辑的主题不连带清空草稿 CSS", () => {
   it("只按「当前生效 CSS 就是这条主题」判定 isLive", () => {
-    expect(appearance).toContain("const isLive = settings.appearance.customCss === theme.css;");
+    expect(themeStore).toContain("const isLive = settings.appearance.customCss === theme.css;");
     // 旧口径把 editingCustomThemeId 也算上，一删就清空编辑器。
-    expect(appearance).not.toMatch(/const isActive = editingCustomThemeId === theme\.id/u);
+    expect(themeStore).not.toMatch(/const isActive = editingCustomThemeId === theme\.id/u);
   });
 });
 

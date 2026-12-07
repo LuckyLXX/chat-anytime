@@ -19,6 +19,7 @@ const main = read("index.ts");
 const preload = read("../preload/index.ts");
 const protocol = read("../shared/protocol.ts");
 const appearance = read("../renderer/src/AppearanceSettings.tsx");
+const themeStore = read("../renderer/src/components/ThemeStoreDialog.tsx");
 const demoApi = read("../renderer/src/demo-api.ts");
 
 describe("主进程侧", () => {
@@ -48,26 +49,26 @@ describe("渲染端侧", () => {
     expect(protocol).not.toContain("themeAssets(themeId: string)");
   });
 
-  it("外观页不再自己读文件（webkitdirectory / FileReader / data URL 收集器全部删除）", () => {
-    expect(appearance).toContain("window.piDesktop.themeImport(kind)");
-    expect(appearance).toContain("window.piDesktop.themePromote(nextTheme.id)");
-    expect(appearance).not.toContain("webkitdirectory");
-    expect(appearance).not.toContain("FileReader");
-    expect(appearance).not.toContain("readFileAsDataUrl");
-    expect(appearance).not.toContain("collectThemeAssets");
+  it("外观页与主题商店不再自己读文件（webkitdirectory / FileReader / data URL 收集器全部删除）", () => {
+    expect(themeStore).toContain("window.piDesktop.themeImport(kind)");
+    expect(themeStore).toContain("window.piDesktop.themePromote(nextTheme.id)");
+    for (const source of [appearance, themeStore]) {
+      expect(source).not.toContain("webkitdirectory");
+      expect(source).not.toContain("FileReader");
+      expect(source).not.toContain("readFileAsDataUrl");
+      expect(source).not.toContain("collectThemeAssets");
+    }
   });
 
-  it("保存主题后立刻归位草稿槽（不等保存外观设置，否则中间会 404）", () => {
-    // 2026-12-05：作用域改跟「编辑来源主题 id」（customCssThemeId）走，不再只靠 CSS 文本
-    // 等值——否则在文本域改一个字符就掉回草稿槽，壁纸立刻 404。归位仍是立刻做。
-    expect(appearance).toContain("updateAppearance({ customThemes: nextThemes, customCssThemeId: nextTheme.id });\n    setThemeImportNote(undefined);");
-    expect(appearance).toContain("void window.piDesktop.themePromote(nextTheme.id)");
+  it("导入主题后立刻归位草稿槽并加入主题库（不等点应用，否则中间会 404）", () => {
+    expect(themeStore).toContain("await window.piDesktop.themePromote(nextTheme.id)");
+    expect(themeStore).toContain("updateAppearance({ customThemes: nextThemes, customCss: nextTheme.css, customCssThemeId: nextTheme.id });");
   });
 
-  it("应用 / 清空 / 导入主题时同步维护编辑来源 id（作用域跟着主题 id 走）", () => {
-    expect(appearance).toContain("updateAppearance({ customCss: theme.css, customCssThemeId: theme.id })");
+  it("应用 / 删除 / 恢复默认时同步维护编辑来源 id（作用域跟着主题 id 走）", () => {
+    expect(themeStore).toContain("updateAppearance({ customCss: theme.css, customCssThemeId: theme.id })");
+    expect(themeStore).toContain("updateAppearance({ customCss: \"\", customCssThemeId: undefined, customThemes: nextThemes })");
     expect(appearance).toContain("updateAppearance({ customCss: \"\", customCssThemeId: undefined })");
-    expect(appearance).toContain("updateAppearance({ customCss: result.css ?? \"\", customCssThemeId: undefined })");
   });
 
   it("演示环境如实降级，不伪造成功的导入", () => {

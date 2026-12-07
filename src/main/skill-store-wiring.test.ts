@@ -184,7 +184,7 @@ describe("渲染端接线", () => {
     }
     // 计数也要跟着走（pane 39→…→45→44→47→41、control 104→…→152→151→153→143）
     const skillDoc = read("../../resources/skills/pidesktop-theme-creator/SKILL.md");
-    expect(skillDoc).toContain("主要区域（41）");
-    expect(skillDoc).toContain("关键控件（144）");
+    expect(skillDoc).toContain("主要区域（42）");
+    expect(skillDoc).toContain("关键控件（146）");
   });
 });
