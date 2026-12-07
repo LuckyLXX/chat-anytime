@@ -32,6 +32,7 @@ import type { PermissionSettlement } from "./permission-broker.js";
 import { createCheckpointExtension, type CheckpointExtensionDeps } from "./runtime-checkpoint.js";
 import { createChildPermissionExtension, parseModelId, resolveSubagentDefinition } from "./subagent.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
+import { buildKillableShellTools } from "./runtime-shell-kill.js";
 import { createTeamTools } from "./runtime-team.js";
 import type { PersistedSessionEntry } from "./session-history.js";
 import {
@@ -2007,6 +2008,11 @@ export class TeamRuntime implements TeamService {
     await resourceLoader.reload();
     const teamTools = createTeamTools(this, { role: "teammate", name: request.name });
     const browserTools = request.config.browserTools && this.options.buildBrowserTools ? this.options.buildBrowserTools() : [];
+    const memberShellTools = buildKillableShellTools({
+      cwd: this.options.workspace,
+      commandPrefix: settingsManager.getShellCommandPrefix() ?? undefined,
+      shellPath: settingsManager.getShellPath() ?? undefined
+    }).tools;
     // Pi 子会话必须有模型（Codex 成员走 createChildFor 的另一条分支，不会到这里）。
     if (!request.config.model) throw new Error("成员缺少 Pi 模型（记录已损坏？）");
     const model = this.resolveModel(request.config.model);
@@ -2018,7 +2024,7 @@ export class TeamRuntime implements TeamService {
       sessionManager: request.manager,
       settingsManager,
       resourceLoader,
-      customTools: [...teamTools, ...browserTools]
+      customTools: [...memberShellTools, ...teamTools, ...browserTools]
     });
     await session.bindExtensions({ onError: () => { /* 权限扩展的错误已由 broker 记录 */ } });
     session.setActiveToolsByName([

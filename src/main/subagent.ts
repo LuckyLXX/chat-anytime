@@ -19,6 +19,7 @@ import type { AccessMode, AgentProfile, DelegationProgress, DelegationRole, Dele
 import { createCheckpointExtension, snapshotTargetsFor, type CheckpointExtensionDeps } from "./runtime-checkpoint.js";
 import { summarizeArgs } from "./runtime-permissions.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
+import { buildKillableShellTools } from "./runtime-shell-kill.js";
 
 /**
  * Self-built subagent delegation. Replaces the old `pi-subagents` CLI shim that
@@ -495,6 +496,14 @@ async function runDelegation(ctx: SubagentContext, parentToolCallId: string, par
   // 串行锁与总闸（enabled 闭包每次 execute 实读），导航等 browse 风险操作经
   // createChildPermissionExtension 走父会话同一道权限门。
   const childBrowserTools = childBrowserToolsFor(subagentDef, ctx.buildBrowserTools);
+  // 子会话复用同一套 shell 包装：获得 Windows Git Bash `/proc/registry` 护栏与缺省超时，
+  // 仅覆写注册表定义，不改变 setActiveToolsByName 的激活集。
+  const childShellTools = buildKillableShellTools({
+    cwd: ctx.workspace,
+    commandPrefix: settingsManager.getShellCommandPrefix() ?? undefined,
+    shellPath: settingsManager.getShellPath() ?? undefined
+  }).tools;
+  const childCustomTools = [...childShellTools, ...childBrowserTools];
   // 思考等级：定义里设了就用自己的（`off` 是显式档位，不是「未设」），否则继承主会话
   // 当前档位。子模型不支持的档位由 createAgentSession 按 Pi 口径自动钳制（读的是
   // 已经过 transformModel 的模型对象，所以用户在设置页声明的思考等级映射同样生效）。
@@ -507,7 +516,7 @@ async function runDelegation(ctx: SubagentContext, parentToolCallId: string, par
     sessionManager,
     settingsManager,
     resourceLoader,
-    ...(childBrowserTools.length > 0 ? { customTools: childBrowserTools } : {})
+    customTools: childCustomTools
   });
   const enabledBuiltinTools = subagentDef.tools !== "inherit"
     ? Object.entries(subagentDef.tools).filter(([, enabled]) => enabled).map(([name]) => name)

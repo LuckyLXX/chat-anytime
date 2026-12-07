@@ -6,9 +6,9 @@ const harness = vi.hoisted(() => {
   interface FakeResult {
     content: Array<{ type: "text"; text: string }>;
   }
-  type Behavior = (toolCallId: string, signal: AbortSignal | undefined) => Promise<FakeResult>;
+  type Behavior = (toolCallId: string, signal: AbortSignal | undefined, params: unknown) => Promise<FakeResult>;
   const behaviors = new Map<string, Behavior>();
-  const calls: Array<{ name: string; toolCallId: string; signal: AbortSignal | undefined }> = [];
+  const calls: Array<{ name: string; toolCallId: string; params: unknown; signal: AbortSignal | undefined }> = [];
   const factoryCalls: Array<{ name: string; cwd: string; options: unknown }> = [];
   function fakeDefinition(name: string, cwd: string, options: unknown) {
     factoryCalls.push({ name, cwd, options });
@@ -17,11 +17,11 @@ const harness = vi.hoisted(() => {
       label: name,
       description: `${name} fake description`,
       parameters: { type: "object" },
-      execute(toolCallId: string, _params: unknown, signal: AbortSignal | undefined): Promise<FakeResult> {
-        calls.push({ name, toolCallId, signal });
+      execute(toolCallId: string, params: unknown, signal: AbortSignal | undefined): Promise<FakeResult> {
+        calls.push({ name, toolCallId, params, signal });
         const behavior = behaviors.get(name);
         if (!behavior) return Promise.resolve({ content: [{ type: "text", text: "ok" }] });
-        return behavior(toolCallId, signal);
+        return behavior(toolCallId, signal, params);
       }
     };
   }
@@ -33,7 +33,13 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
   createPowerShellToolDefinition: (cwd: string) => harness.fakeDefinition("powershell", cwd, undefined)
 }));
 
-import { buildKillableShellTools, USER_KILL_NOTICE } from "./runtime-shell-kill.js";
+import {
+  buildKillableShellTools,
+  DEFAULT_SHELL_TIMEOUT_SEC,
+  findWindowsBashHazard,
+  USER_KILL_NOTICE,
+  WINDOWS_BASH_ROOT_SCAN_BLOCK_PREFIX
+} from "./runtime-shell-kill.js";
 
 afterEach(() => {
   harness.behaviors.clear();
@@ -104,5 +110,73 @@ describe("buildKillableShellTools", () => {
     release({ content: [{ type: "text", text: "late" }] });
     await pending;
     expect(tools.kill("call-1")).toBe(false);
+  });
+
+  it("未传 timeout 时补默认安全超时，显式传 timeout 时原样透传", async () => {
+    const tools = buildKillableShellTools({ cwd: "/workspace", platform: "win32" });
+    await tools.tools[0]!.execute("call-bash-default", { command: "echo hi" }, undefined, undefined, undefined as never);
+    await tools.tools[0]!.execute("call-bash-custom", { command: "echo hi", timeout: 45 }, undefined, undefined, undefined as never);
+    await tools.tools[1]!.execute("call-ps-default", { command: "Write-Host hi" }, undefined, undefined, undefined as never);
+    await tools.tools[1]!.execute("call-ps-custom", { command: "Write-Host hi", timeout: 900 }, undefined, undefined, undefined as never);
+    expect(harness.calls.map((c) => ({ id: c.toolCallId, params: c.params }))).toEqual([
+      { id: "call-bash-default", params: { command: "echo hi", timeout: DEFAULT_SHELL_TIMEOUT_SEC } },
+      { id: "call-bash-custom", params: { command: "echo hi", timeout: 45 } },
+      { id: "call-ps-default", params: { command: "Write-Host hi", timeout: DEFAULT_SHELL_TIMEOUT_SEC } },
+      { id: "call-ps-custom", params: { command: "Write-Host hi", timeout: 900 } }
+    ]);
+  });
+
+  it("Windows 下拦截高危 Git Bash 根遍历命令且不启动底层进程，非 Windows 不拦截", async () => {
+    const winTools = buildKillableShellTools({ cwd: "/workspace", platform: "win32" });
+    const incidentCmd = 'cd "D:/Utools插件/PiDesktop"; ls -la .pidesktop/screenshots/ | grep -i "20261204" | head; echo "---"; find / -maxdepth 6 -name "browser-20261204-1622*" 2>/dev/null | head';
+    await expect(
+      winTools.tools[0]!.execute("call-hazard", { command: incidentCmd }, undefined, undefined, undefined as never)
+    ).rejects.toThrow(WINDOWS_BASH_ROOT_SCAN_BLOCK_PREFIX);
+    expect(harness.calls).toHaveLength(0);
+
+    const linuxTools = buildKillableShellTools({ cwd: "/workspace", platform: "linux" });
+    await linuxTools.tools[0]!.execute("call-linux", { command: "find / -maxdepth 3 -name foo" }, undefined, undefined, undefined as never);
+    expect(harness.calls).toHaveLength(1);
+  });
+});
+
+describe("findWindowsBashHazard", () => {
+  it.each([
+    'cd "D:/Utools插件/PiDesktop"; ls -la .pidesktop/screenshots/ | grep -i "20261204" | head; echo "---"; find / -maxdepth 6 -name "browser-20261204-1622*" 2>/dev/null | head',
+    "find / -name '*.png'",
+    'find "/" -maxdepth 4 -name foo',
+    "find -L / -name foo",
+    "timeout 10 find / -name foo",
+    "env LC_ALL=C find / -name foo",
+    "bash -c 'find / -name foo'",
+    'echo "$(find / -name foo)"',
+    "find /proc/registry -maxdepth 3",
+    "find /proc/registry64 -name foo",
+    "find /proc -name foo",
+    "ls -R /proc/registry",
+    "grep -r foo /proc/registry32",
+    "rg foo /proc/registry",
+    "fd browser /",
+    "fd browser /proc/registry"
+  ])("拦截高危命令：%s", (command) => {
+    expect(findWindowsBashHazard(command)).toBeTruthy();
+  });
+
+  it.each([
+    "find / -path /proc -prune -o -name '*.png' -print",
+    "find / -xdev -name foo",
+    "find / -maxdepth 1",
+    'find . -maxdepth 6 -name "browser-*"',
+    'find /d/Utools插件/PiDesktop -name "*.png"',
+    'find "$TEMP" -maxdepth 4 -name "browser-*"',
+    'echo "avoid find / and /proc/registry"',
+    'grep -rn "/proc/registry" src/',
+    'rg "find /" src/',
+    'git commit -m "block find / and /proc/registry"',
+    "echo '$(find / -name foo)'",
+    "fd browser / -E /proc",
+    "fd browser / -d 1"
+  ])("放行安全命令：%s", (command) => {
+    expect(findWindowsBashHazard(command)).toBeUndefined();
   });
 });

@@ -51,8 +51,9 @@ describe("childBrowserToolsFor（纯函数）", () => {
 describe("子智能体浏览器能力的接线", () => {
   it("runDelegation 用 childBrowserToolsFor 决策，并把工具挂进子会话（注册 + 激活两处）", () => {
     expect(subagent).toMatch(/const childBrowserTools = childBrowserToolsFor\(subagentDef, ctx\.buildBrowserTools\);/u);
-    // 注册：customTools 只在非空时传入（空数组保持与旧版字节行为一致）。
-    expect(subagent).toMatch(/\.\.\.\(childBrowserTools\.length > 0 \? \{ customTools: childBrowserTools \} : \{\}\)/u);
+    // 注册：childBrowserTools 与受护栏包装的 shell 工具一并进 customTools（不改变激活集）。
+    expect(subagent).toMatch(/const childCustomTools = \[\.\.\.childShellTools, \.\.\.childBrowserTools\];/u);
+    expect(subagent).toMatch(/customTools: childCustomTools/u);
     // 激活：原生工具 + 浏览器工具名合并进 setActiveToolsByName（注册≠激活，必须两处都有）。
     expect(subagent).toMatch(/child\.setActiveToolsByName\(\[\.\.\.enabledBuiltinTools, \.\.\.childBrowserTools\.map\(\(tool\) => tool\.name\)\]\)/u);
   });
