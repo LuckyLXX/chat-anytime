@@ -1,26 +1,18 @@
 // Computer-use capability cluster (utility process): the computer_* customTools
 // Pi sessions use to control other desktop windows (enumerate / screenshot /
-// click / type / press). The tools validate arguments and translate results;
-// every operation executes by spawning a short-lived Python process that
-// imports the `ljqCtrl` module shipped with the `computer-use` skill asset
-// (`resources/skills/computer-use/ljqCtrl.py` in the repo / install dir,
-// trimmed from GenericAgent, MIT). Script location is injected so the tools
-// and the skill share ONE implementation — the skill stays the home of the long-tail operations
-// (UIA probing, template matching, background message-level control) the
-// model writes as ad-hoc code, while the high-frequency perceive-act loop
-// gets structured tools.
+// click / type / press / inspect / mouse).
+//
+// Execution transport:
+// - Production uses a lazy-started persistent Python worker (`cu_worker.py`)
+//   over stdio NDJSON (<5ms per call instead of ~150ms+ cold start, keeping
+//   UIA COM, RapidOCR ONNX, and the per-window `@cN` control ref table hot).
+// - When a custom `spawnPython` is injected (tests) or an overridden skill dir
+//   lacks `cu_worker.py`, falls back transparently to one-shot `-c` scripts.
 //
 // Permission model (permissions.ts): computer_click / computer_type /
-// computer_press carry risk "desktop" — denied in read-only mode, confirmed
-// per call in ask mode (the permission card shows the target window and
-// coordinates), auto-allowed in workspace/full. computer_windows and
-// computer_screenshot are read-only observation and ungated (a screenshot
-// activates its window but does not change application state).
-//
-// Python transport: arguments travel base64-encoded inside a `-c` script
-// (no quoting/escaping hazards), results come back on a `__CU__<json>` line
-// so diagnostics printed by ljqCtrl (e.g. the `[Click check]` pixel-change
-// report) can be collected verbatim as notes instead of corrupting the JSON.
+// computer_press / computer_mouse carry risk "desktop" — denied in read-only,
+// confirmed in ask, auto-allowed in workspace/full. computer_windows /
+// computer_inspect / computer_screenshot are read-only and ungated.
 
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -28,22 +20,28 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import {
+  callPersistentComputerWorker,
+  disposeComputerWorkers,
+  hasPersistentWorkerScript,
+  type ComputerWorkerCaller
+} from "./computer-worker.js";
 
-/** Marker prefix of the JSON result line printed by the generated Python scripts. */
+export { disposeComputerWorkers };
+
+/** Marker prefix of the JSON result line printed by one-shot Python scripts. */
 export const CU_RESULT_MARKER = "__CU__";
 
 /**
  * Diagnostic line prefixes ljqCtrl prints on stdout that must be surfaced to
- * the model verbatim (they carry the on-screen truth the structured result
- * cannot express).
+ * the model verbatim (on-screen truth the structured result cannot express).
  */
 const NOTE_PREFIXES = ["[Click check]", "[TIPS]", "[Activate]", "[GrabWindow]", "[Guard]"] as const;
 
-/** Operation timeout: ljqCtrl's GrabWindow sleeps ~0.4s (activate + settle); everything else is sub-second. */
 const CU_SPAWN_TIMEOUT_MS = 30_000;
-
-/** Screenshots can be a few MB base64 — the default 1MB maxBuffer would truncate them. */
 const CU_SPAWN_MAX_BUFFER = 16 * 1024 * 1024;
+/** Align with request-image-budget.ts IMAGE_DOWNSAMPLE_MIN_BYTES (base64 length). */
+const REQUEST_IMAGE_B64_LIMIT_BYTES = 1.5 * 1024 * 1024;
 
 export interface PythonSpawnResult {
   stdout: string;
@@ -62,19 +60,17 @@ export interface ComputerToolDeps {
   locateScriptDir: () => string | undefined;
   /** Persist a captured screenshot to the workspace's default dir; returns a workspace-relative path. */
   saveScreenshot?: (data: string, mimeType: "image/png" | "image/jpeg") => Promise<string>;
-  /** Show the screen overlay "AI 正在操作 XX" before activating/acting on a window (fire-and-forget). */
+  /** Show the screen overlay "AI 正在操作 XX" before interacting with a window (fire-and-forget). */
   notify?: (text: string) => void;
-  /** Python runner (injectable for tests). Defaults to execFile with a 30s timeout. */
+  /** One-shot Python runner (injectable for tests). When set, bypasses the persistent worker. */
   spawnPython?: PythonSpawn;
+  /** Persistent worker caller (injectable for tests). */
+  callWorker?: ComputerWorkerCaller;
 }
 
 /**
- * Locate the computer-use skill dir containing ljqCtrl.py. Candidates follow
- * the same precedence as skill discovery (highest first): project
- * (`<workspace>/.pidesktop-skills/computer-use`) → user global
- * (`<agentDir>/pidesktop-skills/computer-use`) → bundled app skills
- * (`<install dir>/resources/skills/computer-use`, passed in by main) → the
- * shared cross-agent dir (`~/.agents/skills/computer-use`).
+ * Locate the computer-use skill dir containing ljqCtrl.py. Precedence:
+ * project → user global → bundled app skills → ~/.agents/skills.
  */
 export function locateLjqCtrlDir(agentDir: string | undefined, workspace: string | undefined, bundledDir?: string): string | undefined {
   const candidates = [
@@ -92,20 +88,7 @@ export function locateLjqCtrlDir(agentDir: string | undefined, workspace: string
 const DISABLED_TEXT = "电脑控制已在设置中停用（settings.computer.enabled），请在设置中开启后再试。";
 
 /**
- * 电脑控制工具的激活判据（前缀缓存纪律）：两个条件都满足才把五个 computer_*
- * 定义放进本次请求的活动工具集。
- *
- * - `sessionEnabled`：会话级电脑控制模式（computer-mode-store 持久化，用户点顶栏
- *   开关或在对话框输入 /computer 打开；「新建话题」在开着时会话id 下继承）。会话内
- *   不再变动，因此前缀缓存整段有效。
- * - `globalEnabled`：设置页总闸 settings.computer.enabled（缺省启用）。用户显式关掉
- *   即任何会话都不注入——能力下架，不只是拒绝执行。
- *
- * 与 browser_* 的差别：浏览器自动化工具常驻激活、execute 实时读总闸（它对「看
- * 网页」这类常见需求有用，且定义轻）；桌面键鼠注入是更窄也更敏感的能力，代价是
- * 每个会话每轮 ≈580 tokens，默认不开。无人值守的自动化后台会话天然不满足：每次
- * 触发都是全新 session id，没有对应状态文件（读盘即 false）——定时任务默认拿不到
- * 桌面控制工具，这是有意取舍。
+ * 电脑控制工具的激活判据（前缀缓存纪律）：会话开关与全局总闸同时开启才注入。
  */
 export function shouldActivateComputerTools(input: { sessionEnabled: boolean; globalEnabled: boolean }): boolean {
   return input.sessionEnabled && input.globalEnabled;
@@ -131,10 +114,8 @@ interface PythonDetector {
   (): Promise<string[] | undefined>;
 }
 
-/** Cache of the detected Python launcher (["python"] or ["py", "-3"]); undefined until a successful probe. */
 let detectedPython: string[] | undefined;
 
-/** Reset the launcher-detection cache (tests inject their own spawn). */
 export function resetComputerPythonDetector(): void {
   detectedPython = undefined;
 }
@@ -150,14 +131,14 @@ function createPythonDetector(spawn: PythonSpawn): PythonDetector {
           return command;
         }
       } catch {
-        // try the next launcher
+        // try next launcher
       }
     }
     return undefined;
   };
 }
 
-/** Build the Python script for one operation. Arguments ride base64-encoded — no quoting hazards. */
+/** Build a one-shot Python script for fallback execution / smoke tests. */
 export function buildComputerScript(scriptDir: string, operation: string, args: Record<string, unknown>): string {
   const payload = Buffer.from(JSON.stringify(args), "utf8").toString("base64");
   return [
@@ -188,7 +169,6 @@ export function buildComputerScript(scriptDir: string, operation: string, args: 
   ].join("\n");
 }
 
-/** Each operation body receives ARGS (decoded args), `out()` and `resolve()` from the wrapper above. Exported for smoke tests. */
 export const OP_WINDOWS = [
   "rows = ljqCtrl.ListWindows()",
   "fg = ljqCtrl.Foreground()['hwnd']",
@@ -210,27 +190,44 @@ export const OP_WINDOWS = [
 
 export const OP_SCREENSHOT = [
   "hwnd, matches = resolve_info(ARGS['window'])",
-  "img = ljqCtrl.GrabWindowBest(hwnd)   # 后台优先：不激活窗口、不受遮挡；最小化会先恢复",
-  "client_w, client_h = img.size",
-  "info = getattr(img, 'info', {}) or {}",
+  "full_img = ljqCtrl.GrabWindowBest(hwnd)",
+  "client_w, client_h = full_img.size",
+  "info = getattr(full_img, 'info', {}) or {}",
   "mode = str(info.get('cu_mode') or 'foreground')",
   "restored = bool(info.get('cu_restored'))",
   "fg_ok = bool(info.get('cu_fg_ok', True))",
   "fg_title = str(info.get('cu_fg_title') or '')",
-  "# 可选长边缩放：模型传了 maxWidth 才缩，并报出 scale 供工具侧换算点击坐标。",
-  "max_w = int(ARGS.get('maxWidth') or 0)",
-  "scale = 1.0",
+  "ox_reg, oy_reg, reg_w, reg_h = 0, 0, client_w, client_h",
+  "img = full_img",
+  "reg = ARGS.get('region')",
+  "if isinstance(reg, list) and len(reg) == 4:",
+  "    rx, ry, rw, rh = [int(round(float(v))) for v in reg]",
+  "    ox_reg = max(0, min(client_w - 1, rx))",
+  "    oy_reg = max(0, min(client_h - 1, ry))",
+  "    reg_w = max(1, min(client_w - ox_reg, rw))",
+  "    reg_h = max(1, min(client_h - oy_reg, rh))",
+  "    img = full_img.crop((ox_reg, oy_reg, ox_reg + reg_w, oy_reg + reg_h))",
+  "raw_max_w = ARGS.get('maxWidth')",
+  "max_w = (0 if reg else 1600) if raw_max_w is None else int(raw_max_w)",
   "if 200 <= max_w < max(img.size):",
   "    ratio = max_w / float(max(img.size))",
   "    img = img.resize((max(1, int(round(img.size[0] * ratio))), max(1, int(round(img.size[1] * ratio)))), getattr(ljqCtrl.Image, 'LANCZOS', 1))",
-  "    scale = img.size[0] / float(client_w) if client_w else 1.0",
+  "scale_x = img.size[0] / float(reg_w) if reg_w else 1.0",
+  "scale_y = img.size[1] / float(reg_h) if reg_h else 1.0",
   "import io",
   "buf = io.BytesIO()",
-  "img.save(buf, format='PNG')",
-  "png_bytes = len(buf.getvalue())",
+  "fmt = str(ARGS.get('format') or 'jpeg').lower()",
+  "if fmt == 'png':",
+  "    img.save(buf, format='PNG', compress_level=1)",
+  "    mime_type = 'image/png'",
+  "else:",
+  "    q = max(40, min(95, int(ARGS.get('quality') or 85)))",
+  "    (img if img.mode == 'RGB' else img.convert('RGB')).save(buf, format='JPEG', quality=q)",
+  "    mime_type = 'image/jpeg'",
+  "raw_bytes = buf.getvalue()",
+  "b64 = base64.b64encode(raw_bytes).decode('ascii')",
   "ox, oy = ljqCtrl.ClientOrigin(hwnd)",
-  "# cu_fg_ok=False 只在「前台截图」这一路才有意义：后台帧不受前台/遮挡影响。",
-  "out({**{'ok': True, 'hwnd': hwnd, 'width': img.size[0], 'height': img.size[1], 'client_width': client_w, 'client_height': client_h, 'scale': round(scale, 6), 'png_bytes': png_bytes, 'origin': [ox, oy], 'title': ljqCtrl.win32gui.GetWindowText(hwnd), 'mode': mode, 'restored': restored, 'fg_ok': fg_ok, 'fg_title': fg_title, 'png_b64': base64.b64encode(buf.getvalue()).decode('ascii')}, **matches_payload(matches)})"
+  "out({**{'ok': True, 'hwnd': hwnd, 'width': img.size[0], 'height': img.size[1], 'client_width': client_w, 'client_height': client_h, 'offset': [ox_reg, oy_reg], 'region_size': [reg_w, reg_h], 'scale': round(scale_x, 6), 'scale_x': round(scale_x, 6), 'scale_y': round(scale_y, 6), 'mime_type': mime_type, 'image_bytes': len(raw_bytes), 'png_bytes': len(raw_bytes), 'b64_bytes': len(b64), 'origin': [ox, oy], 'title': ljqCtrl.win32gui.GetWindowText(hwnd), 'mode': mode, 'restored': restored, 'fg_ok': fg_ok, 'fg_title': fg_title, 'image_b64': b64, 'png_b64': b64}, **matches_payload(matches)})"
 ].join("\n");
 
 export const OP_CLICK = [
@@ -239,9 +236,10 @@ export const OP_CLICK = [
   "ox, oy = ljqCtrl.ClientOrigin(hwnd)",
   "x, y = ox + int(ARGS['x']), oy + int(ARGS['y'])",
   "title = ljqCtrl.win32gui.GetWindowText(hwnd)",
-  "# 三件套验证（命中窗口 / 客户区变化 / 前台）由 ljqCtrl.Click 统一负责；",
-  "# hwnd= 是关键：命中校验要拿它比对，否则「点到了别的窗口」永远发现不了。",
-  "report = ljqCtrl.Click(x, y, hwnd=hwnd, double=(ARGS.get('button') == 'double'))",
+  "raw_btn = str(ARGS.get('button') or 'left').lower()",
+  "is_double = raw_btn == 'double'",
+  "btn = 'left' if is_double else raw_btn",
+  "report = ljqCtrl.Click(x, y, hwnd=hwnd, double=is_double, button=btn, modifiers=ARGS.get('modifiers') or None)",
   "report['title'] = title",
   "report['hwnd'] = hwnd",
   "report['client'] = [int(ARGS['x']), int(ARGS['y'])]",
@@ -252,20 +250,25 @@ export const OP_CLICK = [
 
 export const OP_TYPE = [
   "hwnd, matches = resolve_info(ARGS['window']) if ARGS.get('window') is not None else (None, [])",
+  "if hwnd and ARGS.get('x') is not None and ARGS.get('y') is not None:",
+  "    ljqCtrl.Activate(hwnd)",
+  "    ox, oy = ljqCtrl.ClientOrigin(hwnd)",
+  "    c = ljqCtrl.Click(ox + int(ARGS['x']), oy + int(ARGS['y']), hwnd=hwnd, fast_check=True)",
+  "    if not c.get('ok'):",
+  "        out({**c, 'hwnd': hwnd, **matches_payload(matches)})",
+  "        raise SystemExit(0)",
   "refused = ljqCtrl.ForegroundGuard(hwnd, '输入') if hwnd else None",
   "if refused:",
   "    out({**refused, 'hwnd': hwnd, **matches_payload(matches)})",
   "else:",
-  "    bak = ljqCtrl.TryGetClipboardText()   # 剪贴板是图片/文件时返回 None，不再炸掉整次输入",
-  "    ljqCtrl.type_text(ARGS['text'])",
   "    import time as _t",
-  "    _t.sleep(0.4)",
-  "    if bak is not None:",
-  "        try:",
-  "            ljqCtrl.SetClipboardText(bak)   # type_text borrows the clipboard; restore the user's content",
-  "        except Exception:",
-  "            pass",
-  "    out({**{'ok': True, 'typed': len(ARGS['text']), 'clipboard_restored': bak is not None, 'hwnd': hwnd, 'fg_title': ljqCtrl.Foreground()['title'], 'title': ljqCtrl.safe_title(hwnd) if hwnd else ljqCtrl.Foreground()['title']}, **matches_payload(matches)})"
+  "    if ARGS.get('clear'):",
+  "        ljqCtrl.Press('ctrl+a'); _t.sleep(0.02); ljqCtrl.Press('backspace'); _t.sleep(0.02)",
+  "    res = ljqCtrl.type_text(ARGS['text'], method=str(ARGS.get('method') or 'auto'), restore_clipboard=True, hwnd=hwnd)",
+  "    if ARGS.get('pressAfter'):",
+  "        _t.sleep(0.03); ljqCtrl.Press(str(ARGS['pressAfter']))",
+  "    bak = ljqCtrl.TryGetClipboardText() if False else None",
+  "    out({**{'ok': True, 'typed': res['typed'], 'method': res['method'], 'clipboard_restored': res['clipboard_restored'], 'cleared': bool(ARGS.get('clear')), 'pressed_after': ARGS.get('pressAfter'), 'hwnd': hwnd, 'fg_title': ljqCtrl.Foreground()['title'], 'title': ljqCtrl.safe_title(hwnd) if hwnd else ljqCtrl.Foreground()['title']}, **matches_payload(matches)})"
 ].join("\n");
 
 export const OP_PRESS = [
@@ -278,6 +281,26 @@ export const OP_PRESS = [
   "    out({**{'ok': True, 'key': ARGS['key'], 'hwnd': hwnd, 'fg_title': ljqCtrl.Foreground()['title'], 'title': ljqCtrl.safe_title(hwnd) if hwnd else ljqCtrl.Foreground()['title']}, **matches_payload(matches)})"
 ].join("\n");
 
+export const OP_INSPECT = [
+  "import cu_worker",
+  "out(cu_worker.op_inspect(ARGS))"
+].join("\n");
+
+export const OP_MOUSE = [
+  "import cu_worker",
+  "out(cu_worker.op_mouse(ARGS))"
+].join("\n");
+
+const OP_SCRIPTS: Record<string, string> = {
+  windows: OP_WINDOWS,
+  screenshot: OP_SCREENSHOT,
+  click: OP_CLICK,
+  type: OP_TYPE,
+  press: OP_PRESS,
+  inspect: OP_INSPECT,
+  mouse: OP_MOUSE
+};
+
 export interface ComputerOperationOutcome {
   ok: boolean;
   error?: string;
@@ -286,12 +309,9 @@ export interface ComputerOperationOutcome {
 }
 
 /**
- * Parse the spawned process output: the `__CU__<json>` line is the result,
- * runtime diagnostics are collected verbatim as notes. These notes are the
- * model's only feedback on what actually happened on screen — the click
- * verification report (`[Click check]`), a window that failed to come to the
- * foreground (`[Activate]`), a screenshot whose foreground was a different
- * window (`[GrabWindow]`) — so every one of them must survive the transport.
+ * Parse one-shot process output: `__CU__<json>` line is the result; runtime
+ * diagnostics (`[Click check]`/`[Activate]`/`[GrabWindow]`/`[Guard]`/`[TIPS]`)
+ * are collected verbatim as notes.
  */
 export function parseComputerOutput(stdout: string, stderr: string): ComputerOperationOutcome {
   const notes: string[] = [];
@@ -312,12 +332,12 @@ export function parseComputerOutput(stdout: string, stderr: string): ComputerOpe
           data: parsed
         };
       } catch {
-        // fall through to the no-marker error below
+        // fall through to no-marker error
       }
     }
   }
   const errTail = (stderr || stdout).split(/\r?\n/u).filter(Boolean).slice(-3).join(" | ");
-  return { ok: false, error: errTail || "电脑控制脚本没有返回结果" , notes };
+  return { ok: false, error: errTail || "电脑控制脚本没有返回结果", notes };
 }
 
 /** Turn low-level failures into actionable guidance (missing python / deps / script). */
@@ -344,85 +364,110 @@ interface ComputerExecuteContext {
   detect: PythonDetector;
 }
 
-async function runComputerOperation(context: ComputerExecuteContext, operation: string, args: Record<string, unknown>): Promise<ComputerOperationOutcome> {
+async function runComputerOperation(
+  context: ComputerExecuteContext,
+  opName: string,
+  args: Record<string, unknown>,
+  options: { interactive?: boolean } = {}
+): Promise<ComputerOperationOutcome> {
   if (!context.deps.enabled()) throw new Error(DISABLED_TEXT);
-  // 屏幕提示条：用户焦点在目标窗口上，只有屏幕级提示有效；screenshot 的激活
-  // 抢焦点也算操作，windows 枚举（无 window 参数）不打扰。
-  if (context.deps.notify && args.window !== undefined && args.window !== null && String(args.window).trim()) {
+  // 屏幕提示条：只在真正产生交互（click/type/press/mouse）时展示；
+  // 后台只读观察（windows/inspect/screenshot）不打扰用户。
+  if (options.interactive && context.deps.notify && args.window !== undefined && args.window !== null && String(args.window).trim()) {
     context.deps.notify(`AI 正在操作「${String(args.window)}」`);
   }
   const scriptDir = context.deps.locateScriptDir();
   if (!scriptDir) throw new Error(describeComputerSpawnFailure(undefined, true));
-  const command = await context.detect();
-  if (!command) throw new Error(describeComputerSpawnFailure(new Error("python not found"), false));
-  try {
-    const result = await context.spawn(command, buildComputerScript(scriptDir, operation, args));
-    const outcome = parseComputerOutput(result.stdout, result.stderr);
+
+  const formatOutcome = (outcome: ComputerOperationOutcome): ComputerOperationOutcome => {
     if (!outcome.ok && outcome.error && /window not found|invalid hwnd/.test(outcome.error)) {
       return { ...outcome, error: `窗口未找到（${outcome.error}）。先调用 computer_windows 查看窗口列表并核对标题。` };
     }
     return outcome;
+  };
+
+  // 1) 测试显式注入 callWorker
+  if (context.deps.callWorker) {
+    try {
+      return formatOutcome(await context.deps.callWorker(scriptDir, opName, args));
+    } catch (error) {
+      throw new Error(describeComputerSpawnFailure(error, false));
+    }
+  }
+
+  const command = await context.detect();
+  if (!command) throw new Error(describeComputerSpawnFailure(new Error("python not found"), false));
+
+  // 2) 生产主通路：常驻 Python Worker（<5ms/次，保持 UIA/RapidOCR/@cN 热态）
+  if (!context.deps.spawnPython && hasPersistentWorkerScript(scriptDir)) {
+    try {
+      return formatOutcome(await callPersistentComputerWorker(command, scriptDir, opName, args));
+    } catch (error) {
+      throw new Error(describeComputerSpawnFailure(error, false));
+    }
+  }
+
+  // 3) 回退/单测通路：一次性 `-c` 脚本
+  const opScript = OP_SCRIPTS[opName];
+  if (!opScript) throw new Error(`未知操作: ${opName}`);
+  try {
+    const result = await context.spawn(command, buildComputerScript(scriptDir, opScript, args));
+    return formatOutcome(parseComputerOutput(result.stdout, result.stderr));
   } catch (error) {
     throw new Error(describeComputerSpawnFailure(error, false));
   }
 }
 
-// ---------------------------------------------------------------- tool builders
+// ---------------------------------------------------------------- coordinate & formatting helpers
 
-const WINDOW_PARAM = Type.Union([Type.String(), Type.Number()], { description: "目标窗口：标题子串（大小写不敏感）或 hwnd 数字（来自 computer_windows）" });
+const WINDOW_PARAM = Type.Union([Type.String(), Type.Number()], { description: "标题子串或 hwnd" });
 
-const WINDOWS_TOOL_TEXT = "枚举本机可见顶层窗口（标题/类名/句柄/窗口与客户区尺寸/是否最小化，标记当前前台窗口）。控制桌面其他应用的第一步：先枚举定位目标窗口，再截图看清内容。query 可按标题/类名过滤。坐标用**客户区尺寸**（截图就是客户区），不要拿窗口尺寸算比例。只读操作。";
+const WINDOWS_TOOL_TEXT = "枚举可见顶层窗口（hwnd/标题/客户区尺寸/最小化/前台）。只读。";
+const INSPECT_TOOL_TEXT = "探测窗口控件树（UIA 优先，不足自动 OCR），返回 @cN 与客户区坐标。只读。";
+const SCREENSHOT_TOOL_TEXT = "后台截窗口客户区（默认 JPEG/长边1600）。支持 region 局部放大与 annotate 叠加 @cN；click 直接用图坐标。只读。";
+const CLICK_TOOL_TEXT = "点击控件（优先 ref=@cN 走 UIA）或截图坐标 x/y；支持 left/double/right/middle 与修饰键，带命中守卫。";
+const TYPE_TOOL_TEXT = "向窗口输入文本（短单行用 Unicode 不动剪贴板；多行/长文用粘贴）。可先 ref/x,y 聚焦、clear 清空、pressAfter 收尾。";
+const PRESS_TOOL_TEXT = "发送组合键（ctrl+s/enter/down/ctrl++/win+r 等），带前台守卫。";
+const MOUSE_TOOL_TEXT = "滚轮滚动（scroll）、悬停（hover）或拖拽（drag），带命中守卫。";
 
-const SCREENSHOT_TOOL_TEXT = "截取目标窗口客户区图像（默认后台渲染截图：不抢焦点、不受其它窗口遮挡；窗口最小化时会先恢复显示）。返回图片（支持图片输入的模型直接查看；纯文本模型用 recognize_images 识别保存的文件）。回执带 origin（客户区原点屏幕坐标）：computer_click 的 x/y 就用这张截图的坐标系，不要自行换算。**截图不会切前台**：后续要键盘输入/按键时把 window 传给 computer_type / computer_press（它们会自己激活并核对前台）。只读操作。";
-
-const CLICK_TOOL_TEXT = "点击目标窗口客户区的指定坐标。x/y 是 computer_screenshot 截图内的坐标（工具自动换算屏幕物理坐标并先激活窗口）。**点击前会先校对坐标上真正躺着哪个窗口：不是目标窗口（且不属于同一进程）就直接拒绝点击**——避免在用户别的窗口里乱点；被拒绝时坐标就是错的，重新截图算一遍。回执带三项验证：① 命中窗口（「点到了别的窗口」比坐标算错更常见）；② 界面变化（屏幕轮询；屏幕上看不到变化时会用后台渲染帧复核，回执会说明结论来自哪一路）；③ 前台校验（焦点被抢时后续键盘会落到别处）。**「无变化」不等于点歪**（静态区域正常无变化），先看命中与前台两项；命中失败时先重新截图核对，禁止盲目重试。";
-
-const TYPE_TOOL_TEXT = "向目标窗口输入文本（剪贴板 + ctrl+v；输入框必须已有焦点，必要时先 computer_click 点击输入框）。传了 window 时会先切前台并核对：切不过去就**拒绝输入**（否则文本会粘进用户当前窗口）；不传 window 则输入到当前前台焦点。会临时借用系统剪贴板并自动恢复（剪贴板原本是图片/文件时只输入、不恢复）。";
-
-const PRESS_TOOL_TEXT = "向目标窗口发送组合键（如 'ctrl+s'、'alt+tab'、'enter'、'esc'、'win+r'；键名见 computer-use skill）。传了 window 时会先切前台并核对：切不过去就**拒绝发送**（否则 ctrl+w 这类快捷键会作用在用户别的窗口上）。";
-
-interface ClickReportView {
-  window: string;
-  x?: unknown;
-  y?: unknown;
-  button?: unknown;
-  double?: boolean;
-  screen?: unknown;
-  title?: unknown;
-  hitOk?: boolean;
-  hitTitle?: unknown;
-  inClient?: boolean;
-  fgOk?: boolean;
-  fgTitle?: unknown;
-  clientChanged?: boolean;
-  clientDiffRatio?: unknown;
-  clientChangeSource?: unknown;
-  roiChanged?: boolean;
-  verdict?: unknown;
-  advice?: unknown;
-  /** 截图被缩放过时的比例（1/undefined = 未缩放）：第一行要报出换算，坐标错位时才好排查。 */
-  scale?: number;
-  clientX?: unknown;
-  clientY?: unknown;
-}
-
-/** 一张截图的记忆（按窗口记录）：点击时把截图坐标换回客户区坐标，并检测窗口是否变过尺寸。 */
 export interface ScreenshotState {
+  hwnd?: number;
   scale: number;
+  scaleX?: number;
+  scaleY?: number;
   clientW: number;
   clientH: number;
-}
-
-/** 截图坐标 → 客户区坐标。scale 缺失/非法时按 1:1（未缩放截图的行为不变）。 */
-export function mapScreenshotPoint(x: number, y: number, scale: number | undefined): { x: number; y: number } {
-  const safe = typeof scale === "number" && Number.isFinite(scale) && scale > 0 ? scale : 1;
-  return safe === 1 ? { x: Math.round(x), y: Math.round(y) } : { x: Math.round(x / safe), y: Math.round(y / safe) };
+  offsetX?: number;
+  offsetY?: number;
+  regionW?: number;
+  regionH?: number;
 }
 
 /**
- * 「标题命中多个窗口」的提示：FindWindow 精确同名优先、否则取最上层，但工具层必须
- * 把「还有别的候选」说出来——否则模型以为操作的是 A，实际动的是 B，无从发现。
+ * 截图坐标 → 客户区物理坐标。
+ * 兼容旧签名 `mapScreenshotPoint(x, y, scale)` 与新签名 `mapScreenshotPoint(x, y, state)`（支持分轴缩放 + 局部 region 偏移）。
  */
+export function mapScreenshotPoint(
+  x: number,
+  y: number,
+  scaleOrState: number | ScreenshotState | undefined
+): { x: number; y: number } {
+  if (typeof scaleOrState === "number" || scaleOrState === undefined) {
+    const safe = typeof scaleOrState === "number" && Number.isFinite(scaleOrState) && scaleOrState > 0 ? scaleOrState : 1;
+    return safe === 1 ? { x: Math.round(x), y: Math.round(y) } : { x: Math.round(x / safe), y: Math.round(y / safe) };
+  }
+  const ox = typeof scaleOrState.offsetX === "number" && Number.isFinite(scaleOrState.offsetX) ? scaleOrState.offsetX : 0;
+  const oy = typeof scaleOrState.offsetY === "number" && Number.isFinite(scaleOrState.offsetY) ? scaleOrState.offsetY : 0;
+  const rawX = scaleOrState.scaleX ?? scaleOrState.scale;
+  const rawY = scaleOrState.scaleY ?? scaleOrState.scale;
+  const safeX = typeof rawX === "number" && Number.isFinite(rawX) && rawX > 0 ? rawX : 1;
+  const safeY = typeof rawY === "number" && Number.isFinite(rawY) && rawY > 0 ? rawY : 1;
+  return {
+    x: ox + (safeX === 1 ? Math.round(x) : Math.round(x / safeX)),
+    y: oy + (safeY === 1 ? Math.round(y) : Math.round(y / safeY))
+  };
+}
+
 export function describeWindowAmbiguity(data: Record<string, unknown>): string {
   const matches = typeof data.window_matches === "number" ? data.window_matches : 0;
   if (matches <= 1) return "";
@@ -431,31 +476,68 @@ export function describeWindowAmbiguity(data: Record<string, unknown>): string {
   return `⚠️ 窗口标题匹配到 ${matches} 个候选（${list}），本次用的是最上层的 hwnd=${String(data.hwnd ?? "?")}；如果不是目标窗口，请把 window 改成 hwnd 再试。`;
 }
 
+interface ClickReportView {
+  window: string;
+  x?: unknown;
+  y?: unknown;
+  ref?: unknown;
+  control?: unknown;
+  mode?: unknown;
+  pattern?: unknown;
+  button?: unknown;
+  double?: boolean;
+  screen?: unknown;
+  title?: unknown;
+  hitOk?: boolean;
+  hitTitle?: unknown;
+  hitSameApp?: boolean;
+  inClient?: boolean;
+  fgOk?: boolean;
+  fgTitle?: unknown;
+  fgSameApp?: boolean;
+  clientChanged?: boolean;
+  clientDiffRatio?: unknown;
+  clientChangeSource?: unknown;
+  roiChanged?: boolean;
+  focusChanged?: boolean;
+  verdict?: unknown;
+  advice?: unknown;
+  scale?: number;
+  offsetX?: number;
+  offsetY?: number;
+  clientX?: unknown;
+  clientY?: unknown;
+}
+
 function verdictIcon(ok: boolean | undefined): string {
   return ok === false ? "⚠️" : ok === true ? "✓" : "?";
 }
 
-/**
- * Render the multi-signal click report as model-facing prose.
- *
- * Kept as a pure function so the wording IS the contract under test: the whole
- * point of this change is that the receipt must (a) name the window the click
- * actually landed on, (b) stop equating 「no pixel change」 with 「clicked
- * wrong」, and (c) tell the model what to do next. The Python side already
- * picks the verdict; this only formats it.
- */
 export function describeClickReport(report: ClickReportView): string {
-  const action = report.double ? "已双击" : "已点击";
+  const title = String(report.title ?? report.window ?? "");
+  if (report.mode === "uia_pattern") {
+    const refLabel = report.ref ? `${String(report.ref)} ` : "";
+    const ctrlLabel = report.control ? `「${String(report.control)}」` : "";
+    const lines = [`已通过 UIA ${String(report.pattern ?? "Invoke")} 触发「${title}」${refLabel}${ctrlLabel}（免坐标直达）。`];
+    if (typeof report.advice === "string" && report.advice) lines.push(`- 结论：${report.advice}`);
+    return lines.join("\n");
+  }
+  const btn = String(report.button ?? "left").toLowerCase();
+  const action = report.double ? "已双击" : btn === "right" ? "已右键点击" : btn === "middle" ? "已中键点击" : "已点击";
   const client = `${String(report.x ?? "?")}, ${String(report.y ?? "?")}`;
   const screen = Array.isArray(report.screen) ? (report.screen as number[]).join(", ") : "?";
-  const title = String(report.title ?? report.window ?? "");
-  const point = typeof report.scale === "number" && report.scale !== 1
-    ? `截图坐标 (${client}) × ${String(report.scale)} → 客户区 (${String(report.clientX ?? "?")}, ${String(report.clientY ?? "?")})`
-    : `客户区 (${client})`;
+  const mapped = (typeof report.scale === "number" && report.scale !== 1) || (typeof report.offsetX === "number" && report.offsetX !== 0) || (typeof report.offsetY === "number" && report.offsetY !== 0);
+  const point = report.ref
+    ? `控件 ${String(report.ref)}${report.control ? `「${String(report.control)}」` : ""} → 客户区 (${String(report.clientX ?? "?")}, ${String(report.clientY ?? "?")})`
+    : mapped
+      ? `截图坐标 (${client}) × ${String(report.scale ?? 1)}${report.offsetX || report.offsetY ? ` + (${String(report.offsetX ?? 0)}, ${String(report.offsetY ?? 0)})` : ""} → 客户区 (${String(report.clientX ?? "?")}, ${String(report.clientY ?? "?")})`
+      : `客户区 (${client})`;
   const lines = [`${action}「${title}」${point} → 屏幕 (${screen})。`];
   const hit = report.hitOk === false
     ? `⚠️ 该坐标上的顶层窗口是「${String(report.hitTitle ?? "?")}」，不是目标窗口`
-    : `${verdictIcon(true)} 命中目标窗口`;
+    : report.hitSameApp
+      ? `${verdictIcon(true)} 命中同应用弹出层「${String(report.hitTitle ?? "")}」`
+      : `${verdictIcon(true)} 命中目标窗口`;
   lines.push(`- 命中：${hit}`);
   const change = report.clientChanged === undefined
     ? "未测"
@@ -463,11 +545,30 @@ export function describeClickReport(report: ClickReportView): string {
       ? `有（客户区变化 ${report.clientDiffRatio === undefined ? "?" : String(report.clientDiffRatio)}${report.clientChangeSource === "printwindow" ? "，后台渲染对比确认" : ""}）`
       : `无（客户区变化 ${report.clientDiffRatio === undefined ? "0" : String(report.clientDiffRatio)}）`;
   const roi = report.roiChanged === undefined ? "未测" : report.roiChanged ? "有" : "无";
-  lines.push(`- 变化：客户区 ${change}；光标局部 ${roi}`);
+  const focusNote = report.focusChanged ? "；焦点/光标已切换" : "";
+  lines.push(`- 变化：客户区 ${change}；光标局部 ${roi}${focusNote}`);
   lines.push(report.fgOk === false
     ? `- 前台：⚠️ 焦点在「${String(report.fgTitle ?? "?")}」（不是目标窗口）——后续电脑键盘会落到它那里，需要键盘时先 Activate`
-    : `- 前台：${verdictIcon(true)}「${String(report.fgTitle ?? title)}」`);
+    : report.fgSameApp
+      ? `- 前台：${verdictIcon(true)} 同应用子窗口「${String(report.fgTitle ?? title)}」`
+      : `- 前台：${verdictIcon(true)}「${String(report.fgTitle ?? title)}」`);
   if (typeof report.advice === "string" && report.advice) lines.push(`- 结论：${report.advice}`);
+  return lines.join("\n");
+}
+
+function formatInspectItems(items: Record<string, unknown>[], limit = 80): string {
+  const shown = items.slice(0, limit);
+  const lines = shown.map((it) => {
+    const ref = String(it.ref ?? "?");
+    const role = String(it.role ?? "Item");
+    const name = String(it.name ?? "").replace(/\s+/gu, " ").trim();
+    const val = it.value ? ` val=${JSON.stringify(String(it.value).slice(0, 40))}` : "";
+    const disabled = it.enabled === false ? " [禁用]" : "";
+    const center = Array.isArray(it.center) ? `(${String(it.center[0])}, ${String(it.center[1])})` : "";
+    const rect = Array.isArray(it.rect) ? `[${(it.rect as number[]).join(",")}]` : "";
+    return `${ref} [${role}] ${name ? JSON.stringify(name) : "(无名)"}${val}${disabled} 中心${center} 框${rect}`;
+  });
+  if (items.length > limit) lines.push(`... 还有 ${items.length - limit} 项（可传 query 过滤）`);
   return lines.join("\n");
 }
 
@@ -475,20 +576,144 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
   const spawn = deps.spawnPython ?? defaultSpawnPython;
   const detect = createPythonDetector(spawn);
   const context: ComputerExecuteContext = { deps, spawn, detect };
-  // 每个窗口的上一张截图（缩放比例 + 当时的客户区尺寸）：点击时靠它把截图坐标
-  // 换回客户区坐标，并在窗口变过尺寸时提醒模型。存在会话级闭包里，不跨会话。
+
+  // 按 hwnd 与窗口名别名双键记忆最近一张截图（彻底修复切用 hwnd / 标题变动后缩放比例丢失）
   const screenshotStates = new Map<string, ScreenshotState>();
-  const stateKey = (window: unknown) => String(window ?? "").trim().toLowerCase();
+  const stateKey = (window: unknown): string => String(window ?? "").trim().toLowerCase();
+
+  const rememberScreenshot = (requestedWindow: unknown, data: Record<string, unknown>): ScreenshotState => {
+    const width = Number(data.width ?? 0);
+    const height = Number(data.height ?? 0);
+    const clientW = typeof data.client_width === "number" ? data.client_width : width;
+    const clientH = typeof data.client_height === "number" ? data.client_height : height;
+    const offset = Array.isArray(data.offset) ? (data.offset as number[]) : [0, 0];
+    const regionSize = Array.isArray(data.region_size) ? (data.region_size as number[]) : [clientW, clientH];
+    const scale = typeof data.scale === "number" ? data.scale : 1;
+    const scaleX = typeof data.scale_x === "number" ? data.scale_x : scale;
+    const scaleY = typeof data.scale_y === "number" ? data.scale_y : scale;
+    const hwnd = typeof data.hwnd === "number" ? data.hwnd : undefined;
+    const state: ScreenshotState = {
+      hwnd,
+      scale,
+      scaleX,
+      scaleY,
+      clientW,
+      clientH,
+      offsetX: Number(offset[0] ?? 0),
+      offsetY: Number(offset[1] ?? 0),
+      regionW: Number(regionSize[0] ?? clientW),
+      regionH: Number(regionSize[1] ?? clientH)
+    };
+    const reqKey = stateKey(requestedWindow);
+    if (reqKey) screenshotStates.set(reqKey, state);
+    if (hwnd !== undefined) screenshotStates.set(String(hwnd), state);
+    const titleKey = stateKey(data.title);
+    if (titleKey) screenshotStates.set(titleKey, state);
+    return state;
+  };
+
+  const lookupScreenshotState = (windowArg: unknown): ScreenshotState | undefined => {
+    const key = stateKey(windowArg);
+    if (!key) return undefined;
+    return screenshotStates.get(key);
+  };
+
+  const formatScreenshotAttachment = async (
+    requestedWindow: unknown,
+    shot: Record<string, unknown>,
+    maxWidthRequested?: unknown
+  ): Promise<{ text: string; imagePart?: { type: "image"; data: string; mimeType: "image/png" | "image/jpeg" }; details: Record<string, unknown> }> => {
+    const width = shot.width;
+    const height = shot.height;
+    const origin = Array.isArray(shot.origin) ? (shot.origin as number[]).join(", ") : "?";
+    const title = String(shot.title ?? "");
+    const fgOk = shot.fg_ok !== false;
+    const fgTitle = String(shot.fg_title ?? "");
+    const mode = String(shot.mode ?? "foreground");
+    const restored = shot.restored === true;
+    const mimeType: "image/png" | "image/jpeg" = shot.mime_type === "image/jpeg" ? "image/jpeg" : "image/png";
+    const imgB64 = typeof shot.image_b64 === "string"
+      ? (shot.image_b64 as string)
+      : typeof shot.png_b64 === "string"
+        ? (shot.png_b64 as string)
+        : "";
+    const rawBytes = typeof shot.image_bytes === "number" ? shot.image_bytes : typeof shot.png_bytes === "number" ? shot.png_bytes : 0;
+    const b64Bytes = typeof shot.b64_bytes === "number" && shot.b64_bytes > 0
+      ? shot.b64_bytes
+      : imgB64.length > 0
+        ? imgB64.length
+        : Math.ceil((rawBytes * 4) / 3);
+
+    const state = rememberScreenshot(requestedWindow, shot);
+    let savedPath: string | undefined;
+    if (imgB64 && deps.saveScreenshot && deps.workspace()) {
+      try {
+        savedPath = await deps.saveScreenshot(imgB64, mimeType);
+      } catch {
+        // persistence is best-effort
+      }
+    }
+
+    const how = mode === "background" ? "后台渲染截图，未抢占前台" : "前台截图，已激活窗口";
+    const restoreNote = restored ? "窗口原本最小化，已恢复显示。" : "";
+    const regionNote = (state.offsetX || state.offsetY || state.regionW !== state.clientW || state.regionH !== state.clientH)
+      ? `局部区域 [${state.offsetX ?? 0}, ${state.offsetY ?? 0}, ${state.regionW ?? state.clientW}, ${state.regionH ?? state.clientH}]（客户区 ${state.clientW}×${state.clientH}），`
+      : "";
+    const scaleNote = state.scale !== 1
+      ? `已按长边 ${String(maxWidthRequested ?? Math.max(Number(width ?? 0), Number(height ?? 0)))} 缩放到 ${String(width)}×${String(height)}（${String(state.scale)}×，客户区 ${String(state.clientW)}×${String(state.clientH)}）：computer_click 仍直接传这张图上的坐标，工具会自动换算。`
+      : "";
+    const oversizeNote = b64Bytes > REQUEST_IMAGE_B64_LIMIT_BYTES
+      ? `⚠️ 这张图 base64 约 ${String(Math.round((b64Bytes / 1024 / 1024) * 10) / 10)} MB，超过请求层单图预算（1.5MB），上游会再压一次——点击坐标会偏。请改用 format="jpeg" 或 maxWidth=1600 重新截图。`
+      : "";
+    const fgWarning = fgOk
+      ? ""
+      : `⚠️ 截图时前台是「${fgTitle}」不是目标窗口「${title}」——前台截图拿到的是**别的窗口的画面**。先重新 computer_screenshot 确认，不要基于这张图算坐标。`;
+    const annotatedItems = Array.isArray(shot.annotated_items) ? (shot.annotated_items as Record<string, unknown>[]) : undefined;
+    const annotateNote = annotatedItems
+      ? annotatedItems.length > 0
+        ? `\n已叠加 @cN 编号框（来源 ${String(shot.annotate_source ?? "auto")}，共 ${annotatedItems.length} 个），可直接用 computer_click { window, ref: "@cN" }：\n${formatInspectItems(annotatedItems, 50)}`
+        : "\n（未能自动检出可标注控件，请直接用截图坐标点击或改用 computer_inspect）"
+      : "";
+    const ambiguity = describeWindowAmbiguity(shot);
+    const text = `${fgWarning ? `${fgWarning}\n` : ""}${oversizeNote ? `${oversizeNote}\n` : ""}已截取窗口「${title}」（${regionNote}${String(width)}×${String(height)}，${mimeType === "image/jpeg" ? "JPEG" : "PNG"}，${how}）。${restoreNote}${scaleNote}点击坐标就用这张截图的坐标系：computer_click { window, x, y }。${savedPath ? `截图已保存到 ${savedPath}；` : ""}当前模型不支持图片输入时可调用 recognize_images 工具${savedPath ? "识别该文件" : "识别截图"}。客户区屏幕原点：(${origin})。${annotateNote}${ambiguity ? `\n${ambiguity}` : ""}`;
+    return {
+      text,
+      imagePart: imgB64 ? { type: "image" as const, data: imgB64, mimeType } : undefined,
+      details: { width, height, scale: state.scale, mimeType, ...(savedPath ? { savedPath } : {}) }
+    };
+  };
+
+  const attachAfterScreenshot = async (
+    requestedWindow: unknown,
+    data: Record<string, unknown>,
+    baseText: string,
+    baseDetails: Record<string, unknown> = {}
+  ) => {
+    const afterShot = data.after_screenshot;
+    if (afterShot && typeof afterShot === "object") {
+      const formatted = await formatScreenshotAttachment(requestedWindow, afterShot as Record<string, unknown>);
+      return {
+        content: [
+          { type: "text" as const, text: `${baseText}\n\n[操作后截图]\n${formatted.text}` },
+          ...(formatted.imagePart ? [formatted.imagePart] : [])
+        ],
+        details: { ...baseDetails, ...formatted.details }
+      };
+    }
+    const errNote = typeof data.after_screenshot_error === "string" ? `\n（操作后截图失败：${data.after_screenshot_error}）` : "";
+    return { content: [{ type: "text" as const, text: `${baseText}${errNote}` }], details: baseDetails };
+  };
 
   const windows = defineTool({
     name: "computer_windows",
     label: "枚举桌面窗口",
     description: WINDOWS_TOOL_TEXT,
+    promptSnippet: "computer_windows: 枚举本机可见桌面窗口与 hwnd",
     parameters: Type.Object({
-      query: Type.Optional(Type.String({ description: "按标题/类名子串过滤（大小写不敏感）" }))
+      query: Type.Optional(Type.String({ description: "标题/类名过滤" }))
     }),
     async execute(_id, params) {
-      const outcome = await runComputerOperation(context, OP_WINDOWS, { query: params?.query });
+      const outcome = await runComputerOperation(context, "windows", { query: params?.query });
       if (!outcome.ok) throw new Error(outcome.error);
       const windowsList = Array.isArray(outcome.data?.windows) ? (outcome.data!.windows as Record<string, unknown>[]) : [];
       const lines = windowsList.map((item) => {
@@ -501,7 +726,7 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
         return `hwnd=${String(item.hwnd)} [${String(item.class)}] ${String(item.title).slice(0, 48)} (${size})${fg}${pid}`;
       });
       const total = typeof outcome.data?.total === "number" ? String(outcome.data.total) : "?";
-      const hint = "\n下一步：computer_screenshot 截图看清窗口内容（坐标用截图内坐标）。";
+      const hint = "\n下一步：原生/办公应用优先 computer_inspect 拿 @cN 免坐标操作；视觉画面用 computer_screenshot。";
       return { content: [{ type: "text" as const, text: `可见窗口 ${total} 个（列出 ${lines.length} 个）：\n${lines.join("\n")}${hint}` }], details: {} };
     }
   });
@@ -510,62 +735,30 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     name: "computer_screenshot",
     label: "窗口截图",
     description: SCREENSHOT_TOOL_TEXT,
+    promptSnippet: "computer_screenshot: 后台截取窗口画面（支持局部放大与 @cN 标注）",
     parameters: Type.Object({
       window: WINDOW_PARAM,
-      maxWidth: Type.Optional(Type.Number({
-        minimum: 200,
-        maximum: 4096,
-        description: "可选：把长边缩到这个像素上限（如 1600）以省 token；不传 = 原尺寸 1:1。传了以后点击仍直接用这张图的坐标，工具会按记录的比例换算。"
-      }))
+      maxWidth: Type.Optional(Type.Number({ minimum: 0, maximum: 4096, description: "长边上限（默认1600，0=原图）" })),
+      format: Type.Optional(Type.Union([Type.Literal("jpeg"), Type.Literal("png")], { description: "jpeg（默认）/png" })),
+      region: Type.Optional(Type.Array(Type.Number(), { minItems: 4, maxItems: 4, description: "局部裁剪 [x,y,w,h]" })),
+      annotate: Type.Optional(Type.Boolean({ description: "叠加 @cN 标注" }))
     }),
     async execute(_id, params) {
-      const outcome = await runComputerOperation(context, OP_SCREENSHOT, { window: params?.window, maxWidth: params?.maxWidth });
+      const outcome = await runComputerOperation(context, "screenshot", {
+        window: params?.window,
+        maxWidth: params?.maxWidth,
+        format: params?.format,
+        region: params?.region,
+        annotate: params?.annotate
+      });
       if (!outcome.ok) throw new Error(outcome.error);
-      const data = outcome.data ?? {};
-      const width = data.width;
-      const height = data.height;
-      const origin = Array.isArray(data.origin) ? (data.origin as number[]).join(", ") : "?";
-      const title = String(data.title ?? "");
-      const fgOk = data.fg_ok !== false;
-      const fgTitle = String(data.fg_title ?? "");
-      const mode = String(data.mode ?? "foreground");
-      const restored = data.restored === true;
-      const scale = typeof data.scale === "number" ? data.scale : 1;
-      const clientW = typeof data.client_width === "number" ? data.client_width : Number(width);
-      const clientH = typeof data.client_height === "number" ? data.client_height : Number(height);
-      const pngBytes = typeof data.png_bytes === "number" ? data.png_bytes : 0;
-      const pngB64 = typeof data.png_b64 === "string" ? (data.png_b64 as string) : "";
-      // 记下这张图的缩放与客户区尺寸：之后点击该窗口时按它换算坐标。
-      screenshotStates.set(stateKey(params?.window), { scale, clientW, clientH });
-      let savedPath: string | undefined;
-      if (pngB64 && deps.saveScreenshot && deps.workspace()) {
-        try {
-          savedPath = await deps.saveScreenshot(pngB64, "image/png");
-        } catch {
-          // persistence is an enhancement, never a precondition
-        }
-      }
-      const how = mode === "background"
-        ? "后台渲染截图，未抢占前台"
-        : "前台截图，已激活窗口";
-      const restoreNote = restored ? "窗口原本最小化，已恢复显示。" : "";
-      const scaleNote = scale !== 1
-        ? `这张图已按长边 ${String(params?.maxWidth)} 缩放到 ${String(width)}×${String(height)}（${String(scale)}×，客户区 ${String(clientW)}×${String(clientH)}）：computer_click 仍直接传这张图上的坐标，工具会自动换算。`
-        : "";
-      const oversizeNote = pngBytes > 1.5 * 1024 * 1024
-        ? `⚠️ 这张图 ${String(Math.round(pngBytes / 1024 / 1024 * 10) / 10)} MB，超过请求层单图预算（1.5MB），上游会再压一次——你看到的可能是二次缩放图，点击坐标会偏。请传 maxWidth=1600 重新截图。`
-        : "";
-      const fgWarning = fgOk
-        ? ""
-        : `⚠️ 截图时前台是「${fgTitle}」不是目标窗口「${title}」——前台截图只截目标客户区那块屏幕区域，前台被抢时拿到的是**别的窗口的画面**。先重新 computer_screenshot 确认，不要基于这张图算坐标。`;
-      const ambiguity = describeWindowAmbiguity(data);
-      const text = `${fgWarning ? `${fgWarning}\n` : ""}${oversizeNote ? `${oversizeNote}\n` : ""}已截取窗口「${title}」（${String(width)}×${String(height)}，${how}）。${restoreNote}${scaleNote}点击坐标就用这张截图的坐标系：computer_click { window, x, y }。${savedPath ? `截图已保存到 ${savedPath}；` : ""}当前模型不支持图片输入时可调用 recognize_images 工具${savedPath ? "识别该文件" : "识别截图"}。客户区屏幕原点：(${origin})。${ambiguity ? `\n${ambiguity}` : ""}`;
+      const formatted = await formatScreenshotAttachment(params?.window, outcome.data ?? {}, params?.maxWidth);
       return {
         content: [
-          { type: "text" as const, text },
-          ...(pngB64 ? [{ type: "image" as const, data: pngB64, mimeType: "image/png" as const }] : [])
+          { type: "text" as const, text: formatted.text },
+          ...(formatted.imagePart ? [formatted.imagePart] : [])
         ],
-        details: { width, height, scale, ...(savedPath ? { savedPath } : {}) }
+        details: formatted.details
       };
     }
   });
@@ -574,25 +767,42 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     name: "computer_click",
     label: "桌面点击",
     description: CLICK_TOOL_TEXT,
+    promptSnippet: "computer_click: 按 @cN 引用或截图坐标点击窗口控件",
     parameters: Type.Object({
       window: WINDOW_PARAM,
-      x: Type.Number({ description: "客户区 X 坐标（computer_screenshot 截图内坐标）" }),
-      y: Type.Number({ description: "客户区 Y 坐标（computer_screenshot 截图内坐标）" }),
-      button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("double")], { description: "left 单击（默认，带像素变化验证）/ double 双击" }))
+      ref: Type.Optional(Type.String({ description: "@cN 控件引用" })),
+      x: Type.Optional(Type.Number({ description: "截图 X" })),
+      y: Type.Optional(Type.Number({ description: "截图 Y" })),
+      button: Type.Optional(Type.Union([Type.Literal("left"), Type.Literal("double"), Type.Literal("right"), Type.Literal("middle")], { description: "默认 left" })),
+      modifiers: Type.Optional(Type.Array(Type.String(), { description: "修饰键如 ['ctrl']" })),
+      screenshotAfter: Type.Optional(Type.Boolean({ description: "操作后附截图" }))
     }),
     async execute(_id, params) {
-      // 截图可能被缩放过（maxWidth）：模型给的是**截图坐标**，先按记录的比例换回客户区坐标。
-      const state = screenshotStates.get(stateKey(params?.window));
-      const point = mapScreenshotPoint(Number(params?.x ?? 0), Number(params?.y ?? 0), state?.scale);
-      const outcome = await runComputerOperation(context, OP_CLICK, { window: params?.window, x: point.x, y: point.y, button: params?.button });
-      const mappingText = state && state.scale !== 1
-        ? `截图 (${String(params?.x)}, ${String(params?.y)}) × ${String(state.scale)} → 客户区 (${point.x}, ${point.y})`
-        : `客户区 (${point.x}, ${point.y})`;
-      // 点击前守卫拦下（坐标上坐的是别的应用的窗口）：这是可修正的模型错误，不是崩溃——
-      // 报错文案里已经写了怎么办，模型据此重新截图算坐标即可。
+      const hasRef = typeof params?.ref === "string" && params.ref.trim().length > 0;
+      const state = lookupScreenshotState(params?.window);
+      let point: { x: number; y: number } | undefined;
+      if (!hasRef) {
+        if (typeof params?.x !== "number" || typeof params?.y !== "number") {
+          throw new Error("computer_click 需要传 ref（如 @c3）或坐标 (x, y)");
+        }
+        point = mapScreenshotPoint(params.x, params.y, state);
+      }
+      const outcome = await runComputerOperation(context, "click", {
+        window: params?.window,
+        ...(hasRef ? { ref: params?.ref } : { x: point!.x, y: point!.y }),
+        button: params?.button,
+        modifiers: params?.modifiers,
+        screenshotAfter: params?.screenshotAfter
+      }, { interactive: true });
+
+      const mappingText = hasRef
+        ? `控件 ${String(params?.ref)}`
+        : state && (state.scale !== 1 || state.offsetX || state.offsetY)
+          ? `截图 (${String(params?.x)}, ${String(params?.y)}) × ${String(state.scale)} → 客户区 (${point!.x}, ${point!.y})`
+          : `客户区 (${point!.x}, ${point!.y})`;
+
       if (outcome.data?.verdict === "refused_hit") {
         const notes = outcome.notes.length ? `\n\n诊断输出：\n${outcome.notes.join("\n")}` : "";
-        // 坐标要两个坐标系都报：模型给的是截图坐标，守卫看到的是屏幕坐标，只报后者会让人对不上号。
         const screen = Array.isArray(outcome.data?.screen) ? (outcome.data!.screen as number[]).join(", ") : "?";
         const mapping = `坐标映射：${mappingText} → 屏幕 (${screen})。\n`;
         throw new Error(`${mapping}${outcome.error ?? "点击已被安全守卫拦下"}${notes}`);
@@ -601,41 +811,50 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       const data = outcome.data ?? {};
       const notes = outcome.notes.length ? `\n\n诊断输出：\n${outcome.notes.join("\n")}` : "";
       const verdict = String(data.verdict ?? "");
-      const tail = verdict === "changed"
+      const tail = verdict === "changed" && !params?.screenshotAfter
         ? "\n关键动作建议再用 computer_screenshot 确认效果。"
         : "";
-      // 窗口自上次截图后改过尺寸：截图坐标系已经不是当前坐标系，坐标可能整体偏移。
       const size = Array.isArray(data.client_size) ? (data.client_size as unknown[]).map(Number) : undefined;
-      const sizeNote = state && size && size.length === 2 && (state.clientW !== size[0] || state.clientH !== size[1])
+      const sizeNote = !hasRef && state && size && size.length === 2 && (state.clientW !== size[0] || state.clientH !== size[1])
         ? `⚠️ 窗口自上次截图后尺寸变了（${state.clientW}×${state.clientH} → ${String(size[0])}×${String(size[1])}）：坐标可能已偏移，建议重新截图再点。`
         : "";
       const ambiguity = describeWindowAmbiguity(data);
+      const clientCoord = Array.isArray(data.client) ? (data.client as number[]) : undefined;
       const text = `${
         describeClickReport({
-          window: params?.window as string,
+          window: String(params?.window ?? ""),
           x: params?.x,
           y: params?.y,
+          ref: data.ref ?? params?.ref,
+          control: data.control,
+          mode: data.mode,
+          pattern: data.pattern,
           button: params?.button,
           double: params?.button === "double",
           screen: data.screen,
           title: data.title,
           hitOk: data.hit_ok as boolean | undefined,
           hitTitle: data.hit_title,
+          hitSameApp: data.hit_same_app as boolean | undefined,
           inClient: data.in_client as boolean | undefined,
           fgOk: data.fg_ok as boolean | undefined,
           fgTitle: data.fg_title_after,
+          fgSameApp: data.fg_same_app as boolean | undefined,
           clientChanged: data.client_changed as boolean | undefined,
           clientDiffRatio: data.client_diff_ratio,
           clientChangeSource: data.client_change_source,
           roiChanged: data.roi_changed as boolean | undefined,
+          focusChanged: data.focus_changed as boolean | undefined,
           verdict: data.verdict,
           advice: data.advice,
-          scale: state?.scale,
-          clientX: point.x,
-          clientY: point.y
+          scale: hasRef ? 1 : state?.scale,
+          offsetX: hasRef ? 0 : state?.offsetX,
+          offsetY: hasRef ? 0 : state?.offsetY,
+          clientX: point?.x ?? clientCoord?.[0],
+          clientY: point?.y ?? clientCoord?.[1]
         })
       }${tail}${sizeNote ? `\n${sizeNote}` : ""}${ambiguity ? `\n${ambiguity}` : ""}${notes}`;
-      return { content: [{ type: "text" as const, text }], details: {} };
+      return attachAfterScreenshot(params?.window, data, text);
     }
   });
 
@@ -643,23 +862,58 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     name: "computer_type",
     label: "桌面输入文本",
     description: TYPE_TOOL_TEXT,
+    promptSnippet: "computer_type: 向窗口输入框填入文本（可先聚焦/清空/自动回车）",
     parameters: Type.Object({
-      text: Type.String({ description: "要输入的文本（剪贴板粘贴，自动恢复用户剪贴板）" }),
-      window: Type.Optional(WINDOW_PARAM)
+      text: Type.String({ description: "输入文本" }),
+      window: Type.Optional(WINDOW_PARAM),
+      ref: Type.Optional(Type.String({ description: "先聚焦 @cN" })),
+      x: Type.Optional(Type.Number({ description: "先点截图 X" })),
+      y: Type.Optional(Type.Number({ description: "先点截图 Y" })),
+      clear: Type.Optional(Type.Boolean({ description: "先 Ctrl+A 清空" })),
+      pressAfter: Type.Optional(Type.String({ description: "收尾键如 enter" })),
+      method: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("unicode"), Type.Literal("paste")], { description: "auto/unicode/paste" })),
+      screenshotAfter: Type.Optional(Type.Boolean({ description: "操作后附截图" }))
     }),
     async execute(_id, params) {
-      const outcome = await runComputerOperation(context, OP_TYPE, { text: params?.text, window: params?.window });
-      // 切不到前台就不注入键盘（否则文本会粘进用户当前窗口）：这是可修正的状态，不是崩溃
+      const hasRef = typeof params?.ref === "string" && params.ref.trim().length > 0;
+      const hasXY = typeof params?.x === "number" && typeof params?.y === "number";
+      const state = hasXY ? lookupScreenshotState(params?.window) : undefined;
+      const mapped = hasXY ? mapScreenshotPoint(params!.x!, params!.y!, state) : undefined;
+      const outcome = await runComputerOperation(context, "type", {
+        text: params?.text,
+        window: params?.window,
+        ...(hasRef ? { ref: params?.ref } : {}),
+        ...(mapped ? { x: mapped.x, y: mapped.y } : {}),
+        clear: params?.clear,
+        pressAfter: params?.pressAfter,
+        method: params?.method,
+        screenshotAfter: params?.screenshotAfter
+      }, { interactive: true });
+
+      if (outcome.data?.verdict === "refused_hit") {
+        const notes = outcome.notes.length ? `\n\n诊断输出：\n${outcome.notes.join("\n")}` : "";
+        throw new Error(`${String(outcome.error ?? "聚焦点击被命中守卫拦下")}${notes}`);
+      }
       if (outcome.data?.verdict === "refused_foreground") {
         const notes = outcome.notes.length ? `\n\n诊断输出：\n${outcome.notes.join("\n")}` : "";
         throw new Error(`${String(outcome.error ?? outcome.data?.advice ?? "目标窗口没能切到前台，已拒绝输入")}${notes}`);
       }
       if (!outcome.ok) throw new Error(outcome.error);
-      const target = String(outcome.data?.fg_title ?? "");
-      const restored = outcome.data?.clipboard_restored === false ? "（剪贴板原本不是文本，未恢复）" : "（剪贴板已恢复）";
-      const ambiguity = describeWindowAmbiguity(outcome.data ?? {});
-      return { content: [{ type: "text" as const, text: `已向${target ? `「${target}」` : "当前前台窗口"}输入 ${String(outcome.data?.typed ?? String(params?.text ?? "").length)} 个字符${restored}。验证：截图确认文本已进入输入框。${ambiguity ? `
-${ambiguity}` : ""}` }], details: {} };
+      const data = outcome.data ?? {};
+      const target = String(data.fg_title ?? "");
+      const methodLabel = data.method === "unicode"
+        ? "（Unicode 直输，未动剪贴板）"
+        : data.clipboard_restored === false
+          ? "（剪贴板原本不是文本，未恢复）"
+          : "（剪贴板已恢复）";
+      const extras = [
+        data.clicked ? "已先聚焦输入框" : "",
+        data.cleared ? "已清空原内容" : "",
+        data.pressed_after ? `并发送 ${String(data.pressed_after)}` : ""
+      ].filter(Boolean).join("、");
+      const ambiguity = describeWindowAmbiguity(data);
+      const text = `已向${target ? `「${target}」` : "当前前台窗口"}输入 ${String(data.typed ?? String(params?.text ?? "").length)} 个字符${methodLabel}${extras ? `；${extras}` : ""}。${params?.screenshotAfter ? "" : "验证：截图确认文本已进入输入框。"}${ambiguity ? `\n${ambiguity}` : ""}`;
+      return attachAfterScreenshot(params?.window, data, text);
     }
   });
 
@@ -667,24 +921,126 @@ ${ambiguity}` : ""}` }], details: {} };
     name: "computer_press",
     label: "桌面按键",
     description: PRESS_TOOL_TEXT,
+    promptSnippet: "computer_press: 向窗口发送快捷键或方向/功能键",
     parameters: Type.Object({
-      key: Type.String({ description: "组合键，如 'ctrl+s'、'enter'、'alt+f4'" }),
-      window: Type.Optional(WINDOW_PARAM)
+      key: Type.String({ description: "组合键如 ctrl+s/enter/down" }),
+      window: Type.Optional(WINDOW_PARAM),
+      screenshotAfter: Type.Optional(Type.Boolean({ description: "操作后附截图" }))
     }),
     async execute(_id, params) {
-      const outcome = await runComputerOperation(context, OP_PRESS, { key: params?.key, window: params?.window });
-      // 切不到前台就不发按键（否则 ctrl+w / alt+f4 会作用在用户别的窗口上）
+      const outcome = await runComputerOperation(context, "press", {
+        key: params?.key,
+        window: params?.window,
+        screenshotAfter: params?.screenshotAfter
+      }, { interactive: true });
       if (outcome.data?.verdict === "refused_foreground") {
         const notes = outcome.notes.length ? `\n\n诊断输出：\n${outcome.notes.join("\n")}` : "";
         throw new Error(`${String(outcome.error ?? outcome.data?.advice ?? "目标窗口没能切到前台，已拒绝发送按键")}${notes}`);
       }
       if (!outcome.ok) throw new Error(outcome.error);
-      const target = String(outcome.data?.fg_title ?? "");
-      const ambiguity = describeWindowAmbiguity(outcome.data ?? {});
-      return { content: [{ type: "text" as const, text: `已发送按键 ${String(params?.key)}${target ? `（前台「${target}」）` : ""}。验证：截图确认按键效果（弹窗/保存/导航等）。${ambiguity ? `
-${ambiguity}` : ""}` }], details: {} };
+      const data = outcome.data ?? {};
+      const target = String(data.fg_title ?? "");
+      const ambiguity = describeWindowAmbiguity(data);
+      const text = `已发送按键 ${String(params?.key)}${target ? `（前台「${target}」）` : ""}。${params?.screenshotAfter ? "" : "验证：截图确认按键效果（弹窗/保存/导航等）。"}${ambiguity ? `\n${ambiguity}` : ""}`;
+      return attachAfterScreenshot(params?.window, data, text);
     }
   });
 
-  return [windows, screenshot, click, type, press];
+  const inspect = defineTool({
+    name: "computer_inspect",
+    label: "探测窗口控件",
+    description: INSPECT_TOOL_TEXT,
+    promptSnippet: "computer_inspect: 探测窗口 UIA/OCR 控件树并分配 @cN 引用",
+    parameters: Type.Object({
+      window: WINDOW_PARAM,
+      mode: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("uia"), Type.Literal("ocr")], { description: "auto（默认）/uia/ocr" })),
+      query: Type.Optional(Type.String({ description: "名称/类型过滤" })),
+      interactiveOnly: Type.Optional(Type.Boolean({ description: "默认 true" }))
+    }),
+    async execute(_id, params) {
+      const outcome = await runComputerOperation(context, "inspect", {
+        window: params?.window,
+        mode: params?.mode,
+        query: params?.query,
+        interactiveOnly: params?.interactiveOnly
+      });
+      if (!outcome.ok) throw new Error(outcome.error);
+      const data = outcome.data ?? {};
+      const title = String(data.title ?? "");
+      const source = String(data.source ?? "none");
+      const items = Array.isArray(data.items) ? (data.items as Record<string, unknown>[]) : [];
+      const warnings = [
+        typeof data.uia_error === "string" && data.uia_error ? `UIA: ${data.uia_error}` : "",
+        typeof data.ocr_error === "string" && data.ocr_error ? `OCR: ${data.ocr_error}` : ""
+      ].filter(Boolean);
+      const ambiguity = describeWindowAmbiguity(data);
+      const body = items.length > 0
+        ? formatInspectItems(items, 80)
+        : `未探测到可交互控件${warnings.length ? `（${warnings.join("；")}）` : ""}。建议改用 computer_screenshot 视觉定位。`;
+      const hint = items.length > 0
+        ? "\n下一步：直接传 ref（如 computer_click { window, ref: \"@c1\" } 或 computer_type { window, ref: \"@c2\", text: \"...\" }）免估坐标操作。"
+        : "";
+      const text = `窗口「${title}」(hwnd=${String(data.hwnd ?? "?")}) 控件探测完成（来源：${source}，共 ${items.length} 项）：\n${body}${hint}${ambiguity ? `\n${ambiguity}` : ""}`;
+      return { content: [{ type: "text" as const, text }], details: { source, count: items.length, hwnd: data.hwnd } };
+    }
+  });
+
+  const mouse = defineTool({
+    name: "computer_mouse",
+    label: "桌面滚轮/悬停/拖拽",
+    description: MOUSE_TOOL_TEXT,
+    promptSnippet: "computer_mouse: 在窗口内滚轮滚动、悬停展开或拖拽",
+    parameters: Type.Object({
+      window: WINDOW_PARAM,
+      action: Type.Union([Type.Literal("scroll"), Type.Literal("hover"), Type.Literal("drag")]),
+      direction: Type.Optional(Type.Union([Type.Literal("up"), Type.Literal("down"), Type.Literal("left"), Type.Literal("right")], { description: "scroll 方向" })),
+      amount: Type.Optional(Type.Number({ minimum: 1, maximum: 30, description: "滚轮格数（默认3）" })),
+      ref: Type.Optional(Type.String({ description: "起点 @cN" })),
+      x: Type.Optional(Type.Number({ description: "起点 X" })),
+      y: Type.Optional(Type.Number({ description: "起点 Y" })),
+      toRef: Type.Optional(Type.String({ description: "drag 终点 @cN" })),
+      toX: Type.Optional(Type.Number({ description: "drag 终点 X" })),
+      toY: Type.Optional(Type.Number({ description: "drag 终点 Y" })),
+      screenshotAfter: Type.Optional(Type.Boolean({ description: "操作后附截图" }))
+    }),
+    async execute(_id, params) {
+      const state = lookupScreenshotState(params?.window);
+      const startPt = (typeof params?.x === "number" && typeof params?.y === "number")
+        ? mapScreenshotPoint(params.x, params.y, state)
+        : undefined;
+      const endPt = (typeof params?.toX === "number" && typeof params?.toY === "number")
+        ? mapScreenshotPoint(params.toX, params.toY, state)
+        : undefined;
+      const outcome = await runComputerOperation(context, "mouse", {
+        window: params?.window,
+        action: params?.action,
+        direction: params?.direction,
+        amount: params?.amount,
+        ref: params?.ref,
+        ...(startPt ? { x: startPt.x, y: startPt.y } : {}),
+        toRef: params?.toRef,
+        ...(endPt ? { toX: endPt.x, toY: endPt.y } : {}),
+        screenshotAfter: params?.screenshotAfter
+      }, { interactive: true });
+
+      if (outcome.data?.verdict === "refused_hit") {
+        const notes = outcome.notes.length ? `\n\n诊断输出：\n${outcome.notes.join("\n")}` : "";
+        throw new Error(`${String(outcome.error ?? "鼠标操作被命中守卫拦下")}${notes}`);
+      }
+      if (!outcome.ok) throw new Error(outcome.error);
+      const data = outcome.data ?? {};
+      const title = String(data.title ?? params?.window ?? "");
+      const action = String(data.action ?? params?.action ?? "scroll");
+      const summary = action === "scroll"
+        ? `已在「${title}」向 ${String(data.direction ?? params?.direction ?? "down")} 滚动 ${String(data.amount ?? params?.amount ?? 3)} 格。`
+        : action === "drag"
+          ? `已在「${title}」拖拽完成。`
+          : `已悬停在「${title}」目标位置。`;
+      const ambiguity = describeWindowAmbiguity(data);
+      return attachAfterScreenshot(params?.window, data, `${summary}${ambiguity ? `\n${ambiguity}` : ""}`);
+    }
+  });
+
+  // 保持前 5 项顺序与历史一致，新增 inspect/mouse 追加在末尾
+  return [windows, screenshot, click, type, press, inspect, mouse];
 }

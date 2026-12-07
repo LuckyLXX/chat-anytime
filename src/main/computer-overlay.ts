@@ -97,6 +97,8 @@ export class ComputerOverlayController {
         });
         this.win.setIgnoreMouseEvents(true, { forward: false });
         this.win.setAlwaysOnTop(true, "screen-saver");
+        // Win10 2004+ 走 WDA_EXCLUDEFROMCAPTURE：用户肉眼可见，但对截屏与点击像素对比完全隐形
+        this.win.setContentProtection(true);
         this.win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildOverlayHtml())}`);
       }
       const win = this.win;

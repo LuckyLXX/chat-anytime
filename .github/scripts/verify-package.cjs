@@ -308,6 +308,7 @@ const REQUIRED_SKILLS = [
   'chatanytime-skill-creator/agents/comparator.md',
   'chatanytime-skill-creator/agents/analyzer.md',
   'computer-use/SKILL.md',
+  'computer-use/cu_worker.py',
   'computer-use/ljqCtrl.py',
   'computer-use/uia.py',
   'computer-use/ui_detect.py',

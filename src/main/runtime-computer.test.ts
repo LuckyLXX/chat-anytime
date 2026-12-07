@@ -7,6 +7,8 @@ import { permissionAction, toolRisk } from "./permissions.js";
 import {
   CU_RESULT_MARKER,
   OP_CLICK,
+  OP_INSPECT,
+  OP_MOUSE,
   OP_PRESS,
   OP_SCREENSHOT,
   OP_TYPE,
@@ -15,6 +17,7 @@ import {
   buildComputerTools,
   describeComputerSpawnFailure,
   describeWindowAmbiguity,
+  disposeComputerWorkers,
   locateLjqCtrlDir,
   mapScreenshotPoint,
   parseComputerOutput,
@@ -22,6 +25,7 @@ import {
   type ComputerToolDeps,
   type PythonSpawn
 } from "./runtime-computer.js";
+import { callPersistentComputerWorker } from "./computer-worker.js";
 
 afterEach(() => {
   resetComputerPythonDetector();
@@ -152,12 +156,46 @@ describe("locateLjqCtrlDir", () => {
 });
 
 describe("coordinate mapping and window matching", () => {
-  it("maps screenshot coordinates back through the recorded scale", () => {
+  it("maps screenshot coordinates back through recorded scale, axis scales, and region offsets", () => {
     expect(mapScreenshotPoint(150, 100, 0.5)).toEqual({ x: 300, y: 200 });
     expect(mapScreenshotPoint(151, 100, 0.5)).toEqual({ x: 302, y: 200 });
     expect(mapScreenshotPoint(150, 100, 1)).toEqual({ x: 150, y: 100 });
     expect(mapScreenshotPoint(150, 100, undefined)).toEqual({ x: 150, y: 100 });
     expect(mapScreenshotPoint(150, 100, 0)).toEqual({ x: 150, y: 100 });
+    expect(mapScreenshotPoint(50, 40, { scale: 0.5, scaleX: 0.5, scaleY: 0.25, clientW: 1000, clientH: 800, offsetX: 100, offsetY: 200 })).toEqual({ x: 200, y: 360 });
+  });
+
+  it("keeps screenshot scale when switching from title to hwnd on click", async () => {
+    const calls: Array<{ op: string; args: Record<string, unknown> }> = [];
+    const callWorker = vi.fn(async (_dir: string, op: string, args: Record<string, unknown>) => {
+      calls.push({ op, args });
+      if (op === "screenshot") {
+        return {
+          ok: true,
+          notes: [],
+          data: { ok: true, hwnd: 12345, width: 800, height: 450, client_width: 1600, client_height: 900, scale: 0.5, scale_x: 0.5, scale_y: 0.5, origin: [0, 0], title: "记事本", mode: "background", fg_ok: true, mime_type: "image/jpeg", image_b64: "" }
+        };
+      }
+      return {
+        ok: true,
+        notes: [],
+        data: { ok: true, hwnd: 12345, screen: [300, 200], title: "记事本", hit_ok: true, client_changed: true, client_diff_ratio: 0.1, roi_changed: true, fg_ok: true, fg_title_after: "记事本", verdict: "changed", advice: "ok", client_size: [1600, 900] }
+      };
+    });
+    const tools = buildComputerTools(makeDeps({ callWorker }));
+    await tools[1]!.execute("id", { window: "记事本", maxWidth: 800 } as never, undefined, undefined, undefined as never);
+    // 切换成 hwnd 数字点击，仍必须命中之前记下的 scale=0.5！
+    await tools[2]!.execute("id", { window: 12345, x: 150, y: 100 } as never, undefined, undefined, undefined as never);
+    expect(calls[1]?.args).toMatchObject({ window: 12345, x: 300, y: 200 });
+  });
+
+  it("warns when base64 image size exceeds 1.5MB (including 1.2MB raw PNG)", async () => {
+    const tools = buildComputerTools(makeDeps({ spawnPython: mockSpawn({
+      ok: true, width: 1920, height: 1080, client_width: 1920, client_height: 1080, scale: 1, png_bytes: 1.2 * 1024 * 1024,
+      origin: [0, 0], title: "记事本", mode: "background", fg_ok: true, png_b64: ""
+    }) }));
+    const result = await tools[1]!.execute("id", { window: "记事本" } as never, undefined, undefined, undefined as never) as { content: { text: string }[] };
+    expect(result.content[0]!.text).toContain("超过请求层单图预算");
   });
 
   it("reports ambiguous title matches instead of silently picking one", () => {
@@ -259,9 +297,123 @@ describe("coordinate mapping and window matching", () => {
 });
 
 describe("buildComputerTools", () => {
-  it("exposes the five tools with labels", () => {
+  it("exposes the seven tools with labels and promptSnippets", () => {
     const tools = buildComputerTools(makeDeps({ spawnPython: mockSpawn({ ok: true }) }));
-    expect(tools.map((tool) => tool.name)).toEqual(["computer_windows", "computer_screenshot", "computer_click", "computer_type", "computer_press"]);
+    expect(tools.map((tool) => tool.name)).toEqual([
+      "computer_windows",
+      "computer_screenshot",
+      "computer_click",
+      "computer_type",
+      "computer_press",
+      "computer_inspect",
+      "computer_mouse"
+    ]);
+    for (const tool of tools) {
+      expect(tool.promptSnippet).toBeTruthy();
+    }
+  });
+
+  it("triggers overlay notify only on interactive operations, not read-only screenshots/inspect", async () => {
+    const notify = vi.fn();
+    const callWorker = vi.fn(async (_dir: string, op: string) => {
+      if (op === "screenshot") return { ok: true, notes: [], data: { ok: true, hwnd: 11, width: 100, height: 100, origin: [0, 0], title: "记事本", mode: "background", fg_ok: true, mime_type: "image/jpeg", image_b64: "" } };
+      if (op === "inspect") return { ok: true, notes: [], data: { ok: true, hwnd: 11, title: "记事本", source: "uia", items: [] } };
+      return { ok: true, notes: [], data: { ok: true, key: "enter", fg_title: "记事本" } };
+    });
+    const tools = buildComputerTools(makeDeps({ callWorker, notify }));
+    await tools[1]!.execute("id", { window: "记事本" } as never, undefined, undefined, undefined as never);
+    await tools[5]!.execute("id", { window: "记事本" } as never, undefined, undefined, undefined as never);
+    expect(notify).not.toHaveBeenCalled();
+    await tools[4]!.execute("id", { window: "记事本", key: "enter" } as never, undefined, undefined, undefined as never);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("computer_inspect formats @cN controls and supports UIA ref click + screenshotAfter", async () => {
+    const saveScreenshot = vi.fn(async () => ".pidesktop/screenshots/computer-after.jpg");
+    const callWorker = vi.fn(async (_dir: string, op: string, args: Record<string, unknown>) => {
+      if (op === "inspect") {
+        return {
+          ok: true,
+          notes: [],
+          data: {
+            ok: true,
+            hwnd: 11,
+            title: "记事本",
+            source: "uia",
+            items: [{ ref: "@c1", role: "Button", name: "保存", center: [50, 30], rect: [20, 15, 80, 45], enabled: true }]
+          }
+        };
+      }
+      if (op === "click") {
+        expect(args.ref).toBe("@c1");
+        return {
+          ok: true,
+          notes: [],
+          data: {
+            ok: true,
+            hwnd: 11,
+            title: "记事本",
+            mode: "uia_pattern",
+            pattern: "Invoke",
+            ref: "@c1",
+            control: "保存",
+            verdict: "changed",
+            advice: "已触发",
+            after_screenshot: {
+              ok: true,
+              hwnd: 11,
+              width: 800,
+              height: 600,
+              client_width: 800,
+              client_height: 600,
+              scale: 1,
+              origin: [0, 0],
+              title: "记事本",
+              mode: "background",
+              fg_ok: true,
+              mime_type: "image/jpeg",
+              image_b64: "aGVsbG8="
+            }
+          }
+        };
+      }
+      return { ok: true, notes: [], data: { ok: true } };
+    });
+    const tools = buildComputerTools(makeDeps({ callWorker, saveScreenshot }));
+    const inspectRes = await tools[5]!.execute("id", { window: "记事本" } as never, undefined, undefined, undefined as never) as { content: { text: string }[] };
+    expect(inspectRes.content[0]!.text).toContain("@c1 [Button]");
+    expect(inspectRes.content[0]!.text).toContain("保存");
+
+    const clickRes = await tools[2]!.execute("id", { window: "记事本", ref: "@c1", screenshotAfter: true } as never, undefined, undefined, undefined as never) as { content: { type: string; text?: string; mimeType?: string }[] };
+    expect(clickRes.content[0]!.text).toContain("UIA Invoke");
+    expect(clickRes.content[0]!.text).toContain("[操作后截图]");
+    expect(clickRes.content[1]).toEqual({ type: "image", data: "aGVsbG8=", mimeType: "image/jpeg" });
+    expect(saveScreenshot).toHaveBeenCalledWith("aGVsbG8=", "image/jpeg");
+  });
+
+  it("computer_type supports compound focus + clear + unicode + pressAfter, and computer_mouse supports scroll", async () => {
+    const calls: Array<{ op: string; args: Record<string, unknown> }> = [];
+    const callWorker = vi.fn(async (_dir: string, op: string, args: Record<string, unknown>) => {
+      calls.push({ op, args });
+      if (op === "type") {
+        return {
+          ok: true,
+          notes: [],
+          data: { ok: true, typed: 5, method: "unicode", clipboard_restored: null, clicked: { client: [100, 50] }, cleared: true, pressed_after: "enter", fg_title: "终端" }
+        };
+      }
+      return { ok: true, notes: [], data: { ok: true, action: "scroll", direction: "down", amount: 5, title: "终端" } };
+    });
+    const tools = buildComputerTools(makeDeps({ callWorker }));
+    const typeRes = await tools[3]!.execute("id", { window: "终端", x: 100, y: 50, text: "hello", clear: true, pressAfter: "enter" } as never, undefined, undefined, undefined as never) as { content: { text: string }[] };
+    expect(typeRes.content[0]!.text).toContain("Unicode 直输");
+    expect(typeRes.content[0]!.text).toContain("已先聚焦输入框");
+    expect(typeRes.content[0]!.text).toContain("已清空原内容");
+    expect(typeRes.content[0]!.text).toContain("并发送 enter");
+
+    const mouseRes = await tools[6]!.execute("id", { window: "终端", action: "scroll", direction: "down", amount: 5 } as never, undefined, undefined, undefined as never) as { content: { text: string }[] };
+    expect(mouseRes.content[0]!.text).toContain("向 down 滚动 5 格");
+    expect(calls[1]?.args).toMatchObject({ action: "scroll", direction: "down", amount: 5 });
   });
 
   it("computer_windows formats the window list with a next-step hint", async () => {
@@ -545,7 +697,9 @@ describe("buildComputerTools", () => {
       buildComputerScript("D:\\skill", OP_SCREENSHOT, { window: "记事本" }),
       buildComputerScript("D:\\skill", OP_CLICK, { window: "记事本", x: 1, y: 2, button: "double" }),
       buildComputerScript("D:\\skill", OP_TYPE, { text: "你好", window: "记事本" }),
-      buildComputerScript("D:\\skill", OP_PRESS, { key: "ctrl+s", window: "记事本" })
+      buildComputerScript("D:\\skill", OP_PRESS, { key: "ctrl+s", window: "记事本" }),
+      buildComputerScript("D:\\skill", OP_INSPECT, { window: "记事本" }),
+      buildComputerScript("D:\\skill", OP_MOUSE, { window: "记事本", action: "scroll" })
     ];
     const probe = spawnSync("python", ["-c", "pass"], { encoding: "utf8" });
     if (probe.error) return; // 没有 Python 的机器上只跳过这一层（selfcheck 会跑真链路）
@@ -588,7 +742,9 @@ describe("computer_* permissions", () => {
     expect(toolRisk("/ws", "computer_click", { window: "x", x: 1, y: 2 })).toBe("desktop");
     expect(toolRisk("/ws", "computer_type", { text: "hi" })).toBe("desktop");
     expect(toolRisk("/ws", "computer_press", { key: "enter" })).toBe("desktop");
+    expect(toolRisk("/ws", "computer_mouse", { window: "x", action: "scroll" })).toBe("desktop");
     expect(toolRisk("/ws", "computer_windows", {})).toBeUndefined();
+    expect(toolRisk("/ws", "computer_inspect", { window: "x" })).toBeUndefined();
     expect(toolRisk("/ws", "computer_screenshot", { window: "x" })).toBeUndefined();
   });
 
@@ -597,5 +753,23 @@ describe("computer_* permissions", () => {
     expect(permissionAction("workspace", "computer_click", "desktop")).toBe("allow");
     expect(permissionAction("ask", "computer_click", "desktop")).toBe("ask");
     expect(permissionAction("full", "computer_click", "desktop")).toBe("allow");
+  });
+});
+
+describe("persistent computer worker integration", () => {
+  it("reuses a single live cu_worker.py process across repeated calls and disposes cleanly", async () => {
+    const skillDir = join(process.cwd(), "resources", "skills", "computer-use");
+    const probe = spawnSync("python", ["-c", "import win32gui, PIL"], { encoding: "utf8" });
+    if (probe.status !== 0) return;
+    try {
+      const r1 = await callPersistentComputerWorker(["python"], skillDir, "ping", {});
+      const r2 = await callPersistentComputerWorker(["python"], skillDir, "ping", {});
+      expect(r1.ok).toBe(true);
+      expect(r2.ok).toBe(true);
+      expect(r1.data?.pid).toBeDefined();
+      expect(r2.data?.pid).toBe(r1.data?.pid);
+    } finally {
+      disposeComputerWorkers();
+    }
   });
 });

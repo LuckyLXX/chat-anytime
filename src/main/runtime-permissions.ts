@@ -43,9 +43,23 @@ export function summarizeArgs(toolName: string, args: Record<string, unknown>): 
     return `SSH 配置管理：${action}`;
   }
   if (toolName === "gallery_publish") return `发布作品「${String(args.title ?? "")}」：${String(args.path ?? "")}（${String(args.kind ?? "file")}）`;
-  if (toolName === "computer_click") return `点击窗口「${String(args.window ?? "")}」客户区 (${String(args.x ?? "?")}, ${String(args.y ?? "?")})`;
-  if (toolName === "computer_type") return `向窗口输入文本：${String(args.text ?? "").slice(0, 60)}`;
+  if (toolName === "computer_click") {
+    const target = args.ref ? `控件 ${String(args.ref)}` : `客户区 (${String(args.x ?? "?")}, ${String(args.y ?? "?")})`;
+    const btn = args.button && args.button !== "left" ? ` [${String(args.button)}]` : "";
+    return `点击窗口「${String(args.window ?? "")}」${target}${btn}`;
+  }
+  if (toolName === "computer_type") {
+    const loc = args.ref ? `（先聚焦 ${String(args.ref)}）` : (args.x !== undefined && args.y !== undefined ? `（先点 ${String(args.x)},${String(args.y)}）` : "");
+    const after = args.pressAfter ? ` + ${String(args.pressAfter)}` : "";
+    return `向窗口${args.window ? `「${String(args.window)}」` : ""}输入文本${loc}：${String(args.text ?? "").slice(0, 60)}${after}`;
+  }
   if (toolName === "computer_press") return `发送按键 ${String(args.key ?? "")}${args.window ? ` 到窗口「${String(args.window)}」` : ""}`;
+  if (toolName === "computer_mouse") {
+    const action = String(args.action ?? "scroll");
+    if (action === "scroll") return `在窗口「${String(args.window ?? "")}」滚轮向 ${String(args.direction ?? "down")} 滚动 ${String(args.amount ?? 3)} 格`;
+    if (action === "drag") return `在窗口「${String(args.window ?? "")}」拖拽 (${String(args.x ?? args.ref ?? "?")}) → (${String(args.toX ?? args.toRef ?? "?")})`;
+    return `在窗口「${String(args.window ?? "")}」悬停 ${args.ref ? String(args.ref) : `(${String(args.x ?? "?")}, ${String(args.y ?? "?")})`}`;
+  }
   const path = args.path ?? args.file_path ?? args.filePath;
   if (path) return `${toolLabel(toolName)}：${String(path)}`;
   return toolLabel(toolName);

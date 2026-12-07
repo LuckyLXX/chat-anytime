@@ -49,7 +49,7 @@ describe("bundled skill assets (repo contract)", () => {
     for (const slug of bundledSlugs) {
       expect(existsSync(join(skillsRoot, slug, "SKILL.md")), `${slug}/SKILL.md 缺失`).toBe(true);
     }
-    for (const asset of ["ljqCtrl.py", "uia.py", "ui_detect.py", "test/selfcheck.py"]) {
+    for (const asset of ["cu_worker.py", "ljqCtrl.py", "uia.py", "ui_detect.py", "test/selfcheck.py"]) {
       expect(existsSync(join(skillsRoot, "computer-use", asset)), `computer-use/${asset} 缺失`).toBe(true);
     }
     // 主题创建 skill 的校验器是它的可用性前提（SKILL.md 工作流第 4 步），

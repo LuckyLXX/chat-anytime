@@ -39,8 +39,8 @@ export function toolRisk(
   if (toolName === "browser_tabs") return args.action === "close" ? "browse" : undefined;
   // 电脑控制：全局键鼠注入是比命令执行更做作的风险面——read-only 拒绝、
   // ask 逐次确认（权限卡显示目标窗口与坐标）、workspace 以上自动放行。
-  // computer_windows / computer_screenshot 是只读观察，免门。
-  if (toolName === "computer_click" || toolName === "computer_type" || toolName === "computer_press") return "desktop";
+  // computer_windows / computer_inspect / computer_screenshot 是只读观察，免门。
+  if (toolName === "computer_click" || toolName === "computer_type" || toolName === "computer_press" || toolName === "computer_mouse") return "desktop";
   // SSH 远程操作：云服务器命令不可回滚（无 checkpoint），风险高于本地 bash。
   // read-only 拒绝；workspace 逐次确认（权限卡可选「本会话允许」）；full 放行。
   // 只读观察（ssh_hosts / ssh_read / ssh_batch action="status"）免门；
