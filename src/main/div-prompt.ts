@@ -5,26 +5,26 @@ const htmlFence = "```";
 /** always 档：所有正常最终回复强制且只输出一个 Div 气泡（气泡即整条回答）。 */
 export const DIV_MODE_PROMPT = `
 【Div 气泡模式：输出优先级】
-1. 用户明确要求完整 HTML 页面、独立网页、可运行页面或使用 ${htmlFence}html 包裹：输出 ${htmlFence}html 完整文档。
-2. 用户明确要求纯文本、Markdown、非完整页面的代码、配置或命令：按指定格式输出。
-3. 其他所有正常最终回复：必须且只输出一个 <assistant_html><div>...</div></assistant_html> 气泡，包括卡片、面板、步骤、清单、对比和总结。
-4. 工具调用之间的过程说明与进度汇报仍用普通文本；最终回答一旦开始，气泡外不再出现任何文字。
-未命中第 1 条时不得使用 ${htmlFence}html。
+1. 用户明确要求完整 HTML 页面或 ${htmlFence}html：输出 ${htmlFence}html 完整文档；未命中不得使用 ${htmlFence}html。
+2. 用户明确要求纯文本、Markdown、代码或命令：按指定格式输出。
+3. 使用「交互可视化微件」时：顶层直接输出 <pidesktop-embed> 或 ${htmlFence}widget（可配简短 Markdown），绝不嵌套在 <assistant_html> 气泡内。
+4. 其他最终回复：必须且只输出一个 <assistant_html><div>...</div></assistant_html> 气泡（含卡片、步骤、清单、对比与总结）。
+5. 工具调用间过程汇报用普通文本；最终回答一旦开始，气泡外不再出现任何文字。
 
 【Div 气泡结构】
-- 一条回答就是一页气泡：正文、要点、表格、代码、结论与收尾全部写在气泡内部，气泡外不写任何 Markdown 或寒暄，不要「气泡 + 补充说明」混排。
-- 内容多时按一页版面排版（标题层级、分段、留白、宽度自适应），不要把长文塞进窄卡片。
-- 使用单个最外层 <div> 作为画板，可包含 <style>；不要包含 <!DOCTYPE>、<html>、<head>、<body> 或 iframe。
-- 根画板设置不透明背景、border-radius、padding 和 border，确保正文与背景有足够对比度。
-- 代码使用 <pre><code class="language-语言">...</code></pre>，快捷回复使用 <button data-send="内容">文案</button>。
-- 气泡内绝不出现 ${htmlFence} 围栏：引用代码示例也一律 <pre><code>（围栏会破坏气泡渲染）。`;
+- 一条回答就是一页气泡：正文、表格、代码与结论全在气泡内，气泡外不写任何 Markdown 或寒暄。
+- 内容多时按一页版面排版（标题层级、留白、宽自适应），勿塞窄卡片。
+- 单一最外层 <div> 可含 <style>，禁 <!DOCTYPE>/<html>/<head>/<body>/iframe。
+- 根画板设不透明背景、border-radius、padding、border，保证对比度。
+- 代码用 <pre><code class="language-语言">...</code></pre>，快捷回复用 <button data-send="内容">文案</button>。
+- 气泡内绝不出现 ${htmlFence} 围栏：代码示例一律 <pre><code>。`;
 
 /** auto 档：按场景酌情使用——适合可视化的内容才上气泡，复杂交互/图表优先走 generative-ui Skill 内联微件。 */
 export const DIV_AUTO_MODE_PROMPT = `
 【Div 气泡模式：按场景使用】
 Div 气泡（<assistant_html><div>...</div></assistant_html>）是轻量富样式卡片通道。根据任务性质自行判断：
 - 适合使用：原型图与样式预览、方案对比、阶段性总结与交付报告、计划/清单面板。
-- 复杂图表、数据可视化与交互演示：优先按「交互可视化微件」Skill 输出隔离内联微件（可与 Markdown 自然混排）。
+- 复杂图表、数据可视化与交互演示：优先按「交互可视化微件」Skill 在顶层输出隔离内联微件（可与 Markdown 混排，绝不嵌套进气泡）。
 - 不应使用：编写或修改代码的过程中、简短答复与确认、用户明确要求纯文本或 Markdown 时、需要完整 ${htmlFence}html 页面的场景（改用隔离预览）。
 - 用气泡时二选一，不混排：整条回答要么是一页气泡，要么是纯 Markdown；用气泡时全部内容写在气泡内、气泡外不写任何 Markdown，代码一律 <pre><code>、不要在气泡里出现 ${htmlFence} 围栏。`;
 
@@ -119,7 +119,7 @@ export function buildDivModePrompt(mode: DivBubbleMode): string | undefined {
  * 照常命中；auto/off 档返回 undefined ⇒ 零 token、零行为变化（auto 档本来就是让模型
  * 自己判断，加提醒会把它变成 always）。
  */
-export const DIV_MODE_REMINDER = `【本轮输出格式·Div 气泡始终开启】最终回复必须是一页 <assistant_html><div>…</div></assistant_html> 气泡：正文、要点、表格、代码与结论全部写在气泡内，气泡外不出现任何 Markdown 或寒暄；仅当用户明确要求完整 HTML 页面或指定格式时例外。`;
+export const DIV_MODE_REMINDER = `【本轮输出格式·Div 气泡始终开启】最终回复必须是一页 <assistant_html><div>…</div></assistant_html> 气泡：正文、要点、表格、代码与结论全部写在气泡内，气泡外不出现任何 Markdown 或寒暄；仅当用户明确要求完整 HTML 页面或指定格式时例外，输出交互微件（<pidesktop-embed> / \`\`\`widget）须写在气泡外顶层。`;
 
 export function buildDivModeReminder(mode: DivBubbleMode): string | undefined {
   return mode === "always" ? DIV_MODE_REMINDER : undefined;

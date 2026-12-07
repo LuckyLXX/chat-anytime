@@ -6,7 +6,7 @@ import { createAgentSession, DefaultResourceLoader, SettingsManager, type AgentS
 import { fauxAssistantMessage, fauxProvider, type TranscriptContext } from "@earendil-works/pi-ai";
 
 import type { DivBubbleMode, UiThemeContext } from "../shared/protocol.js";
-import { buildDivModePrompt } from "./div-prompt.js";
+import { buildDivModePrompt, DIV_MODE_REMINDER } from "./div-prompt.js";
 import { createDivModeExtension } from "./runtime-div-mode.js";
 import { createUiThemeExtension } from "./runtime-ui-theme.js";
 
@@ -173,7 +173,7 @@ describe("界面主题提示词注入（真实 AgentSession + faux provider）",
       expect(requests[0]).toContain("【气泡配色】");
       expect(requests[0]).not.toContain("【当前界面主题】");
       // 主题块缺席不影响气泡重申（两者是两条独立的路）
-      expect(requests[0]!.endsWith("仅当用户明确要求完整 HTML 页面或指定格式时例外。")).toBe(true);
+      expect(requests[0]!.endsWith(DIV_MODE_REMINDER)).toBe(true);
     } finally {
       session.dispose();
     }
@@ -190,7 +190,7 @@ describe("界面主题提示词注入（真实 AgentSession + faux provider）",
       const first = requests[0]!;
       const tail = "【本轮输出格式·Div 气泡始终开启】";
       expect(first).toContain(tail);
-      expect(first.endsWith("仅当用户明确要求完整 HTML 页面或指定格式时例外。")).toBe(true);
+      expect(first.endsWith(DIV_MODE_REMINDER)).toBe(true);
       // 次序：主题块在重申之前（重申才是最后一行）
       expect(first.indexOf("【当前界面主题】")).toBeGreaterThan(-1);
       expect(first.indexOf("【当前界面主题】")).toBeLessThan(first.indexOf(tail));

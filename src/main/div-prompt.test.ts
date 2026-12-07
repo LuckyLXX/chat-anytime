@@ -26,6 +26,11 @@ describe("Div mode prompt", () => {
     expect(DIV_MODE_PROMPT).toContain("最终回答一旦开始，气泡外不再出现任何文字");
     // 气泡内禁围栏（2026-11-04 真实事故：模型在气泡里引用带 ``` 的示例，渲染端曾把气泡斩断）
     expect(DIV_MODE_PROMPT).toContain("气泡内绝不出现 ``` 围栏");
+    // 交互可视化微件豁免（2026-12-04 真实事故：always 档未豁免微件导致模型把微件塞进气泡内被消毒器破坏）
+    expect(DIV_MODE_PROMPT).toContain("交互可视化微件");
+    expect(DIV_MODE_PROMPT).toContain("<pidesktop-embed>");
+    expect(DIV_MODE_PROMPT).toContain("```widget");
+    expect(DIV_MODE_PROMPT).toContain("绝不嵌套在 <assistant_html> 气泡内");
   });
 
   it("documents PiDesktop's controlled chat-bubble boundary for dynamic content", () => {
@@ -47,6 +52,7 @@ describe("Div mode prompt", () => {
     expect(DIV_AUTO_MODE_PROMPT).toContain("要么是一页气泡，要么是纯 Markdown");
     expect(DIV_AUTO_MODE_PROMPT).toContain("气泡外不写任何 Markdown");
     expect(DIV_AUTO_MODE_PROMPT).toContain("不要在气泡里出现 ``` 围栏");
+    expect(DIV_AUTO_MODE_PROMPT).toContain("绝不嵌套进气泡");
     const prompt = buildDivModePrompt("auto");
     expect(prompt).toContain(DIV_AUTO_MODE_PROMPT);
     expect(prompt).toContain(DIV_DYNAMIC_MODE_PROMPT);

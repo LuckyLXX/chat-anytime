@@ -5514,7 +5514,7 @@ const TOOL_ORCHESTRATION_PROMPT_BLOCK = [
  */
 const OUTPUT_FORMAT_PROMPT_BLOCK = [
   "【输出格式】所有 ``` 围栏都必须写语言标注：代码写语言 id（ts / tsx / js / css / json / python / sql / bash / powershell / yaml / dockerfile / html / markdown …），命令与终端输出用 bash（Windows 用 powershell），纯日志与测试结果用 text。没有标注的围栏界面只能当纯文本显示、不会着色；Div 气泡内的代码统一写 <pre><code class=\"language-语言\">。",
-  "\n交互图/可视化演示用 ```widget title=\"标题\" 围栏（自动展开、内置 Tailwind 与 --surface/--text/--accent/--chart-1..6，禁 100vh，支持 themechange）；完整独立页用 ```html。"
+  "\n交互图/可视化演示用 ```widget title=\"标题\" 围栏（须写在顶层勿嵌进气泡，自动展开、内置 Tailwind 与 --surface/--text/--accent/--chart-1..6，禁 100vh，支持 themechange）；完整独立页用 ```html。"
 ].join("");
 
 

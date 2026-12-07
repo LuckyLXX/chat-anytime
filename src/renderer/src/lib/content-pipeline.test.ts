@@ -492,4 +492,70 @@ describe("输出渲染稳定性与内联沙箱微件解析", () => {
     const docMode = parseRichContent(text, { document: true });
     expect(docMode.every((segment) => segment.type === "markdown")).toBe(true);
   });
+
+  it("兜底拆出误嵌在 <assistant_html> 内的 <pidesktop-embed> 与 ```widget 围栏", () => {
+    const withEmbed = [
+      '<assistant_html><div style="background:var(--surface);padding:16px">',
+      "<div>标题</div>",
+      '<pidesktop-embed src=".pidesktop/widgets/lcdx-alarm-dec.html" title="理财代销告警"></pidesktop-embed>',
+      "<div>数据口径</div>",
+      "</div></assistant_html>"
+    ].join("\n");
+    expect(parseRichContent(withEmbed)).toEqual([
+      { type: "html", source: "assistant-html", content: '<div style="background:var(--surface);padding:16px">\n<div>标题</div>' },
+      { type: "embed", src: ".pidesktop/widgets/lcdx-alarm-dec.html", title: "理财代销告警" },
+      { type: "html", source: "assistant-html", content: "<div>数据口径</div>\n</div>" }
+    ]);
+
+    const withWidget = [
+      '<assistant_html><div style="padding:16px">',
+      '  ```widget title="告警分析"',
+      '  <div class="lc"><script>Array.prototype.forEach.call([], function(){});</script></div>',
+      "  ```",
+      "</div></assistant_html>"
+    ].join("\n");
+    // 纯包裹壳 <div> 与孤立 </div> 无可见内容，不应残留空卡片段
+    expect(parseRichContent(withWidget)).toEqual([
+      {
+        type: "widget",
+        title: "告警分析",
+        content: '  <div class="lc"><script>Array.prototype.forEach.call([], function(){});</script></div>'
+      }
+    ]);
+
+    // 流式未闭合的嵌套 widget 围栏应保持 closed: false（显示构建占位而非裸 HTML）
+    const streamingNested = '<assistant_html><div>\n<div>标题</div>\n```widget title="流式图表"\n<div>loading';
+    expect(parseRichContent(streamingNested, { isStreaming: true })).toEqual([
+      { type: "html", source: "assistant-html", content: "<div>\n<div>标题</div>", closed: false },
+      { type: "widget", title: "流式图表", content: "<div>loading", closed: false }
+    ]);
+
+    // 外层气泡含 <style> 时，拆出后的后续可见片段继承样式块
+    const withOuterStyle = [
+      "<assistant_html><style>.note{color:var(--text-muted)}</style><div>",
+      "<p>上文</p>",
+      '<pidesktop-embed src=".pidesktop/widgets/a.html" title="图A" />',
+      '<p class="note">下文</p>',
+      "</div></assistant_html>"
+    ].join("\n");
+    const styledSegments = parseRichContent(withOuterStyle);
+    expect(styledSegments).toHaveLength(3);
+    expect(styledSegments[1]).toEqual({ type: "embed", src: ".pidesktop/widgets/a.html", title: "图A" });
+    expect(styledSegments[2]).toMatchObject({
+      type: "html",
+      source: "assistant-html",
+      content: expect.stringContaining("<style>.note{color:var(--text-muted)}</style>")
+    });
+
+    // <pre>/<code> 示例里的微件语法不能被误拆执行
+    const tutorialBubble = [
+      "<assistant_html><div>",
+      '<pre><code><pidesktop-embed src="demo.html" /></code></pre>',
+      "<pre><code>\n```widget title=\"示例\"\n<div>hi</div>\n```\n</code></pre>",
+      "</div></assistant_html>"
+    ].join("\n");
+    expect(parseRichContent(tutorialBubble)).toEqual([
+      { type: "html", source: "assistant-html", content: expect.stringContaining("<pidesktop-embed") }
+    ]);
+  });
 });

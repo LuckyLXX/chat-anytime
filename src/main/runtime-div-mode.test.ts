@@ -47,8 +47,11 @@ describe("buildDivModeReminder", () => {
     expect(DIV_MODE_REMINDER.length).toBeLessThan(200);
     expect(DIV_MODE_REMINDER).toContain("<assistant_html>");
     expect(DIV_MODE_REMINDER).toContain("气泡外不出现任何 Markdown");
-    // 例外条款必须留着，否则用户要求「完整 HTML 页面 / 纯文本」时被反向顶掉
+    // 例外条款必须留着，否则用户要求「完整 HTML 页面 / 纯文本 / 交互微件」时被反向顶掉
     expect(DIV_MODE_REMINDER).toContain("仅当用户明确要求完整 HTML 页面或指定格式时例外");
+    expect(DIV_MODE_REMINDER).toContain("<pidesktop-embed>");
+    expect(DIV_MODE_REMINDER).toContain("```widget");
+    expect(DIV_MODE_REMINDER).toContain("气泡外顶层");
   });
 });
 

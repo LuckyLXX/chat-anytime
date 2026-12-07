@@ -669,13 +669,165 @@ function parseTextPart(text: string, options: RichContentParseOptions = {}): Ric
   return [{ type: "markdown", content: normalized }];
 }
 
+const htmlCodeElementPattern = /<(pre|code)\b[^>]*>[\s\S]*?<\/\1>/giu;
+const widgetFenceInsideHtmlPattern = /^[ \t]*(`{3,}|~{3,})widget(?:\s+[^\r\n]*)?$/iu;
+const embedTagPattern = /<pidesktop-embed\b([^>]*?)(?:\/>|>([\s\S]*?)<\/pidesktop-embed>)/giu;
+const visibleVoidOrMediaHtmlPattern = /<(?:img|svg|canvas|video|audio|table|hr|input|select|textarea|button|progress|meter)\b/iu;
+
+function computeCodeElementSpans(html: string): Array<readonly [number, number]> {
+  const spans: Array<readonly [number, number]> = [];
+  for (const match of html.matchAll(htmlCodeElementPattern)) {
+    const start = match.index ?? 0;
+    spans.push([start, start + match[0].length]);
+  }
+  return spans;
+}
+
+function hasVisibleHtmlContent(fragment: string): boolean {
+  const stripped = fragment
+    .replace(/<!--[\s\S]*?-->/gu, "")
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/giu, "");
+  if (visibleVoidOrMediaHtmlPattern.test(stripped)) return true;
+  return stripped.replace(/<[^>]+>/gu, "").trim().length > 0;
+}
+
+function extractStyleBlocks(html: string): string {
+  const styles = html.match(/<style\b[^>]*>[\s\S]*?<\/style>/giu);
+  return styles ? styles.join("\n") : "";
+}
+
+type NestedBubblePart =
+  | { kind: "html"; content: string }
+  | { kind: "widget"; content: string; title?: string; closed: boolean }
+  | { kind: "embed"; src: string; title?: string };
+
+/**
+ * 兜底拆出误嵌在 `<assistant_html>` 气泡内的 ```` ```widget ```` 围栏与 `<pidesktop-embed>` 标签。
+ *
+ * 2026-12-04 真实事故：角色开启 `divMode: "always"` 时，模型在气泡约束与微件 Skill 的夹击下
+ * 把 `<pidesktop-embed>` 或 ```` ```widget ```` 写进了 `<assistant_html><div>...</div></assistant_html>`
+ * 内部。气泡渲染管线不是独立沙箱：前者会被 `richSanitizeSchema` 静默剥除，后者会被当成气泡内
+ * 原文 + HTML，脚本与 `hidden`/`data-*` 属性又被气泡消毒器拦截导致图表空白。
+ * 这里仅提取真正的微件块（跳过 `<pre>`/`<code>` 内的代码示例，也不影响普通 ```` ```ts ```` 围栏），
+ * 提升为独立的 `widget`/`embed` 段进入 `InlineWidgetCard` 隔离 iframe 沙箱。
+ */
 function parseAssistantHtmlPart(content: string, closed: boolean): RichContentSegment[] {
   const normalized = content.replace(/\r\n?/gu, "\n").trim();
   if (!normalized) return [];
   if (isFullHtmlDocument(normalized)) {
     return [{ type: "artifact", artifact: createHtmlArtifact(normalized) }];
   }
-  return [{ type: "html", content: normalized, source: "assistant-html", ...(closed ? {} : { closed: false }) }];
+
+  const hasEmbed = /<pidesktop-embed\b/iu.test(normalized);
+  const hasWidgetFence = /^[ \t]*(?:`{3,}|~{3,})widget(?:\s|$)/imu.test(normalized);
+  if (!hasEmbed && !hasWidgetFence) {
+    return [{ type: "html", content: normalized, source: "assistant-html", ...(closed ? {} : { closed: false }) }];
+  }
+
+  // 第一步：拆出气泡内的 ```widget 围栏（允许 HTML 缩进；跳过 <pre>/<code> 示例）。
+  const afterWidgets: NestedBubblePart[] = [];
+  const codeSpans = computeCodeElementSpans(normalized);
+  const lines = normalized.split("\n");
+  let htmlLines: string[] = [];
+  let widgetFence: { marker: string; info: string; lines: string[] } | undefined;
+  let lineOffset = 0;
+
+  const flushHtmlLines = (): void => {
+    if (!htmlLines.length) return;
+    afterWidgets.push({ kind: "html", content: htmlLines.join("\n") });
+    htmlLines = [];
+  };
+
+  for (const line of lines) {
+    const lineStart = lineOffset;
+    lineOffset += line.length + 1;
+    if (!widgetFence) {
+      const opening = offsetInsideSpans(codeSpans, lineStart) ? null : widgetFenceInsideHtmlPattern.exec(line);
+      if (opening) {
+        flushHtmlLines();
+        const marker = opening[1]!;
+        const info = line.trim().slice(marker.length).trim();
+        widgetFence = { marker, info, lines: [] };
+      } else {
+        htmlLines.push(line);
+      }
+      continue;
+    }
+    if (isClosingFence(line, widgetFence.marker)) {
+      const title = parseWidgetFenceTitle(widgetFence.info);
+      afterWidgets.push({ kind: "widget", content: widgetFence.lines.join("\n"), ...(title ? { title } : {}), closed: true });
+      widgetFence = undefined;
+    } else {
+      widgetFence.lines.push(line);
+    }
+  }
+  if (widgetFence) {
+    const title = parseWidgetFenceTitle(widgetFence.info);
+    afterWidgets.push({ kind: "widget", content: widgetFence.lines.join("\n"), ...(title ? { title } : {}), closed: false });
+  }
+  flushHtmlLines();
+
+  // 第二步：从剩余 html 段中拆出 <pidesktop-embed>（同样跳过 <pre>/<code> 示例）。
+  const parts: NestedBubblePart[] = [];
+  let extractedAny = false;
+  for (const part of afterWidgets) {
+    if (part.kind !== "html") {
+      extractedAny = true;
+      parts.push(part);
+      continue;
+    }
+    if (!/<pidesktop-embed\b/iu.test(part.content)) {
+      parts.push(part);
+      continue;
+    }
+    const localCodeSpans = computeCodeElementSpans(part.content);
+    let cursor = 0;
+    for (const match of part.content.matchAll(embedTagPattern)) {
+      const start = match.index ?? 0;
+      if (offsetInsideSpans(localCodeSpans, start)) continue;
+      const attrs = match[1] ?? "";
+      const src = parseHtmlAttribute(attrs, "src");
+      if (!src) continue;
+      const title = parseHtmlAttribute(attrs, "title");
+      if (start > cursor) parts.push({ kind: "html", content: part.content.slice(cursor, start) });
+      parts.push({ kind: "embed", src, ...(title ? { title } : {}) });
+      extractedAny = true;
+      cursor = start + match[0].length;
+    }
+    if (cursor === 0) {
+      parts.push(part);
+    } else if (cursor < part.content.length) {
+      parts.push({ kind: "html", content: part.content.slice(cursor) });
+    }
+  }
+
+  if (!extractedAny) {
+    return [{ type: "html", content: normalized, source: "assistant-html", ...(closed ? {} : { closed: false }) }];
+  }
+
+  // 外层气泡若定义了 <style>，传播到拆出后的每个可见 html 片段（各气泡独立 scope，不串台）。
+  const sharedStyles = parts
+    .filter((part): part is { kind: "html"; content: string } => part.kind === "html")
+    .map((part) => extractStyleBlocks(part.content))
+    .filter(Boolean)
+    .join("\n");
+
+  const segments: RichContentSegment[] = [];
+  for (const part of parts) {
+    if (part.kind === "widget") {
+      segments.push({ type: "widget", content: part.content, ...(part.title ? { title: part.title } : {}), ...(part.closed ? {} : { closed: false }) });
+      continue;
+    }
+    if (part.kind === "embed") {
+      segments.push({ type: "embed", src: part.src, ...(part.title ? { title: part.title } : {}) });
+      continue;
+    }
+    const trimmed = part.content.trim();
+    if (!trimmed || !hasVisibleHtmlContent(trimmed)) continue;
+    const htmlContent = sharedStyles && !/<style\b/iu.test(trimmed) ? `${sharedStyles}\n${trimmed}` : trimmed;
+    segments.push({ type: "html", content: htmlContent, source: "assistant-html", ...(closed ? {} : { closed: false }) });
+  }
+  return segments;
 }
 
 function parseHtmlAttribute(rawAttrs: string, name: string): string | undefined {
@@ -693,9 +845,8 @@ function parseWidgetFenceTitle(info: string): string | undefined {
 /** 拆出 <pidesktop-embed src="..." title="..." /> 内嵌微件标签（仅聊天模式）。 */
 function splitEmbedTags(text: string, options: RichContentParseOptions): RichContentSegment[] {
   const segments: RichContentSegment[] = [];
-  const pattern = /<pidesktop-embed\b([^>]*?)(?:\/>|>([\s\S]*?)<\/pidesktop-embed>)/giu;
   let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(embedTagPattern)) {
     const start = match.index ?? 0;
     if (start > cursor) segments.push(...parseTextPart(text.slice(cursor, start), options));
     const attrs = match[1] ?? "";

@@ -506,5 +506,26 @@ describe("RichContent dynamic bubbles", () => {
     expect(settledWidget).not.toContain("allow-same-origin");
     expect(settledWidget).toContain("右侧打开");
     expect((globalThis as Record<string, unknown>).__mdFingerprints).toBeUndefined();
+
+    // 误嵌在 <assistant_html> 内的 ```widget 应提升为沙箱 iframe，不泄漏围栏原文也不被气泡脚本黑名单误杀
+    const nestedWidget = renderToStaticMarkup(
+      <RichContent
+        artifactPrefix="message-widget-nested"
+        onOpenArtifact={() => undefined}
+        children={[
+          '<assistant_html><div style="padding:16px">',
+          "<div>告警分析标题</div>",
+          '```widget title="理财代销告警"',
+          '<div class="lc" hidden><script>Array.prototype.forEach.call([], function(){});</script></div>',
+          "```",
+          "</div></assistant_html>"
+        ].join("\n")}
+      />
+    );
+    expect(nestedWidget).toContain("告警分析标题");
+    expect(nestedWidget).toContain('data-inline-widget="true"');
+    expect(nestedWidget).toContain("理财代销告警");
+    expect(nestedWidget).toContain('sandbox="allow-scripts"');
+    expect(nestedWidget).not.toContain("```widget");
   });
 });
