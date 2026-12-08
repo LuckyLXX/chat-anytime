@@ -899,14 +899,22 @@ export class RemoteBridge {
             }
           },
           close: () => {
-            // relay peer close is logical; desktop drops peer state
+            // relay 上该 peer 可能还占着名额：让 relay 代为断开，
+            // 否则失效 peer 会一直累积到 maxPeersPerDesktop 上限。
+            if (this.relaySocket === sock && sock.readyState === WebSocket.OPEN) {
+              sock.send(JSON.stringify({ type: "relay.kick", peerId: frame.peerId } satisfies RelayFrame));
+            }
           }
         };
         this.transports.set(tid, transport);
+        // peer-joined 时鉴权尚未完成，peers 里还没有条目；但 pushStatus 能让
+        // 界面与 relay 真实连接数保持一致，避免“已连接设备”数字只增不减。
+        this.pushStatus();
         return;
       }
       if (frame.type === "relay.peer-left") {
         this.onTransportClosed(`relay:${frame.peerId}`);
+        this.pushStatus();
         return;
       }
       if (frame.type === "relay.forward" && frame.peerId) {
@@ -1026,6 +1034,7 @@ export class RemoteBridge {
       }
     } else if (settings?.e2ee && secrets.e2eeKey) {
       // 如果开启了 E2EE，拒绝明文业务帧（auth.hello 也应加密发送）
+      this.deps.log?.("warn", `拒绝明文帧 ${transport.id}（channel=${transport.channel}）：桌面端已开启 E2EE，手机端需重新配对`);
       this.sendPlainFrame(transport, { type: "auth.error", code: "e2ee_required", message: "此桌面端要求启用端到端加密" });
       transport.close(4003, "e2ee_required");
       return;
@@ -1041,6 +1050,7 @@ export class RemoteBridge {
         return;
       }
       if (!settings?.enabled || !secrets.token || !safeEqual(frame.token ?? "", secrets.token)) {
+        this.deps.log?.("warn", `拒绝鉴权 ${transport.id}（channel=${transport.channel}）：Token 无效或已刷新`);
         this.sendAppFrame(transport, { type: "auth.error", code: "unauthorized", message: "配对 Token 无效或已刷新" });
         transport.close(4001, "unauthorized");
         return;

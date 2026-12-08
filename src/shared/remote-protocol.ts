@@ -338,6 +338,7 @@ export type RelayFrame =
   | { type: "relay.peer-joined"; peerId: string }
   | { type: "relay.peer-left"; peerId: string }
   | { type: "relay.forward"; peerId?: string; payload: string }
+  | { type: "relay.kick"; peerId: string }
   | { type: "relay.error"; code: string; message: string };
 
 export interface RemoteRpcSchema {

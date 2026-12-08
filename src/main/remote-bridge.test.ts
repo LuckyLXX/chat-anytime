@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import WebSocket from "ws";
+import WebSocket, { WebSocketServer } from "ws";
 import type { DesktopSettings, RuntimeCommand, RuntimeSnapshot } from "../shared/protocol.js";
 import {
   decryptEnvelope,
@@ -7,6 +7,7 @@ import {
   generateE2eeKeyBase64Url,
   isEncryptedEnvelope,
   type ClientAppFrame,
+  type RelayFrame,
   type ServerAppFrame
 } from "../shared/remote-protocol.js";
 import { RemoteBridge } from "./remote-bridge.js";
@@ -220,5 +221,90 @@ describe("RemoteBridge", () => {
       expect(termCommands.some((c) => (c as { type: string; terminalId: string }).type === "kill" && (c as { terminalId: string }).terminalId === "remote-pty:mobile-1:t1")).toBe(true);
       expect(sentCommands.some((c) => c.type === "session.watch" && !c.watch && c.sessionId === "s-active")).toBe(true);
     });
+  });
+
+  it("pushes status on relay peer-joined/left and kicks a peer via relay.kick", async () => {
+    // relay 通道的 peer 在 app 层鉴权前就建了 transport；若 peer-joined/left 不推状态，
+    // 「已连接设备」会只增不减，而 transport.close() 原本是空实现，失效 peer 无法释放。
+    const fakeRelay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => fakeRelay.once("listening", () => resolve()));
+    const relayPort = (fakeRelay.address() as { port: number }).port;
+
+    const relayFrames: RelayFrame[] = [];
+    fakeRelay.on("connection", (sock) => {
+      sock.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString()) as RelayFrame;
+        relayFrames.push(frame);
+        if (frame.type === "relay.register") {
+          sock.send(JSON.stringify({ type: "relay.registered", deviceId: frame.deviceId } satisfies RelayFrame));
+        }
+      });
+    });
+
+    const pushed: Array<{ clients: number }> = [];
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      remote: {
+        enabled: true,
+        lanPort: 0,
+        deviceId: "pc-relay-1",
+        desktopName: "RelayPC",
+        e2ee: true,
+        tokenConfigured: true,
+        relayUrl: `ws://127.0.0.1:${relayPort}/ws`
+      }
+    };
+
+    const bridge = new RemoteBridge({
+      getSettings: () => settings,
+      getSecrets: () => ({ token: "tok-relay-1", e2eeKey: generateE2eeKeyBase64Url(), desktopSecret: "dsec-relay-1" }),
+      getDesktopMeta: () => ({ name: "RelayPC", platform: "win32", version: "2.1.0" }),
+      sendToRuntime: () => {},
+      pushToDesktop: (message) => {
+        if (message.type === "remote.status") pushed.push({ clients: message.status.clients.length });
+      },
+      getLatestSnapshot: () => undefined,
+      getLatestCatalog: () => ({ models: [] }),
+      getPendingPermissions: () => [],
+      getPendingQuestions: () => [],
+      listWorkspaceDirectory: async () => ({ relativePath: "", entries: [] }),
+      searchWorkspaceFiles: async () => ({ entries: [] }),
+      readWorkspaceFilePreview: async (ws, rel) => ({ workspace: ws, relativePath: rel, name: rel, kind: "text", size: 0, content: "" }),
+      handleTerminalCommand: () => {},
+      handleSshCommand: async () => ({ kind: "hosts", hosts: [], groups: [], connectedHostIds: [] }),
+      watchCoordinator: new RemoteWatchCoordinator(),
+      getLanAddresses: () => ["127.0.0.1"]
+    });
+    bridges.push(bridge);
+    bridge.start();
+
+    await vi.waitFor(() => expect(relayFrames.some((f) => f.type === "relay.register")).toBe(true));
+    await vi.waitFor(() => expect(bridge.status().relayState).toBe("connected"));
+
+    const pushedBefore = pushed.length;
+    // peer 尚未完成 app 层鉴权，但 peer-joined 必须立即推一次状态
+    const serverSock = [...fakeRelay.clients][0]!;
+    serverSock.send(JSON.stringify({ type: "relay.peer-joined", peerId: "p_1" } satisfies RelayFrame));
+    await vi.waitFor(() => expect(pushed.length).toBeGreaterThan(pushedBefore));
+
+    // 鉴权失败时必须让 relay 释放该 peer 的名额，否则失效 peer 会累积到上限
+    // （之前 transport.close() 在 relay 通道是空实现，relay 侧名额永远不会释放）。
+    serverSock.send(
+      JSON.stringify({
+        type: "relay.forward",
+        peerId: "p_1",
+        payload: JSON.stringify({ type: "auth.hello", v: 1, deviceId: "pc-relay-1", token: "wrong-token", clientId: "m1", clientName: "Phone" })
+      } satisfies RelayFrame)
+    );
+    await vi.waitFor(() => {
+      expect(relayFrames.some((f) => f.type === "relay.kick" && f.peerId === "p_1")).toBe(true);
+    });
+
+    // peer-left 也要推状态，界面数字才能回落
+    const pushedBeforeLeft = pushed.length;
+    serverSock.send(JSON.stringify({ type: "relay.peer-left", peerId: "p_1" } satisfies RelayFrame));
+    await vi.waitFor(() => expect(pushed.length).toBeGreaterThan(pushedBeforeLeft));
+
+    fakeRelay.close();
   });
 });
