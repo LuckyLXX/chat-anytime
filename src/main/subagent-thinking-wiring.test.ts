@@ -24,7 +24,7 @@ const runtime = read("pi-runtime.ts");
 const subagent = read("subagent.ts");
 const panel = read("../renderer/src/SubagentSettings.tsx");
 const demo = read("../renderer/src/demo-api.ts");
-const conversation = read("../renderer/src/ConversationPane.tsx");
+const delegationCard = read("../renderer/src/components/DelegationCard.tsx");
 const transcript = read("../renderer/src/components/DelegationTranscript.tsx");
 
 describe("子智能体思考等级的接线", () => {
@@ -51,7 +51,7 @@ describe("子智能体思考等级的接线", () => {
     expect(panel).toContain('type: "subagent.thinking"');
     expect(panel).toContain("subagent.thinkingLevel");
     expect(demo).toContain('case "subagent.thinking":');
-    expect(conversation).toContain("delegation.thinkingLevel");
+    expect(delegationCard).toContain("delegation.thinkingLevel");
     expect(transcript).toContain("delegation.thinkingLevel");
   });
 });

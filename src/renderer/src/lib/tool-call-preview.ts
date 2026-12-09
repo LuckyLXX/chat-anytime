@@ -37,6 +37,8 @@ export interface ReadCallPreview {
 export interface DelegateCallPreview {
   /** goal 首行（≤80 字符，用于节点 summary 与调用指令区）。 */
   goal: string;
+  /** 原始完整 goal 文本（供卡片两行展示与展开查看）。 */
+  fullGoal?: string;
   role: string;
   /** 命中的自定义子智能体（id 或名称）；提供时优先于 role 渲染。 */
   subagent?: string;
@@ -249,10 +251,12 @@ export function writeArgsSummary(preview: WriteCallPreview): string {
 export function parseDelegateCallArgs(args: unknown): DelegateCallPreview | undefined {
   if (!args || typeof args !== "object") return undefined;
   const record = args as Record<string, unknown>;
-  const goal = typeof record.goal === "string" ? record.goal.trim().split(/\r?\n/u)[0] ?? "" : "";
+  const rawGoal = typeof record.goal === "string" ? record.goal.trim() : "";
+  const goal = rawGoal ? rawGoal.split(/\r?\n/u)[0] ?? "" : "";
   if (!goal) return undefined;
   return {
     goal: goal.length > 80 ? `${goal.slice(0, 79)}…` : goal,
+    fullGoal: rawGoal,
     role: typeof record.role === "string" && record.role ? record.role : "custom",
     ...(typeof record.subagent === "string" && record.subagent.trim() ? { subagent: record.subagent.trim() } : {}),
     ...(typeof record.modelId === "string" && record.modelId ? { modelId: record.modelId } : {})

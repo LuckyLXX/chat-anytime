@@ -557,7 +557,7 @@ describe("antigravity settings & wiring contract", () => {
     const storeSource = read("../renderer/src/store.ts");
     const demoApiSource = read("../renderer/src/demo-api.ts");
     const boardPartsSource = read("../renderer/src/components/TeamBoardParts.tsx");
-    const conversationSource = read("../renderer/src/ConversationPane.tsx");
+    const delegationCardSource = read("../renderer/src/components/DelegationCard.tsx");
 
     expect(protocolSource).toMatch(/type: "antigravity\.settings\.save"/u);
     expect(protocolSource).toMatch(/type: "antigravity\.connection\.test"/u);
@@ -573,6 +573,6 @@ describe("antigravity settings & wiring contract", () => {
     expect(storeSource).toMatch(/case "antigravity-test-result": \{/u);
     expect(demoApiSource).toMatch(/case "antigravity\.connection\.test":/u);
     expect(boardPartsSource).toMatch(/member\.backend === "antigravity"/u);
-    expect(conversationSource).toMatch(/delegation\.backend === "antigravity"/u);
+    expect(delegationCardSource).toMatch(/delegation\.backend === "antigravity"/u);
   });
 });

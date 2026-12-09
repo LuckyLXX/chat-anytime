@@ -179,7 +179,7 @@ describe("codex wiring", () => {
   it("supports Codex single delegation, subagent backend binding, and developerInstructions persona injection", () => {
     const subagentStoreSource = read("subagents-store.ts");
     const subagentSettingsSource = read("../renderer/src/SubagentSettings.tsx");
-    const conversationSource = read("../renderer/src/ConversationPane.tsx");
+    const delegationCardSource = read("../renderer/src/components/DelegationCard.tsx");
     expect(runtimeSource).toMatch(/runCodexDelegation: \(input\) => runCodexDelegation\(/u);
     expect(runtimeCodexSource).toMatch(/export async function runCodexDelegation/u);
     expect(childSource).toMatch(/developerInstructions:/u);
@@ -189,6 +189,6 @@ describe("codex wiring", () => {
     expect(subagentSettingsSource).toMatch(/data-codex-model/u);
     expect(subagentSettingsSource).toMatch(/data-subagent-external-model/u);
     expect(subagentSettingsSource).toMatch(/data-bundled-backend/u);
-    expect(conversationSource).toMatch(/delegation\.backend === "codex"/u);
+    expect(delegationCardSource).toMatch(/delegation\.backend === "codex"/u);
   });
 });

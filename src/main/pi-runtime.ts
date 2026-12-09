@@ -224,6 +224,7 @@ import { buildMultiInvocationPrompt, composeInvocationBody, parseInvocationPromp
 import {
   PI_DESKTOP_CONTROL_ENTRY_TYPE,
   restoreToolExecutions,
+  transcriptBundleFromEntries,
   transcriptMessagesFromEntries,
   type PersistedSessionEntry,
   type PersistedSessionMessage
@@ -10708,7 +10709,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const rows = content.split(/\r?\n/u).filter(Boolean).map((line) => {
         try { return JSON.parse(line) as PersistedSessionEntry; } catch { return undefined; }
       }).filter((entry): entry is PersistedSessionEntry => Boolean(entry));
-      post({ type: "subagent.transcript-result", childSessionId: command.childSessionId, messages: transcriptMessagesFromEntries(rows) });
+      const bundle = transcriptBundleFromEntries(rows);
+      post({ type: "subagent.transcript-result", childSessionId: command.childSessionId, messages: bundle.messages, executions: bundle.executions });
       break;
     }
     case "memory.create": {

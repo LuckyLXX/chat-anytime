@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { PI_DESKTOP_CONTROL_ENTRY_TYPE, restoreControlMessages, restoreToolExecutions, transcriptMessagesFromEntries, type PersistedSessionMessage } from "./session-history.js";
+import { PI_DESKTOP_CONTROL_ENTRY_TYPE, restoreControlMessages, restoreToolExecutions, transcriptBundleFromEntries, transcriptMessagesFromEntries, type PersistedSessionMessage } from "./session-history.js";
 
 describe("persisted activity history", () => {
   it("restores completed tool calls with their output and patch", () => {
@@ -149,6 +149,15 @@ describe("persisted activity history", () => {
     expect(messages[0]?.blocks).toEqual([{ type: "text", text: "审阅 src/a.ts" }]);
     expect(messages[1]?.blocks).toEqual([{ type: "tool-call", id: "t1", name: "read", arguments: { path: "src/a.ts" } }]);
     expect(messages[2]?.blocks).toEqual([{ type: "text", text: "结论" }]);
+
+    const bundle = transcriptBundleFromEntries([
+      { id: "e1", type: "message", message: { role: "user", timestamp: 100, content: "审阅 src/a.ts" } },
+      { id: "e2", type: "message", message: { role: "assistant", timestamp: 200, content: [{ type: "toolCall", id: "t1", name: "read", arguments: { path: "src/a.ts" } }] } },
+      { id: "e3", type: "message", message: { role: "toolResult", timestamp: 250, toolCallId: "t1", toolName: "read", content: [{ type: "text", text: "content" }], isError: false } }
+    ]);
+    expect(bundle.messages.length).toBe(2);
+    expect(bundle.executions).toHaveLength(1);
+    expect(bundle.executions[0]).toMatchObject({ id: "t1", name: "read", status: "completed", output: "content" });
   });
 });
 

@@ -120,13 +120,27 @@ function changedFilesFromDetails(message: PersistedToolResultMessage): { relativ
  * ChatMessage[]（与主会话同构，经 normalizeMessages 走同一渲染管线）。
  */
 export function transcriptMessagesFromEntries(entries: readonly PersistedSessionEntry[]): ChatMessage[] {
+  return transcriptBundleFromEntries(entries).messages;
+}
+
+/**
+ * 子代理完整记录打包还原：一次遍历同时产出对话消息与工具执行态（状态/耗时/输出/patch），
+ * 供「完整记录」弹窗渲染可展开的工具详情，避免前端只剩静态不可点击的工具名称行。
+ */
+export function transcriptBundleFromEntries(entries: readonly PersistedSessionEntry[]): {
+  messages: ChatMessage[];
+  executions: ToolExecution[];
+} {
   const messages = entries
     .map((entry) => (entry as { message?: unknown }).message)
     .filter((message): message is PersistedSessionMessage => Boolean(
       message && typeof message === "object" && typeof (message as { role?: unknown }).role === "string"
     ));
-  if (messages.length === 0) return [];
-  return normalizeMessages(messages as unknown as AgentMessage[]);
+  if (messages.length === 0) return { messages: [], executions: [] };
+  return {
+    messages: normalizeMessages(messages as unknown as AgentMessage[]),
+    executions: restoreToolExecutions(messages)
+  };
 }
 
 /**
