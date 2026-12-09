@@ -71,10 +71,12 @@ export interface RemoteBridgeSocketLike {
   send(data: string): void;
   close(code?: number, reason?: string): void;
   terminate?(): void;
+  ping?(): void;
   on(event: "open", cb: () => void): unknown;
   on(event: "message", cb: (data: RawData) => void): unknown;
   on(event: "close", cb: () => void): unknown;
   on(event: "error", cb: (err: Error) => void): unknown;
+  on(event: "ping" | "pong", cb: () => void): unknown;
 }
 
 export interface RemoteBridgeDeps {
@@ -95,6 +97,8 @@ export interface RemoteBridgeDeps {
   watchCoordinator: RemoteWatchCoordinator;
   getLanAddresses?: () => string[];
   createRelaySocket?: (url: string) => RemoteBridgeSocketLike;
+  relayHeartbeatIntervalMs?: number;
+  relayConnectTimeoutMs?: number;
   log?: (level: "info" | "warn", message: string) => void;
 }
 
@@ -284,6 +288,9 @@ export class RemoteBridge {
   private relayState: "off" | "connecting" | "connected" | "error" = "off";
   private relayError?: string;
   private relayReconnectTimer?: ReturnType<typeof setTimeout>;
+  private relayConnectTimer?: ReturnType<typeof setTimeout>;
+  private relayHeartbeatTimer?: ReturnType<typeof setInterval>;
+  private relayAlive = false;
   private relayBackoffMs = 1500;
   private disposed = false;
 
@@ -792,7 +799,9 @@ export class RemoteBridge {
         };
         this.transports.set(id, transport);
         ws.on("message", (raw) => {
-          void this.onTransportMessage(transport, rawToString(raw));
+          void this.onTransportMessage(transport, rawToString(raw)).catch((err) => {
+            this.deps.log?.("warn", `处理 LAN 帧异常（${id}）：${err instanceof Error ? err.message : String(err)}`);
+          });
         });
         ws.on("close", () => {
           this.socketByTransportId.delete(id);
@@ -830,12 +839,57 @@ export class RemoteBridge {
     this.lanBoundPort = 0;
   }
 
+  private clearRelayActivityTimers(): void {
+    if (this.relayConnectTimer) {
+      clearTimeout(this.relayConnectTimer);
+      this.relayConnectTimer = undefined;
+    }
+    if (this.relayHeartbeatTimer) {
+      clearInterval(this.relayHeartbeatTimer);
+      this.relayHeartbeatTimer = undefined;
+    }
+  }
+
+  private startRelayHeartbeat(sock: RemoteBridgeSocketLike): void {
+    if (this.relayHeartbeatTimer) {
+      clearInterval(this.relayHeartbeatTimer);
+      this.relayHeartbeatTimer = undefined;
+    }
+    const interval = this.deps.relayHeartbeatIntervalMs ?? 20_000;
+    if (interval <= 0 || typeof sock.ping !== "function") return;
+    this.relayAlive = true;
+    this.relayHeartbeatTimer = setInterval(() => {
+      if (this.relaySocket !== sock || sock.readyState !== WebSocket.OPEN) return;
+      if (!this.relayAlive) {
+        this.deps.log?.("warn", "Relay 连接心跳超时（疑似休眠/切网导致半开连接），主动重连");
+        try {
+          if (sock.terminate) sock.terminate();
+          else sock.close(4000, "heartbeat_timeout");
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this.relayAlive = false;
+      try {
+        sock.ping?.();
+      } catch {
+        try {
+          sock.terminate?.();
+        } catch {
+          // ignore
+        }
+      }
+    }, interval);
+  }
+
   private ensureRelayConnection(relayUrl: string): void {
     if (this.relaySocket && (this.relayState === "connecting" || this.relayState === "connected")) return;
     if (this.relayReconnectTimer) {
       clearTimeout(this.relayReconnectTimer);
       this.relayReconnectTimer = undefined;
     }
+    this.clearRelayActivityTimers();
 
     const settings = this.deps.getSettings().remote;
     const secrets = this.deps.getSecrets();
@@ -847,13 +901,37 @@ export class RemoteBridge {
 
     this.relayState = "connecting";
     this.relayError = undefined;
+    this.relayAlive = false;
     const sock: RemoteBridgeSocketLike = this.deps.createRelaySocket
       ? this.deps.createRelaySocket(relayUrl)
       : new WebSocket(relayUrl);
     this.relaySocket = sock;
 
+    const connectTimeoutMs = this.deps.relayConnectTimeoutMs ?? 12_000;
+    if (connectTimeoutMs > 0) {
+      this.relayConnectTimer = setTimeout(() => {
+        if (this.relaySocket !== sock || this.relayState !== "connecting") return;
+        this.deps.log?.("warn", `连接 Relay 超时（${connectTimeoutMs}ms），断开并重试`);
+        this.relayError = "中转注册超时";
+        try {
+          if (sock.terminate) sock.terminate();
+          else sock.close(4000, "connect_timeout");
+        } catch {
+          // ignore
+        }
+      }, connectTimeoutMs);
+    }
+
+    sock.on("pong", () => {
+      if (this.relaySocket === sock) this.relayAlive = true;
+    });
+    sock.on("ping", () => {
+      if (this.relaySocket === sock) this.relayAlive = true;
+    });
+
     sock.on("open", () => {
       if (this.relaySocket !== sock) return;
+      this.relayAlive = true;
       this.relayBackoffMs = 1500;
       const reg: RelayFrame = {
         type: "relay.register",
@@ -867,6 +945,7 @@ export class RemoteBridge {
 
     sock.on("message", (raw) => {
       if (this.relaySocket !== sock) return;
+      this.relayAlive = true;
       let frame: RelayFrame;
       try {
         frame = JSON.parse(rawToString(raw)) as RelayFrame;
@@ -875,8 +954,13 @@ export class RemoteBridge {
       }
       if (!frame || typeof frame !== "object") return;
       if (frame.type === "relay.registered") {
+        if (this.relayConnectTimer) {
+          clearTimeout(this.relayConnectTimer);
+          this.relayConnectTimer = undefined;
+        }
         this.relayState = "connected";
         this.relayError = undefined;
+        this.startRelayHeartbeat(sock);
         this.pushStatus();
         return;
       }
@@ -920,7 +1004,9 @@ export class RemoteBridge {
       if (frame.type === "relay.forward" && frame.peerId) {
         const transport = this.transports.get(`relay:${frame.peerId}`);
         if (transport) {
-          void this.onTransportMessage(transport, frame.payload);
+          void this.onTransportMessage(transport, frame.payload).catch((err) => {
+            this.deps.log?.("warn", `处理 Relay 帧异常（${transport.id}）：${err instanceof Error ? err.message : String(err)}`);
+          });
         }
       }
     });
@@ -934,6 +1020,7 @@ export class RemoteBridge {
 
     sock.on("close", () => {
       if (this.relaySocket !== sock) return;
+      this.clearRelayActivityTimers();
       this.relaySocket = undefined;
       for (const tid of [...this.transports.keys()]) {
         if (tid.startsWith("relay:")) this.onTransportClosed(tid);
@@ -959,6 +1046,7 @@ export class RemoteBridge {
   }
 
   private stopRelay(): void {
+    this.clearRelayActivityTimers();
     if (this.relayReconnectTimer) {
       clearTimeout(this.relayReconnectTimer);
       this.relayReconnectTimer = undefined;
@@ -1022,14 +1110,18 @@ export class RemoteBridge {
 
     if (isEncryptedEnvelope(parsed)) {
       if (!secrets.e2eeKey) {
+        this.deps.log?.("warn", `拒绝加密帧 ${transport.id}（channel=${transport.channel}）：桌面端未配置 E2EE 密钥`);
         this.sendPlainFrame(transport, { type: "auth.error", code: "e2ee_unavailable", message: "桌面端未配置 E2EE 密钥" });
+        transport.close(4003, "e2ee_unavailable");
         return;
       }
       try {
         const plain = await decryptEnvelope(parsed, secrets.e2eeKey);
         parsed = JSON.parse(plain);
       } catch {
+        this.deps.log?.("warn", `拒绝加密帧 ${transport.id}（channel=${transport.channel}）：端到端解密失败`);
         this.sendPlainFrame(transport, { type: "auth.error", code: "decrypt_failed", message: "端到端解密失败" });
+        transport.close(4003, "decrypt_failed");
         return;
       }
     } else if (settings?.e2ee && secrets.e2eeKey) {
@@ -1045,18 +1137,19 @@ export class RemoteBridge {
 
     if (frame.type === "auth.hello") {
       if (frame.v !== 1) {
-        this.sendAppFrame(transport, { type: "auth.error", code: "version_mismatch", message: "协议版本不匹配" });
+        await this.sendAppFrame(transport, { type: "auth.error", code: "version_mismatch", message: "协议版本不匹配" });
         transport.close(4000, "version_mismatch");
         return;
       }
       if (!settings?.enabled || !secrets.token || !safeEqual(frame.token ?? "", secrets.token)) {
         this.deps.log?.("warn", `拒绝鉴权 ${transport.id}（channel=${transport.channel}）：Token 无效或已刷新`);
-        this.sendAppFrame(transport, { type: "auth.error", code: "unauthorized", message: "配对 Token 无效或已刷新" });
+        // 必须等待加密帧发送完成再 close/kick，否则 relay.kick 会抢在 auth.error 前到达导致手机收不到错误原因。
+        await this.sendAppFrame(transport, { type: "auth.error", code: "unauthorized", message: "配对 Token 无效或已刷新" });
         transport.close(4001, "unauthorized");
         return;
       }
       if (settings.deviceId && frame.deviceId !== settings.deviceId) {
-        this.sendAppFrame(transport, { type: "auth.error", code: "device_mismatch", message: "设备 ID 不匹配" });
+        await this.sendAppFrame(transport, { type: "auth.error", code: "device_mismatch", message: "设备 ID 不匹配" });
         transport.close(4002, "device_mismatch");
         return;
       }
@@ -1072,17 +1165,25 @@ export class RemoteBridge {
         sshTabs: new Set()
       };
       this.peers.set(transport.id, peer);
-      const meta = this.deps.getDesktopMeta();
-      const bootstrap = await this.buildBootstrap();
-      this.sendAppFrame(transport, {
-        type: "auth.ok",
-        v: 1,
-        desktopName: settings.desktopName || meta.name,
-        version: meta.version,
-        e2ee: Boolean(settings.e2ee && secrets.e2eeKey),
-        bootstrap
-      });
-      this.pushStatus();
+      try {
+        const meta = this.deps.getDesktopMeta();
+        const bootstrap = await this.buildBootstrap();
+        await this.sendAppFrame(transport, {
+          type: "auth.ok",
+          v: 1,
+          desktopName: settings.desktopName || meta.name,
+          version: meta.version,
+          e2ee: Boolean(settings.e2ee && secrets.e2eeKey),
+          bootstrap
+        });
+        this.pushStatus();
+      } catch (err) {
+        this.peers.delete(transport.id);
+        const msg = err instanceof Error ? err.message : String(err);
+        this.deps.log?.("warn", `构建/发送 auth.ok 失败（${transport.id}）：${msg}`);
+        this.sendPlainFrame(transport, { type: "auth.error", code: "bootstrap_failed", message: `桌面端初始化失败：${msg}` });
+        transport.close(4000, "bootstrap_failed");
+      }
       return;
     }
 
@@ -1625,16 +1726,18 @@ export class RemoteBridge {
     transport.sendRaw(JSON.stringify(frame));
   }
 
-  private sendAppFrame(transport: PeerTransport, frame: ServerAppFrame): void {
+  private async sendAppFrame(transport: PeerTransport, frame: ServerAppFrame): Promise<void> {
     const settings = this.deps.getSettings().remote;
     const secrets = this.deps.getSecrets();
     const json = JSON.stringify(frame);
     if (settings?.e2ee && secrets.e2eeKey) {
-      void encryptEnvelope(json, secrets.e2eeKey)
-        .then((env) => transport.sendRaw(JSON.stringify(env)))
-        .catch(() => {
-          // ignore encryption failure on closing socket
-        });
+      try {
+        const env = await encryptEnvelope(json, secrets.e2eeKey);
+        transport.sendRaw(JSON.stringify(env));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.deps.log?.("warn", `加密发送帧失败（${frame.type}，${transport.id}）：${msg}`);
+      }
       return;
     }
     transport.sendRaw(json);

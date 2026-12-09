@@ -307,4 +307,152 @@ describe("RemoteBridge", () => {
 
     fakeRelay.close();
   });
+
+  it("sends encrypted auth.error before relay.kick when E2EE auth fails with wrong token", async () => {
+    const e2eeKey = generateE2eeKeyBase64Url();
+    const fakeRelay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => fakeRelay.once("listening", () => resolve()));
+    const relayPort = (fakeRelay.address() as { port: number }).port;
+
+    const relayFrames: RelayFrame[] = [];
+    fakeRelay.on("connection", (sock) => {
+      sock.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString()) as RelayFrame;
+        relayFrames.push(frame);
+        if (frame.type === "relay.register") {
+          sock.send(JSON.stringify({ type: "relay.registered", deviceId: frame.deviceId } satisfies RelayFrame));
+        }
+      });
+    });
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      remote: {
+        enabled: true,
+        lanPort: 0,
+        deviceId: "pc-relay-race",
+        desktopName: "RelayRacePC",
+        e2ee: true,
+        tokenConfigured: true,
+        relayUrl: `ws://127.0.0.1:${relayPort}/ws`
+      }
+    };
+
+    const bridge = new RemoteBridge({
+      getSettings: () => settings,
+      getSecrets: () => ({ token: "good-token", e2eeKey, desktopSecret: "dsec-race" }),
+      getDesktopMeta: () => ({ name: "RelayRacePC", platform: "win32", version: "2.1.0" }),
+      sendToRuntime: () => {},
+      pushToDesktop: () => {},
+      getLatestSnapshot: () => undefined,
+      getLatestCatalog: () => ({ models: [] }),
+      getPendingPermissions: () => [],
+      getPendingQuestions: () => [],
+      listWorkspaceDirectory: async () => ({ relativePath: "", entries: [] }),
+      searchWorkspaceFiles: async () => ({ entries: [] }),
+      readWorkspaceFilePreview: async (ws, rel) => ({ workspace: ws, relativePath: rel, name: rel, kind: "text", size: 0, content: "" }),
+      handleTerminalCommand: () => {},
+      handleSshCommand: async () => ({ kind: "hosts", hosts: [], groups: [], connectedHostIds: [] }),
+      watchCoordinator: new RemoteWatchCoordinator(),
+      getLanAddresses: () => ["127.0.0.1"],
+      relayHeartbeatIntervalMs: 0
+    });
+    bridges.push(bridge);
+    bridge.start();
+
+    await vi.waitFor(() => expect(bridge.status().relayState).toBe("connected"));
+    const serverSock = [...fakeRelay.clients][0]!;
+    serverSock.send(JSON.stringify({ type: "relay.peer-joined", peerId: "p_race" } satisfies RelayFrame));
+
+    const encryptedHello = await encryptEnvelope(
+      JSON.stringify({ type: "auth.hello", v: 1, deviceId: "pc-relay-race", token: "bad-token", clientId: "m1", clientName: "Phone" } satisfies ClientAppFrame),
+      e2eeKey
+    );
+    serverSock.send(
+      JSON.stringify({
+        type: "relay.forward",
+        peerId: "p_race",
+        payload: JSON.stringify(encryptedHello)
+      } satisfies RelayFrame)
+    );
+
+    await vi.waitFor(() => {
+      expect(relayFrames.some((f) => f.type === "relay.kick" && f.peerId === "p_race")).toBe(true);
+    });
+
+    const forwardIdx = relayFrames.findIndex((f) => f.type === "relay.forward" && f.peerId === "p_race");
+    const kickIdx = relayFrames.findIndex((f) => f.type === "relay.kick" && f.peerId === "p_race");
+    expect(forwardIdx).toBeGreaterThanOrEqual(0);
+    expect(forwardIdx).toBeLessThan(kickIdx);
+
+    const forwardFrame = relayFrames[forwardIdx]!;
+    if (forwardFrame.type !== "relay.forward") throw new Error("expected forward");
+    const parsedEnv = JSON.parse(forwardFrame.payload) as unknown;
+    expect(isEncryptedEnvelope(parsedEnv)).toBe(true);
+    if (!isEncryptedEnvelope(parsedEnv)) throw new Error("expected envelope");
+    const plain = JSON.parse(await decryptEnvelope(parsedEnv, e2eeKey)) as ServerAppFrame;
+    expect(plain).toMatchObject({ type: "auth.error", code: "unauthorized" });
+
+    fakeRelay.close();
+  });
+
+  it("reconnects when relay registration hangs past relayConnectTimeoutMs", async () => {
+    const fakeRelay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => fakeRelay.once("listening", () => resolve()));
+    const relayPort = (fakeRelay.address() as { port: number }).port;
+
+    let attempts = 0;
+    fakeRelay.on("connection", (sock) => {
+      attempts += 1;
+      const attempt = attempts;
+      sock.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString()) as RelayFrame;
+        // 第一次模拟中转挂起不回 relay.registered；第二次正常回复
+        if (frame.type === "relay.register" && attempt >= 2) {
+          sock.send(JSON.stringify({ type: "relay.registered", deviceId: frame.deviceId } satisfies RelayFrame));
+        }
+      });
+    });
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      remote: {
+        enabled: true,
+        lanPort: 0,
+        deviceId: "pc-relay-timeout",
+        desktopName: "TimeoutPC",
+        e2ee: false,
+        tokenConfigured: true,
+        relayUrl: `ws://127.0.0.1:${relayPort}/ws`
+      }
+    };
+
+    const bridge = new RemoteBridge({
+      getSettings: () => settings,
+      getSecrets: () => ({ token: "tok", desktopSecret: "dsec" }),
+      getDesktopMeta: () => ({ name: "TimeoutPC", platform: "win32", version: "2.1.0" }),
+      sendToRuntime: () => {},
+      pushToDesktop: () => {},
+      getLatestSnapshot: () => undefined,
+      getLatestCatalog: () => ({ models: [] }),
+      getPendingPermissions: () => [],
+      getPendingQuestions: () => [],
+      listWorkspaceDirectory: async () => ({ relativePath: "", entries: [] }),
+      searchWorkspaceFiles: async () => ({ entries: [] }),
+      readWorkspaceFilePreview: async (ws, rel) => ({ workspace: ws, relativePath: rel, name: rel, kind: "text", size: 0, content: "" }),
+      handleTerminalCommand: () => {},
+      handleSshCommand: async () => ({ kind: "hosts", hosts: [], groups: [], connectedHostIds: [] }),
+      watchCoordinator: new RemoteWatchCoordinator(),
+      getLanAddresses: () => ["127.0.0.1"],
+      relayConnectTimeoutMs: 150,
+      relayHeartbeatIntervalMs: 0
+    });
+    bridges.push(bridge);
+    bridge.start();
+
+    await vi.waitFor(() => expect(bridge.status().relayState).toBe("connected"), { timeout: 5_000 });
+    expect(attempts).toBeGreaterThanOrEqual(2);
+
+    fakeRelay.close();
+  });
 });
