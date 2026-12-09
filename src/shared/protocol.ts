@@ -51,6 +51,8 @@ export type {
   SshBatchFailure,
   SshBatchHostRow,
   SshBatchHostStatus,
+  SshBatchOutputGroup,
+  SshBatchSource,
   SshBatchStatus,
   SshBatchSummary,
   SshBatchTotals
@@ -68,11 +70,17 @@ export {
   SSH_BATCH_MAX_TIMEOUT_MS,
   SSH_BATCH_MIN_TIMEOUT_MS,
   SSH_BATCH_OUTPUT_LIMIT_CHARS,
+  SSH_BATCH_PREVIEW_LIMIT_CHARS,
+  SSH_BATCH_SOURCE_LABELS,
   SSH_BATCH_STATUS_LABELS,
+  batchHostSortRank,
+  batchOutputPreview,
   batchTotals,
   clampBatchConcurrency,
   clampBatchTimeout,
   describeBatchHostRow,
+  groupBatchHostRows,
+  sortBatchHostRows,
   detectDangerousCommands,
   validateBatchCommand
 } from "./ssh-batch.js";
@@ -4096,8 +4104,8 @@ export type RuntimeMessage =
    * 待回复并就地提示。缺省（进程级/无会话的失败）保持原样：只弹全局 toast。
    */
   | { type: "error"; message: string; sessionId?: string }
-  /** 子代理完整记录（响应 subagent.transcript）；childSessionId 用于对齐请求。 */
-  | { type: "subagent.transcript-result"; childSessionId: string; messages: ChatMessage[] }
+  /** 子代理完整记录（响应 subagent.transcript）；childSessionId 用于对齐请求，executions 可选附带每步工具状态/耗时/输出/patch。 */
+  | { type: "subagent.transcript-result"; childSessionId: string; messages: ChatMessage[]; executions?: ToolExecution[] }
   /** 子代理完整记录读取失败（文件不存在等）；弹窗内展示，不走全局 toast。 */
   | { type: "subagent.transcript-error"; childSessionId: string; message: string }
   | { type: "log"; level: "info" | "warn"; message: string }

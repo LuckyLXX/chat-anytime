@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { detectDangerousCommands, SSH_BATCH_MAX_HOSTS } from "../shared/ssh-batch.js";
+import { detectDangerousCommands, groupBatchHostRows, SSH_BATCH_MAX_HOSTS } from "../shared/ssh-batch.js";
 import type { SshBackgroundCommandOptions, SshBackgroundCommandResult } from "./ssh-connections.js";
 import { SshBatchManager } from "./ssh-batch.js";
 import type { SshHostStore } from "./ssh-host-store.js";
@@ -214,22 +214,24 @@ describe("SshBatchManager", () => {
     expect(detail.stdout).toBe("半截输出");
   });
 
-  it("输出截尾：exec 报 truncated 时行上带 truncated，且字符数照实记", async () => {
+  it("输出截尾：exec 报 truncated 时行上带 truncated，列表帧只带 ≤120 字首行预览而不带完整正文", async () => {
     const rows = hosts(1);
     const fake = controllableExec(rows);
     const { manager } = managerFor(rows, fake.exec);
     manager.start({ hostIds: ["h1"], command: "cat big.log" });
     await tick();
-    callOf(fake.calls, "h1").settle(okResult(0, "尾部片段", { truncated: true, stderr: "warn" }));
+    const longStdout = `首行摘要\n${"x".repeat(200)}尾部片段`;
+    callOf(fake.calls, "h1").settle(okResult(0, longStdout, { truncated: true, stderr: "warn" }));
     await tick();
 
     const row = manager.list()[0]!.hosts[0]!;
     expect(row.truncated).toBe(true);
-    expect(row.stdoutChars).toBe("尾部片段".length);
+    expect(row.stdoutChars).toBe(longStdout.length);
     expect(row.stderrChars).toBe("warn".length);
-    // 列表帧不带输出正文（有界），正文只经 detail 取。
+    expect(row.preview).toBe("首行摘要");
+    // 列表帧不带完整输出正文（有界），正文只经 detail 取。
     expect(JSON.stringify(manager.list()[0])).not.toContain("尾部片段");
-    expect(manager.detail(manager.list()[0]!.id, "h1").stdout).toBe("尾部片段");
+    expect(manager.detail(manager.list()[0]!.id, "h1").stdout).toBe(longStdout);
   });
 
   it("危险命令：未确认时拒绝，并在错误里列出主机数与主机名；确认后才执行", async () => {
@@ -385,5 +387,46 @@ describe("detectDangerousCommands", () => {
     expect(detectDangerousCommands("systemctl restart nginx.service --dry-run")).not.toEqual([]); // 仍是重启（dry-run 只是附注）
     expect(detectDangerousCommands("journalctl -p err -n 50")).toEqual([]);
     expect(detectDangerousCommands("docker compose up -d")).toEqual([]);
+  });
+});
+
+describe("SshBatch metadata & output diff grouping", () => {
+  it("记录 source（manual/ai）、单行 preview 与短指纹 outputHash，并按指纹自动归类", async () => {
+    const rows = hosts(3);
+    const fake = controllableExec(rows);
+    const { manager } = managerFor(rows, fake.exec);
+    const manualBatch = manager.start({ hostIds: ["h1"], command: "uptime" });
+    expect(manualBatch.source).toBe("manual");
+    await tick();
+    callOf(fake.calls, "h1").settle(okResult(0, "up 10 days\nsecond line"));
+    await tick();
+
+    const aiBatch = manager.start({ hostIds: ["h1", "h2", "h3"], command: "nginx -v", source: "ai" });
+    expect(aiBatch.source).toBe("ai");
+    await tick();
+    fake.calls.filter((call) => call.command === "nginx -v").forEach((call) => {
+      if (call.hostId === "h3") {
+        call.settle(okResult(3, "inactive", { stderr: "nginx dead" }));
+      } else {
+        call.settle(okResult(0, "nginx/1.26.2\nactive"));
+      }
+    });
+    await tick();
+
+    const settled = manager.detail(aiBatch.id).summary;
+    const h1 = settled.hosts.find((row) => row.hostId === "h1")!;
+    const h2 = settled.hosts.find((row) => row.hostId === "h2")!;
+    const h3 = settled.hosts.find((row) => row.hostId === "h3")!;
+    expect(h1.preview).toBe("nginx/1.26.2");
+    expect(h1.outputHash).toBeDefined();
+    expect(h1.outputHash).toBe(h2.outputHash);
+    expect(h3.outputHash).not.toBe(h1.outputHash);
+
+    const groups = groupBatchHostRows(settled.hosts);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.isProblem).toBe(true);
+    expect(groups[0]!.rows.map((row) => row.hostId)).toEqual(["h3"]);
+    expect(groups[1]!.isProblem).toBe(false);
+    expect(groups[1]!.rows.map((row) => row.hostId)).toEqual(["h1", "h2"]);
   });
 });

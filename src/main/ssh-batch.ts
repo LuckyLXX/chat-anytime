@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import {
   SSH_BATCH_GLOBAL_CONCURRENCY,
@@ -6,6 +6,7 @@ import {
   SSH_BATCH_MAX_HOSTS,
   SSH_BATCH_MAX_TIMEOUT_MS,
   SSH_BATCH_OUTPUT_LIMIT_CHARS,
+  batchOutputPreview,
   batchTotals,
   clampBatchConcurrency,
   clampBatchTimeout,
@@ -17,6 +18,7 @@ import {
   type SshBatchFailure,
   type SshBatchHostRow,
   type SshBatchHostStatus,
+  type SshBatchSource,
   type SshBatchSummary
 } from "../shared/ssh-batch.js";
 import { sshEndpointKey } from "../shared/ssh-triage.js";
@@ -75,6 +77,7 @@ interface BatchRecord {
   id: string;
   title: string;
   command: string;
+  source: SshBatchSource;
   status: "running" | "finished" | "cancelled";
   createdAt: number;
   endedAt?: number;
@@ -114,6 +117,17 @@ function exitFailureText(exitCode: number | null, stderr: string, stdout: string
   return firstLine ? `${head} · ${firstLine.slice(0, 200)}` : head;
 }
 
+/** 短输出指纹（12 位 hex）：只用于同批主机结果去重归类，不作密码学用途。 */
+function computeOutputHash(status: SshBatchHostStatus, exitCode: number | null, stdout: string, stderr: string, error?: string): string {
+  const normalizedStdout = stdout.replace(/\r\n/g, "\n").trim();
+  const normalizedStderr = stderr.replace(/\r\n/g, "\n").trim();
+  const normalizedError = (error ?? "").trim();
+  return createHash("sha256")
+    .update(`${status}\0${exitCode ?? ""}\0${normalizedStdout}\0${normalizedStderr}\0${normalizedError}`)
+    .digest("hex")
+    .slice(0, 12);
+}
+
 function rowCopy(host: BatchHost): SshBatchHostRow {
   const row: SshBatchHostRow = {
     hostId: host.hostId,
@@ -128,6 +142,8 @@ function rowCopy(host: BatchHost): SshBatchHostRow {
   if (host.error !== undefined) row.error = host.error;
   if (host.failure !== undefined) row.failure = host.failure;
   if (host.truncated) row.truncated = true;
+  if (host.preview !== undefined) row.preview = host.preview;
+  if (host.outputHash !== undefined) row.outputHash = host.outputHash;
   if (host.startedAt !== undefined) row.startedAt = host.startedAt;
   if (host.endedAt !== undefined) row.endedAt = host.endedAt;
   return row;
@@ -139,6 +155,7 @@ function summaryOf(batch: BatchRecord): SshBatchSummary {
     id: batch.id,
     title: batch.title,
     command: batch.command,
+    source: batch.source,
     status: batch.status,
     createdAt: batch.createdAt,
     ...(batch.endedAt !== undefined ? { endedAt: batch.endedAt } : {}),
@@ -157,6 +174,7 @@ export interface SshBatchStartInput {
   concurrency?: number;
   title?: string;
   confirmDangerous?: boolean;
+  source?: SshBatchSource;
 }
 
 export class SshBatchManager {
@@ -218,6 +236,7 @@ export class SshBatchManager {
       id: `ssh-batch-${createdAt.toString(36)}-${randomUUID().slice(0, 6)}`,
       title,
       command,
+      source: input.source === "ai" ? "ai" : "manual",
       status: "running",
       createdAt,
       concurrency: clampBatchConcurrency(input.concurrency),
@@ -459,11 +478,19 @@ export class SshBatchManager {
         host.status = "success";
         delete host.error;
         delete host.failure;
+        const preview = batchOutputPreview(result.stdout, result.stderr);
+        if (preview) host.preview = preview;
+        else delete host.preview;
+        host.outputHash = computeOutputHash("success", result.exitCode, result.stdout, result.stderr);
         return;
       }
       host.status = "failed";
       host.error = exitFailureText(result.exitCode, result.stderr, result.stdout);
       delete host.failure;
+      const preview = batchOutputPreview(result.stdout, result.stderr, host.error);
+      if (preview) host.preview = preview;
+      else delete host.preview;
+      host.outputHash = computeOutputHash("failed", result.exitCode, result.stdout, result.stderr, host.error);
       return;
     }
     if (result.failure === "stopped") {
@@ -479,6 +506,10 @@ export class SshBatchManager {
     else delete host.failure;
     if (detail.error) host.error = detail.error;
     else delete host.error;
+    const preview = batchOutputPreview(host.stdout, host.stderr, host.error);
+    if (preview) host.preview = preview;
+    else delete host.preview;
+    host.outputHash = computeOutputHash(status, host.exitCode, host.stdout, host.stderr, host.error);
   }
 
   /** 全部主机都有终态就定稿（被取消的批次保持 cancelled，不会被改成 finished）。 */

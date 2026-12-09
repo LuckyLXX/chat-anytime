@@ -794,6 +794,17 @@ interface DesktopState {
   automationRunsSignal?: { runId: string; at: number };
   /** 聊天里「打开定时任务」信号：App 监听后打开任务工作台。 */
   automationOpenSignal?: number;
+  /** 聊天里 ssh_batch 卡片「在右侧打开 / 全页差异对比」信号：App 监听后打开批量控制台标签。 */
+  sshBatchOpenSignal?: {
+    batchId?: string;
+    hostId?: string;
+    hostIds?: string[];
+    viewMode?: "grouped" | "waterfall" | "detail";
+    fullscreen?: boolean;
+    at: number;
+  };
+  /** 聊天卡片 / 批量控制台「交给 AI 排查」信号：App 退出全屏并把精简诊断提示填进焦点输入框。 */
+  sshBatchPromptSignal?: { prompt: string; at: number };
   settings: DesktopSettings;
   customProvider?: ProviderSettings;
   customProviderKeyConfigured: boolean;
@@ -879,6 +890,8 @@ interface DesktopState {
   rollbacks: Record<string, "restored" | "deleted">;
   /** 子代理完整记录缓存：childSessionId → ChatMessage[]（响应 subagent.transcript）。 */
   transcripts: Record<string, ChatMessage[]>;
+  /** 子代理完整记录工具执行态缓存：childSessionId → ToolExecution[]（与 transcripts 同序淘汰）。 */
+  transcriptExecutions: Record<string, ToolExecution[]>;
   /** 子代理完整记录读取失败：childSessionId → 错误文案。 */
   transcriptErrors: Record<string, string>;
   /** 主进程全局快捷键呼出面板的信号（自增计数；App 消费后打开面板）。 */
@@ -1123,6 +1136,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   hookRuns: {},
   rollbacks: {},
   transcripts: {},
+  transcriptExecutions: {},
   transcriptErrors: {},
   paletteOpenTick: 0,
   galleryApps: [],
@@ -1626,13 +1640,22 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       case "subagent.transcript-result":
         set((state) => {
           const transcripts = { ...state.transcripts, [message.childSessionId]: message.messages };
+          const transcriptExecutions = { ...state.transcriptExecutions };
+          if (message.executions) {
+            transcriptExecutions[message.childSessionId] = message.executions;
+          } else {
+            delete transcriptExecutions[message.childSessionId];
+          }
           // 看板会 1.5s 轮询一次成员记录；缓存无上限时长时间运行会把所有历史
           // 子代理完整 transcript 常驻内存。保留最近 16 份，超出按插入序淘汰。
           const keys = Object.keys(transcripts);
-          for (const key of keys.slice(0, Math.max(0, keys.length - 16))) delete transcripts[key];
+          for (const key of keys.slice(0, Math.max(0, keys.length - 16))) {
+            delete transcripts[key];
+            delete transcriptExecutions[key];
+          }
           const transcriptErrors = { ...state.transcriptErrors };
           delete transcriptErrors[message.childSessionId];
-          return { transcripts, transcriptErrors };
+          return { transcripts, transcriptExecutions, transcriptErrors };
         });
         break;
       case "subagent.transcript-error":

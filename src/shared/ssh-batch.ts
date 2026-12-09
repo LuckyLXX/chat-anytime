@@ -40,6 +40,15 @@ export const SSH_BATCH_OUTPUT_LIMIT_CHARS = 16 * 1024;
 export const SSH_BATCH_KEEP_BATCHES = 10;
 /** 单条命令文本长度上限（防止把整个脚本文件塞进 IPC / 回显 / 会话记录）。 */
 export const SSH_BATCH_COMMAND_LIMIT_CHARS = 8_000;
+/** 行摘要里的单行输出预览上限（控制在 ~120 字符，100 台整帧依然极小）。 */
+export const SSH_BATCH_PREVIEW_LIMIT_CHARS = 120;
+
+/** 批次发起来源：手动工作台或 AI `ssh_batch` 工具。 */
+export type SshBatchSource = "manual" | "ai";
+export const SSH_BATCH_SOURCE_LABELS: Record<SshBatchSource, string> = {
+  manual: "手动",
+  ai: "AI"
+};
 
 /** 单台主机在批次里的状态。 */
 export type SshBatchHostStatus =
@@ -105,6 +114,13 @@ export interface SshBatchHostRow {
   stderrChars: number;
   /** 任一输出被截断（只保留尾部 SSH_BATCH_OUTPUT_LIMIT_CHARS）。 */
   truncated?: boolean;
+  /** 单行输出预览（优先 stdout 首行非空内容，≤120 字；不带正文也能扫一眼结果）。 */
+  preview?: string;
+  /**
+   * 主进程计算的短输出指纹（status + stdout/stderr/error）：
+   * 渲染端据此在 O(N) 内完成「输出差异归类」，无需把 100 台的 16KB 正文全量拉过 IPC。
+   */
+  outputHash?: string;
   startedAt?: number;
   endedAt?: number;
 }
@@ -147,6 +163,8 @@ export interface SshBatchSummary {
   title: string;
   /** 执行的命令全文（状态栏与回执都要显示「跑的是什么」）。 */
   command: string;
+  /** 发起来源（manual / ai；历史兼容缺省按 manual 计）。 */
+  source?: SshBatchSource;
   status: SshBatchStatus;
   createdAt: number;
   endedAt?: number;
@@ -395,11 +413,85 @@ export function clampBatchTimeout(value: unknown): number {
 
 /** 状态栏一行的人读摘要（成功/失败/出错都要能一眼看懂原因）。 */
 export function describeBatchHostRow(row: SshBatchHostRow): string {
-  if (row.status === "success") return `退出码 0${row.truncated ? " · 输出已截尾" : ""}`;
+  if (row.status === "success") return row.preview || `退出码 0${row.truncated ? " · 输出已截尾" : ""}`;
   if (row.status === "failed") return row.error?.trim() || `退出码 ${row.exitCode ?? "未知"}`;
   if (row.status === "error") return row.error?.trim() || (row.failure ? SSH_BATCH_FAILURE_LABELS[row.failure] : "执行失败");
   if (row.status === "canceled") return row.error?.trim() || "已取消（在途中断）";
   if (row.status === "not-run") return "批次已取消，未执行";
   if (row.status === "running") return "正在执行…";
   return "排队中";
+}
+
+/** 从 stdout/stderr/error 抽取一条干净的单行预览（≤SSH_BATCH_PREVIEW_LIMIT_CHARS 字符）。 */
+export function batchOutputPreview(stdout: string, stderr: string, error?: string): string | undefined {
+  const pickLine = (text: string): string =>
+    text
+      .split(/\r?\n/)
+      .map((line) => line.replace(/\s+/g, " ").trim())
+      .find(Boolean) ?? "";
+  const raw = pickLine(stdout) || pickLine(stderr) || (error ? error.replace(/\s+/g, " ").trim() : "");
+  if (!raw) return undefined;
+  return raw.length > SSH_BATCH_PREVIEW_LIMIT_CHARS ? `${raw.slice(0, SSH_BATCH_PREVIEW_LIMIT_CHARS - 1)}…` : raw;
+}
+
+/** 异常优先排序权重：出错/失败置顶，执行中/排队次之，成功垫底。 */
+export function batchHostSortRank(status: SshBatchHostStatus): number {
+  switch (status) {
+    case "error": return 0;
+    case "failed": return 1;
+    case "running": return 2;
+    case "queued": return 3;
+    case "canceled": return 4;
+    case "not-run": return 5;
+    case "success": return 6;
+  }
+}
+
+/** 异常置顶的稳定排序（同状态维持原有主机库顺序）。 */
+export function sortBatchHostRows(rows: readonly SshBatchHostRow[]): SshBatchHostRow[] {
+  return [...rows].sort((left, right) => batchHostSortRank(left.status) - batchHostSortRank(right.status));
+}
+
+/** 按输出指纹归并后的主机组（渲染端「差异归类」视图直接消费）。 */
+export interface SshBatchOutputGroup {
+  key: string;
+  status: SshBatchHostStatus;
+  rows: SshBatchHostRow[];
+  /** 用于按需拉取代表正文的样本主机 id。 */
+  sampleHostId: string;
+  preview: string;
+  isProblem: boolean;
+}
+
+/**
+ * 将主机行按 `status + outputHash` 归并为「输出一致组」，异常组自动排在最前。
+ *
+ * 性能口径：仅读摘要字段，不碰 16KB 正文——100 台主机也能在微秒级完成归类，
+ * 渲染端只需按每组 1 次 `ssh.batch.detail(sampleHostId)` 按需加载代表输出。
+ */
+export function groupBatchHostRows(rows: readonly SshBatchHostRow[]): SshBatchOutputGroup[] {
+  const ordered = sortBatchHostRows(rows);
+  const groups = new Map<string, SshBatchOutputGroup>();
+  for (const row of ordered) {
+    const isTransient = row.status === "running" || row.status === "queued" || row.status === "not-run";
+    const key = isTransient
+      ? `${row.status}:transient`
+      : row.outputHash
+        ? `${row.status}:${row.outputHash}`
+        : `${row.status}:${row.exitCode ?? ""}:${row.error ?? row.preview ?? ""}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.rows.push(row);
+    } else {
+      groups.set(key, {
+        key,
+        status: row.status,
+        rows: [row],
+        sampleHostId: row.hostId,
+        preview: row.preview || describeBatchHostRow(row),
+        isProblem: row.status === "failed" || row.status === "error"
+      });
+    }
+  }
+  return [...groups.values()];
 }

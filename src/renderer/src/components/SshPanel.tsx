@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, ChevronRight, Folder, LoaderCircle, Pencil, Play, Plus, Search, Server, Trash2, TriangleAlert, X } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, Folder, Layers, LoaderCircle, Pencil, Play, Plus, Search, Server, Trash2, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { SshAuthType, SshGroupSummary, SshHostSummary } from "../../../shared/protocol";
 import { SSH_BATCH_DEFAULT_CONCURRENCY, SSH_BATCH_DEFAULT_TIMEOUT_MS, SSH_BATCH_MAX_CONCURRENCY, SSH_BATCH_MAX_HOSTS, detectDangerousCommands } from "../../../shared/ssh-batch";
@@ -67,7 +67,7 @@ function writeExpandedGroups(keys: Set<string>): void {
   }
 }
 
-export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initialPath?: string): void }): ReactNode {
+export function SshPanel({ onConnect, onOpenBatch }: { onConnect(host: SshHostSummary, initialPath?: string): void; onOpenBatch?(options?: { batchId?: string; hostIds?: string[]; fullscreen?: boolean }): void }): ReactNode {
   const [section, setSection] = useState<"hosts" | "tasks" | "card">("hosts");
   const [cardHostId, setCardHostId] = useState("");
   const [summarySeed, setSummarySeed] = useState<SshTriageSummarySeed>();
@@ -237,6 +237,10 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
 
   const beginBatch = (): void => {
     if (selectedHosts.length === 0) return;
+    if (onOpenBatch) {
+      onOpenBatch({ hostIds: selectedHosts.map((host) => host.id) });
+      return;
+    }
     setBatchNotice("");
     setBatchDraft({
       command: "",
@@ -261,7 +265,6 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
       if (result.kind !== "ssh-batch") throw new Error("主进程没有返回批次号");
       setBatchDraft(undefined);
       setBatchConfirm(undefined);
-      setSelectedHostIds(new Set());
       setBatchNotice(`已开始批量执行（${result.batch.totals.total} 台 · 并发 ${result.batch.concurrency}）：结果在下方状态栏，逐台可展开看输出。`);
       setBatchRefresh((value) => value + 1);
     } catch (error) {
@@ -423,6 +426,16 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
         <button type="button" className="ghost-button" aria-pressed={section === "hosts"} onClick={() => setSection("hosts")}>主机</button>
         <button type="button" className="ghost-button" aria-pressed={section === "tasks"} onClick={() => setSection("tasks")}>任务</button>
         {cardHost && <button type="button" className="ghost-button" aria-pressed={section === "card"} onClick={() => setSection("card")}>主机卡片</button>}
+        {onOpenBatch && (
+          <button
+            type="button"
+            className="ghost-button ssh-panel-batch-entry"
+            onClick={() => onOpenBatch(selectedHosts.length > 0 ? { hostIds: selectedHosts.map((host) => host.id) } : undefined)}
+            title="打开独立 SSH 批量控制台标签（支持多机差异归类与全页三栏）"
+          >
+            <Layers size={13} />批量控制台{selectedHosts.length > 0 ? `（${selectedHosts.length}）` : ""}
+          </button>
+        )}
       </nav>
       {section === "tasks" && <SshTriagePanel hosts={hosts ?? []} groups={groups} onConnect={onConnect} onSummary={openCard} />}
       {section === "card" && (cardHost
@@ -677,10 +690,12 @@ export function SshPanel({ onConnect }: { onConnect(host: SshHostSummary, initia
         </div>
       )}
       </div>
-      {/* 批量执行状态栏：固定在面板底部（sticky），不开终端标签。
-          刷新信号来自本面板刚发起的批次；AI 触发的批次由 onSshBatchProgress 推进来。 */}
+      {/* 批量执行状态栏：有独立控制台入口时退化为单行极简胶囊（不遮挡列表），
+          否则保留完整状态栏。AI 触发的批次由 onSshBatchProgress 推进来。 */}
       <SshBatchBar
         refreshSignal={batchRefresh}
+        compact={Boolean(onOpenBatch)}
+        onOpenWorkbench={onOpenBatch ? (batchId) => onOpenBatch({ batchId }) : undefined}
         onOpenHost={(hostId) => {
           const host = hosts?.find((item) => item.id === hostId);
           if (host) onConnect(host);

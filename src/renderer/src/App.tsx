@@ -107,7 +107,7 @@ import { compactPath, type Artifact } from "./lib/content";
 import { composePickMessage } from "./lib/browser-pick";
 import { composePreviewSelectionMessage, type PreviewSelection } from "./lib/preview-selection";
 import { sendPreviewSelectionToSession } from "./lib/preview-selection-send";
-import { composeGalleryDevMessage, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
+import { buildGalleryDevContext, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
 import { GalleryMenu } from "./components/GalleryMenu";
 import { GalleryWall } from "./components/GalleryWall";
@@ -196,9 +196,11 @@ function previewTargetKey(target: PreviewTarget): string {
     case "browser": return target.id ?? "browser";
     case "terminal": return "terminal";
     case "ssh": return "ssh";
+    case "ssh-batch": return "ssh-batch";
     case "ssh-terminal": return target.terminalId;
     case "file": return target.file.relativePath;
     case "plan": return "plan";
+    case "delegation": return `delegation-${target.delegation.childSessionId}`;
     default: return `${target.type}-${target.path ?? target.title}`;
   }
 }
@@ -688,6 +690,8 @@ export function App(): ReactNode {
   const automationQueue = useDesktopStore((state) => state.automationQueue);
   const automationSeenAttentionAt = useDesktopStore((state) => state.automationSeenAttentionAt);
   const automationOpenSignal = useDesktopStore((state) => state.automationOpenSignal);
+  const sshBatchOpenSignal = useDesktopStore((state) => state.sshBatchOpenSignal);
+  const sshBatchPromptSignal = useDesktopStore((state) => state.sshBatchPromptSignal);
   const imStatus = useDesktopStore((state) => state.imStatus);
   const initialize = useDesktopStore((state) => state.initialize);
   const clearError = useDesktopStore((state) => state.clearError);
@@ -1496,7 +1500,8 @@ export function App(): ReactNode {
    * 改名）时明确报出完整路径，绝不静默降级成一次注定失败的注入。
    */
   const developGalleryApp = useCallback((app: GalleryApp): void => {
-    const text = composeGalleryDevMessage(app);
+    const galleryContext = buildGalleryDevContext(app);
+    const text = galleryContext.contextBlock;
     const targetId = focusedPaneId ?? activeSessionId;
     const sameWorkspace = Boolean(activeWorkspace) && workspaceKey(activeWorkspace!) === workspaceKey(app.workspace);
     const previous = pendingGalleryInjectRef.current;
@@ -1536,6 +1541,7 @@ export function App(): ReactNode {
         await insertGalleryDevelopmentText({
           sessionId,
           text,
+          galleryContext,
           signal: controller.signal,
           timeoutMs: GALLERY_DEV_INJECT_TIMEOUT_MS,
           retryMs: GALLERY_DEV_INJECT_RETRY_MS,
@@ -2612,6 +2618,11 @@ export function App(): ReactNode {
     openPreviewTarget({ type: "artifact", artifact });
   }, []);
 
+  /** 在右侧预览侧边栏打开子代理完整记录（原生复用侧栏宽度、多 Tab、全屏与主题/壁纸毛玻璃）。 */
+  const openDelegationPreview = useCallback((delegation: DelegationProgress): void => {
+    openPreviewTarget({ type: "delegation", delegation });
+  }, []);
+
   function openBrowserPreview(): void {
     openPreviewTarget({ type: "browser", id: `browser-${crypto.randomUUID()}` });
   }
@@ -2687,6 +2698,55 @@ export function App(): ReactNode {
   function openSshPanel(): void {
     openPreviewTarget({ type: "ssh" }, "ssh");
   }
+
+  /** 打开独立 SSH 批量控制台标签（复用固定 id "ssh-batch"，同时更新聚焦目标与视图模式）。 */
+  const openSshBatchWorkbench = useCallback((options?: {
+    batchId?: string;
+    hostId?: string;
+    hostIds?: string[];
+    viewMode?: "grouped" | "waterfall" | "detail";
+    fullscreen?: boolean;
+  }): void => {
+    const target: PreviewTarget = {
+      type: "ssh-batch",
+      ...(options?.batchId ? { batchId: options.batchId } : {}),
+      ...(options?.hostId ? { hostId: options.hostId } : {}),
+      ...(options?.hostIds && options.hostIds.length > 0 ? { initialHostIds: options.hostIds } : {}),
+      ...(options?.viewMode ? { viewMode: options.viewMode } : {}),
+      focusToken: Date.now()
+    };
+    openPreviewTarget(target, "ssh-batch");
+    updatePreviewTarget("ssh-batch", target);
+    if (options?.fullscreen !== undefined) setPreviewFullscreen(options.fullscreen);
+  }, [openPreviewTarget, updatePreviewTarget]);
+
+  /** 批量控制台「发给 AI 分析 / 汇总差异」：退出全屏回到分屏并把精简提示填进焦点输入框。 */
+  const sendSshBatchToChat = useCallback((prompt: string): void => {
+    setPreviewFullscreen(false);
+    const targetId = focusedPaneId ?? activeSessionId;
+    if (!targetId) return;
+    composerBridge.current.get(targetId)?.insertText(prompt);
+  }, [focusedPaneId, activeSessionId]);
+
+  // 聊天里的 ssh_batch 卡片「在右侧打开 / 全页差异对比」：直达独立批量控制台标签。
+  useEffect(() => {
+    if (!sshBatchOpenSignal) return;
+    openSshBatchWorkbench({
+      batchId: sshBatchOpenSignal.batchId,
+      hostId: sshBatchOpenSignal.hostId,
+      hostIds: sshBatchOpenSignal.hostIds,
+      viewMode: sshBatchOpenSignal.viewMode,
+      fullscreen: sshBatchOpenSignal.fullscreen
+    });
+    useDesktopStore.setState({ sshBatchOpenSignal: undefined });
+  }, [sshBatchOpenSignal, openSshBatchWorkbench]);
+
+  // 聊天卡片「交给 AI 排查」：退出全屏并把精简诊断提示填进焦点输入框。
+  useEffect(() => {
+    if (!sshBatchPromptSignal) return;
+    sendSshBatchToChat(sshBatchPromptSignal.prompt);
+    useDesktopStore.setState({ sshBatchPromptSignal: undefined });
+  }, [sshBatchPromptSignal, sendSshBatchToChat]);
 
   /** 主机面板点「连接」：新开一个远程终端 tab（连接由 SshTerminalPanel 发起）。 */
   function openSshTerminalHost(host: SshHostSummary, initialPath?: string): void {
@@ -2766,7 +2826,7 @@ export function App(): ReactNode {
           onOpenAutomationWorkbench={openAutomationCenter}
           onOpenMemoryCenter={openMemoryCenter}
           onOpenContextCenter={openContextCenter}
-          onOpenTranscript={setTranscriptTarget}
+          onOpenTranscript={openDelegationPreview}
           onActionError={setActionError}
           onRollback={onRollback}
         />
@@ -3504,6 +3564,7 @@ export function App(): ReactNode {
     { id: "view.file", title: "打开文件…", group: "打开", keywords: "open file 文件 打开文件", hint: "从磁盘选择", icon: FileText, disabled: !activeWorkspace, run: () => { void openManualFilePreview(); } },
     { id: "workspace.open", title: "打开工作区…", group: "打开", keywords: "open folder workspace 文件夹", icon: FolderOpen, run: () => { void openWorkspace(); } },
     { id: "view.ssh", title: "打开 SSH 远程终端", group: "打开", keywords: "ssh remote terminal 远程 服务器", icon: Server, run: () => openSshPanel() },
+    { id: "view.ssh.batch", title: "打开 SSH 批量控制台", group: "打开", keywords: "ssh batch multi host 批量 控制台 巡检", icon: Server, run: () => openSshBatchWorkbench() },
     { id: "view.files", title: "浏览工作区文件", group: "视图", keywords: "files tree 文件树 侧边栏", hint: activeWorkspace ? compactPath(activeWorkspace) : undefined, icon: FolderTree, disabled: !activeWorkspace, run: () => { setSidebarCollapsed(false); setSidebarView("files"); setBrowsingWorkspace(activeWorkspace ?? ""); setTreeRefreshSignal(0); } },
     { id: "view.gallery", title: "打开作品墙", group: "视图", keywords: "gallery 作品 应用", hint: galleryApps.length > 0 ? `${String(galleryApps.length)} 个作品` : undefined, icon: LayoutGrid, run: () => setGalleryWallOpen(true) },
     { id: "view.automation", title: "打开任务工作台（派发与定时）", group: "视图", keywords: "automation schedule workbench 定时 任务 工作台 派发", hint: automationRunningCount > 0 ? `${String(automationRunningCount)} 运行中` : enabledAutomationCount > 0 ? `${String(enabledAutomationCount)} 个启用` : "任务工作台", icon: Zap, run: () => openAutomationCenter() },
@@ -4099,7 +4160,7 @@ export function App(): ReactNode {
                   onOpenMemoryCenter={openMemoryCenter}
                   onOpenContextCenter={openContextCenter}
                   onOpenAutomationWorkbench={openAutomationCenter}
-                  onOpenTranscript={setTranscriptTarget}
+                  onOpenTranscript={openDelegationPreview}
                   onActionError={setActionError}
                   onRollback={mainPaneRollback}
                 />
@@ -4109,9 +4170,9 @@ export function App(): ReactNode {
                   <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />
                   <ExitWrap exiting={previewPresence.exiting}>
                     {preview && preview.tabs.length > 0 ? (
-                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
                     ) : (
-                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
+                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
                     )}
                   </ExitWrap>
                 </>
@@ -4160,7 +4221,7 @@ export function App(): ReactNode {
               onOpenPlanDetail={openPlanPreview}
               onOpenMemoryTopic={openMemoryTopic}
               onOpenAutomationWorkbench={openAutomationCenter}
-              onOpenTranscript={setTranscriptTarget}
+              onOpenTranscript={openDelegationPreview}
               onActionError={setActionError}
               onRollback={mainPaneRollback}
               renderLanding={landingGallery}
@@ -4170,9 +4231,9 @@ export function App(): ReactNode {
           {previewVisible && preview && <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />}
 
           {previewVisible && <ExitWrap exiting={previewPresence.exiting}>{preview && preview.tabs.length > 0 ? (
-            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
           ) : (
-            <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
+            <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
           )}</ExitWrap>}
           </>)}
           {automationCenterPresence.rendered && (

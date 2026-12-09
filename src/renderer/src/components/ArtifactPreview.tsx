@@ -1,8 +1,9 @@
-import { AlertCircle, Check, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
+import { AlertCircle, Bot, Check, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, Layers, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
-import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, WorkspaceFilePreview } from "../../../shared/protocol";
+import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, DelegationProgress, WorkspaceFilePreview } from "../../../shared/protocol";
 import { IMAGE_PREVIEW_LIMIT_BYTES, workspaceFilePreviewUrl } from "../../../shared/protocol";
+import { delegationRoleLabels } from "../../../shared/locale";
 import { artifactSandbox, buildArtifactPreviewSource, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, type Artifact, type DynamicPreviewAction } from "../lib/content";
 import { galleryAbsolutePath } from "../../../shared/gallery";
 import { extractMarkdownHeadings, type MarkdownHeading } from "../lib/content-pipeline";
@@ -24,10 +25,12 @@ const MarkdownEditor = lazy(() => import("./MarkdownEditor").then((module) => ({
 const BrowserPreview = lazy(() => import("./BrowserPreview").then((module) => ({ default: module.BrowserPreview })));
 const TerminalPanel = lazy(() => import("./TerminalPanel").then((module) => ({ default: module.TerminalPanel })));
 const SshPanel = lazy(() => import("./SshPanel").then((module) => ({ default: module.SshPanel })));
+const SshBatchWorkbench = lazy(() => import("./SshBatchWorkbench").then((module) => ({ default: module.SshBatchWorkbench })));
 const SshTerminalPanel = lazy(() => import("./SshTerminalPanel").then((module) => ({ default: module.SshTerminalPanel })));
 const DiffView = lazy(() => import("./DiffView").then((module) => ({ default: module.DiffView })));
 const OfficePreview = lazy(() => import("./OfficePreview").then((module) => ({ default: module.OfficePreview })));
 const DrawioPreview = lazy(() => import("./DrawioPreview").then((module) => ({ default: module.DrawioPreview })));
+const DelegationTranscriptPane = lazy(() => import("./DelegationTranscript").then((module) => ({ default: module.DelegationTranscriptPane })));
 
 function PreviewPaneFallback({ label }: { label: string }): ReactNode {
   return <div className="preview-empty-state"><LoaderCircle size={18} className="spinning" /><span>{label}</span></div>;
@@ -43,10 +46,12 @@ export type PreviewTarget =
    *  galleryId：该终端属于哪个作品（「运行」重开时据此回收旧的服务标签）。 */
   | { type: "terminal"; cwd?: string; initialCommand?: string; title?: string; galleryId?: string }
   | { type: "ssh" }
+  | { type: "ssh-batch"; batchId?: string; hostId?: string; initialHostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; focusToken?: number }
   | { type: "ssh-terminal"; terminalId: string; hostId: string; hostName: string; initialPath?: string }
   | { type: "file"; file: WorkspaceFilePreview; workspace?: string }
   | { type: "diff"; title: string; path?: string; patch: string }
   | { type: "plan"; title: string; content: string }
+  | { type: "delegation"; delegation: DelegationProgress; title?: string; subtitle?: string; kind?: "subagent" | "team" }
   | { type: "loading"; title: string; path: string }
   | { type: "error"; title: string; path: string; message: string };
 
@@ -122,9 +127,14 @@ function targetMetadata(target: PreviewTarget): { title: string; path?: string; 
   if (target.type === "browser") return { title: target.title || "内置浏览器", label: "WEB" };
   if (target.type === "terminal") return { title: target.title || "终端", label: "TERM" };
   if (target.type === "ssh") return { title: "SSH 主机", label: "SSH" };
+  if (target.type === "ssh-batch") return { title: "批量控制台", label: "BATCH" };
   if (target.type === "ssh-terminal") return { title: target.hostName, label: "SSH" };
   if (target.type === "file") return { title: target.file.name, path: target.file.relativePath, label: target.file.kind === "code" ? (target.file.language ?? "CODE").toUpperCase() : target.file.kind.toUpperCase() };
   if (target.type === "plan") return { title: target.title, label: "PLAN" };
+  if (target.type === "delegation") {
+    const actor = target.title ?? target.delegation.subagentName ?? delegationRoleLabels[target.delegation.role] ?? target.delegation.role;
+    return { title: actor, label: "AGENT" };
+  }
   if (target.type === "diff") return { title: target.title, path: target.path, label: "DIFF" };
   return { title: target.title, path: target.path, label: target.type === "loading" ? "LOADING" : "ERROR" };
 }
@@ -134,7 +144,9 @@ function targetIcon(target: PreviewTarget): ReactNode {
   if (target.type === "browser") return <Globe2 size={15} />;
   if (target.type === "terminal") return <Terminal size={15} />;
   if (target.type === "ssh" || target.type === "ssh-terminal") return <Server size={15} />;
+  if (target.type === "ssh-batch") return <Layers size={15} />;
   if (target.type === "plan") return <ClipboardList size={15} />;
+  if (target.type === "delegation") return <Bot size={15} />;
   if (target.type === "file") return <FileTypeIcon path={target.file.name} size={15} />;
   return <FileCode2 size={15} />;
 }
@@ -241,7 +253,7 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
-export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onPublishFile }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（预览面板里的实体按钮）。 */ onPublishFile?(relativePath: string, name: string): void }): ReactNode {
+export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onPublishFile }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（预览面板里的实体按钮）。 */ onPublishFile?(relativePath: string, name: string): void }): ReactNode {
   const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   if (!active) {
     return (
@@ -542,6 +554,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddReview?.(); }} disabled={!reviewAvailable}><FileDiff size={16} /><span>审阅</span></button>
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddTerminal?.(); }}><Terminal size={16} /><span>终端</span></button>
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddSsh?.(); }}><Server size={16} /><span>SSH</span></button>
+            {onOpenSshBatch && <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onOpenSshBatch(); }}><Layers size={16} /><span>批量 SSH</span></button>}
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddBrowser?.(); }}><Globe2 size={16} /><span>浏览器</span></button>
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddFile?.(); }}><File size={16} /><span>文件</span></button>
           </div>}
@@ -603,9 +616,37 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         )}
         {!showSource && target.type === "browser" && <Suspense fallback={<PreviewPaneFallback label="正在载入浏览器…" />}><BrowserPreview suspended={browserSuspended} tabId={activeTabId} focusAddress={target.focusAddress} onPickSend={onBrowserPickSend} onTextSelection={handleBrowserTextSelection} onStateChange={(state) => onBrowserStateChange?.(activeTabId, state)} onSendToBackground={onBrowserSendToBackground} /></Suspense>}
         {target.type === "terminal" && <Suspense fallback={<PreviewPaneFallback label="正在载入终端…" />}><TerminalPanel terminalId={active.id} workspace={workspace} cwd={target.cwd} initialCommand={target.initialCommand} /></Suspense>}
-        {target.type === "ssh" && <Suspense fallback={<PreviewPaneFallback label="正在载入 SSH…" />}><SshPanel onConnect={(host, initialPath) => onSshConnect?.(host, initialPath)} /></Suspense>}
+        {target.type === "ssh" && <Suspense fallback={<PreviewPaneFallback label="正在载入 SSH…" />}><SshPanel onConnect={(host, initialPath) => onSshConnect?.(host, initialPath)} onOpenBatch={onOpenSshBatch} /></Suspense>}
+        {target.type === "ssh-batch" && (
+          <Suspense fallback={<PreviewPaneFallback label="正在载入批量控制台…" />}>
+            <SshBatchWorkbench
+              focusBatchId={target.batchId}
+              focusHostId={target.hostId}
+              initialHostIds={target.initialHostIds}
+              initialViewMode={target.viewMode}
+              focusToken={target.focusToken}
+              fullscreen={fullscreen}
+              onToggleFullscreen={onFullscreenChange ? () => onFullscreenChange(!fullscreen) : undefined}
+              onOpenHost={(host) => onSshConnect?.(host)}
+              onSendToChat={onSendSshBatchToChat}
+            />
+          </Suspense>
+        )}
         {target.type === "ssh-terminal" && <Suspense fallback={<PreviewPaneFallback label="正在载入终端…" />}><SshTerminalPanel terminalId={target.terminalId} hostId={target.hostId} hostName={target.hostName} workspace={workspace} initialPath={target.initialPath} /></Suspense>}
         {!showSource && target.type === "plan" && <MarkdownPreviewBlock content={target.content} identity={`plan-${activeTabId}`} outlineOpen={outlineOpen} artifactPrefix={`plan-${activeTabId}`} onOpenArtifact={onOpenArtifact} workspace={workspace} />}
+        {target.type === "delegation" && (
+          <Suspense fallback={<PreviewPaneFallback label="正在载入子代理记录…" />}>
+            <DelegationTranscriptPane
+              key={target.delegation.childSessionId}
+              delegation={target.delegation}
+              title={target.title}
+              subtitle={target.subtitle}
+              kind={target.kind}
+              mode="sidebar"
+              onOpenArtifact={onOpenArtifact}
+            />
+          </Suspense>
+        )}
         {!showSource && !artifact && target.type === "file" && <FilePreviewContent file={target.file} tabId={activeTabId} onOpenArtifact={onOpenArtifact} workspace={target.workspace ?? workspace} editorState={activeEditorState} outlineOpen={outlineOpen} onEditorChange={onActiveEditorChange} onEditorContentChange={onActiveEditorContentChange} onEditorSaved={onActiveEditorSaved} onEditorStatusChange={onActiveEditorStatusChange} onEditorSaveError={onActiveEditorSaveError} onResolveConflict={onActiveEditorResolveConflict} />}
         {target.type === "diff" && <div className="preview-scroll preview-diff"><Suspense fallback={<PreviewPaneFallback label="正在载入差异…" />}><DiffView patch={target.patch} /></Suspense></div>}
         {selectionSupported && onSelectionSubmit && <PreviewSelectionPopover key={active.id} rootRef={selectionRootRef} source={selectionSource} enabled={selectionSupported} onSubmit={onSelectionSubmit} />}

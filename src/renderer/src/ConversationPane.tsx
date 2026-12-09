@@ -21,6 +21,7 @@ import {
   Folder,
   FolderOpen,
   Globe2,
+  Hammer,
   Image as ImageIcon,
   Layers,
   LoaderCircle,
@@ -44,8 +45,7 @@ import {
   X,
   Zap,
   ClipboardList,
-  History,
-  ScrollText
+  History
 } from "lucide-react";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -54,7 +54,6 @@ import type {
   AttachmentImportOutcome,
   ChatMessage,
   DelegationProgress,
-  DelegationStep,
   MemoryEntry,
   PromptAttachment,
   QueuedMessage,
@@ -68,12 +67,14 @@ import type {
   TurnTiming,
   WorkspaceFileSearchEntry
 } from "../../shared/protocol";
-import { delegationRoleLabels, extensionCalloutTitle, sessionRunStatusLabels, thinkingLevelLabels, toolLabel } from "../../shared/locale";
+import { extensionCalloutTitle, sessionRunStatusLabels, thinkingLevelLabels, toolLabel } from "../../shared/locale";
 import { THINKING_LEVELS, thinkingLevelDraftFrom, thinkingLevelMapFromDraft, thinkingLevelMenu, type ThinkingLevelDraft } from "../../shared/thinking-levels";
 import { CodeBlock, RichContent } from "./components/RichContent";
+import { DelegationMissionCard, DelegationParallelDeck, type DelegationCardItem } from "./components/DelegationCard";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { FileTypeIcon, fileExtensionBadge } from "./components/FileTypeIcon";
 import { ImageLightbox } from "./components/ImageLightbox";
+import { SshBatchCallCard, parseSshBatchToolArgs } from "./components/SshBatchCallCard";
 import { ModelMenu } from "./components/ModelMenu";
 import { QuestionPanel } from "./components/QuestionPanel";
 import { useFileContextMenu } from "./lib/use-file-context-menu";
@@ -90,7 +91,7 @@ import { TIMELINE_LIVE_MARGIN, TIMELINE_WINDOW_MIN_MESSAGES, createTimelineObser
 import { followTimelineBottom } from "./lib/timeline-scroll";
 import { resizeComposerTextarea } from "./lib/composer-input";
 import { findRevealMessage, findRevealTurnKey } from "./lib/reveal";
-import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, toolCallTargetSummary, writeArgsSummary, type DelegateCallPreview, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
+import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, toolCallTargetSummary, writeArgsSummary, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
 import {
   cleanAttachmentDisplayName,
   extractFileAttachmentsBlock,
@@ -100,6 +101,12 @@ import {
   parsePreviewSelectionText,
   type NormalizedFileAttachment
 } from "../../shared/user-message-display";
+import {
+  composeGalleryDevSubmission,
+  GALLERY_KIND_LABELS,
+  parseGalleryDevMessage,
+  type GalleryDevContextChip
+} from "../../shared/gallery";
 import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
 import { TurnMinimap } from "./components/TurnMinimap";
@@ -194,6 +201,8 @@ export interface PaneComposerApi {
   focus(): void;
   /** 在草稿末尾追加文本块；已选 Skill/编辑态一并复位。 */
   insertText(text: string): void;
+  /** 挂载「继续开发」作品上下文芯片（不往输入框灌大段文本，保留正文给用户打字）。 */
+  attachGalleryContext?(context: GalleryDevContextChip): void;
   /** 选中指定 Skill chip 并可选预填提示词（供设置页「新建/优化 Skill」等入口跳转使用）。 */
   selectSkill(skillName: string, prompt?: string): void;
   /** 追加附件（去重 + 5 个上限），供文件树「添加到聊天」等 App 层入口使用。 */
@@ -602,49 +611,8 @@ function actionTimelineNodeState(segment: ActionTimelineSegment, execution: Tool
   return execution?.status ?? (streaming ? "running" : "completed");
 }
 
-/** 委派节点：subagent 徽标（带 color 圆点）或 role 标签 + 本次生效思考等级 + goal 首行。 */
-function DelegationSummaryBadge({ delegation, preview }: { delegation: DelegationProgress; preview: DelegateCallPreview | undefined }): ReactNode {
-  return (
-    <span className="action-timeline-call-delegation-title">
-      <strong>{toolLabel("delegate_agent")}</strong>
-      {delegation.subagentName
-        ? <span className="delegation-badge" data-color={delegation.subagentColor} title={`自定义子智能体：${delegation.subagentName}`}><span className="delegation-dot" /><em>{delegation.subagentName}</em></span>
-        : <span className="delegation-role">{delegationRoleLabels[delegation.role] ?? delegation.role}</span>}
-      {delegation.backend === "codex" && <span className="team-member-backend" title="运行来源：本机 Codex CLI（App Server）">Codex</span>}
-      {delegation.backend === "antigravity" && <span className="team-member-backend" title="运行来源：本机 Antigravity CLI（agy acp）">Antigravity</span>}
-      {delegation.thinkingLevel && <span className="delegation-thinking" title="本次委派实际生效的思考等级（子模型不支持所设档位时自动降级；未设则继承主会话）">思考 {thinkingLevelLabels[delegation.thinkingLevel]}</span>}
-      {preview && <span className="delegation-goal" title={preview.goal}>{preview.goal}</span>}
-    </span>
-  );
-}
-
-/** 节点内直接可见的步骤数上限：只显示最近几步，早期步骤折叠为占位行，完整列表走「查看完整记录」。 */
-const MAX_VISIBLE_DELEGATION_STEPS = 5;
-
-/** 委派执行步骤段：只显示最近几步（running=转圈、completed=✓、error=✗，行尾时长），更早的折叠为一行占位。 */
-function DelegationStepsSection({ steps }: { steps: DelegationStep[] }): ReactNode {
-  if (steps.length === 0) return null;
-  const visible = steps.length > MAX_VISIBLE_DELEGATION_STEPS ? steps.slice(-MAX_VISIBLE_DELEGATION_STEPS) : steps;
-  const omitted = steps.length - visible.length;
-  return (
-    <div className="action-timeline-call-section">
-      <span className="action-timeline-call-section-title">执行步骤（共 {steps.length} 步）</span>
-      <ol className="delegation-steps">
-        {omitted > 0 && <li className="delegation-step omitted"><span className="delegation-step-label">… 已省略 {omitted} 个早期步骤，完整列表见「查看完整记录」</span></li>}
-        {visible.map((step) => (
-          <li key={step.toolCallId} className={`delegation-step ${step.status}`}>
-            <span className="delegation-step-icon">{step.status === "running" ? <LoaderCircle size={12} className="spinning" /> : step.status === "aborted" ? <CircleStop size={12} /> : step.status === "error" ? <AlertCircle size={12} /> : <Check size={12} />}</span>
-            <span className="delegation-step-label" title={step.label}>{step.label}</span>
-            {step.completedAt !== undefined && <span className="delegation-step-duration">{formatDuration(step.startedAt, step.completedAt)}</span>}
-          </li>
-        ))}
-      </ol>
-    </div>
-  );
-}
-
 /** Expandable tool-call node: shows the call arguments and the tool output. */
-function ToolCallDetails({ call, execution, streaming, onOpenTranscript }: { call: Extract<import("../../shared/protocol").MessageBlock, { type: "tool-call" }>; execution: ToolExecution | undefined; streaming: boolean; onOpenTranscript?(delegation: DelegationProgress): void }): ReactNode {
+function ToolCallDetails({ call, execution, streaming }: { call: Extract<import("../../shared/protocol").MessageBlock, { type: "tool-call" }>; execution: ToolExecution | undefined; streaming: boolean }): ReactNode {
   const running = execution?.status === "running" || (!execution && streaming);
   // 默认全部折叠：工具调用气泡初始收拢，程序不干预开合——运行中 / 已结束都不自动展开，
   // 长会话不会被一排展开的工具调用节点淹没；运行状态由 summary 的「运行中 · 转圈」提示承载。
@@ -659,8 +627,7 @@ function ToolCallDetails({ call, execution, streaming, onOpenTranscript }: { cal
   const patch = execution?.status === "completed" ? execution.patch : undefined;
   const writeContent = writePreview && writePreview.content.length <= MAX_TOOL_PREVIEW_CHARS ? writePreview.content : undefined;
   const readContent = execution && execution.status === "completed" && readPreview && execution.output && execution.output.length <= MAX_TOOL_PREVIEW_CHARS ? execution.output : undefined;
-  const delegation = execution?.delegation;
-  const targetSummary = useMemo(() => (delegation ? undefined : toolCallTargetSummary(call.name, args)), [delegation, call.name, args]);
+  const targetSummary = useMemo(() => (delegatePreview ? delegatePreview.goal : toolCallTargetSummary(call.name, args)), [delegatePreview, call.name, args]);
   // automation_create 的紧凑任务卡：从调用参数先展示标题/触发方式，结果落盘后
   // 用输出里的 `#<id>` 反查当前任务列表（任务被删则标「已删除」）。
   const automationPreview = useMemo(
@@ -676,6 +643,11 @@ function ToolCallDetails({ call, execution, streaming, onOpenTranscript }: { cal
   const automationSchedule = automationTask?.schedule ?? automationPreview?.schedule;
   const automationTitle = automationTask?.name ?? automationPreview?.name ?? "定时任务";
   const showAutomationCard = Boolean(automationPreview) && automationStatus !== "error" && automationStatus !== "aborted";
+  const sshBatchCall = useMemo(
+    () => (call.name === "ssh_batch" ? parseSshBatchToolArgs(args) : undefined),
+    [call.name, args]
+  );
+  const showSshBatchCard = Boolean(sshBatchCall) && execution?.status !== "error" && execution?.status !== "aborted";
   return (
     <>
     {showAutomationCard && (
@@ -697,47 +669,42 @@ function ToolCallDetails({ call, execution, streaming, onOpenTranscript }: { cal
         )}
       </div>
     )}
+    {showSshBatchCard && sshBatchCall && (
+      <SshBatchCallCard call={sshBatchCall} executionStatus={execution?.status} executionOutput={execution?.output} />
+    )}
     <details className="action-timeline-call" open={open} onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
       <summary className="action-timeline-call-summary">
-        {delegation
-          ? <DelegationSummaryBadge delegation={delegation} preview={delegatePreview} />
-          : (
-            <span className="action-timeline-call-main">
-              <strong>{toolLabel(call.name)}</strong>
-              {targetSummary && <code className="action-timeline-call-target" title={targetSummary}>{targetSummary}</code>}
-            </span>
-          )}
+        <span className="action-timeline-call-main">
+          <strong>{toolLabel(call.name)}</strong>
+          {targetSummary && <code className="action-timeline-call-target" title={targetSummary}>{targetSummary}</code>}
+        </span>
         {execution?.parentToolCallId && <em className="action-timeline-nested-tag" title="由上一个工具的脚本内调用发起（如 codemode）">脚本内</em>}
         <span className="action-timeline-call-status">{toolCallStatusLabel(execution, streaming)}{execution?.completedAt ? ` · ${formatDuration(execution.startedAt, execution.completedAt)}` : ""}</span>
         <ChevronDown size={12} className="action-timeline-call-chevron" />
       </summary>
-      <div className="action-timeline-call-detail">
-        {editPreview && <EditChangeSection preview={editPreview} diffs={editDiffs} patch={patch} />}
-        {writePreview && (
-          <div className="action-timeline-call-section">
-            <span className="action-timeline-call-section-title">写入内容</span>
-            <div className="action-timeline-call-meta">
-              {writePreview.path && <span className="action-timeline-call-path" title={writePreview.path}>{compactPath(writePreview.path)}</span>}
-              <span>{writePreview.content.length} 字符</span>
+      {open && (
+        <div className="action-timeline-call-detail">
+          {editPreview && <EditChangeSection preview={editPreview} diffs={editDiffs} patch={patch} />}
+          {writePreview && (
+            <div className="action-timeline-call-section">
+              <span className="action-timeline-call-section-title">写入内容</span>
+              <div className="action-timeline-call-meta">
+                {writePreview.path && <span className="action-timeline-call-path" title={writePreview.path}>{compactPath(writePreview.path)}</span>}
+                <span>{writePreview.content.length} 字符</span>
+              </div>
+              {writeContent ? <CodeBlock language={languageFromPath(writePreview.path) ?? ""} code={writeContent} /> : <pre className="action-timeline-call-code">{writePreview.content.length > MAX_TOOL_OUTPUT_CHARS ? `${writePreview.content.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n…（内容过长，已截断显示）` : writePreview.content}</pre>}
             </div>
-            {writeContent ? <CodeBlock language={languageFromPath(writePreview.path) ?? ""} code={writeContent} /> : <pre className="action-timeline-call-code">{writePreview.content.length > MAX_TOOL_OUTPUT_CHARS ? `${writePreview.content.slice(0, MAX_TOOL_OUTPUT_CHARS)}\n…（内容过长，已截断显示）` : writePreview.content}</pre>}
+          )}
+          <div className="action-timeline-call-section">
+            <span className="action-timeline-call-section-title">调用指令</span>
+            <pre className="action-timeline-call-code">{editPreview ? editArgsSummary(editPreview) : writePreview ? writeArgsSummary(writePreview) : delegatePreview ? delegateArgsSummary(delegatePreview) : formatToolArgs(args)}</pre>
           </div>
-        )}
-        {delegation && <DelegationStepsSection steps={delegation.steps} />}
-        <div className="action-timeline-call-section">
-          <span className="action-timeline-call-section-title">调用指令</span>
-          <pre className="action-timeline-call-code">{editPreview ? editArgsSummary(editPreview) : writePreview ? writeArgsSummary(writePreview) : delegatePreview ? delegateArgsSummary(delegatePreview) : formatToolArgs(args)}</pre>
-        </div>
-        <div className="action-timeline-call-section">
-          <span className="action-timeline-call-section-title">输出</span>
-          {execution?.output ? (readContent ? <CodeBlock language={languageFromPath(readPreview?.path) ?? ""} code={readContent} /> : <pre className="action-timeline-call-code">{truncateToolOutput(execution.output)}</pre>) : <span className="action-timeline-call-empty">{running ? "运行中…" : "（无输出）"}</span>}
-        </div>
-        {delegation && (
-          <div className="action-timeline-call-section delegation-outro">
-            <button className="delegation-transcript-button" type="button" title="查看子代理完整记录（只读）" aria-label="查看子代理完整记录" onClick={() => onOpenTranscript?.(delegation)}><ScrollText size={13} />查看完整记录</button>
+          <div className="action-timeline-call-section">
+            <span className="action-timeline-call-section-title">输出</span>
+            {execution?.output ? (readContent ? <CodeBlock language={languageFromPath(readPreview?.path) ?? ""} code={readContent} /> : <pre className="action-timeline-call-code">{truncateToolOutput(execution.output)}</pre>) : <span className="action-timeline-call-empty">{running ? "运行中…" : "（无输出）"}</span>}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </details>
     </>
   );
@@ -840,6 +807,34 @@ function ActionTimeline({ message, executions, turnActive, showThinking, thinkin
   const processActive = turnActive || Boolean(message.streaming);
   const stats = actionTimelineStats(process, executions, processActive);
   const executionById = new Map(executions.map((execution) => [execution.id, execution]));
+  // 把连续的、已携带 delegation 快照的 delegate_agent 节点归并成组：
+  // 单个走独立任务卡（方案 A），连续 ≥2 个自动聚合成并发编组总览（方案 B）。
+  const renderRows: Array<
+    | { kind: "segment"; segment: ActionTimelineSegment; index: number }
+    | { kind: "delegation-group"; items: DelegationCardItem[]; key: string }
+  > = [];
+  let delegationCount = 0;
+  for (let index = 0; index < process.length; index += 1) {
+    const segment = process[index]!;
+    const execution = segment.type === "tool-call" ? executionById.get(segment.call.id) : undefined;
+    if (segment.type === "tool-call" && execution?.delegation) {
+      delegationCount += 1;
+      const item: DelegationCardItem = {
+        call: segment.call,
+        execution,
+        delegation: execution.delegation,
+        streaming: Boolean(message.streaming)
+      };
+      const prev = renderRows[renderRows.length - 1];
+      if (prev && prev.kind === "delegation-group") {
+        prev.items.push(item);
+      } else {
+        renderRows.push({ kind: "delegation-group", items: [item], key: `delegation-group-${segment.call.id}` });
+      }
+      continue;
+    }
+    renderRows.push({ kind: "segment", segment, index });
+  }
   const historicalStartedAt = stats.startedAt === undefined ? message.timestamp : Math.min(message.timestamp, stats.startedAt);
   const startedAt = timing?.startedAt ?? historicalStartedAt;
   const completedAt = stats.active ? now : timing?.completedAt ?? stats.completedAt;
@@ -855,20 +850,57 @@ function ActionTimeline({ message, executions, turnActive, showThinking, thinkin
           </span>
           <span className="action-timeline-summary-meta">
             {stats.thinkingCount > 0 && <span className="action-timeline-pill">{stats.thinkingCount} 段思考</span>}
+            {delegationCount > 0 && <span className="action-timeline-pill is-delegation">{delegationCount} 个子代理</span>}
             {stats.toolCount > 0 && <span className="action-timeline-pill">{stats.toolCount} 次工具调用</span>}
             {stats.failedCount > 0 && <span className="action-timeline-pill is-error">{stats.failedCount} 个失败</span>}
           </span>
           <ChevronDown size={14} className="action-timeline-chevron" />
         </summary>
         <div className="action-timeline-body">
-          {process.map((segment, index) => {
+          {renderRows.map((row) => {
+            if (row.kind === "delegation-group") {
+              const hasRunning = row.items.some((item) => (item.execution?.status ?? (processActive ? "running" : "completed")) === "running");
+              const hasError = !hasRunning && row.items.some((item) => item.execution?.status === "error");
+              const allAborted = !hasRunning && !hasError && row.items.every((item) => item.execution?.status === "aborted");
+              const groupState = hasRunning ? "running" : hasError ? "error" : allAborted ? "aborted" : "completed";
+              const icon = hasRunning
+                ? <LoaderCircle size={14} className="spinning" />
+                : row.items.length > 1
+                  ? <Layers size={13} />
+                  : <Bot size={13} />;
+              return (
+                <div className={`action-timeline-node tool-call delegation-node ${groupState}`} data-node-kind="tool-call" data-node-state={groupState} key={row.key}>
+                  <span className="action-timeline-node-icon">{icon}</span>
+                  <div className="action-timeline-node-content">
+                    {row.items.length === 1 ? (
+                      <DelegationMissionCard
+                        item={row.items[0]!}
+                        onOpenTranscript={onOpenTranscript}
+                        onOpenArtifact={onOpenArtifact}
+                        onHtmlAction={onHtmlAction}
+                        workspace={workspace}
+                      />
+                    ) : (
+                      <DelegationParallelDeck
+                        items={row.items}
+                        onOpenTranscript={onOpenTranscript}
+                        onOpenArtifact={onOpenArtifact}
+                        onHtmlAction={onHtmlAction}
+                        workspace={workspace}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            }
+            const { segment, index } = row;
             const execution = segment.type === "tool-call" ? executionById.get(segment.call.id) : undefined;
             const stateClass = actionTimelineNodeState(segment, execution, processActive);
             return (
               <div className={`action-timeline-node ${segment.type} ${stateClass}`} data-node-kind={segment.type} data-node-state={stateClass || undefined} key={segment.type === "tool-call" ? segment.call.id : `${segment.type}-${index}`}>
                 <span className="action-timeline-node-icon">{actionTimelineIcon(segment, execution, processActive)}</span>
                 <div className="action-timeline-node-content">
-                  {segment.type === "thinking" ? <ThinkingBlock text={segment.text} label={thinkingLabel || "思考过程"} /> : segment.type === "tool-call" ? <ToolCallDetails call={segment.call} execution={execution} streaming={Boolean(message.streaming)} onOpenTranscript={onOpenTranscript} /> : <RichContent streaming={false} artifactPrefix={`${message.id}-process-${index}`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace}>{segment.text}</RichContent>}
+                  {segment.type === "thinking" ? <ThinkingBlock text={segment.text} label={thinkingLabel || "思考过程"} /> : segment.type === "tool-call" ? <ToolCallDetails call={segment.call} execution={execution} streaming={Boolean(message.streaming)} /> : <RichContent streaming={false} artifactPrefix={`${message.id}-process-${index}`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace}>{segment.text}</RichContent>}
                 </div>
               </div>
             );
@@ -1146,6 +1178,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
     const displayBody = scheduled ? scheduled.body : body;
     const previewSelection = scheduled ? undefined : parsePreviewSelectionText(displayBody);
     const browserPick = scheduled || previewSelection ? undefined : parseBrowserPickText(displayBody);
+    const galleryDev = scheduled || previewSelection || browserPick ? undefined : parseGalleryDevMessage(displayBody);
     const hasMetaChips = Boolean(message.invocations?.length || scheduled || mentions.length > 0);
     return (
       <article ref={rootRef} className="message message-user" data-role="user" data-turn-key={turnKey} data-revealed={revealed || undefined}>
@@ -1253,6 +1286,26 @@ export const MessageView = memo(function MessageView({ message, executions, work
                 </div>
               </details>
               {browserPick.note && <p className="user-text">{browserPick.note}</p>}
+            </>
+          ) : galleryDev ? (
+            <>
+              <details className="message-context-card is-gallery">
+                <summary className="message-context-summary">
+                  <Hammer size={12} className="message-context-icon" />
+                  <span className="message-context-tag">继续开发</span>
+                  <strong className="message-context-source" title={galleryDev.title}>{galleryDev.title}</strong>
+                  {galleryDev.entry && <span className="message-context-preview" title={galleryDev.entry}>{galleryDev.entry}</span>}
+                  <ChevronDown size={12} className="message-context-chevron" />
+                </summary>
+                <div className="message-context-body">
+                  {galleryDev.appId && <div className="message-context-meta">作品 ID：{galleryDev.appId}</div>}
+                  {galleryDev.kind && <div className="message-context-meta">类型：{galleryDev.kind}</div>}
+                  {galleryDev.entry && <div className="message-context-meta">入口：{galleryDev.entry}</div>}
+                  {galleryDev.command && <div className="message-context-meta">启动命令：{galleryDev.command}</div>}
+                  {galleryDev.url && <div className="message-context-meta">服务地址：{galleryDev.url}</div>}
+                </div>
+              </details>
+              {galleryDev.note && <p className="user-text">{galleryDev.note}</p>}
             </>
           ) : (
             displayBody && <p className="user-text">{displayBody}</p>
@@ -1520,6 +1573,8 @@ export const ConversationPane = memo(function ConversationPane({
   const [mentionDismissedToken, setMentionDismissedToken] = useState<string>();
   // @ 选中的文件引用：与 skill chip 同样的气泡交互，发送时拼回 @路径。
   const [mentionedFiles, setMentionedFiles] = useState<WorkspaceFileSearchEntry[]>([]);
+  // 作品「继续开发」上下文芯片：挂在输入框上方，正文留空给用户输入修改需求，发送时再自动附带精简上下文。
+  const [galleryContext, setGalleryContext] = useState<GalleryDevContextChip | undefined>(undefined);
 
   const accessModeMenuRef = useRef<HTMLDivElement>(null);
   const contextUsageRef = useRef<HTMLDivElement>(null);
@@ -1638,7 +1693,7 @@ export const ConversationPane = memo(function ConversationPane({
   // 工作区缺失时后端把会话标记为只读：发送按钮、Enter 与 textarea 三处都要拦住
   // （Enter 走 requestSubmit()，会绕过 disabled 的提交按钮）。
   const readOnlyReason = data.readOnlyReason?.trim() || undefined;
-  const canSubmit = Boolean(!readOnlyReason && data.workspace && (input.trim() || attachments.length > 0 || invocations.length > 0 || mentionedFiles.length > 0) && data.model);
+  const canSubmit = Boolean(!readOnlyReason && data.workspace && (input.trim() || attachments.length > 0 || invocations.length > 0 || mentionedFiles.length > 0 || galleryContext) && data.model);
   // 只读是“10s 复检”的状态：目录恢复后如果用户正好停在这一格，主动拉一次全量
   // 快照让后端重新 stat（否则 UI 的旧 readOnlyReason 会一直挡住发送按钮）。
   useEffect(() => {
@@ -1653,9 +1708,11 @@ export const ConversationPane = memo(function ConversationPane({
   if (readOnlyReason) composerPlaceholder = "工作区不可用，当前会话只读";
   else if (data.workspace) {
     const hasCommandPick = invocations.some((item) => item.kind === "command");
-    composerPlaceholder = invocations.length > 0
-      ? (hasCommandPick ? "输入命令参数（可留空直接发送）" : "输入任务要求")
-      : "让 Pi 检查、修改或运行这个项目，@ 可引用文件";
+    composerPlaceholder = galleryContext
+      ? `输入想对「${galleryContext.title}」做的修改，回车发送…`
+      : invocations.length > 0
+        ? (hasCommandPick ? "输入命令参数（可留空直接发送）" : "输入任务要求")
+        : "让 Pi 检查、修改或运行这个项目，@ 可引用文件";
   }
   if (!readOnlyReason && data.workspace && data.busy) composerPlaceholder = "连续输入以排队后续修改";
 
@@ -2186,6 +2243,7 @@ export const ConversationPane = memo(function ConversationPane({
     if (previous !== undefined && draftStore) draftStore.save(previous, inputRef.current);
     setInput(sessionId !== undefined ? draftStore?.load(sessionId) ?? "" : "");
     setInvocations([]);
+    setGalleryContext(undefined);
     setSlash(undefined);
     setEditingMessageTimestamp(undefined);
     attachmentsRef.current = [];
@@ -2224,6 +2282,11 @@ export const ConversationPane = memo(function ConversationPane({
       insertText: (text) => {
         setInput((current) => current.trim() ? `${current.trim()}\n${text}` : text);
         setInvocations([]);
+        setEditingMessageTimestamp(undefined);
+        focus();
+      },
+      attachGalleryContext: (context) => {
+        setGalleryContext(context);
         setEditingMessageTimestamp(undefined);
         focus();
       },
@@ -2287,28 +2350,30 @@ export const ConversationPane = memo(function ConversationPane({
       return;
     }
     const text = input.trim();
-    if (!text && attachments.length === 0 && invocations.length === 0 && mentionedFiles.length === 0) return;
+    if (!text && attachments.length === 0 && invocations.length === 0 && mentionedFiles.length === 0 && !galleryContext) return;
     // 客户端执行的固定指令：不透传给 Pi（会话层会当噪声），直接发协议命令。
     // /new 在生成中也可用：新会话独立于正在运行的旧会话。
-    if (invocations.length === 0 && text === "/new") {
+    if (invocations.length === 0 && !galleryContext && text === "/new") {
       try {
         await onNewSession();
         setInput("");
         setAttachments([]);
         setMentionedFiles([]);
         setInvocations([]);
+        setGalleryContext(undefined);
         setEditingMessageTimestamp(undefined);
       } catch (error) {
         onActionError(error instanceof Error ? error.message : "新建话题失败");
       }
       return;
     }
-    if (invocations.length === 0 && (text === "/compact" || text.startsWith("/compact "))) {
+    if (invocations.length === 0 && !galleryContext && (text === "/compact" || text.startsWith("/compact "))) {
       const instructions = text.startsWith("/compact ") ? text.slice("/compact ".length).trim() || undefined : undefined;
       try {
         await window.piDesktop.send({ type: "session.compact", instructions, sessionId: data.sessionId });
         setInput("");
         setAttachments([]);
+        setGalleryContext(undefined);
         setEditingMessageTimestamp(undefined);
       } catch (error) {
         onActionError(error instanceof Error ? error.message : "压缩上下文失败");
@@ -2317,16 +2382,17 @@ export const ConversationPane = memo(function ConversationPane({
     }
     // 没有 chips 时兼容裸输入直达（菜单在完全匹配时会收起）：/skill:名字 要求、
     // /命令名 参数。Skill 走最长前缀匹配（容忍带空格的技能名与 slug），命令名必须命中已发现列表。
-    const rawSkill = invocations.length === 0 ? parseRawSkillCommand(text, resources.skills) : undefined;
-    const commandMatch = invocations.length === 0 ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
+    const rawSkill = invocations.length === 0 && !galleryContext ? parseRawSkillCommand(text, resources.skills) : undefined;
+    const commandMatch = invocations.length === 0 && !galleryContext ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
     const rawCommandName = !rawSkill && commandMatch && resources.commands.some((entry) => entry.name === commandMatch[1]) ? commandMatch[1] : undefined;
     const resolved: SlashInvocation[] = invocations.length > 0
       ? invocations
       : rawSkill
         ? [{ kind: "skill", name: rawSkill.name }]
         : rawCommandName ? [{ kind: "command", name: rawCommandName }] : [];
-    // @ 提及在发送时拼回文本末尾——模型拿到的是可读的完整上下文（目录保留末尾 /）。
-    const composedText = [text, ...mentionedFiles.map(mentionEntryToken)].filter(Boolean).join("\n\n");
+    // @ 提及与「继续开发」作品上下文在发送时拼回完整消息，输入框与气泡只凸显用户自己的需求。
+    const userAndMentions = [text, ...mentionedFiles.map(mentionEntryToken)].filter(Boolean).join("\n\n");
+    const composedText = galleryContext ? composeGalleryDevSubmission(galleryContext.contextBlock, userAndMentions) : userAndMentions;
     // chips 路径：输入框文字即共享的用户要求/命令参数；裸输入路径：取解析出的参数段。
     const invocationText = invocations.length > 0 ? composedText : rawSkill?.instructions ?? (commandMatch?.[2]?.trim() || "");
     const sendText = resolved.length > 0 ? invocationText : composedText;
@@ -2341,6 +2407,7 @@ export const ConversationPane = memo(function ConversationPane({
         setInvocations([]);
         setAttachments([]);
         setMentionedFiles([]);
+        setGalleryContext(undefined);
       } catch (error) {
         setAttachmentError(error instanceof Error ? error.message : "消息排队失败");
       }
@@ -2360,6 +2427,7 @@ export const ConversationPane = memo(function ConversationPane({
       setInvocations([]);
       setAttachments([]);
       setMentionedFiles([]);
+      setGalleryContext(undefined);
       setSlash(undefined);
       setEditingMessageTimestamp(undefined);
     } catch (error) {
@@ -2399,7 +2467,22 @@ export const ConversationPane = memo(function ConversationPane({
       relativePath: file.relativePath,
       size: 0
     }));
-    setInput(clean);
+    const parsedGallery = parseGalleryDevMessage(clean);
+    if (parsedGallery) {
+      const kindMatch = /\((file|server|panel)\)|（(file|server|panel)）/u.exec(parsedGallery.kind ?? "");
+      const restoredKind = (kindMatch?.[1] ?? kindMatch?.[2] ?? "file") as "file" | "server" | "panel";
+      setGalleryContext({
+        appId: parsedGallery.appId ?? "",
+        title: parsedGallery.title,
+        kind: restoredKind,
+        entry: parsedGallery.entry ?? ".",
+        contextBlock: parsedGallery.contextBlock
+      });
+      setInput(parsedGallery.note);
+    } else {
+      setGalleryContext(undefined);
+      setInput(clean);
+    }
     setInvocations(message.invocations ?? []);
     attachmentsRef.current = restoredAttachments;
     setAttachments(restoredAttachments);
@@ -3245,8 +3328,24 @@ export const ConversationPane = memo(function ConversationPane({
         )}
 
         <div className="composer-input-row" data-composer-zone="input">
-          {(invocations.length > 0 || mentionedFiles.length > 0) && (
+          {(invocations.length > 0 || mentionedFiles.length > 0 || galleryContext) && (
             <div className="composer-chips-tray">
+              {galleryContext && (
+                <span
+                  className="composer-skill-chip is-gallery"
+                  data-chip="gallery-context"
+                  title={`继续开发：${galleryContext.title}（${GALLERY_KIND_LABELS[galleryContext.kind]} · ${galleryContext.entry}${galleryContext.appId ? ` · ID ${galleryContext.appId}` : ""}）\n发送时自动附带精简作品上下文`}
+                >
+                  <Hammer size={12} />
+                  <strong>作品 · {galleryContext.title}</strong>
+                  <button
+                    type="button"
+                    title="移除作品上下文"
+                    aria-label={`移除作品上下文 ${galleryContext.title}`}
+                    onClick={() => setGalleryContext(undefined)}
+                  ><X size={12} /></button>
+                </span>
+              )}
               {invocations.map((item) => (
                 <span className={`composer-skill-chip is-${item.kind}`} key={`${item.kind}:${item.name}`}>
                   {item.kind === "skill" ? <Puzzle size={12} /> : <Zap size={12} />}

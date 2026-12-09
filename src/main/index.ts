@@ -442,7 +442,8 @@ async function handleSshBatchAutomation(request: Extract<SshAutomationRequest, {
         command: request.command,
         ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
         ...(request.concurrency !== undefined ? { concurrency: request.concurrency } : {}),
-        ...(request.confirmDangerous === true ? { confirmDangerous: true } : {})
+        ...(request.confirmDangerous === true ? { confirmDangerous: true } : {}),
+        source: "ai"
       });
       const waitMs = clampBatchWait(request.waitMs);
       const settled = waitMs > 0 ? (await manager.awaitBatch(batch.id, waitMs)) ?? batch : batch;

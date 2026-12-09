@@ -25,6 +25,7 @@ import type {
   AutomationTask,
   TerminalCommand,
   TerminalEventData,
+  ToolExecution,
   SshCommand,
   SshCommandResult,
   SshEventData,
@@ -1961,7 +1962,13 @@ export function createDemoApi(): DesktopApi {
             { id: "demo-transcript-6", uuid: "demo-transcript-6", role: "assistant", timestamp: now - 6_000, blocks: [{ type: "tool-call", id: "demo-t4", name: "write", arguments: { path: "docs/审查报告.md" } }] },
             { id: "demo-transcript-7", uuid: "demo-transcript-7", role: "assistant", timestamp: now - 5_000, blocks: [{ type: "text", text: "审查完成：共 3 处风险，其中 1 处 P1。\n\n**建议修复优先级**：P1 > P2。" }] }
           ];
-          emit({ type: "subagent.transcript-result", childSessionId: command.childSessionId, messages });
+          const executions: ToolExecution[] = [
+            { id: "demo-t1", name: "read", args: { path: "src/main/subagent.ts" }, status: "completed", startedAt: now - 8_700, completedAt: now - 8_200, output: "export class DelegationTracker {\n  private readonly steps: DelegationStep[] = [];\n}" },
+            { id: "demo-t2", name: "grep", args: { pattern: "DelegationTracker", path: "src/main" }, status: "completed", startedAt: now - 7_900, completedAt: now - 7_400, output: "src/main/subagent.ts:126: export class DelegationTracker" },
+            { id: "demo-t3", name: "bash", args: { command: "npx vitest run" }, status: "completed", startedAt: now - 7_000, completedAt: now - 6_100, output: "Test Files  1 passed (1)\n     Tests  14 passed (14)" },
+            { id: "demo-t4", name: "write", args: { path: "docs/审查报告.md", content: "# 审查报告\n\n- P1: 未处理空响应\n" }, status: "completed", startedAt: now - 6_000, completedAt: now - 5_500, output: "Wrote docs/审查报告.md" }
+          ];
+          emit({ type: "subagent.transcript-result", childSessionId: command.childSessionId, messages, executions });
           break;
         }
         // IM 通道：连接、密钥存储与长连接都在主进程（演示环境没有 Electron API），
