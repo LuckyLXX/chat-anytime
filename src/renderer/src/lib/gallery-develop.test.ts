@@ -80,4 +80,28 @@ describe("作品继续开发：目标输入框", () => {
     expect(insertText).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("提供 galleryContext 且 composer 支持芯片时，挂载上下文芯片而非往输入框灌大段文本", async () => {
+    const insertText = vi.fn();
+    const attachGalleryContext = vi.fn();
+    const galleryContext = {
+      appId: "g1",
+      title: "番茄时钟",
+      kind: "panel" as const,
+      entry: "index.html",
+      contextBlock: "【作品】\n作品 ID：g1\n标题：番茄时钟"
+    };
+    await insertGalleryDevelopmentText({
+      sessionId: "s1",
+      text: galleryContext.contextBlock,
+      galleryContext,
+      signal: new AbortController().signal,
+      timeoutMs: 200,
+      retryMs: 20,
+      getComposer: () => ({ insertText, attachGalleryContext })
+    });
+    expect(attachGalleryContext).toHaveBeenCalledOnce();
+    expect(attachGalleryContext).toHaveBeenCalledWith(galleryContext);
+    expect(insertText).not.toHaveBeenCalled();
+  });
 });

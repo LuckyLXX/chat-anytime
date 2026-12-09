@@ -16,7 +16,6 @@
  *   因此它必须是一个网页文件，且由 main 侧的窗口管理器负责（2026-09-26）。
  */
 
-import { panelDevHint } from "./panel.js";
 import type { ThinkingLevel } from "./protocol.js";
 import { normalizeThinkingLevel } from "./thinking-levels.js";
 
@@ -1314,13 +1313,34 @@ export interface GalleryDataUsage {
 export type GalleryDataResult = { ok: true; usage: GalleryDataUsage } | { ok: false; message: string };
 export type GalleryDataClearResult = { ok: true } | { ok: false; message: string };
 
+/** 输入框上方挂载的「继续开发」作品上下文芯片（正文留白给用户打字，发送时再自动附带精简上下文）。 */
+export interface GalleryDevContextChip {
+  appId: string;
+  title: string;
+  kind: GalleryKind;
+  entry: string;
+  contextBlock: string;
+}
+
+export interface ParsedGalleryDevMessage {
+  appId?: string;
+  title: string;
+  kind?: string;
+  entry?: string;
+  workspace?: string;
+  command?: string;
+  url?: string;
+  contextBlock: string;
+  note: string;
+}
+
 /**
- * 「继续开发」注入文本块：照 lib/browser-pick.ts 的 composePickMessage 形状
- * （首行标签 + 逐字段行），末尾给出下一步，便于模型直接接着干。
- *
- * 2026-11-16 整改：光把作品信息塞进输入框不算闭环。稳定身份（作品 ID）+ 固定
- * origin 说明 + 「改完用同一 appId 重新发布」的操作协议必须写进来，否则模型
- * 改完就停手，用户运行的还是旧页面（panel 还会因换 id 而丢数据）。
+ * 「继续开发」精简上下文块（给模型读的最小动态事实 + 回发布约束）：
+ * - 只保留无法从代码直接看出的作品身份与运行配置（appId / 入口 / 服务 / 面板形态 / 授权能力）
+ *   以及用同一 appId 重新 `gallery_publish` 的回发布协议；
+ * - 面板 SDK / 窗口动作 / 跨域等静态开发规范统一收在内置 skill `gallery-publish`，
+ *   不再每次把上千字开发手册灌进用户输入框或消息正文。
+ * - 块内不留空行，便于发送时用 `\n\n` 与用户自己写的需求自然分段，并在气泡里折叠渲染。
  */
 export function composeGalleryDevMessage(app: GalleryApp): string {
   const entryLabel = app.entry === "." ? "（工作区根目录）" : app.entry;
@@ -1336,31 +1356,31 @@ export function composeGalleryDevMessage(app: GalleryApp): string {
   if (app.command) lines.push(`启动命令：${app.command}`);
   if (app.url) lines.push(`服务地址：${app.url}`);
   if (app.kind === "server") {
-    // 服务进程的宿主是主进程后台进程（2026-11-12），继续开发的人需要知道这件事：
-    // 启动命令里不能再假设「有人看着 stdout」，也不能依赖交互输入。
-    lines.push(`运行方式：${GALLERY_RUN_MODE_LABELS[galleryRunMode(app)]}——启动命令由平台作为**后台进程**执行（不在终端标签里），输出会被收进作品墙顶部「运行中的服务」看板，应用退出时统一停掉。`);
-    if (app.runMode === "background") lines.push("这个作品是纯后台服务（给别的程序用）：点「运行」只起进程、不打开页面。");
+    lines.push(`运行方式：${GALLERY_RUN_MODE_LABELS[galleryRunMode(app)]}（平台后台进程执行，非交互长期运行）`);
   }
   if (app.kind === "panel") {
     const size = panelWindowSize(app.panel);
     const mode = panelMode(app.panel);
     const shape =
       mode === "pet"
-        ? "透明无边框桌宠窗口（固定尺寸，页面自绘形状，CSS -webkit-app-region: drag 拖动）"
+        ? "透明无边框桌宠窗口"
         : mode === "drawer"
-          ? `贴边抽屉（${app.panel?.edge ?? "right"} 缘窄条，点击窄条 POST toggle 展开/收起）`
+          ? `贴边抽屉（${app.panel?.edge ?? "right"}）`
           : "系统边框窗口";
     lines.push(`窗口：${size.width}×${size.height}，${shape}${panelEffectiveAlwaysOnTop(app.panel) ? "，置顶" : ""}`);
-    // 固定 origin 是 panel 的数据契约（2026-10-10）：继续开发的人要知道「换 id 等于换数据」。
-    lines.push(`数据 origin：pidesktop-file://w-${app.id}（固定：由作品 ID 决定，localStorage / IndexedDB 按作品隔离且跨启动保留；更换作品 ID 会使原数据不可见）`);
-    // 服务归属说清楚（平台托管 / 外部复用 / 没有本地服务）——本次整改的核心之一。
-    lines.push(galleryServiceNote(app));
-    if (app.capabilities && app.capabilities.length > 0) {
-      lines.push(`已授权底座能力：${app.capabilities.map((cap) => `${GALLERY_CAPABILITY_LABELS[cap]}（${cap}）`).join("、")}（重新发布时请保留 capabilities 字段，以免丢失授权）`);
+    lines.push(`数据 origin：pidesktop-file://w-${app.id}`);
+    const ownership = galleryServiceOwnership(app);
+    if (ownership === "platform") {
+      lines.push("本地服务：已配置（command + url）· 平台托管");
+    } else if (ownership === "none") {
+      lines.push("本地服务：未配置（重新发布时 command / url 都不要带）");
+    } else if (ownership === "misconfigured") {
+      lines.push("本地服务：配置不完整（重新发布前补齐 command 和 url，或两项都移除）");
     }
-    lines.push(panelDevHint());
+    if (app.capabilities && app.capabilities.length > 0) {
+      lines.push(`已授权底座能力：${app.capabilities.map((cap) => `${GALLERY_CAPABILITY_LABELS[cap]}（${cap}）`).join("、")}（重新发布请保留）`);
+    }
   }
-  // 示例使用合法 JSON，模型可以直接复用；引号、路径和命令由 JSON.stringify 转义。
   const republishExample: Record<string, unknown> = { appId: app.id, title: app.title, kind: app.kind, path: app.entry };
   if (app.kind === "panel" && galleryServiceOwnership(app) === "platform") {
     republishExample.command = app.command!;
@@ -1369,20 +1389,62 @@ export function composeGalleryDevMessage(app: GalleryApp): string {
   if (app.kind === "panel" && app.capabilities && app.capabilities.length > 0) {
     republishExample.capabilities = app.capabilities;
   }
-  if (app.kind === "panel" && galleryServiceOwnership(app) === "none") {
-    lines.push("这个面板不启用平台托管的本地服务，重新发布时 command / url 都不要带。");
-  } else if (app.kind === "panel" && galleryServiceOwnership(app) === "misconfigured") {
-    lines.push("现有面板服务配置不完整；重新发布前补齐 command 和 url，或将两项都移除。");
-  }
   lines.push(
-    "",
-    "我要在这个作品上继续开发，请先读入口相关的代码再动手。",
-    "改完请重新发布，确保作品墙登记信息、封面和运行配置与最终成果一致。",
-    `1. 先读代码：入口（${entryLabel}）与它依赖的文件（含启动命令指向的脚本）读清楚，不要凭推测改。`,
-    "2. 改完自己验证：真的跑一遍（页面 / 接口 / console），确认结果对了再往下走。",
-    `3. 保持同一作品身份：除非用户明确要新做一个作品，不要改 kind（${app.kind}）与最终入口（${app.entry}）${app.kind === "panel" ? "；面板数据 origin 由作品 ID 决定，换 id 会使旧数据不可见" : ""}。`,
-    `4. 完成后用同一 appId 重新发布：gallery_publish(${JSON.stringify(republishExample)})。`,
-    "5. 回执必须显示这是「更新」（作品 ID 与入口都和上面一致）；确认之后才能告诉用户改完了。"
+    `更新协议：继续开发前先读入口及相关代码；保持同一 kind（${app.kind}）与入口，改完验证后调用 gallery_publish(${JSON.stringify(republishExample)}) 确认回执为「更新」；面板 SDK/窗口/发布细则见内置 skill gallery-publish。`
   );
   return lines.join("\n");
+}
+
+/** 生成输入框芯片所需的作品上下文载荷。 */
+export function buildGalleryDevContext(app: GalleryApp): GalleryDevContextChip {
+  return {
+    appId: app.id,
+    title: app.title,
+    kind: app.kind,
+    entry: app.entry === "." ? "（工作区根目录）" : app.entry,
+    contextBlock: composeGalleryDevMessage(app)
+  };
+}
+
+/** 发送时将作品上下文芯片与用户输入正文拼成完整消息。 */
+export function composeGalleryDevSubmission(contextBlock: string, userNote?: string): string {
+  const cleanContext = contextBlock.trim();
+  const cleanNote = userNote?.trim() ?? "";
+  if (!cleanContext) return cleanNote;
+  if (!cleanNote) return `${cleanContext}\n\n我要在这个作品上继续开发，请先读入口相关代码再等我说明修改需求。`;
+  return `${cleanContext}\n\n${cleanNote}`;
+}
+
+/**
+ * 解析以 `【作品】` 开头的继续开发消息，拆出精简元数据与用户需求正文，
+ * 供聊天用户气泡折叠展示（兼顾新版精简格式与历史对话记录）。
+ */
+export function parseGalleryDevMessage(text: string): ParsedGalleryDevMessage | undefined {
+  const normalized = text.replace(/\r\n/gu, "\n").trim();
+  if (!normalized.startsWith("【作品】\n")) return undefined;
+  const splitIndex = normalized.indexOf("\n\n");
+  const contextBlock = splitIndex >= 0 ? normalized.slice(0, splitIndex).trim() : normalized;
+  const note = splitIndex >= 0 ? normalized.slice(splitIndex + 2).trim() : "";
+
+  const fields = new Map<string, string>();
+  for (const line of contextBlock.split("\n").slice(1)) {
+    const colon = line.indexOf("：");
+    if (colon <= 0) continue;
+    const key = line.slice(0, colon).trim();
+    const val = line.slice(colon + 1).trim();
+    if (key && val && !fields.has(key)) fields.set(key, val);
+  }
+  const title = fields.get("标题");
+  if (!title) return undefined;
+  return {
+    ...(fields.get("作品 ID") ? { appId: fields.get("作品 ID") } : {}),
+    title,
+    ...(fields.get("类型") ? { kind: fields.get("类型") } : {}),
+    ...(fields.get("入口") ? { entry: fields.get("入口") } : {}),
+    ...(fields.get("工作区") ? { workspace: fields.get("工作区") } : {}),
+    ...(fields.get("启动命令") ? { command: fields.get("启动命令") } : {}),
+    ...(fields.get("服务地址") ? { url: fields.get("服务地址") } : {}),
+    contextBlock,
+    note
+  };
 }

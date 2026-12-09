@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildGalleryDevContext,
   compactServiceTail,
   composeGalleryDevMessage,
+  composeGalleryDevSubmission,
   foldGalleryEntry,
   galleryAbsolutePath,
   galleryEntryDirectory,
@@ -31,6 +33,7 @@ import {
   panelEffectiveAlwaysOnTop,
   panelMode,
   panelWindowSize,
+  parseGalleryDevMessage,
   removeGalleryApp,
   resolveGalleryEntry,
   resolveGalleryPublish,
@@ -455,16 +458,13 @@ describe("composeGalleryDevMessage", () => {
     expect(message).toContain("入口：（工作区根目录）");
     expect(message).toContain("启动命令：npm run dev");
     expect(message).toContain("服务地址：http://localhost:5173");
-    // 2026-11-12：进程在后台跑，继续开发的人不能假设有终端可看/可交互
     expect(message).toContain("后台进程");
-    expect(message).toContain("运行中的服务");
     expect(message).toContain("后台进程 + 打开页面");
   });
 
   it("纯后台服务在注入文本里点明「不打开页面」", () => {
     const message = composeGalleryDevMessage(app({ kind: "server", entry: ".", command: "node proxy.js", url: "http://127.0.0.1:8787", runMode: "background" }));
     expect(message).toContain("纯后台进程（不打开页面）");
-    expect(message).toContain("只起进程、不打开页面");
   });
 });
 
@@ -601,24 +601,21 @@ describe("面板作品（kind=panel）", () => {
     expect(galleryThumbEligible(app(panel))).toBe(true);
   });
 
-  it("继续开发文案带上窗口尺寸、置顶与数据接口（接手改面板的模型不用猜）", () => {
+  it("继续开发精简上下文带上窗口尺寸、置顶与 skill 指引（不再灌入上千字开发手册）", () => {
     const message = composeGalleryDevMessage(app({ ...panel, panel: { width: 320, height: 400, alwaysOnTop: true } }));
     expect(message).toContain("类型：面板（panel）");
     expect(message).toContain("窗口：320×400，系统边框窗口，置顶");
-    expect(message).toContain("__pidesktop_state.json");
+    expect(message).toContain("gallery-publish");
+    expect(message.length).toBeLessThan(600);
     // 未声明时置顶不能凭空出现
     expect(composeGalleryDevMessage(app(panel))).toContain("窗口：420×560，系统边框窗口\n");
   });
 
-  it("继续开发文案按形态说清窗口形态与动作（桌宠/抽屉的页面契约不同）", () => {
+  it("继续开发精简上下文按形态标明窗口类型（桌宠/抽屉）", () => {
     const pet = composeGalleryDevMessage(app({ ...panel, panel: { mode: "pet", width: 280, height: 340 } }));
-    expect(pet).toContain("透明无边框桌宠窗口");
-    expect(pet).toContain("窗口：280×340，透明无边框桌宠窗口（固定尺寸，页面自绘形状，CSS -webkit-app-region: drag 拖动），置顶");
+    expect(pet).toContain("窗口：280×340，透明无边框桌宠窗口，置顶");
     const drawer = composeGalleryDevMessage(app({ ...panel, panel: { mode: "drawer", edge: "left" } }));
-    expect(drawer).toContain("贴边抽屉（left 缘窄条，点击窄条 POST toggle 展开/收起）");
-    const hint = composeGalleryDevMessage(app(panel));
-    expect(hint).toContain('"action\":\"close\"');
-    expect(hint).toContain('"action\":\"toggle\"');
+    expect(drawer).toContain("贴边抽屉（left）");
   });
 });
 
@@ -880,7 +877,7 @@ describe("继续开发：稳定身份与回发布协议（2026-11-16）", () => 
       appId: "g-panel", kind: "panel", path: "panels/status/index.html",
       command: "node bridge.mjs", url: "http://127.0.0.1:8791/api/health"
     });
-    expect(message).toContain("不要改 kind（panel）与最终入口");
+    expect(message).toContain("保持同一 kind（panel）与入口");
     expect(message).toContain("「更新」");
   });
 
@@ -903,5 +900,31 @@ describe("继续开发：稳定身份与回发布协议（2026-11-16）", () => 
     expect(example).toBeDefined();
     expect(JSON.parse(example!)).toMatchObject({ kind: "server", path: "." });
     expect(message).toContain("后台进程");
+  });
+
+  it("芯片构造、拼装发送与气泡解析闭环：不污染用户输入且可逆拆出作品元数据与用户需求", () => {
+    const chip = buildGalleryDevContext(app({
+      id: "g-chip",
+      title: "番茄时钟",
+      kind: "panel",
+      entry: "works/pomo/index.html",
+      command: "node bridge.mjs",
+      url: "http://127.0.0.1:8791/api/health"
+    }));
+    expect(chip.appId).toBe("g-chip");
+    expect(chip.title).toBe("番茄时钟");
+    expect(chip.contextBlock).not.toContain("\n\n");
+
+    const submitted = composeGalleryDevSubmission(chip.contextBlock, "把主按钮改成绿色");
+    const parsed = parseGalleryDevMessage(submitted);
+    expect(parsed).toMatchObject({
+      appId: "g-chip",
+      title: "番茄时钟",
+      kind: "面板（panel）",
+      entry: "works/pomo/index.html",
+      command: "node bridge.mjs",
+      url: "http://127.0.0.1:8791/api/health",
+      note: "把主按钮改成绿色"
+    });
   });
 });

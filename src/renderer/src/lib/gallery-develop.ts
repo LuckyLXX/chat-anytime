@@ -1,3 +1,4 @@
+import type { GalleryDevContextChip } from "../../../shared/gallery";
 import type { RuntimeCommand, RuntimeMessage } from "../../../shared/protocol";
 
 /** Acknowledgement must come from the utility process, not from runtime:send's IPC receipt. */
@@ -55,10 +56,12 @@ export function requestGallerySession(
 export function insertGalleryDevelopmentText(options: {
   sessionId: string;
   text: string;
+  /** 优先作为作品上下文芯片挂载到输入框上方（正文留白给用户输入）；仅在 composer 不支持芯片时回落 insertText。 */
+  galleryContext?: GalleryDevContextChip;
   signal: AbortSignal;
   timeoutMs: number;
   retryMs: number;
-  getComposer: (id: string) => { insertText: (text: string) => void } | undefined;
+  getComposer: (id: string) => { insertText: (text: string) => void; attachGalleryContext?: (context: GalleryDevContextChip) => void } | undefined;
   isReady?: (id: string) => boolean;
 }): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -78,7 +81,11 @@ export function insertGalleryDevelopmentText(options: {
       try {
         const composer = options.getComposer(options.sessionId);
         if (composer && (options.isReady?.(options.sessionId) ?? true)) {
-          composer.insertText(options.text);
+          if (options.galleryContext && composer.attachGalleryContext) {
+            composer.attachGalleryContext(options.galleryContext);
+          } else {
+            composer.insertText(options.text);
+          }
           finish();
           return;
         }
