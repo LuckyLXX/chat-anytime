@@ -60,6 +60,26 @@ describe("selectable catalog view", () => {
     const catalog = [option({ enabled: false }), option({ id: "off2", enabled: false })];
     expect(selectableCatalogModels(catalog)).toEqual([]);
   });
+
+  // —— 2026-12-09：内置服务启用开关（缺省关）——
+  it("drops every model of a disabled service even when the model itself is checked", () => {
+    // buildCatalogModels 给停用服务的**每一条**模型都盖上 providerEnabled:false
+    //（模型级勾选不影响服务级开关）。
+    const catalog = [
+      option({ provider: "openai", id: "gpt-4o", enabled: true, providerEnabled: false }),
+      option({ provider: "openai", id: "gpt-4o-mini", enabled: true, providerEnabled: false }),
+      option({ provider: "anthropic", id: "claude", enabled: true })
+    ];
+    expect(selectableCatalogModels(catalog).map((model) => model.id)).toEqual(["claude"]);
+  });
+
+  it("keeps models of enabled services and custom providers", () => {
+    const catalog = [
+      option({ provider: "openai", id: "gpt-4o", enabled: true, providerEnabled: true }),
+      option({ provider: "proxy", id: "m1" })
+    ];
+    expect(selectableCatalogModels(catalog).map((model) => model.id)).toEqual(["gpt-4o", "m1"]);
+  });
 });
 
 describe("provider-grouped model view", () => {
@@ -149,6 +169,15 @@ describe("builtin provider entry rebuild", () => {
     const fresh = buildBuiltinProviderEntry("opencode-go", undefined, "OpenCode Go", true, models);
     expect(fresh.baseUrl).toBe("");
     expect(fresh.api).toBeUndefined();
+  });
+
+  // —— 2026-12-09：内置服务启用开关（缺省关）——
+  it("carries the enable switch and keeps a rebuilt entry disabled by default", () => {
+    const enabled = buildBuiltinProviderEntry("zhipu", { id: "zhipu", name: "智谱", baseUrl: "", models: [], enabled: true }, "智谱", true, models);
+    expect(enabled.enabled).toBe(true);
+    // 存量条目没写开关 → 重建后仍是停用（不写 enabled 键）。
+    expect(buildBuiltinProviderEntry("zhipu", { id: "zhipu", name: "智谱", baseUrl: "", models: [] }, "智谱", true, models)).not.toHaveProperty("enabled");
+    expect(buildBuiltinProviderEntry("zhipu", undefined, "智谱", true, models)).not.toHaveProperty("enabled");
   });
 });
 

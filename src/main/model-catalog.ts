@@ -131,11 +131,33 @@ function hasThinkingLevelOverride(existing: ModelThinkingLevelMap | undefined, d
 }
 
 /**
+ * 服务启用判定（2026-12-09 新增的「内置服务启用开关」）。
+ *
+ * 口径：
+ * - 内置服务（`custom: false`）**缺省关闭**——只有设置页显式勾选才 `true`；
+ * - 自定义服务商（`custom` 缺省 / true）恒启用，本字段对它不落键；
+ * - settings.providers 里没有该服务的条目时按内置默认关闭处理（内置服务没有条目
+ *   = 用户还没在设置页启用过它，自然不该出现在任何模型选择入口）。
+ * - `providers === undefined`（设置尚未下发，理论上只在 initialize 之前）按旧口径
+ *   放行，避免把「未知」误判成「停用」。
+ */
+export function isProviderEnabled(providerId: string, providers: ProviderSettings[] | undefined): boolean {
+  if (!providers) return true;
+  const stored = providers.find((provider) => provider.id === providerId);
+  if (!stored) return false;
+  return stored.custom === false ? stored.enabled === true : true;
+}
+
+/**
  * 模型在设置里的启用状态（与 buildCatalogModels 的 `enabled` 标注同源口径）：
  * 服务商或模型未出现在 settings.providers 里时视为启用（协议缺省即启用），
  * 只有显式 `enabled === false`（设置页取消勾选）才算禁用。
+ *
+ * **服务总开关优先**：所属服务被停用（内置服务缺省即停用）时一律 false，
+ * 即使该模型自身被勾选——这正是「没勾服务开关，里面勾了模型也不显示」。
  */
 export function isModelEnabled(providerId: string, modelId: string, providers: ProviderSettings[] | undefined): boolean {
+  if (!isProviderEnabled(providerId, providers)) return false;
   const stored = providers?.find((provider) => provider.id === providerId)?.models.find((model) => model.id === modelId);
   return stored ? stored.enabled !== false : true;
 }
@@ -175,9 +197,12 @@ export interface ModelReferenceHolder {
 export function pruneDisabledModelRefs<T extends ModelReferenceHolder>(
   settings: T,
   providerId: string,
-  models: readonly { id: string; enabled?: boolean }[]
+  models: readonly { id: string; enabled?: boolean }[],
+  providerEnabled = true
 ): T {
-  const enabledIds = new Set(models.filter((model) => model.enabled !== false).map((model) => model.id));
+  // 服务被停用时等同于「全部模型不可用」：默认模型/助手默认/视觉引用一并失效，
+  // 否则重启后重建会话又会拉起一个不可见的模型。
+  const enabledIds = new Set(providerEnabled ? models.filter((model) => model.enabled !== false).map((model) => model.id) : []);
   const removed = (ref: { provider: string; id: string } | undefined): boolean => Boolean(ref && ref.provider === providerId && !enabledIds.has(ref.id));
   const next = { ...settings } as T;
   if (removed(next.model)) next.model = undefined;
@@ -226,7 +251,10 @@ export function buildCatalogModels(models: readonly CatalogModelInput[], provide
       ...(stored?.thinkingLevelMap ?? model.thinkingLevelMap ? { thinkingLevelMap: stored?.thinkingLevelMap ?? model.thinkingLevelMap } : {}),
       ...(model.reasoning !== undefined ? { reasoning: model.reasoning } : {}),
       ...(api ? { api } : {}),
-      ...(stored ? { enabled: stored.enabled !== false } : {})
+      ...(stored ? { enabled: stored.enabled !== false } : {}),
+      // 服务级开关随目录下发（内置缺省关闭）；选择器类消费方据此整组隐藏。
+      // 只在服务被停用时写 false，避免给自定义服务商平白加字段。
+      ...(isProviderEnabled(model.provider, providers) ? {} : { providerEnabled: false })
     };
   });
 }

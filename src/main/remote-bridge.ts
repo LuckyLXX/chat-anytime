@@ -1114,7 +1114,7 @@ export class RemoteBridge {
     const meta = this.deps.getDesktopMeta();
     const catalog = this.deps.getLatestCatalog();
     const models: RemoteModelOption[] = (catalog?.models ?? [])
-      .filter((m) => m.configured && m.enabled !== false)
+      .filter((m) => m.configured && m.enabled !== false && m.providerEnabled !== false)
       .map((m) => ({
         provider: m.provider,
         id: m.id,

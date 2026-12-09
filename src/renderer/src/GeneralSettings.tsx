@@ -98,7 +98,7 @@ interface GeneralSettingsProps {
 }
 
 export function GeneralSettings({ settings, models, providers, jevKeyConfigured, onSaved, onDraftCommitted, onCancel }: GeneralSettingsProps): ReactNode {
-  const configuredModels = models.filter((model) => model.configured);
+  const configuredModels = selectableCatalogModels(models).filter((model) => model.configured);
   const [visionExpanded, setVisionExpanded] = useState(settings.vision?.enabled === true);
   const [jevExpanded, setJevExpanded] = useState(false);
   const [activeAnchor, setActiveAnchor] = useState<"basics" | "interface" | "capabilities" | "extensions">("basics");

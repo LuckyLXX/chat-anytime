@@ -785,13 +785,13 @@ export function createDemoApi(): DesktopApi {
         galleryServices: structuredClone(demoGalleryServices),
         catalog: {
           providers: [
-            { id: "anthropic", name: "Anthropic", configured: true, authSource: "demo" },
-            { id: "openai", name: "OpenAI", configured: false },
-            { id: "chatanytime-openai-compatible", name: "自定义 OpenAI 兼容服务", configured: false }
+            { id: "anthropic", name: "Anthropic", configured: true, authSource: "demo", enabled: true },
+            { id: "openai", name: "OpenAI", configured: false, enabled: false },
+            { id: "chatanytime-openai-compatible", name: "自定义 OpenAI 兼容服务", configured: false, enabled: true }
           ],
           models: [
-            { provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", configured: true, input: ["text", "image"], imageInput: true },
-            { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus 4.6", configured: true, input: ["text"], imageInput: false }
+            { provider: "anthropic", id: "claude-sonnet-4-6", name: "Claude Sonnet 4.6", configured: true, input: ["text", "image"], imageInput: true, providerEnabled: true },
+            { provider: "anthropic", id: "claude-opus-4-6", name: "Claude Opus 4.6", configured: true, input: ["text"], imageInput: false, providerEnabled: true }
           ]
         }
       };

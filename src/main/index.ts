@@ -27,7 +27,7 @@ import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
 import type { ThemeImportOutcome } from "../shared/theme-assets.js";
 import { serveThemeAsset, migrateInlineThemeAssets, reconcileThemeAssetDirs, themeAssetsDirFor, resolveThemeAgentDir, importThemeCssFile, importThemeDirectory, promoteThemeScope } from "./theme-assets.js";
 import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, listWorkspaceDirectory, previewFileMimeType, previewFileResponse, readWorkspaceFileBytes, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, safeRelativePath, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
-import { pruneDisabledModelRefs } from "./model-catalog.js";
+import { isProviderEnabled, pruneDisabledModelRefs } from "./model-catalog.js";
 import { BrowserPreviewController } from "./browser-preview.js";
 import { BrowserAutomationController } from "./browser-automation.js";
 import { ComputerOverlayController } from "./computer-overlay.js";
@@ -207,7 +207,7 @@ const panelAiBridge = new PanelAiBridge({
   listModels: (appId) => {
     const targetApp = latestResources?.gallery.find((item) => item.id === appId);
     const models = (latestCatalog?.models ?? [])
-      .filter((item) => item.configured && item.enabled !== false)
+      .filter((item) => item.configured && item.enabled !== false && item.providerEnabled !== false)
       .map((item) => ({
         ref: `${item.provider}/${item.id}`,
         provider: item.provider,
@@ -706,7 +706,7 @@ function updateSettings(command: RuntimeCommand): void {
       settings.providers = settings.providers.some((item) => item.id === command.provider.id) ? settings.providers.map((item) => item.id === command.provider.id ? command.provider : item) : [...settings.providers, command.provider];
       // 自定义服务清空全部模型也是合法操作：持久化的默认/助手默认/视觉引用
       // 不能继续指向已移除的模型（与 provider.models.save 同款落位）。
-      Object.assign(settings, pruneDisabledModelRefs(settings, command.provider.id, command.provider.models));
+      Object.assign(settings, pruneDisabledModelRefs(settings, command.provider.id, command.provider.models, isProviderEnabled(command.provider.id, settings.providers)));
       if (command.apiKey?.trim() && !saveCredential(command.provider.id, command.apiKey.trim())) {
         mainWindow?.webContents.send("runtime:message", { type: "log", level: "warn", message: "系统加密存储不可用，API Key 未保存。" } satisfies RuntimeMessage);
       }
@@ -718,7 +718,7 @@ function updateSettings(command: RuntimeCommand): void {
       // 指向已取消勾选的模型（否则重启后又拉起被移除的模型，与 utility 端现
       // 存副本行为不一致）。取消全部模型以清空某服务是合法操作（2026-09）。
       // Object.assign 保持 loadSettings 缓存对象身份，persistSettings 落盘的是同一引用。
-      Object.assign(settings, pruneDisabledModelRefs(settings, command.provider.id, command.provider.models));
+      Object.assign(settings, pruneDisabledModelRefs(settings, command.provider.id, command.provider.models, isProviderEnabled(command.provider.id, settings.providers)));
       break;
     case "auth.set":
       if (command.apiKey.trim() && !saveCredential(command.provider, command.apiKey.trim())) {

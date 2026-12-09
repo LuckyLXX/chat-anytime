@@ -117,6 +117,14 @@ export interface ModelOption {
   thinkingLevelMap?: ThinkingLevelMap;
   /** 目录条目的启用状态（settings.providers 的勾选结果）；缺省视为启用。目录必须包含被禁用的模型（设置页要还原勾选），选择器类消费方自行过滤 enabled !== false。 */
   enabled?: boolean;
+  /**
+   * 所属服务的启用状态：内置服务（custom:false）缺省**关闭**，只有设置页显式勾选
+   * 「启用此服务」才为 true；自定义服务恒为启用（缺省 true）。
+   *
+   * 目录必须保留被停用服务的模型（设置页要还原勾选与开关），因此与 `enabled` 同构：
+   * 选择器类消费方统一过滤 `providerEnabled !== false`，关闭的服务整组不出现。
+   */
+  providerEnabled?: boolean;
   /** 模型当前生效的 API 模式（目录定义优先，settings 覆盖优先于目录）；仅用于设置页展示，且只携带 OpenAI 兼容两档值。 */
   api?: ProviderApiMode;
 }
@@ -171,6 +179,12 @@ export interface ProviderSettings {
    * OpenAI-compatible custom provider entry.
    */
   custom?: boolean;
+  /**
+   * 服务启用开关（2026-12-09）。只对**内置服务**（`custom: false`）有意义：
+   * **缺省 = 关闭**，关闭时该服务分组在所有模型选择入口都不出现、不可选，即使其
+   * 内部模型被勾选。显式 `true` 才启用。自定义服务商恒启用，本字段对它不落键。
+   */
+  enabled?: boolean;
 }
 
 export interface ProviderOption {
@@ -186,6 +200,11 @@ export interface ProviderOption {
    * SDK 管理，写入会破坏其 etag/lastModified 门控。缺省 = 不支持。
    */
   manualModels?: boolean;
+  /**
+   * 服务是否已启用（与 ProviderSettings.enabled 同源）。内置服务**缺省关闭**，
+   * 自定义服务恒为 true；设置页左栏据此显示「已停用」徽标。
+   */
+  enabled?: boolean;
 }
 
 export interface CustomProviderSettings {

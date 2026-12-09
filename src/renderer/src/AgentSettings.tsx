@@ -135,7 +135,7 @@ export function AgentSettings({
       .filter((agent) => !keyword || `${agent.name} ${agent.description}`.toLowerCase().includes(keyword));
   }, [agents, query]);
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? agents[0];
-  const configuredModels = models.filter((model) => model.configured);
+  const configuredModels = models.filter((model) => model.configured && model.enabled !== false && model.providerEnabled !== false);
   const skills = resources.skills;
   const visibleSkills = useMemo(() => {
     const keyword = skillQuery.trim().toLowerCase();

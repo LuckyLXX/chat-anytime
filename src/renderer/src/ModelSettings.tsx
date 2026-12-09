@@ -78,6 +78,8 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
   const customProviderDisplayName = liveCustomProvider?.name ?? "新的模型服务";
   const customProviderKeySaved = Boolean(liveCustomProvider?.keyConfigured);
   const isCustomProvider = provider === CUSTOM_PROVIDER_ID || provider.startsWith("provider-") || (selectedProvider !== undefined && selectedProvider.custom !== false);
+  // 内置服务启用开关（缺省关）：读乐观副本；未启用时所有模型选择入口都不显示这个服务。
+  const builtinEnabled = isCustomProvider || selectedProvider?.enabled === true;
   const [customName, setCustomName] = useState(selectedProvider?.name ?? customProvider?.name ?? "我的中转站");
   const [customBaseUrl, setCustomBaseUrl] = useState(selectedProvider?.baseUrl ?? customProvider?.baseUrl ?? "");
   // 自定义服务商的默认 API 协议（兜底 openai-completions 保持历史行为）；
@@ -181,6 +183,31 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
         settings: hasConfiguredProvider
           ? { ...state.settings, providers: state.settings.providers.map((item) => item.id === provider ? { ...item, models: updated } : item) }
           : state.settings
+      };
+    });
+  }
+
+  /**
+   * 内置服务的启用开关（2026-12-09，缺省关）：写乐观副本，随「保存设置」落盘。
+   * 服务尚未有条目时建一个空模型条目（空勾选合法），保证开关单独可保存。
+   */
+  function setBuiltinProviderEnabled(next: boolean): void {
+    if (isCustomProvider) return;
+    useDesktopStore.setState((state) => {
+      const existing = state.settings.providers.find((item) => item.id === provider && item.custom === false);
+      const catalog = providers.find((item) => item.id === provider);
+      const base: ProviderSettings = existing
+        ? { ...existing }
+        : { id: provider, name: catalog?.name ?? provider, baseUrl: "", models: [], custom: false, ...(catalog?.configured ? { keyConfigured: true } : {}) };
+      if (next) base.enabled = true;
+      else delete base.enabled;
+      return {
+        settings: {
+          ...state.settings,
+          providers: existing
+            ? state.settings.providers.map((item) => item.id === provider ? base : item)
+            : [...state.settings.providers, base]
+        }
       };
     });
   }
@@ -332,13 +359,14 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
         if (builtinEntry) {
           // 接口地址覆盖并入条目（空 = 清除覆盖，还原目录默认）；主进程保存时
           // 同步 models-store 覆盖层。模型级 API 覆盖已随 models 一并落位。
-          const updatedBuiltin = { ...builtinEntry, baseUrl: customBaseUrl.trim() };
+          const updatedBuiltin: ProviderSettings = { ...builtinEntry, baseUrl: customBaseUrl.trim(), ...(builtinEnabled ? { enabled: true as const } : {}) };
+          if (!builtinEnabled) delete updatedBuiltin.enabled;
           await window.piDesktop.send({ type: "provider.models.save", provider: updatedBuiltin });
-          committed = pruneDisabledModelRefs({ ...settings, providers: settings.providers.map((item) => item.id === provider ? updatedBuiltin : item) }, provider, updatedBuiltin.models);
+          committed = pruneDisabledModelRefs({ ...settings, providers: settings.providers.map((item) => item.id === provider ? updatedBuiltin : item) }, provider, updatedBuiltin.models, builtinEnabled);
         } else {
           // 只填了接口地址、尚未配置模型（无条目）也要落盘覆盖：构造空模型条目发送
           //（空勾选合法，主进程与渲染端均已支持）。
-          const freshBuiltin: ProviderSettings = { id: provider, name: providers.find((item) => item.id === provider)?.name ?? provider, baseUrl: customBaseUrl.trim(), models: [], custom: false };
+          const freshBuiltin: ProviderSettings = { id: provider, name: providers.find((item) => item.id === provider)?.name ?? provider, baseUrl: customBaseUrl.trim(), models: [], custom: false, ...(builtinEnabled ? { enabled: true as const } : {}) };
           await window.piDesktop.send({ type: "provider.models.save", provider: freshBuiltin });
           committed = { ...settings, providers: [...settings.providers, freshBuiltin] };
         }
@@ -376,7 +404,7 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
 
   // 左栏分组：自定义服务在前、内置服务在后（用户 2026-09-23 指定——自定义的是自己配的、
   // 常用且少，内置目录长，放后面不挡路）；每组的条目与旧下拉的 optgroup 逐项一致。
-  const railGroups: Array<{ label: string; entries: Array<{ id: string; name: string; configured: boolean; custom: boolean; draft?: boolean }> }> = [
+  const railGroups: Array<{ label: string; entries: Array<{ id: string; name: string; configured: boolean; custom: boolean; draft?: boolean; enabled?: boolean }> }> = [
     {
       label: "自定义服务商",
       entries: [
@@ -389,8 +417,8 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
       entries: [
         // 排除单例自定义服务的目录条目：它在下面的「自定义服务商」组里已有一条，
         // 不排会同一服务商在两组建两行（旧下拉时代就存在，列表化后才显眼）。
-        ...providers.filter((item) => !item.custom && item.id !== CUSTOM_PROVIDER_ID && !configuredProviders.some((config) => config.id === item.id)).map((item) => ({ id: item.id, name: item.name, configured: Boolean(item.configured), custom: false })),
-        ...configuredProviders.filter((item) => item.custom === false).map((item) => ({ id: item.id, name: item.name, configured: Boolean(item.keyConfigured), custom: false }))
+        ...providers.filter((item) => !item.custom && item.id !== CUSTOM_PROVIDER_ID && !configuredProviders.some((config) => config.id === item.id)).map((item) => ({ id: item.id, name: item.name, configured: Boolean(item.configured), custom: false, enabled: false })),
+        ...configuredProviders.filter((item) => item.custom === false).map((item) => ({ id: item.id, name: item.name, configured: Boolean(item.keyConfigured), custom: false, enabled: item.enabled === true }))
       ]
     }
   ];
@@ -435,12 +463,13 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
                     data-provider-id={entry.id}
                     data-provider-kind={entry.custom ? "custom" : "builtin"}
                     data-provider-draft={entry.draft ? "true" : undefined}
+                    data-provider-enabled={entry.custom ? undefined : entry.enabled ? "true" : "false"}
                     aria-current={entry.id === provider ? "true" : undefined}
                     onClick={() => selectProvider(entry.id)}
                   >
                     <span className="model-rail-avatar">{entry.name.trim().slice(0, 1) || "?"}</span>
                     <span className="model-rail-copy">
-                      <strong>{entry.name}{entry.configured && <em className="model-rail-badge">已配置</em>}</strong>
+                      <strong>{entry.name}{entry.configured && <em className="model-rail-badge">已配置</em>}{!entry.custom && !entry.enabled && <em className="model-rail-badge off">已停用</em>}</strong>
                       <small>{entry.draft ? "未保存" : entry.custom ? "自定义" : "内置服务"}</small>
                     </span>
                   </button>
@@ -458,6 +487,12 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
               <small>{isCustomProvider ? "自定义服务商" : "内置服务"} · {hasSavedCustomKey ? "已保存 API 密钥" : "未保存 API 密钥"} · 已启用 {enabledProviderModels.length}/{providerModels.length} 个模型</small>
             </span>
             <span className="model-editor-actions">
+              {!isCustomProvider && (
+                <label className="checkbox-setting model-provider-enable" data-control="model-provider-enable" title="关闭时该服务分组在所有模型选择入口都不出现（即使下面勾选了模型）；点下方「保存设置」后生效">
+                  <input type="checkbox" checked={builtinEnabled} onChange={(event) => setBuiltinProviderEnabled(event.target.checked)} />
+                  启用此服务
+                </label>
+              )}
               {selectedProvider && selectedProvider.custom !== false && <button className="danger-button compact-button" type="button" data-control="model-provider-delete" onClick={() => void deleteProvider()}>删除服务</button>}
             </span>
           </header>
@@ -481,7 +516,7 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
               </div>
             </section>
 
-            <section className="model-card" aria-label="可用模型">
+            <section className={builtinEnabled ? "model-card" : "model-card is-provider-disabled"} aria-label="可用模型">
               <div className="model-card-head">
                 <strong>可用模型</strong>
                 <small>左侧勾选控制是否出现在模型选择器，右侧标记图片输入</small>
@@ -491,6 +526,7 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
                 </span>
               </div>
               <div className="model-card-body model-list-body">
+                {!builtinEnabled && <p className="model-hint model-disabled-banner">该服务当前已停用：下面勾选的模型不会出现在任何模型选择入口。勾选右上角「启用此服务」并保存后才会重新显示。</p>}
                 {providerModels.length > 0 && (
                   <div className="model-list-toolbar">
                     <label className="checkbox-setting model-select-all" title={modelSearch.trim() ? "勾选或取消当前匹配到的模型" : "勾选或取消全部模型"}><input type="checkbox" checked={allVisibleModelsEnabled} disabled={visibleProviderModels.length === 0} ref={(el) => { if (el) el.indeterminate = !allVisibleModelsEnabled && someVisibleModelsEnabled; }} onChange={(event) => setAllVisibleModelsEnabled(event.target.checked)} />全选</label>

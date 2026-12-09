@@ -1590,7 +1590,7 @@ export const ConversationPane = memo(function ConversationPane({
     ? "当前模型未声明支持思考"
     : `当前模型仅支持：${thinkingMenu.filter((option) => option.supported).map((option) => thinkingLevelLabels[option.level]).join("、")}`;
   const visionFallbackAvailable = Boolean(settings.vision?.enabled && settings.vision.provider && settings.vision.model
-    && models.some((item) => item.provider === settings.vision?.provider && item.id === settings.vision?.model && item.configured && item.imageInput && item.enabled !== false));
+    && models.some((item) => item.provider === settings.vision?.provider && item.id === settings.vision?.model && item.configured && item.imageInput && item.enabled !== false && item.providerEnabled !== false));
   const modelAcceptsImages = Boolean(models.find((item) => `${item.provider}/${item.id}` === selectedModel)?.imageInput);
   // 身份保留的分组器：缓存上一帧每个分组的源消息引用与输出对象，源引用未变时
   // 复用旧输出，使历史气泡的 message prop 跨帧稳定（配合 store 的 uuid 复用）。

@@ -232,6 +232,45 @@ describe("desktop settings migration", () => {
     ]);
   });
 
+  // —— 2026-12-09：内置服务启用开关（缺省关）——
+  it("reads back the built-in service switch and defaults it to off", () => {
+    // 显式 true 必须原样读回（漏读 = 下一次任意设置写入把它从磁盘抹掉）。
+    const enabled = normalizeProvider({ id: "openai", name: "OpenAI", baseUrl: "", custom: false, enabled: true, models: [] });
+    expect(enabled).toMatchObject({ custom: false, enabled: true });
+    // 缺省 / false / 脏值 → 不落键（= 停用）。
+    expect(normalizeProvider({ id: "openai", name: "OpenAI", baseUrl: "", custom: false, models: [] })).not.toHaveProperty("enabled");
+    expect(normalizeProvider({ id: "openai", name: "OpenAI", baseUrl: "", custom: false, enabled: false, models: [] })).not.toHaveProperty("enabled");
+    expect(normalizeProvider({ id: "openai", name: "OpenAI", baseUrl: "", custom: false, enabled: "yes" as unknown as boolean, models: [] })).not.toHaveProperty("enabled");
+    // 自定义服务商不落这个键（它恒启用）。
+    expect(normalizeProvider({ id: "proxy", name: "代理", baseUrl: "https://p.test/v1", enabled: true, models: [] })).not.toHaveProperty("enabled");
+    // migrateSettings 同样读回（磁盘上已有的老条目）。
+    expect(migrateSettings({ providers: [{ id: "openai", name: "OpenAI", baseUrl: "", custom: false, enabled: true, models: [] }] }).settings.providers[0]).toMatchObject({ enabled: true });
+  });
+
+  // —— 2026-12-09 用户拍板：老用户升级后内置服务**一律默认关闭**，自己逐个勾 ——
+  // 「已保存 API 密钥」「已勾选模型」都不构成自动启用的理由。这条钉死升级路径：
+  // 以后谁为了「兼容老用户」加自动启用（例如按 keyConfigured 推断），这里立刻红。
+  it("keeps keyed and fully-checked built-in services disabled after upgrade", () => {
+    const legacy = {
+      providers: [
+        // 老用户最典型的存量形状：密钥已存、模型全勾，但没有 enabled 键（那时还没这功能）。
+        { id: "openai", name: "OpenAI", baseUrl: "", custom: false, keyConfigured: true, models: [{ id: "gpt-4o", name: "GPT-4o", enabled: true }] },
+        { id: "anthropic", name: "Anthropic", baseUrl: "", custom: false, keyConfigured: true, models: [{ id: "claude", name: "Claude", enabled: true }] }
+      ]
+    };
+    const migrated = migrateSettings(legacy).settings.providers;
+    // 升级不等于启用：没有任何一条被自动打开。
+    expect(migrated.every((provider) => !("enabled" in provider))).toBe(true);
+    // 勾选状态本身不被迁移破坏（用户重新启用服务后勾选还在）。
+    expect(migrated[0]?.models[0]).toMatchObject({ id: "gpt-4o", enabled: true });
+    // 落盘再读回仍然关闭：迁移 → 持久化 → 重新加载这一圈不产生「写时启用」。
+    const roundTrip = migrateSettings({ providers: migrated }).settings.providers;
+    expect(roundTrip.every((provider) => !("enabled" in provider))).toBe(true);
+    // 显式启用过的那条必须原样保留，不能被迁移顺手清掉（否则用户勾了又白勾）。
+    const kept = migrateSettings({ providers: [{ id: "openai", name: "OpenAI", baseUrl: "", custom: false, keyConfigured: true, enabled: true, models: [] }] }).settings.providers[0];
+    expect(kept).toMatchObject({ enabled: true });
+  });
+
   it("preserves local model choices when merging an upstream refresh", () => {
     const merged = mergeProviderModels(
       [{ id: "vision", name: "Vision", imageInput: false, enabled: false }],

@@ -283,7 +283,10 @@ export function normalizeProvider(provider: Partial<ProviderSettings>): Provider
     models,
     // 服务商级 API 模式覆盖：白名单两档，非法值丢弃（缺省按 openai-completions 解析）。
     ...(normalizeApiMode(provider.api) ? { api: normalizeApiMode(provider.api) } : {}),
-    ...(provider.custom === false ? { custom: false as const } : {})
+    ...(provider.custom === false ? { custom: false as const } : {}),
+    // 内置服务启用开关：只对内置条目有意义，且**缺省 = 关闭**（只有显式 true 才算启用）。
+    // 必须在这里读回，否则下一次任何设置写入会把它从磁盘抹掉（migrateSettings 唯一读入口纪律）。
+    ...(provider.custom === false && provider.enabled === true ? { enabled: true as const } : {})
   };
 }
 

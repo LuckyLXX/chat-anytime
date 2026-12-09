@@ -32,7 +32,7 @@ import { runActive } from "./run-state.js";
 import { McpStatusRefreshThrottle, shouldInjectMcpStatusPrompt } from "./mcp-status-refresh.js";
 import { diffChatMessages, diffToolExecutions } from "../shared/snapshot-patch.js";
 import { createActiveEmitter, executionSnapshots, makeEmitted, paneFieldsPatch, type ActiveEmitter, type EmittedSnapshot } from "./snapshot-emit.js";
-import { applyModelOverrides as applyStoredModelOverrides, buildCatalogModels, imageInputOverride, isModelEnabled, pickFallbackModel, pickNewSessionModel, pruneDisabledModelRefs, resolveRestoredSessionModel } from "./model-catalog.js";
+import { applyModelOverrides as applyStoredModelOverrides, buildCatalogModels, imageInputOverride, isModelEnabled, isProviderEnabled, pickFallbackModel, pickNewSessionModel, pruneDisabledModelRefs, resolveRestoredSessionModel } from "./model-catalog.js";
 import type {
   AccessMode,
   AgentProfile,
@@ -6284,11 +6284,13 @@ async function refreshCatalog(): Promise<void> {
       authSource: auth?.source,
       // 手动添加模型只对 PiDesktop 直连管理覆盖层的内置渠道开放（radius 等
       // 远程目录渠道的覆盖键归 SDK 管，写入会破坏其刷新门控）。
-      ...(provider.id in BUILTIN_MODELS_ENDPOINTS ? { manualModels: true } : {})
+      ...(provider.id in BUILTIN_MODELS_ENDPOINTS ? { manualModels: true } : {}),
+      // 服务启用开关（内置缺省关闭）：设置页左栏据此显示「已停用」徽标。
+      enabled: isProviderEnabled(provider.id, settings?.providers)
     };
   });
   if (!providers.some((provider) => provider.id === customProviderId)) {
-    providers.push({ id: customProviderId, name: settings?.providers.find((item) => item.id === customProviderId)?.name ?? "自定义 OpenAI 兼容服务", configured: false, manualModels: true });
+    providers.push({ id: customProviderId, name: settings?.providers.find((item) => item.id === customProviderId)?.name ?? "自定义 OpenAI 兼容服务", configured: false, manualModels: true, enabled: isProviderEnabled(customProviderId, settings?.providers) });
   }
   const models: ModelOption[] = buildCatalogModels(runtime.getModels(), settings?.providers, configured);
   post({ type: "catalog", models, providers });
@@ -7111,7 +7113,12 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       Boolean(piDefaultModel && modelRuntime.hasConfiguredAuth(piDefaultModel.provider)),
       settings?.providers
     );
-  const resolvedModel = requestedModel ? applyModelOverrides(requestedModel) : undefined;
+  // 服务被停用 / 模型被取消勾选时绝不静默沿用（否则会话会跑在一个任何选择入口
+  // 都看不到的模型上）：落到 undefined，交给下方 Pi 兜底 + 兜底后的可见性纠正。
+  const usableRequestedModel = requestedModel && isModelEnabled(requestedModel.provider, requestedModel.id, settings?.providers)
+    ? requestedModel
+    : undefined;
+  const resolvedModel = usableRequestedModel ? applyModelOverrides(usableRequestedModel) : undefined;
   // refreshSessions re-reads every session file from disk (line-by-line), which
   // is slow with many/large sessions. It only needs to be fresh for the sidebar,
   // so on switches with a known list it runs in the background instead of
@@ -7372,6 +7379,22 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   if (!resolvedModel && result.session.model) {
     const corrected = applyModelOverrides(result.session.model);
     if (corrected !== result.session.model) result.session.agent.state.model = corrected;
+  }
+  // 兜底落位的模型也可能属于**已停用服务**（内置服务缺省停用，Pi 的 findInitialModel
+  // 只看鉴权不看我们的开关）：就地切到一个真正可见的模型；一个都没有时不动模型，
+  // 只如实告知（绝不崩，也不静默用一个不可见的模型继续跑）。
+  if (result.session.model && !isModelEnabled(result.session.model.provider, result.session.model.id, settings?.providers)) {
+    const hidden = result.session.model;
+    const fallback = pickFallbackModel(modelRuntime.getModels(), settings?.providers, providerConfigured);
+    if (fallback) {
+      // setModel 自带思考档位钳制；此刻 record 尚未建好，不能走 switchSessionModel
+      //（它要 reconcileVisionTool / refreshContextBreakdown），工具活动集在后面
+      // 按 result.session.model 重新定型。
+      await result.session.setModel(applyModelOverrides(fallback));
+      post({ type: "log", level: "warn", message: `原模型 ${hidden.provider}/${hidden.id} 所在服务已停用或未勾选，已切换到 ${fallback.name}` });
+    } else {
+      post({ type: "log", level: "warn", message: `原模型 ${hidden.provider}/${hidden.id} 所在服务已停用或未勾选，且没有其它可用模型：请到设置 → 模型服务中启用服务` });
+    }
   }
   const displayHistory = createSessionDisplay(activeSessionManager);
   // 早水合（分屏）：历史已由 createAgentSession 装载，而扩展绑定/工具激活/
@@ -9694,6 +9717,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (!modelRuntime) break;
       const model = modelRuntime.getModel(command.provider, command.id);
       if (!model) throw new Error(`无法识别模型 ${command.provider}/${command.id}`);
+      // 服务停用 / 模型取消勾选后不再可选（所有入口的列表已不显示，这里是最后一道闸）。
+      if (!isModelEnabled(command.provider, command.id, settings?.providers)) {
+        throw new Error(`模型 ${command.provider}/${command.id} 所在服务已停用或未勾选，请先在设置 → 模型服务中启用`);
+      }
       const record = command.sessionId ? liveSessions.get(command.sessionId) : activeRuntime;
       if (record) {
         await switchSessionModel(record, model);
@@ -9746,9 +9773,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (command.apiKey.trim()) await modelRuntime.setRuntimeApiKey(command.provider, command.apiKey.trim());
       await refreshCatalog();
       if (!activeRuntime?.session.model || activeRuntime.session.model.provider === command.provider) {
-        const enabledModels = new Set(settings?.providers.flatMap((provider) => provider.models.filter((item) => item.enabled !== false).map((item) => `${provider.id}/${item.id}`)) ?? []);
-        const first = modelRuntime.getModels(command.provider).find((model) => !settings?.providers.some((provider) => provider.id === command.provider) || enabledModels.has(`${command.provider}/${model.id}`))
-          ?? modelRuntime.getModels(command.provider)[0];
+        // 只在本服务确实启用时才会自动落位（内置服务缺省停用，填密钥不等于启用）。
+        const first = isProviderEnabled(command.provider, settings?.providers)
+          ? modelRuntime.getModels(command.provider).find((model) => isModelEnabled(command.provider, model.id, settings?.providers))
+          : undefined;
         if (first) {
           selectedModel = { provider: first.provider, id: first.id };
           await switchSessionModel(activeRuntime, first);
@@ -9764,7 +9792,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         settings.providers = settings.providers.some((provider) => provider.id === command.provider.id) ? settings.providers.map((provider) => provider.id === command.provider.id ? command.provider : provider) : [...settings.providers, command.provider];
         // 取消全部模型（清空自定义服务）是合法操作：默认模型/助手默认/视觉模型
         // 不能再指向已移除的模型（与 provider.models.save 的落位一致）。
-        settings = pruneDisabledModelRefs(settings, command.provider.id, command.provider.models);
+        settings = pruneDisabledModelRefs(settings, command.provider.id, command.provider.models, isProviderEnabled(command.provider.id, settings.providers));
       }
       if (command.apiKey?.trim()) {
         apiKeys[command.provider.id] = command.apiKey.trim();
@@ -9792,7 +9820,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (settings) settings.providers = settings.providers.some((provider) => provider.id === command.provider.id) ? settings.providers.map((provider) => provider.id === command.provider.id ? command.provider : provider) : [...settings.providers, command.provider];
       await syncBuiltinProviderOverlays();
       await refreshCatalog();
-      const enabledIds = new Set(command.provider.models.filter((model) => model.enabled !== false).map((model) => model.id));
+      // 服务开关关闭时等同于「全部模型不可用」（下面三处落位都靠它）。
+      const providerEnabled = isProviderEnabled(command.provider.id, settings?.providers);
+      const enabledIds = new Set(providerEnabled ? command.provider.models.filter((model) => model.enabled !== false).map((model) => model.id) : []);
       // 取消勾选的模型不能继续留在会话上（2026-09 修复：现在允许保存「零启用
       // 模型」以清空某服务商）：空闲会话就地切到本服务剩余启用模型，没有则
       // 退回任意已配置且启用的模型；运行中的会话不动，等下一次手动切换。
@@ -9803,7 +9833,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           // 运行中的会话不中途换模型（与既有取舍一致），但被取消勾选至少要有感知：
           // 提示用户本轮结束后手动切换（2026-09-02 审查）。
           if (record === activeRuntime && !enabledIds.has(current.id)) {
-            applyStatusToActive(`当前会话正在使用已取消勾选的模型 ${current.name}，本轮结束后请在顶栏切换`);
+            applyStatusToActive(providerEnabled
+              ? `当前会话正在使用已取消勾选的模型 ${current.name}，本轮结束后请在顶栏切换`
+              : `当前会话正在使用已停用服务「${command.provider.name}」的模型 ${current.name}，本轮结束后请在顶栏切换`);
           }
           continue;
         }
@@ -9820,15 +9852,15 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         if (record === activeRuntime) selectedModel = next ? { provider: next.provider, id: next.id } : undefined;
         if (next) {
           await switchSessionModel(record, next);
-          if (record === activeRuntime) applyStatusToActive(`${current.name} 已取消勾选，已切换到 ${next.name}`);
+          if (record === activeRuntime) applyStatusToActive(providerEnabled ? `${current.name} 已取消勾选，已切换到 ${next.name}` : `服务「${command.provider.name}」已停用，已切换到 ${next.name}`);
         } else if (record === activeRuntime) {
-          applyStatusToActive("当前服务没有启用模型，请在设置中勾选模型");
+          applyStatusToActive(providerEnabled ? "当前服务没有启用模型，请在设置中勾选模型" : "当前服务已停用，请在设置中启用该服务或勾选模型");
         }
       }
       if (settings) {
         // 默认模型/助手默认模型/视觉模型指向已取消勾选的模型时同步失效（与
         // provider.delete 同款落位，保存后重建会话不会又拉起被移除的模型）。
-        settings = pruneDisabledModelRefs(settings, command.provider.id, command.provider.models);
+        settings = pruneDisabledModelRefs(settings, command.provider.id, command.provider.models, providerEnabled);
       }
       emitState();
       break;

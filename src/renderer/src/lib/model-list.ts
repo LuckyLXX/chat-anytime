@@ -39,9 +39,12 @@ export function formatTokenLimit(value: number | undefined): string {
 /**
  * 选择器类消费方（顶栏/菜单/默认模型下拉）的目录视图：只保留启用或缺省的模型。
  * 目录本身包含被禁用的模型（设置页要还原勾选），在这里统一剔除。
+ *
+ * 2026-12-09 新增服务级开关：所属服务被停用（内置服务缺省停用，`providerEnabled === false`）
+ * 的模型整组剔除——即使该模型自身被勾选。
  */
 export function selectableCatalogModels<T extends ModelOption>(models: T[]): T[] {
-  return models.filter((model) => model.enabled !== false);
+  return models.filter((model) => model.enabled !== false && model.providerEnabled !== false);
 }
 
 /** 模型选择下拉的供应商分组视图（optgroup 用）。 */
@@ -147,9 +150,11 @@ export interface ModelReferenceSettings {
 export function pruneDisabledModelRefs<T extends ModelReferenceSettings>(
   settings: T,
   providerId: string,
-  models: readonly { id: string; enabled?: boolean }[]
+  models: readonly { id: string; enabled?: boolean }[],
+  providerEnabled = true
 ): T {
-  const enabledIds = new Set(models.filter((model) => model.enabled !== false).map((model) => model.id));
+  // 服务开关关闭时等同于「全部模型不可用」（内置服务缺省关闭）。
+  const enabledIds = new Set(providerEnabled ? models.filter((model) => model.enabled !== false).map((model) => model.id) : []);
   const removed = (ref: { provider: string; id: string } | undefined): boolean => Boolean(ref && ref.provider === providerId && !enabledIds.has(ref.id));
   const next = { ...settings } as T;
   if (removed(next.model)) next.model = undefined;
@@ -178,6 +183,8 @@ export function buildBuiltinProviderEntry(providerId: string, existing: Provider
     api: existing?.api,
     models,
     custom: false,
+    // 服务启用开关：内置缺省关闭，只有显式 true 才启用（与主进程同口径）。
+    ...(existing?.enabled === true ? { enabled: true as const } : {}),
     keyConfigured: existing?.keyConfigured || catalogConfigured || undefined
   };
 }

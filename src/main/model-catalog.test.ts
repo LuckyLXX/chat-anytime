@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyModelOverrides, buildCatalogModels, imageInputOverride, isDesktopConfiguredProvider, isModelEnabled, pickFallbackModel, pickNewSessionModel, pruneDisabledModelRefs, resolveRestoredSessionModel } from "./model-catalog.js";
+import { applyModelOverrides, buildCatalogModels, imageInputOverride, isDesktopConfiguredProvider, isModelEnabled, isProviderEnabled, pickFallbackModel, pickNewSessionModel, pruneDisabledModelRefs, resolveRestoredSessionModel } from "./model-catalog.js";
 import type { ProviderSettings } from "../shared/protocol.js";
 
 describe("desktop model catalog visibility", () => {
@@ -125,6 +125,7 @@ describe("isModelEnabled", () => {
     name: "OpenRouter",
     baseUrl: "",
     custom: false,
+    enabled: true,
     models: [
       { id: "openai/gpt-4o", name: "GPT-4o", enabled: true },
       { id: "openai/gpt-4o-mini", name: "GPT-4o mini", enabled: false }
@@ -137,9 +138,59 @@ describe("isModelEnabled", () => {
   });
 
   it("defaults providers and models missing from settings to enabled", () => {
-    expect(isModelEnabled("openrouter", "openai/gpt-4o", undefined)).toBe(true);
-    expect(isModelEnabled("anthropic", "claude-sonnet-4", providers)).toBe(true);
+    // 自定义服务商（无 custom:false）恒启用，缺条目也启用。
+    const custom: ProviderSettings[] = [{ id: "anthropic", name: "Anthropic", baseUrl: "https://a.test/v1", models: [] }];
+    expect(isModelEnabled("anthropic", "claude-sonnet-4", custom)).toBe(true);
     expect(isModelEnabled("openrouter", "not-listed", providers)).toBe(true);
+    // 设置尚未下发（undefined）时按旧口径放行，不把「未知」误判为「停用」。
+    expect(isModelEnabled("openrouter", "openai/gpt-4o", undefined)).toBe(true);
+  });
+
+  // —— 2026-12-09：内置服务启用开关（缺省关）——
+  it("built-in services default to disabled until explicitly enabled", () => {
+    const withoutSwitch: ProviderSettings[] = [{ id: "openai", name: "OpenAI", baseUrl: "", custom: false, models: [{ id: "gpt-4o", name: "GPT-4o", enabled: true }] }];
+    // 没勾服务开关：即使模型勾选了也不可选。
+    expect(isModelEnabled("openai", "gpt-4o", withoutSwitch)).toBe(false);
+    // settings.providers 里根本没这条：内置服务同样视为停用。
+    expect(isModelEnabled("openai", "gpt-4o", [])).toBe(false);
+    // 显式启用后恢复。
+    expect(isModelEnabled("openai", "gpt-4o", [{ ...withoutSwitch[0]!, enabled: true }])).toBe(true);
+  });
+
+  it("keeps custom providers enabled regardless of the switch field", () => {
+    const custom: ProviderSettings[] = [{ id: "proxy", name: "代理", baseUrl: "https://p.test/v1", models: [{ id: "m", name: "M" }] }];
+    expect(isProviderEnabled("proxy", custom)).toBe(true);
+    expect(isModelEnabled("proxy", "m", custom)).toBe(true);
+  });
+
+  // —— 2026-12-09 用户拍板：升级后一律默认关闭（不因已存密钥/已勾模型而自动启用）——
+  // 判定只看 `enabled === true`，与 keyConfigured / 模型勾选无关；目录与回退都不泄漏。
+  it("never treats a keyed or fully-checked built-in service as enabled", () => {
+    const legacy: ProviderSettings[] = [{
+      id: "openai",
+      name: "OpenAI",
+      baseUrl: "",
+      custom: false,
+      keyConfigured: true,
+      models: [{ id: "gpt-4o", name: "GPT-4o", enabled: true }]
+    }];
+    expect(isProviderEnabled("openai", legacy)).toBe(false);
+    expect(isModelEnabled("openai", "gpt-4o", legacy)).toBe(false);
+    // 目录仍逐条下发（设置页要还原勾选与开关），但每条都盖上停用标记。
+    const cataloged = buildCatalogModels([{ provider: "openai", id: "gpt-4o", name: "GPT-4o", input: ["text"] }], legacy, new Set(["openai"]));
+    expect(cataloged[0]).toMatchObject({ enabled: true, providerEnabled: false });
+    // 回退也不能落进这个「已配密钥但未启用」的服务。
+    expect(pickFallbackModel([{ provider: "openai", id: "gpt-4o" }], legacy, () => true)).toBeUndefined();
+  });
+});
+
+describe("isProviderEnabled", () => {
+  it("reads the built-in switch and defaults it to off", () => {
+    expect(isProviderEnabled("openai", [{ id: "openai", name: "OpenAI", baseUrl: "", custom: false, models: [] }])).toBe(false);
+    expect(isProviderEnabled("openai", [{ id: "openai", name: "OpenAI", baseUrl: "", custom: false, enabled: true, models: [] }])).toBe(true);
+    expect(isProviderEnabled("openai", [])).toBe(false);
+    // 设置未下发：按旧口径放行。
+    expect(isProviderEnabled("openai", undefined)).toBe(true);
   });
 });
 
@@ -149,6 +200,7 @@ describe("pickFallbackModel", () => {
     name: "OpenRouter",
     baseUrl: "",
     custom: false,
+    enabled: true,
     models: [{ id: "openai/gpt-4o-mini", name: "GPT-4o mini", enabled: false }]
   }];
   const candidates = [
@@ -164,7 +216,19 @@ describe("pickFallbackModel", () => {
   it("skips disabled models even when their provider is configured (2026-09 regression)", () => {
     // 用户取消了某模型勾选，回退绝不能又把它选回去。
     expect(pickFallbackModel(candidates, providers, () => true)?.id).toBe("openai/gpt-4o");
-    expect(pickFallbackModel(candidates, providers, () => true, "openrouter")?.id).toBe("claude-sonnet-4");
+    // 排除 openrouter 后只剩 anthropic：它在 settings 里没有条目 = 内置服务缺省停用，
+    // 回退也不能落进去（自定义服务的回退见下一条）。
+    expect(pickFallbackModel(candidates, providers, () => true, "openrouter")).toBeUndefined();
+  });
+
+  it("never falls back into a disabled built-in service", () => {
+    // 服务停用（缺省即停用）：回退只能选自定义服务里的模型。
+    const mixed: ProviderSettings[] = [
+      { id: "openrouter", name: "OpenRouter", baseUrl: "", custom: false, models: [] },
+      { id: "anthropic", name: "Anthropic", baseUrl: "https://a.test/v1", models: [] }
+    ];
+    expect(pickFallbackModel(candidates, mixed, () => true)?.id).toBe("claude-sonnet-4");
+    expect(pickFallbackModel(candidates, mixed, () => true, "anthropic")).toBeUndefined();
   });
 
   it("requires the provider to be configured", () => {
