@@ -111,6 +111,26 @@ function isSymlinkEntry(entry) {
   return (unix & UNIX_TYPE_MASK) === UNIX_SYMLINK_MODE;
 }
 
+/** 检测启动命令里明显属于发布者本机的个人/盘符路径（屏蔽 http(s)/ws(s) URL 后检测）。 */
+function findPersonalLocalPathInCommand(command) {
+  const text = trimmed(command);
+  if (!text) return undefined;
+  const masked = text.replace(/\b(?:https?|wss?):\/\/[^\s"'`;&|<>()]+/giu, (m) => " ".repeat(m.length));
+  const patterns = [
+    /\bfile:\/\/\/[^\s"'`;&|<>()]+/iu,
+    /(["'])((?:[a-zA-Z]:[\\/]|\\\\[a-zA-Z0-9._-]+\\|\/(?:Users|home)\/)[^"']*)\1/u,
+    /(?<![a-zA-Z0-9_])([a-zA-Z]:[\\/][^\s"'`;&|<>()]*)/u,
+    /(?:^|[\s=;,(&|])(\\\\[a-zA-Z0-9._-]+\\[^\s"'`;&|<>()]+)/u,
+    /(?:^|[\s=;,(&|])(\/(?:Users|home)\/[^\s"'`;&|<>()]*)/u
+  ];
+  for (const re of patterns) {
+    const m = re.exec(masked);
+    const hit = m?.[2] ?? m?.[1] ?? m?.[0];
+    if (hit && hit.trim()) return hit.trim();
+  }
+  return undefined;
+}
+
 function parseManifest(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`作品清单（${MANIFEST_FILE}）格式损坏`);
@@ -155,6 +175,10 @@ function parseManifest(raw) {
     url = trimmed(raw.service.url);
     if (kind === "panel" && Boolean(command) !== Boolean(url)) {
       throw new Error("面板作品本地服务的 command 与 url 必须成对提供");
+    }
+    const localPathHit = findPersonalLocalPathInCommand(command);
+    if (localPathHit) {
+      throw new Error(`启动命令包含发布者本机绝对路径（${localPathHit}），他人下载后无法运行；请改用相对路径或 \${APP_DIR} 占位符后重新打包上传`);
     }
     if (Array.isArray(raw.service.runtimeHints)) {
       runtimeHints = [...new Set(raw.service.runtimeHints.map((item) => trimmed(item)).filter(Boolean))].slice(0, 6);

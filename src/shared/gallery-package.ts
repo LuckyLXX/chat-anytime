@@ -21,6 +21,7 @@ import {
   type GalleryRunMode
 } from "./gallery.js";
 import { isPanelEntryFile } from "./panel.js";
+import type { GalleryCommandPathIssue, GalleryCommandSanitizeResult } from "./gallery-command.js";
 
 export const GALLERY_PACKAGE_EXT = ".catapp";
 export const GALLERY_MANIFEST_FILE = "pidesktop-work.json";
@@ -113,6 +114,12 @@ export interface GalleryWorkManifest {
 /** 打包范围选择：auto=入口所在子目录（file/panel 在子目录时）；workspace=整个工作区。 */
 export type GalleryExportRootMode = "entry-dir" | "workspace";
 
+export interface GalleryScriptPathWarning {
+  file: string;
+  line: number;
+  path: string;
+}
+
 export interface GalleryExportOptions {
   appId: string;
   slug: string;
@@ -123,6 +130,10 @@ export interface GalleryExportOptions {
   tags?: string[];
   runtimeHints?: string[];
   rootMode?: GalleryExportRootMode;
+  /** 可选：覆盖打包进清单的便携启动命令（缺省时自动剥离/转换本机路径）。 */
+  command?: string;
+  /** 若命令仍含无法自动转换的外部绝对路径，默认阻止导出；显式为 true 才放行。 */
+  allowLocalPaths?: boolean;
 }
 
 export interface GalleryExportPreview {
@@ -144,6 +155,10 @@ export interface GalleryExportPreview {
   hasReadme: boolean;
   hasCommand: boolean;
   capabilities: GalleryCapability[];
+  /** 启动命令的本机路径体检与自动便携化结果（仅含 command 的作品存在）。 */
+  commandCheck?: GalleryCommandSanitizeResult;
+  /** 打包脚本/配置文件中检出的硬编码本机路径告警。 */
+  scriptPathWarnings?: GalleryScriptPathWarning[];
   /** 若超出硬上限，给出阻止导出的原因。 */
   limitError?: string;
 }
@@ -180,6 +195,10 @@ export interface GalleryImportInspectResult {
   readme?: string;
   securityLevel: GalleryImportSecurityLevel;
   conflict?: GalleryImportConflict;
+  /** 导入旧包时，检测到的启动命令本机绝对路径问题。 */
+  commandIssues?: GalleryCommandPathIssue[];
+  /** 针对旧包中硬编码本机路径的自动修复建议（按包内文件清单反推）。 */
+  repairedCommand?: GalleryCommandSanitizeResult;
 }
 
 export type GalleryImportConflictMode = "upgrade" | "copy";
@@ -190,6 +209,8 @@ export interface GalleryImportCommitOptions {
   approvedCapabilities?: GalleryCapability[];
   /** 含启动命令的作品必须显式为 true 才允许导入。 */
   trustCommand?: boolean;
+  /** 含启动命令的作品：用户在导入弹窗里修复/自定义的启动命令（仅对本机安装副本生效）。 */
+  commandOverride?: string;
   /** 同 slug 冲突时的落盘策略（默认 upgrade，保留原 appId 与面板本地存储）。 */
   conflictMode?: GalleryImportConflictMode;
   /** 覆盖升级的目标 appId（由 inspect 给出）。 */
@@ -366,8 +387,26 @@ export function inferPackageRootSpec(
   entryInPackage: string;
 } {
   const entry = normalizeGalleryEntry(app.entry);
+  // server 若登记在工作区子目录（如 entry="works/my-srv"），其项目根就是该子目录，
+  // 打包根直接收窄到该子目录且包内入口归一为 "."，保证下载解压后根目录与本地 cwd/APP_DIR 1:1 对应。
+  if (app.kind === "server") {
+    if (entry !== ".") {
+      return {
+        rootMode: "entry-dir",
+        canSwitchToWorkspace: false,
+        relativeRoot: entry,
+        entryInPackage: "."
+      };
+    }
+    return {
+      rootMode: "workspace",
+      canSwitchToWorkspace: false,
+      relativeRoot: ".",
+      entryInPackage: "."
+    };
+  }
   const slash = entry.lastIndexOf("/");
-  const inSubdir = app.kind !== "server" && slash > 0;
+  const inSubdir = slash > 0;
   if (!inSubdir) {
     return {
       rootMode: "workspace",

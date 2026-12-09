@@ -1073,6 +1073,8 @@ export interface GalleryServiceStartRequest {
   command: string;
   /** 命令执行目录（绝对路径）。 */
   cwd: string;
+  /** 作品根目录（绝对路径，用于展开 `${APP_DIR}` 与注入 `PIDESKTOP_APP_DIR`；缺省回落 `cwd`）。 */
+  appDir?: string;
   /** 探活地址；没有它就不探活，spawn 成功即算就绪。 */
   url?: string;
   /** 面板作品的本地服务：面板窗口关掉时按它自动停。 */

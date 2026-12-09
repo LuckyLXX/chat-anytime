@@ -60,6 +60,12 @@ describe(".catapp 共享校验与规则", () => {
       relativeRoot: ".",
       entryInPackage: "."
     });
+    expect(inferPackageRootSpec({ kind: "server", entry: "works/my-srv" })).toEqual({
+      rootMode: "entry-dir",
+      canSwitchToWorkspace: false,
+      relativeRoot: "works/my-srv",
+      entryInPackage: "."
+    });
   });
 
   it("validatePackageRelativePath 拒绝越界、盘符、保留名与控制字符", () => {
@@ -296,5 +302,99 @@ describe(".catapp 打包 → 预检 → 原子导入 → 升级 → 派生闭环
     const slipPath = join(tempDir("slip-"), "slip.catapp");
     writeFileSync(slipPath, await slipZip.generateAsync({ type: "nodebuffer" }));
     await expect(inspectGalleryPackage({ packagePath: slipPath, existingApps: [] })).rejects.toThrow("不安全路径");
+  });
+
+  it("便携化：导出自动去除本机路径、检测脚本硬编码路径、拦截残留外部路径，且导入旧包可反推修复", async () => {
+    const srvDir = tempDir("portable-srv-");
+    writeFileSync(join(srvDir, "server.mjs"), "console.log('ready')", "utf8");
+    writeFileSync(join(srvDir, "start.ps1"), `cd "${srvDir}"\nnode server.mjs\n`, "utf8");
+    const agentDir = tempDir("agent-portable-");
+
+    const localPathCommand = `cd /d "${srvDir}" && node "${join(srvDir, "server.mjs")}"`;
+    const srvApp: GalleryApp = {
+      id: "srv-portable",
+      title: "带本机路径的服务",
+      kind: "server",
+      workspace: srvDir,
+      entry: ".",
+      command: localPathCommand,
+      url: "http://127.0.0.1:8799",
+      createdAt: 1,
+      updatedAt: 1
+    };
+
+    // 1. 导出预览自动算出便携命令，同时扫出 start.ps1 内的硬编码本机路径
+    const preview = previewGalleryExport({ app: srvApp, thumbsDir: galleryThumbsDirFor(agentDir) });
+    expect(preview.commandCheck?.rewritten).toBe(true);
+    expect(preview.commandCheck?.suggestedCommand).toBe('node "${APP_DIR}/server.mjs"');
+    expect(preview.commandCheck?.issues).toEqual([]);
+    expect(preview.scriptPathWarnings?.some((w) => w.file === "start.ps1" && w.line === 1)).toBe(true);
+
+    // 2. 不传 options.command 时，导出自动写入便携化后的命令（不泄露发布者本机路径）
+    const pkgPath = join(tempDir("out-portable-"), "portable-1.0.0.catapp");
+    await exportGalleryPackage({
+      app: srvApp,
+      options: { appId: srvApp.id, slug: "portable-srv", version: "1.0.0", title: "带本机路径的服务" },
+      outputPath: pkgPath,
+      thumbsDir: galleryThumbsDirFor(agentDir)
+    });
+    const inspectClean = await inspectGalleryPackage({ packagePath: pkgPath, existingApps: [] });
+    expect(inspectClean.manifest.service?.command).toBe('node "${APP_DIR}/server.mjs"');
+    expect(inspectClean.commandIssues).toBeUndefined();
+
+    // 3. 若命令仍含无法自动转换的外部本机路径，默认拦截导出
+    const badExternalApp: GalleryApp = {
+      ...srvApp,
+      command: 'node "D:\\UnrelatedPrivateFolder\\secret.mjs"'
+    };
+    const badOut = join(tempDir("out-bad-"), "bad-1.0.0.catapp");
+    await expect(exportGalleryPackage({
+      app: badExternalApp,
+      options: { appId: badExternalApp.id, slug: "bad-srv", version: "1.0.0", title: "外部路径服务" },
+      outputPath: badOut,
+      thumbsDir: galleryThumbsDirFor(agentDir)
+    })).rejects.toThrow("本机绝对路径");
+
+    // 4. 若用户在导出弹窗手动覆盖为便携命令，导出放行
+    await exportGalleryPackage({
+      app: badExternalApp,
+      options: {
+        appId: badExternalApp.id,
+        slug: "bad-srv",
+        version: "1.0.0",
+        title: "外部路径服务",
+        command: "node server.mjs"
+      },
+      outputPath: badOut,
+      thumbsDir: galleryThumbsDirFor(agentDir)
+    });
+    const inspectedFixed = await inspectGalleryPackage({ packagePath: badOut, existingApps: [] });
+    expect(inspectedFixed.manifest.service?.command).toBe("node server.mjs");
+
+    // 5. 模拟市场上已存在的旧包（manifest 里硬编码了发布者路径）：导入预检能检出并反推一键修复建议，提交时支持 commandOverride
+    const legacyZip = await JSZip.loadAsync(readFileSync(pkgPath));
+    const legacyManifest = JSON.parse(await legacyZip.file(GALLERY_MANIFEST_FILE)!.async("string")) as Record<string, unknown>;
+    (legacyManifest.service as Record<string, unknown>).command =
+      'cd /d "D:\\AuthorPC\\works\\demo" && node "D:\\AuthorPC\\works\\demo\\server.mjs"';
+    legacyZip.file(GALLERY_MANIFEST_FILE, JSON.stringify(legacyManifest, null, 2));
+    const legacyPkgPath = join(tempDir("legacy-pkg-"), "legacy-1.0.0.catapp");
+    writeFileSync(legacyPkgPath, await legacyZip.generateAsync({ type: "nodebuffer" }));
+
+    const inspectLegacy = await inspectGalleryPackage({ packagePath: legacyPkgPath, existingApps: [] });
+    expect(inspectLegacy.commandIssues?.length).toBeGreaterThan(0);
+    expect(inspectLegacy.repairedCommand?.suggestedCommand).toBe('node "${APP_DIR}/server.mjs"');
+
+    const receiverAgent = tempDir("receiver-legacy-");
+    const committed = await commitGalleryPackageImport({
+      options: {
+        packagePath: legacyPkgPath,
+        trustCommand: true,
+        commandOverride: inspectLegacy.repairedCommand!.suggestedCommand
+      },
+      existingApps: [],
+      appsDir: galleryAppsDirFor(receiverAgent),
+      thumbsDir: galleryThumbsDirFor(receiverAgent)
+    });
+    expect(committed.app.command).toBe('node "${APP_DIR}/server.mjs"');
   });
 });

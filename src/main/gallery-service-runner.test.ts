@@ -963,3 +963,40 @@ describe("子进程输出解码（GBK / UTF-8 / 跨 chunk）", () => {
     expect(source).not.toContain("listener(String(chunk))");
   });
 });
+
+describe("GalleryServiceRunner：便携占位符展开与 PIDESKTOP_APP_DIR 环境变量", () => {
+  it("启动与重启时均展开 ${APP_DIR}/${CWD} 并注入 PIDESKTOP_APP_DIR 与 PIDESKTOP_SERVICE_CWD", async () => {
+    const launched: Array<{ command: string; cwd: string; extraEnv?: Record<string, string> }> = [];
+    const runner = new GalleryServiceRunner({
+      platform: "win32",
+      launch: (command, cwd, extraEnv) => {
+        launched.push({ command, cwd, extraEnv });
+        let exitListener: ((info: { exitCode?: number | null }) => void) | undefined;
+        return {
+          pid: 5000 + launched.length,
+          onData() { /* ignore */ },
+          onExit(listener) { exitListener = listener; },
+          kill() { exitListener?.({ exitCode: 0 }); }
+        };
+      },
+      killTree: () => {
+        // 测试中模拟进程立即退出
+      }
+    });
+
+    const res = await runner.start({
+      appId: "portable-app",
+      title: "便携服务",
+      command: 'node "${APP_DIR}/server/index.mjs" --cwd "${CWD}"',
+      cwd: "C:\\Users\\Bob Smith\\apps\\p1\\panel",
+      appDir: "C:\\Users\\Bob Smith\\apps\\p1"
+    });
+    expect(res.ok).toBe(true);
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.command).toBe('node "C:\\Users\\Bob Smith\\apps\\p1\\server\\index.mjs" --cwd "C:\\Users\\Bob Smith\\apps\\p1\\panel"');
+    expect(launched[0]?.extraEnv).toEqual({
+      PIDESKTOP_APP_DIR: "C:\\Users\\Bob Smith\\apps\\p1",
+      PIDESKTOP_SERVICE_CWD: "C:\\Users\\Bob Smith\\apps\\p1\\panel"
+    });
+  });
+});

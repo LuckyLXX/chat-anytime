@@ -24,15 +24,22 @@ import {
   GALLERY_CAPABILITY_LABELS,
   GALLERY_KIND_LABELS,
   GALLERY_PANEL_MODE_LABELS,
+  isManagedGalleryApp,
   panelMode,
   type GalleryApp,
   type GalleryCapability
 } from "../../../shared/gallery";
 import { isStaticMarketUrl } from "../../../shared/gallery-market";
 import {
+  composeGalleryPortabilityFixMessage,
+  detectHardcodedLocalPaths,
+  GALLERY_APP_DIR_PLACEHOLDER
+} from "../../../shared/gallery-command";
+import {
   GALLERY_PACKAGE_EXT,
   normalizeWorkSlug,
   normalizeWorkVersion,
+  PACKAGE_IGNORED_DIRS,
   suggestWorkSlug,
   type GalleryExportPreview,
   type GalleryExportResult,
@@ -75,7 +82,15 @@ function parseListInput(raw: string): string[] {
 /**
  * 「分享作品」导出对话框：打包成标准 `.catapp` 作品包，自动剔除本机路径、依赖目录与敏感文件。
  */
-export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(): void }): ReactNode {
+export function GalleryShareDialog({
+  app,
+  onAskAiFix,
+  onClose
+}: {
+  app: GalleryApp;
+  onAskAiFix?(app: GalleryApp, prompt: string): void;
+  onClose(): void;
+}): ReactNode {
   const packageEvent = useDesktopStore((state) => state.galleryPackageEvent);
   const marketConfig = useDesktopStore((state) => state.galleryMarketSource.config);
   const marketPublishEvent = useDesktopStore((state) => state.galleryMarket.publishEvent);
@@ -93,6 +108,9 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
   const [tagsText, setTagsText] = useState((app.tags ?? []).join(", "));
   const [runtimeHintsText, setRuntimeHintsText] = useState("");
   const hintsTouchedRef = useRef(false);
+  const [exportCommand, setExportCommand] = useState(app.command ?? "");
+  const commandTouchedRef = useRef(false);
+  const [allowLocalPaths, setAllowLocalPaths] = useState(false);
 
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string>();
@@ -109,6 +127,7 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
   const publishReqRef = useRef<string>("");
 
   const canPublishToMarket = Boolean(marketConfig && !isStaticMarketUrl(marketConfig.baseUrl));
+  const canAskAiFix = Boolean(onAskAiFix) && !app.builtin && !isManagedGalleryApp(app);
 
   useOverlayLayer(true);
 
@@ -138,6 +157,9 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
         setPreviewError(undefined);
         if (!hintsTouchedRef.current) {
           setRuntimeHintsText(packageEvent.preview.runtimeHints.join(", "));
+        }
+        if (!commandTouchedRef.current && packageEvent.preview.commandCheck) {
+          setExportCommand(packageEvent.preview.commandCheck.suggestedCommand);
         }
       } else {
         setPreview(undefined);
@@ -174,7 +196,33 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
 
   const slugValid = Boolean(normalizeWorkSlug(slug));
   const versionValid = Boolean(normalizeWorkVersion(version));
-  const canExport = !previewLoading && !exporting && !publishingMarket && Boolean(preview) && !preview?.limitError && slugValid && versionValid && Boolean(title.trim());
+  const hasAppCommand = app.kind !== "file" && Boolean(app.command?.trim());
+  const panelMissingCommand = app.kind === "panel" && Boolean(app.url?.trim()) && !exportCommand.trim();
+  const liveCommandIssues = useMemo(
+    () => (hasAppCommand
+      ? detectHardcodedLocalPaths(exportCommand, {
+          packageRoot: preview?.packageRoot,
+          workspaceRoot: app.workspace,
+          ignoredDirs: PACKAGE_IGNORED_DIRS
+        })
+      : []),
+    [hasAppCommand, exportCommand, preview?.packageRoot, app.workspace]
+  );
+  const blockedByLocalPaths = liveCommandIssues.length > 0 && !allowLocalPaths;
+  const canExport = !previewLoading && !exporting && !publishingMarket && Boolean(preview) && !preview?.limitError && !panelMissingCommand && !blockedByLocalPaths && slugValid && versionValid && Boolean(title.trim());
+
+  const handleAskAiFix = (rejectionError?: string): void => {
+    if (!onAskAiFix || !canAskAiFix) return;
+    const prompt = composeGalleryPortabilityFixMessage({
+      app,
+      ...(preview?.packageRoot ? { packageRoot: preview.packageRoot } : {}),
+      ...(hasAppCommand ? { exportCommand } : {}),
+      ...(liveCommandIssues.length > 0 ? { commandIssues: liveCommandIssues } : {}),
+      ...(preview?.scriptPathWarnings && preview.scriptPathWarnings.length > 0 ? { scriptWarnings: preview.scriptPathWarnings } : {}),
+      ...(rejectionError ? { rejectionError } : {})
+    });
+    onAskAiFix(app, prompt);
+  };
 
   const buildExportOptions = () => ({
     appId: app.id,
@@ -185,7 +233,9 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
     ...(author.trim() ? { author: author.trim() } : {}),
     tags: parseListInput(tagsText),
     runtimeHints: parseListInput(runtimeHintsText),
-    rootMode: preview!.rootMode
+    rootMode: preview!.rootMode,
+    ...(hasAppCommand ? { command: exportCommand.trim() } : {}),
+    ...(allowLocalPaths ? { allowLocalPaths: true } : {})
   });
 
   const handlePublishToMarket = (): void => {
@@ -235,17 +285,7 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
       type: "gallery.export",
       requestId: reqId,
       outputPath: chosen.filePath,
-      options: {
-        appId: app.id,
-        slug: normalizedSlug,
-        version: normalizedVersion,
-        title: title.trim(),
-        ...(description.trim() ? { description: description.trim() } : {}),
-        ...(author.trim() ? { author: author.trim() } : {}),
-        tags: parseListInput(tagsText),
-        runtimeHints: parseListInput(runtimeHintsText),
-        rootMode: preview.rootMode
-      }
+      options: buildExportOptions()
     }).catch((error) => {
       if (exportReqRef.current !== reqId) return;
       setExporting(false);
@@ -310,12 +350,107 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
                       <ShieldAlert size={13} />为保护隐私，已自动跳过 {preview.skippedSensitiveFiles.length} 个敏感/环境文件：{preview.skippedSensitiveFiles.slice(0, 5).join("、")}
                     </p>
                   )}
+                  {preview.scriptPathWarnings && preview.scriptPathWarnings.length > 0 && (
+                    <div className="gallery-package-warn-inline gallery-script-path-warn">
+                      <AlertTriangle size={13} />
+                      <div style={{ display: "grid", gap: 6, flex: 1 }}>
+                        <div>
+                          <strong>检测到打包脚本内硬编码了本机路径</strong>（他人下载后运行可能失败，建议改为相对路径或读取环境变量 <code>PIDESKTOP_APP_DIR</code>）：
+                          <ul className="gallery-command-issue-list">
+                            {preview.scriptPathWarnings.slice(0, 5).map((item) => (
+                              <li key={`${item.file}:${item.line}:${item.path}`}>
+                                <code>{item.file}:{item.line}</code> → <code>{item.path}</code>
+                              </li>
+                            ))}
+                            {preview.scriptPathWarnings.length > 5 && <li>等共 {preview.scriptPathWarnings.length} 处</li>}
+                          </ul>
+                        </div>
+                        {canAskAiFix && (
+                          <div>
+                            <button type="button" className="secondary-button compact-button" onClick={() => handleAskAiFix()}>
+                              <Sparkles size={12} />让 AI 自动修复脚本路径
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {preview.limitError && (
                     <div className="gallery-package-error"><AlertTriangle size={14} />{preview.limitError}</div>
                   )}
                 </div>
               ) : null}
             </div>
+
+            {hasAppCommand && (
+              <div className="gallery-package-summary gallery-command-box">
+                <div className="gallery-package-summary-row" style={{ justifyContent: "space-between" }}>
+                  <span className="gallery-command-title"><Terminal size={12} />打包启动命令（便携校验）</span>
+                  {preview?.commandCheck?.rewritten && exportCommand !== preview.commandCheck.suggestedCommand && (
+                    <button
+                      type="button"
+                      className="secondary-button compact-button"
+                      onClick={() => {
+                        commandTouchedRef.current = false;
+                        setExportCommand(preview.commandCheck!.suggestedCommand);
+                        setAllowLocalPaths(false);
+                      }}
+                    >
+                      恢复自动便携命令
+                    </button>
+                  )}
+                </div>
+                {preview?.commandCheck?.rewritten && (
+                  <div className="gallery-command-rewritten">
+                    <CheckCircle2 size={13} />
+                    <div>
+                      <strong>已自动转换原命令中的本机路径</strong>（不影响本地原配置，仅作用于导出的作品包）：
+                      <ul className="gallery-command-issue-list">
+                        {preview.commandCheck.changes.map((item) => <li key={item}>{item}</li>)}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+                <div className="field">
+                  <label htmlFor="gallery-share-command">
+                    最终打包命令（支持相对路径与 <code>{GALLERY_APP_DIR_PLACEHOLDER}</code> 占位符，运行时自动展开为下载方目录）
+                  </label>
+                  <input
+                    id="gallery-share-command"
+                    className="gallery-command-input"
+                    value={exportCommand}
+                    onChange={(e) => {
+                      commandTouchedRef.current = true;
+                      setExportCommand(e.target.value);
+                    }}
+                    placeholder="如：node server.mjs 或 node &quot;${APP_DIR}/server.mjs&quot;"
+                  />
+                  {panelMissingCommand && <span className="field-error">面板作品已配置探活地址，启动命令不能为空</span>}
+                </div>
+                {liveCommandIssues.length > 0 && (
+                  <div className="gallery-package-warn-inline gallery-script-path-warn">
+                    <AlertTriangle size={13} />
+                    <div style={{ display: "grid", gap: 6, flex: 1 }}>
+                      <strong>启动命令仍包含本机绝对路径或被排除目录，他人下载后将无法直接运行：</strong>
+                      <ul className="gallery-command-issue-list">
+                        {liveCommandIssues.map((issue) => <li key={`${issue.reason}:${issue.path}`}>{issue.message}</li>)}
+                      </ul>
+                      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                        <label className="gallery-cap-check">
+                          <input type="checkbox" checked={allowLocalPaths} onChange={(e) => setAllowLocalPaths(e.target.checked)} />
+                          <span>我确认上述路径在目标用户机器上同样存在，仍按此命令导出</span>
+                        </label>
+                        {canAskAiFix && (
+                          <button type="button" className="secondary-button compact-button" onClick={() => handleAskAiFix()}>
+                            <Sparkles size={12} />让 AI 自动修复
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="gallery-package-grid">
               <div className="field">
@@ -396,8 +531,36 @@ export function GalleryShareDialog({ app, onClose }: { app: GalleryApp; onClose(
               </p>
             )}
 
-            {exportError && <div className="gallery-package-error"><AlertTriangle size={14} />{exportError}</div>}
-            {publishMarketError && <div className="gallery-package-error"><AlertTriangle size={14} />{publishMarketError}</div>}
+            {exportError && (
+              <div className="gallery-package-error">
+                <AlertTriangle size={14} />
+                <div style={{ display: "grid", gap: 6, flex: 1 }}>
+                  <span>{exportError}</span>
+                  {canAskAiFix && /路径|命令|APP_DIR/u.test(exportError) && (
+                    <div>
+                      <button type="button" className="secondary-button compact-button" onClick={() => handleAskAiFix(exportError)}>
+                        <Sparkles size={12} />直接交给 AI 自动修复
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+            {publishMarketError && (
+              <div className="gallery-package-error">
+                <AlertTriangle size={14} />
+                <div style={{ display: "grid", gap: 6, flex: 1 }}>
+                  <span>{publishMarketError}</span>
+                  {canAskAiFix && /路径|命令|APP_DIR/u.test(publishMarketError) && (
+                    <div>
+                      <button type="button" className="secondary-button compact-button" onClick={() => handleAskAiFix(publishMarketError)}>
+                        <Sparkles size={12} />直接交给 AI 自动修复
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
             {exported && (
               <div className="gallery-package-success">
                 <CheckCircle2 size={15} />
@@ -466,6 +629,7 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
 
   const [approvedCaps, setApprovedCaps] = useState<GalleryCapability[]>(() => initialInspect?.manifest.capabilities ? [...initialInspect.manifest.capabilities] : []);
   const [trustCommand, setTrustCommand] = useState(false);
+  const [commandOverride, setCommandOverride] = useState(() => initialInspect?.manifest.service?.command ?? "");
   const [conflictMode, setConflictMode] = useState<GalleryImportConflictMode>("upgrade");
   const [showReadme, setShowReadme] = useState(false);
   const [committing, setCommitting] = useState(false);
@@ -479,6 +643,7 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
       setInspect(initialInspect);
       setInspectLoading(false);
       setApprovedCaps(initialInspect.manifest.capabilities ? [...initialInspect.manifest.capabilities] : []);
+      setCommandOverride(initialInspect.manifest.service?.command ?? "");
       setConflictMode(initialInspect.conflict && initialInspect.conflict.existingKind !== initialInspect.manifest.kind ? "copy" : "upgrade");
       return;
     }
@@ -507,6 +672,7 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
         setInspect(packageEvent.inspect);
         setInspectError(undefined);
         setApprovedCaps(packageEvent.inspect.manifest.capabilities ? [...packageEvent.inspect.manifest.capabilities] : []);
+        setCommandOverride(packageEvent.inspect.manifest.service?.command ?? "");
         setConflictMode(packageEvent.inspect.conflict && packageEvent.inspect.conflict.existingKind !== packageEvent.inspect.manifest.kind ? "copy" : "upgrade");
       } else {
         setInspect(undefined);
@@ -525,15 +691,19 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
 
   const manifest = inspect?.manifest;
   const hasCommand = Boolean(manifest?.service?.command?.trim());
+  const liveImportCommandIssues = useMemo(
+    () => (hasCommand ? detectHardcodedLocalPaths(commandOverride, { ignoredDirs: PACKAGE_IGNORED_DIRS }) : []),
+    [hasCommand, commandOverride]
+  );
   const declaredCaps = manifest?.kind === "panel" ? (manifest.capabilities ?? []) : [];
   const kindMismatchConflict = Boolean(inspect?.conflict && manifest && inspect.conflict.existingKind !== manifest.kind);
 
   const canCommit = useMemo(() => {
     if (!inspect || !manifest || inspectLoading || committing) return false;
-    if (hasCommand && !trustCommand) return false;
+    if (hasCommand && (!trustCommand || !commandOverride.trim())) return false;
     if (kindMismatchConflict && conflictMode === "upgrade") return false;
     return true;
-  }, [inspect, manifest, inspectLoading, committing, hasCommand, trustCommand, kindMismatchConflict, conflictMode]);
+  }, [inspect, manifest, inspectLoading, committing, hasCommand, trustCommand, commandOverride, kindMismatchConflict, conflictMode]);
 
   const toggleCap = (cap: GalleryCapability): void => {
     setApprovedCaps((prev) => (prev.includes(cap) ? prev.filter((item) => item !== cap) : [...prev, cap]));
@@ -552,6 +722,9 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
         packagePath: inspect.packagePath,
         ...(declaredCaps.length > 0 ? { approvedCapabilities: approvedCaps } : {}),
         ...(hasCommand ? { trustCommand } : {}),
+        ...(hasCommand && commandOverride.trim() && commandOverride.trim() !== manifest?.service?.command?.trim()
+          ? { commandOverride: commandOverride.trim() }
+          : {}),
         conflictMode,
         ...(conflictMode === "upgrade" && inspect.conflict ? { targetAppId: inspect.conflict.existingAppId } : {}),
         source,
@@ -647,7 +820,46 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
                   <div className="gallery-security-content">
                     <strong>高风险提示：该作品包含本机启动命令</strong>
                     <p>当你手动点击「运行」时，平台会在托管目录中执行以下本地命令（导入后不会自动运行）：</p>
-                    <pre className="gallery-command-preview"><code>{manifest.service.command}</code></pre>
+                    {inspect.commandIssues && inspect.commandIssues.length > 0 ? (
+                      <>
+                        <div className="gallery-command-import-warn">
+                          <AlertTriangle size={13} />
+                          <div>
+                            <strong>检测到包内启动命令包含发布者的本机绝对路径</strong>，在本机直接运行可能会失败。
+                            {inspect.repairedCommand && (
+                              <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                                <button
+                                  type="button"
+                                  className="secondary-button compact-button"
+                                  onClick={() => setCommandOverride(inspect.repairedCommand!.suggestedCommand)}
+                                >
+                                  一键修复为便携命令
+                                </button>
+                                <span className="gallery-package-hint">
+                                  推荐：<code>{inspect.repairedCommand.suggestedCommand}</code>
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="field">
+                          <label htmlFor="gallery-import-command">导入后的启动命令（可手动调整，支持相对路径或 <code>{GALLERY_APP_DIR_PLACEHOLDER}</code>）</label>
+                          <input
+                            id="gallery-import-command"
+                            className="gallery-command-input"
+                            value={commandOverride}
+                            onChange={(e) => setCommandOverride(e.target.value)}
+                          />
+                          {liveImportCommandIssues.length > 0 && (
+                            <span className="field-error">
+                              当前命令仍含本机绝对路径：{liveImportCommandIssues.map((item) => item.path).join("、")}
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <pre className="gallery-command-preview"><code>{manifest.service.command}</code></pre>
+                    )}
                     {manifest.service.url && <div className="gallery-package-hint">服务/探活地址：<code>{manifest.service.url}</code></div>}
                     {manifest.service.runtimeHints && manifest.service.runtimeHints.length > 0 && (
                       <div className="gallery-package-hint">运行环境要求：{manifest.service.runtimeHints.join("、")}</div>

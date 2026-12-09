@@ -107,7 +107,7 @@ import { compactPath, type Artifact } from "./lib/content";
 import { composePickMessage } from "./lib/browser-pick";
 import { composePreviewSelectionMessage, type PreviewSelection } from "./lib/preview-selection";
 import { sendPreviewSelectionToSession } from "./lib/preview-selection-send";
-import { composeGalleryDevMessage, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
+import { composeGalleryDevMessage, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
 import { GalleryMenu } from "./components/GalleryMenu";
 import { GalleryWall } from "./components/GalleryWall";
@@ -1287,6 +1287,7 @@ export function App(): ReactNode {
       title: app.title,
       command: plan.command,
       cwd: plan.directory,
+      appDir: isManagedGalleryApp(app) ? app.workspace : plan.directory,
       ...(plan.url ? { url: plan.url } : {}),
       ...(plan.ownerPanelId ? { ownerPanelId: plan.ownerPanelId } : {})
     };
@@ -1558,6 +1559,42 @@ export function App(): ReactNode {
       }
     })();
   }, [focusedPaneId, activeSessionId, activeWorkspace, splitTree, settings, activeAgentId]);
+
+  /**
+   * 从「分享/发布到作品市场」弹窗一键把本机路径便携化问题交给 AI 自动修复并直接提交：
+   * 同工作区直接派发给当前会话，跨工作区则在作品工作区新建干净话题后自动提交，用户无需复制粘贴。
+   */
+  const fixGalleryPortabilityWithAi = useCallback((app: GalleryApp, prompt: string): void => {
+    setGalleryShareApp(undefined);
+    setGalleryWallOpen(false);
+    const targetId = focusedPaneId ?? activeSessionId;
+    const sameWorkspace = Boolean(activeWorkspace) && workspaceKey(activeWorkspace!) === workspaceKey(app.workspace);
+    void (async () => {
+      try {
+        let sessionId = sameWorkspace ? targetId : undefined;
+        if (!sessionId) {
+          if (!(await window.piDesktop.workspaceDirectoryExists(app.workspace))) {
+            throw new Error(`登记的工作区已失效：${app.workspace}\n目录不存在或已被移动。`);
+          }
+          const controller = new AbortController();
+          sessionId = await requestGallerySession({
+            workspace: app.workspace,
+            agentId: pickTopicAgentId(settings, activeAgentId),
+            requestId: crypto.randomUUID(),
+            signal: controller.signal,
+            timeoutMs: GALLERY_DEV_INJECT_TIMEOUT_MS,
+            send: (command) => window.piDesktop.send(command),
+            subscribe: (listener) => window.piDesktop.onRuntimeMessage(listener)
+          });
+        }
+        if (!sessionId) throw new Error("没有可用的目标会话");
+        await sendPreviewSelectionToSession(window.piDesktop, sessionId, prompt);
+        setGalleryToast(`已将「${app.title}」的便携路径问题交给 AI 自动修复，完成后重新上架即可。`);
+      } catch (error) {
+        setMessageActionError(`派发 AI 修复失败：${error instanceof Error ? error.message : String(error)}`);
+      }
+    })();
+  }, [focusedPaneId, activeSessionId, activeWorkspace, settings, activeAgentId]);
 
   // —— 面板作品向主会话派发内容（session.send 能力）——
   const dispatchFromPanelRef = useRef<(payload: { appId: string; title: string; workspace: string; request: { text: string; mode: "insert" | "send"; newSession?: boolean } }) => void>(() => {});
@@ -4206,7 +4243,13 @@ export function App(): ReactNode {
           onClose={() => setGalleryWallOpen(false)}
         />
       )}
-      {galleryShareApp && <GalleryShareDialog app={galleryShareApp} onClose={() => setGalleryShareApp(undefined)} />}
+      {galleryShareApp && (
+        <GalleryShareDialog
+          app={galleryShareApp}
+          onAskAiFix={fixGalleryPortabilityWithAi}
+          onClose={() => setGalleryShareApp(undefined)}
+        />
+      )}
       {galleryImportTarget && (
         <GalleryImportDialog
           packagePath={galleryImportTarget.packagePath}

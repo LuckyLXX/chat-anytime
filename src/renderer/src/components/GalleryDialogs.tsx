@@ -1,5 +1,6 @@
 import { Database, FolderOpen, LayoutGrid, Loader2, Pencil, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { detectHardcodedLocalPaths } from "../../../shared/gallery-command";
 import {
   GALLERY_CAPABILITIES,
   GALLERY_CAPABILITY_DESCRIPTIONS,
@@ -288,7 +289,7 @@ export function GalleryPublishDialog({ initial, workspace, models, onSubmit, onC
   // 全屏弹层登记：预览面板里的内置浏览器是原生 WebContentsView，永远浮在 DOM 之上。
   useOverlayLayer(true);
 
-  const availableModels = (models ?? []).filter((item) => item.configured && item.enabled !== false);
+  const availableModels = (models ?? []).filter((item) => item.configured && item.enabled !== false && item.providerEnabled !== false);
   const selectedModelMeta = availableModels.find((item) => `${item.provider}/${item.id}` === aiModel);
   const thinkingChoices: readonly ThinkingLevel[] = selectedModelMeta
     ? supportedThinkingLevels(selectedModelMeta.thinkingLevelMap, selectedModelMeta.reasoning)
@@ -351,6 +352,7 @@ export function GalleryPublishDialog({ initial, workspace, models, onSubmit, onC
    * 与登记对话框必须说同一句话，否则模型转述的原因和用户看到的对不上。
    */
   const panelServicePairError = kind === "panel" ? galleryPanelServicePairError(command, url) : undefined;
+  const commandLocalPathIssues = kind !== "file" ? detectHardcodedLocalPaths(command) : [];
   const blocked = !title.trim() || !path.trim() || Boolean(panelServicePairError);
 
   function submit(event: FormEvent): void {
@@ -460,7 +462,12 @@ export function GalleryPublishDialog({ initial, workspace, models, onSubmit, onC
           )}
           {kind === "server" && (
             <>
-              <label>启动命令（可选）<input value={command} placeholder="如：npm run dev（后台进程里前台长期运行，不用 start / pythonw 这类启动器）" onChange={(event) => setCommand(event.target.value)} /></label>
+              <label>启动命令（可选）<input value={command} placeholder="如：npm run dev 或 node &quot;${APP_DIR}/server.mjs&quot;（勿写本机绝对路径）" onChange={(event) => setCommand(event.target.value)} /></label>
+              {commandLocalPathIssues.length > 0 && (
+                <span className="gallery-dialog-hint">
+                  提示：命令包含本机绝对路径（<code>{commandLocalPathIssues[0]!.path}</code>），发布到作品市场时他人机器路径可能不匹配；建议改用相对路径或 <code>{"${APP_DIR}"}</code> 占位符。
+                </span>
+              )}
               <label>服务地址（可选）<input value={url} placeholder="如：http://localhost:5173" onChange={(event) => setUrl(event.target.value)} /></label>
               <label className="gallery-panel-ontop">
                 <input type="checkbox" checked={backgroundOnly} onChange={(event) => setBackgroundOnly(event.target.checked)} /> 纯后台服务（不打开页面）
@@ -479,7 +486,12 @@ export function GalleryPublishDialog({ initial, workspace, models, onSubmit, onC
           {kind === "panel" && (
             <>
               <span className="gallery-dialog-hint">本地服务（可选，下面两项成对填写；都不填 = 面板不依赖平台托管的服务）</span>
-              <label>① 启动命令<input value={command} placeholder="如：node bridge.mjs（前台长期运行，在入口所在目录执行）" onChange={(event) => setCommand(event.target.value)} /></label>
+              <label>① 启动命令<input value={command} placeholder="如：node bridge.mjs（建议用相对路径或 ${APP_DIR}，在入口所在目录执行）" onChange={(event) => setCommand(event.target.value)} /></label>
+              {commandLocalPathIssues.length > 0 && (
+                <span className="gallery-dialog-hint">
+                  提示：命令包含本机绝对路径（<code>{commandLocalPathIssues[0]!.path}</code>），发布到市场时建议改用相对路径或 <code>{"${APP_DIR}"}</code>。
+                </span>
+              )}
               <label>② 探活地址（不是面板页面地址）<input value={url} placeholder="如：http://127.0.0.1:8791/api/health（平台只连它判断就绪）" onChange={(event) => setUrl(event.target.value)} /></label>
               {/* 报错复用现成的红字样式（.gallery-cover-error），不新增 CSS/主题钩子；
                   role="alert" 让读屏软件在字段变化时把这句话念出来。 */}
@@ -584,7 +596,7 @@ export function GalleryEditDialog({ app, models, onSubmit, onClose }: {
   const [aiThinkingLevel, setAiThinkingLevel] = useState<ThinkingLevel | "">(app.aiThinkingLevel ?? "");
   useOverlayLayer(true);
 
-  const availableModels = (models ?? []).filter((item) => item.configured && item.enabled !== false);
+  const availableModels = (models ?? []).filter((item) => item.configured && item.enabled !== false && item.providerEnabled !== false);
   const selectedModelMeta = availableModels.find((item) => `${item.provider}/${item.id}` === aiModel);
   const thinkingChoices: readonly ThinkingLevel[] = selectedModelMeta
     ? supportedThinkingLevels(selectedModelMeta.thinkingLevelMap, selectedModelMeta.reasoning)
@@ -633,6 +645,7 @@ export function GalleryEditDialog({ app, models, onSubmit, onClose }: {
   };
 
   const panelServicePairError = app.kind === "panel" ? galleryPanelServicePairError(command, url) : undefined;
+  const editCommandLocalPathIssues = app.kind !== "file" ? detectHardcodedLocalPaths(command) : [];
   const blocked = !title.trim() || Boolean(panelServicePairError);
 
   function submit(event: FormEvent): void {
@@ -710,7 +723,12 @@ export function GalleryEditDialog({ app, models, onSubmit, onClose }: {
           )}
           {app.kind === "server" && (
             <>
-              <label>启动命令（可选）<input value={command} placeholder="如：npm run dev" onChange={(event) => setCommand(event.target.value)} /></label>
+              <label>启动命令（可选）<input value={command} placeholder="如：npm run dev 或 node &quot;${APP_DIR}/server.mjs&quot;" onChange={(event) => setCommand(event.target.value)} /></label>
+              {editCommandLocalPathIssues.length > 0 && (
+                <span className="gallery-dialog-hint">
+                  提示：命令包含本机绝对路径（<code>{editCommandLocalPathIssues[0]!.path}</code>），分享/发布到市场时建议改用相对路径或 <code>{"${APP_DIR}"}</code>。
+                </span>
+              )}
               <label>服务地址（可选）<input value={url} placeholder="如：http://localhost:5173" onChange={(event) => setUrl(event.target.value)} /></label>
               <label className="gallery-panel-ontop">
                 <input type="checkbox" checked={backgroundOnly} onChange={(event) => setBackgroundOnly(event.target.checked)} /> 纯后台服务（不打开页面）
@@ -720,7 +738,12 @@ export function GalleryEditDialog({ app, models, onSubmit, onClose }: {
           {app.kind === "panel" && (
             <>
               <span className="gallery-dialog-hint">本地服务（可选，两项成对填写；清空两项 = 不依赖平台托管服务）</span>
-              <label>① 启动命令<input value={command} placeholder="如：node bridge.mjs" onChange={(event) => setCommand(event.target.value)} /></label>
+              <label>① 启动命令<input value={command} placeholder="如：node bridge.mjs 或 node &quot;${APP_DIR}/bridge.mjs&quot;" onChange={(event) => setCommand(event.target.value)} /></label>
+              {editCommandLocalPathIssues.length > 0 && (
+                <span className="gallery-dialog-hint">
+                  提示：命令包含本机绝对路径（<code>{editCommandLocalPathIssues[0]!.path}</code>），分享/发布到市场时建议改用相对路径或 <code>{"${APP_DIR}"}</code>。
+                </span>
+              )}
               <label>② 探活地址（不是面板页面地址）<input value={url} placeholder="如：http://127.0.0.1:8791/api/health" onChange={(event) => setUrl(event.target.value)} /></label>
               {panelServicePairError && <p className="gallery-cover-error" role="alert">{panelServicePairError}</p>}
               <div className="gallery-cap-group">

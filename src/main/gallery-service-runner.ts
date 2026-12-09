@@ -1,6 +1,9 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
+  expandGalleryServiceCommand
+} from "../shared/gallery-command.js";
+import {
   GALLERY_SERVICE_LOG_TAIL_CHARS,
   GALLERY_SERVICE_WAIT_MS,
   MAX_GALLERY_SERVICE_RECORDS,
@@ -47,7 +50,7 @@ export interface GalleryServiceProcessHandle {
   kill(): void;
 }
 
-export type GalleryServiceLauncher = (command: string, cwd: string) => GalleryServiceProcessHandle;
+export type GalleryServiceLauncher = (command: string, cwd: string, extraEnv?: Record<string, string>) => GalleryServiceProcessHandle;
 
 /** 起服务的入参（形状在 shared 层：渲染端与主进程用同一份）。 */
 export type GalleryServiceStartInput = GalleryServiceStartRequest;
@@ -74,6 +77,8 @@ export interface GalleryServiceRunnerDeps {
   stopGraceMs?: number;
   /** 内部环形缓冲上限（字符）。 */
   logBufferChars?: number;
+  /** 运行时平台（缺省 `process.platform`；用于展开 `${APP_DIR}` 路径分隔符，单测可注入）。 */
+  platform?: NodeJS.Platform;
 }
 
 /** 内部日志环形缓冲（比推给渲染端的尾部更长，启动早期输出不会一上来就被挤掉）。 */
@@ -109,6 +114,8 @@ interface Entry {
   claimSeq: number;
   /** spawn 的异步错误（ENOENT 之类）：就绪前失败时要把原始原因带给用户。 */
   launchError?: string;
+  /** 作品根目录（用于重启时沿用 `PIDESKTOP_APP_DIR` 与 `${APP_DIR}` 语义）。 */
+  appDir?: string;
 }
 
 /**
@@ -373,11 +380,11 @@ export function createShellLauncher(
   const env = options.env ?? process.env;
   const legacyEncodings = options.legacyEncodings ?? defaultServiceLegacyEncodings(platform);
   const shell = resolveShellCommand({ shell: options.shell, platform, env });
-  return (command, cwd) => {
+  return (command, cwd, extraEnv) => {
     const invocation = shellServiceInvocation(shell.file, command);
     const child = spawn(shell.file, invocation.args, {
       cwd,
-      env: { ...env, ...(invocation.env ?? {}) },
+      env: { ...env, ...(extraEnv ?? {}), ...(invocation.env ?? {}) },
       windowsHide: true,
       // POSIX：新进程组 ⇒ kill(-pid) 能整组回收；Windows：taskkill /T 已够，不需要 detached。
       detached: platform !== "win32",
@@ -468,6 +475,7 @@ export class GalleryServiceRunner {
   private readonly logBufferChars: number;
   private readonly waitMs: number;
   private readonly stopGraceMs: number;
+  private readonly platform: NodeJS.Platform;
 
   constructor(private readonly deps: GalleryServiceRunnerDeps) {
     this.now = deps.now ?? (() => Date.now());
@@ -475,6 +483,7 @@ export class GalleryServiceRunner {
     // 就绪预算与作品「运行」的既有口径同一个常量（30 秒）；测试通过注入整段替换。
     this.waitMs = deps.waitMs ?? GALLERY_SERVICE_WAIT_MS;
     this.stopGraceMs = Math.max(1, deps.stopGraceMs ?? GALLERY_SERVICE_STOP_GRACE_MS);
+    this.platform = deps.platform ?? process.platform;
   }
 
   /** 看板数据：活着的在前（按启动时间），已结束的在后（最近结束的在前）。 */
@@ -510,7 +519,7 @@ export class GalleryServiceRunner {
     if (!input.command.trim()) return { ok: false, message: "启动命令为空：作品没登记 command，无法在后台起服务。" };
     if (this.disposed) return { ok: false, message: `${GALLERY_SERVICE_DISPOSED_MESSAGE}（「${title}」没有启动）` };
 
-    const signature = [input.command.trim(), input.cwd.trim(), input.url?.trim() ?? "", input.ownerPanelId?.trim() ?? ""].join("\u0000");
+    const signature = [input.command.trim(), input.cwd.trim(), input.appDir?.trim() ?? "", input.url?.trim() ?? "", input.ownerPanelId?.trim() ?? ""].join("\u0000");
     const pending = this.inflight.get(input.appId);
     // 同一份请求已经在途（快速双击「运行」）：合流，绝不再 spawn 一个。合流的第二方拿到
     // 的是**同一份回执**（其中的 `reused` 反映的是那次真实启动，不是「它自己复用了」）。
@@ -553,6 +562,7 @@ export class GalleryServiceRunner {
       command: entry.record.command,
       cwd: entry.record.cwd
     };
+    if (entry.appDir) input.appDir = entry.appDir;
     if (entry.record.url) input.url = entry.record.url;
     if (entry.record.ownerPanelId) input.ownerPanelId = entry.record.ownerPanelId;
     // 重启也带 owner 认领：面板在「停旧 → 等退出」这段里关掉时，也不能旧着两条腿起新进程。
@@ -777,8 +787,10 @@ export class GalleryServiceRunner {
 
   /** start 的真实现（只在 appId 队列里跑，内部绝不再入队——那会自己等自己）。 */
   private async startLocked(input: GalleryServiceStartInput, claimId?: string): Promise<GalleryServiceStartResult> {
-    const command = input.command.trim();
+    const rawCommand = input.command.trim();
     const cwd = input.cwd.trim();
+    const appDir = input.appDir?.trim() || cwd;
+    const command = expandGalleryServiceCommand(rawCommand, { cwd, appDir, platform: this.platform });
     const title = input.title.trim() || "作品服务";
     if (this.disposed) return { ok: false, message: `${GALLERY_SERVICE_DISPOSED_MESSAGE}（「${title}」没有启动）` };
     if (!command) return { ok: false, message: "启动命令为空：作品没登记 command，无法在后台起服务。" };
@@ -855,16 +867,21 @@ export class GalleryServiceRunner {
     };
     if (input.url) record.url = input.url;
     if (input.ownerPanelId) record.ownerPanelId = input.ownerPanelId;
-    const entry: Entry = { record, buffer: "", stopping: false, exitWaiters: [], settled: false, claimSeq: 1 };
+    const entry: Entry = { record, buffer: "", stopping: false, exitWaiters: [], settled: false, claimSeq: 1, appDir };
     // 登记新记录前先清掉同作品**已结束**的旧记录：看板上一个作品永远只有一行。
     // 没有这一步时，每次「停止 → 再运行」都会留下上一轮的「已停止 / 启动失败」行，
     // 同一作品跑几次就叠几行（用户 2026-11-25 报的就是这个「没有保证唯一」）。
     this.releaseDeadForApp(input.appId);
     this.entries.set(record.id, entry);
 
+    const serviceEnv: Record<string, string> = {
+      PIDESKTOP_APP_DIR: appDir,
+      PIDESKTOP_SERVICE_CWD: cwd
+    };
+
     let handle: GalleryServiceProcessHandle;
     try {
-      handle = this.deps.launch(command, cwd);
+      handle = this.deps.launch(command, cwd, serviceEnv);
     } catch (error) {
       record.status = "failed";
       record.endedAt = this.now();

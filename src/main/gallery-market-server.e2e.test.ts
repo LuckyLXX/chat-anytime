@@ -235,4 +235,40 @@ describe("自托管作品市场服务端 ↔ 桌面端真实 HTTP 端到端闭�
     expect(body.ok).toBe(true);
     expect(body.data.slug).toBe("form-work");
   });
+
+  it("服务端拒绝启动命令携带发布者本机绝对路径的包，放行 ${APP_DIR} 便携命令包", async () => {
+    const { baseUrl } = await startTestMarket();
+    const ws = tempDir("srv-mkt-ws-");
+    writeFileSync(join(ws, "server.mjs"), "console.log('ok')", "utf8");
+    const srvApp: GalleryApp = {
+      id: "srv-mkt-1",
+      title: "便携服务作品",
+      kind: "server",
+      workspace: ws,
+      entry: ".",
+      command: `cd /d "${ws}" && node "${join(ws, "server.mjs")}"`,
+      url: "http://127.0.0.1:8788",
+      createdAt: 1,
+      updatedAt: 1
+    };
+
+    // 导出自动便携化为 ${APP_DIR}，服务端应放行上架
+    const cleanOut = join(tempDir("srv-mkt-out-"), "portable-1.0.0.catapp");
+    await exportGalleryPackage({
+      app: srvApp,
+      options: { appId: srvApp.id, slug: "portable-service", version: "1.0.0", title: "便携服务作品" },
+      outputPath: cleanOut,
+      thumbsDir: tempDir("srv-mkt-thumbs-")
+    });
+    const okUpload = await marketUploadPackage(baseUrl, readFileSync(cleanOut));
+    expect(okUpload.slug).toBe("portable-service");
+
+    // 伪造一个把发布者本机盘符硬编码进 service.command 的包：服务端必须拒绝
+    const badZip = await JSZip.loadAsync(readFileSync(cleanOut));
+    const manifest = JSON.parse(await badZip.file("pidesktop-work.json")!.async("string")) as Record<string, unknown>;
+    (manifest.service as Record<string, unknown>).command = 'node "D:\\MyLocalPC\\works\\server.mjs"';
+    badZip.file("pidesktop-work.json", JSON.stringify(manifest, null, 2));
+    const badBytes = await badZip.generateAsync({ type: "nodebuffer" });
+    await expect(marketUploadPackage(baseUrl, badBytes, { overwrite: true })).rejects.toThrow("本机绝对路径");
+  });
 });

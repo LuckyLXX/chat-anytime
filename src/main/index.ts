@@ -2118,6 +2118,8 @@ function normalizeServiceRequest(input: unknown): GalleryServiceStartRequest | u
   const cwd = text(record.cwd);
   if (!appId || !command || !cwd) return undefined;
   const request: GalleryServiceStartRequest = { appId, title: title || "作品服务", command, cwd };
+  const appDir = text(record.appDir);
+  if (appDir) request.appDir = appDir;
   const url = text(record.url);
   if (url) request.url = url;
   const ownerPanelId = text(record.ownerPanelId);

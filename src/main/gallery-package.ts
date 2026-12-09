@@ -11,6 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import JSZip from "jszip";
 import {
@@ -20,6 +21,12 @@ import {
   type GalleryApp,
   type GalleryCapability
 } from "../shared/gallery.js";
+import {
+  detectHardcodedLocalPaths,
+  sanitizeGalleryCommandForPackage,
+  suggestRepairedImportCommand,
+  type GalleryCommandSanitizeResult
+} from "../shared/gallery-command.js";
 import {
   classifyPackageSecurity,
   findPackageConflict,
@@ -51,6 +58,7 @@ import {
   type GalleryImportCommitOptions,
   type GalleryImportCommitResult,
   type GalleryImportInspectResult,
+  type GalleryScriptPathWarning,
   type GalleryWorkManifest,
   type GalleryWorkManifestFile
 } from "../shared/gallery-package.js";
@@ -73,6 +81,7 @@ interface ExportScanOutcome {
   rootMode: GalleryExportRootMode;
   canSwitchToWorkspace: boolean;
   packageRoot: string;
+  rawPackageRoot: string;
   entryInPackage: string;
   files: ScannedFile[];
   totalBytes: number;
@@ -81,6 +90,150 @@ interface ExportScanOutcome {
   runtimeHints: string[];
   readmePath?: string;
   limitError?: string;
+}
+
+const SCRIPT_SCAN_MAX_BYTES = 256 * 1024;
+const SCRIPT_SCAN_MAX_WARNINGS = 20;
+const DEDICATED_SCRIPT_EXTS = new Set([".bat", ".cmd", ".ps1", ".sh", ".bash", ".zsh"]);
+const CODE_SCRIPT_EXTS = new Set([".bat", ".cmd", ".ps1", ".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts"]);
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function buildLiteralPathMatcher(rootPath: string): RegExp | undefined {
+  const clean = rootPath.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
+  // 忽略太短的根路径（如 "/" 或 "C:"），避免误报
+  if (!clean || clean.length < 4) return undefined;
+  const parts = clean.split("/").filter(Boolean);
+  if (parts.length < 2) return undefined;
+  const prefix = clean.startsWith("/") ? "/" : "";
+  const source = `${escapeRegExp(prefix)}${parts.map(escapeRegExp).join("[\\\\/]+")}`;
+  const isWin = /^[a-zA-Z]:/u.test(clean);
+  return new RegExp(`${source}(?=$|[\\\\/\\s"'\`;,&|<>()])`, isWin ? "iu" : "u");
+}
+
+/** 计算作品运行时启动命令所在的目录（panel 切整个工作区打包时为入口所在子目录，其余为 packageRoot）。 */
+function resolveServiceCwdForExport(app: GalleryApp, scan: Pick<ExportScanOutcome, "packageRoot" | "entryInPackage">): string {
+  if (app.kind === "panel" && scan.entryInPackage.includes("/")) {
+    return dirname(resolve(scan.packageRoot, ...scan.entryInPackage.split("/")));
+  }
+  return scan.packageRoot;
+}
+
+/** 扫描即将打包的脚本与 package.json 中是否硬编码了发布者本机绝对路径，给出行级预警。 */
+function scanPackagedScriptsForLocalPaths(
+  files: readonly ScannedFile[],
+  roots: { packageRoot: string; rawPackageRoot: string; workspaceRoot: string }
+): GalleryScriptPathWarning[] {
+  let userHome = "";
+  try {
+    userHome = homedir();
+  } catch {
+    userHome = "";
+  }
+
+  const rootMatchers: RegExp[] = [];
+  const seenRoots = new Set<string>();
+  for (const candidate of [roots.packageRoot, roots.rawPackageRoot, roots.workspaceRoot, userHome]) {
+    const key = candidate.trim().replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+    if (!key || seenRoots.has(key)) continue;
+    seenRoots.add(key);
+    const matcher = buildLiteralPathMatcher(candidate);
+    if (matcher) rootMatchers.push(matcher);
+  }
+
+  const warnings: GalleryScriptPathWarning[] = [];
+  const seen = new Set<string>();
+  const pushWarning = (file: string, line: number, path: string): void => {
+    const key = `${file}:${line}:${path.toLowerCase()}`;
+    if (seen.has(key) || warnings.length >= SCRIPT_SCAN_MAX_WARNINGS) return;
+    seen.add(key);
+    warnings.push({ file, line, path });
+  };
+
+  for (const file of files) {
+    if (warnings.length >= SCRIPT_SCAN_MAX_WARNINGS) break;
+    if (file.size <= 0 || file.size > SCRIPT_SCAN_MAX_BYTES) continue;
+    const lowerRel = file.relativePath.toLowerCase();
+    const baseName = lowerRel.split("/").pop() ?? "";
+    const ext = extname(baseName);
+    if (/\.(?:test|spec)\.[^.]+$/u.test(baseName)) continue;
+
+    const isPackageJson = baseName === "package.json";
+    const isDedicatedScript = DEDICATED_SCRIPT_EXTS.has(ext);
+    const isCodeScript = CODE_SCRIPT_EXTS.has(ext);
+    if (!isPackageJson && !isCodeScript) continue;
+
+    let content: string;
+    try {
+      content = readFileSync(file.absolutePath, "utf8");
+    } catch {
+      continue;
+    }
+
+    if (isPackageJson) {
+      try {
+        const parsed = JSON.parse(content) as { scripts?: Record<string, unknown> };
+        if (parsed.scripts && typeof parsed.scripts === "object") {
+          const lines = content.split(/\r?\n/u);
+          for (const [scriptName, scriptCmd] of Object.entries(parsed.scripts)) {
+            if (typeof scriptCmd !== "string") continue;
+            const issues = detectHardcodedLocalPaths(scriptCmd, { ignoredDirs: PACKAGE_IGNORED_DIRS });
+            if (issues.length === 0) continue;
+            const lineIdx = lines.findIndex((ln) => ln.includes(`"${scriptName}"`));
+            for (const issue of issues) {
+              pushWarning(file.relativePath, lineIdx >= 0 ? lineIdx + 1 : 1, issue.path);
+            }
+          }
+        }
+      } catch {
+        // 非标准 JSON 跳过
+      }
+      continue;
+    }
+
+    const lines = content.split(/\r?\n/u);
+    for (let i = 0; i < lines.length && warnings.length < SCRIPT_SCAN_MAX_WARNINGS; i += 1) {
+      const lineText = lines[i] ?? "";
+      const trimmedLine = lineText.trim();
+      if (!trimmedLine) continue;
+      // 跳过纯注释行
+      if (isDedicatedScript && (/^(?:#|::|rem\b)/iu.test(trimmedLine))) continue;
+      if (!isDedicatedScript && /^(?:\/\/|\/\*|\*|#)/u.test(trimmedLine)) continue;
+
+      let matchedLiteral = false;
+      for (const matcher of rootMatchers) {
+        const hit = matcher.exec(lineText);
+        if (hit?.[0]) {
+          pushWarning(file.relativePath, i + 1, hit[0]);
+          matchedLiteral = true;
+          break;
+        }
+      }
+      if (!matchedLiteral && isDedicatedScript) {
+        const issues = detectHardcodedLocalPaths(lineText, { ignoredDirs: PACKAGE_IGNORED_DIRS });
+        for (const issue of issues) {
+          pushWarning(file.relativePath, i + 1, issue.path);
+        }
+      }
+    }
+  }
+
+  return warnings;
+}
+
+function sanitizeCommandForExport(app: GalleryApp, scan: ExportScanOutcome): GalleryCommandSanitizeResult | undefined {
+  if (app.kind !== "server" && app.kind !== "panel") return undefined;
+  const raw = app.command?.trim();
+  if (!raw) return undefined;
+  return sanitizeGalleryCommandForPackage(raw, {
+    packageRoot: scan.packageRoot,
+    rawPackageRoot: scan.rawPackageRoot,
+    workspaceRoot: app.workspace,
+    serviceCwd: resolveServiceCwdForExport(app, scan),
+    ignoredDirs: PACKAGE_IGNORED_DIRS
+  });
 }
 
 function sha256Hex(data: Buffer): string {
@@ -247,6 +400,7 @@ function scanPackageSource(app: GalleryApp, requestedMode?: GalleryExportRootMod
     rootMode: spec.rootMode,
     canSwitchToWorkspace: spec.canSwitchToWorkspace,
     packageRoot: realRoot,
+    rawPackageRoot: packageRoot,
     entryInPackage: spec.entryInPackage,
     files,
     totalBytes,
@@ -268,6 +422,13 @@ export function previewGalleryExport(input: {
   const { app, thumbsDir, bundledDir, rootMode } = input;
   const scan = scanPackageSource(app, rootMode);
   const cover = resolveCoverAsset(app, thumbsDir, bundledDir);
+  const commandCheck = sanitizeCommandForExport(app, scan);
+  const scriptPathWarnings = scanPackagedScriptsForLocalPaths(scan.files, {
+    packageRoot: scan.packageRoot,
+    rawPackageRoot: scan.rawPackageRoot,
+    workspaceRoot: app.workspace
+  });
+  const runtimeHints = detectRuntimeHints(scan.packageRoot, commandCheck?.suggestedCommand ?? app.command);
   return {
     appId: app.id,
     defaultSlug: app.package?.slug ?? suggestWorkSlug(app.title, app.id),
@@ -282,11 +443,13 @@ export function previewGalleryExport(input: {
     totalBytes: scan.totalBytes,
     skippedDirs: scan.skippedDirs,
     skippedSensitiveFiles: scan.skippedSensitiveFiles,
-    runtimeHints: scan.runtimeHints,
+    runtimeHints,
     hasCover: Boolean(cover),
     hasReadme: Boolean(scan.readmePath),
     hasCommand: Boolean(app.command?.trim()),
     capabilities: app.capabilities ? [...app.capabilities] : [],
+    ...(commandCheck ? { commandCheck } : {}),
+    ...(scriptPathWarnings.length > 0 ? { scriptPathWarnings } : {}),
     ...(scan.limitError ? { limitError: scan.limitError } : {})
   };
 }
@@ -351,9 +514,33 @@ export async function exportGalleryPackage(input: {
   }
 
   const tags = (options.tags ?? app.tags ?? []).map((item) => item.trim()).filter(Boolean).slice(0, 8);
-  const runtimeHints = (options.runtimeHints ?? scan.runtimeHints).map((item) => item.trim()).filter(Boolean).slice(0, 8);
   const description = options.description?.trim() || app.description?.trim() || undefined;
   const author = options.author?.trim() || undefined;
+
+  // 便携化启动命令：显式传 options.command 时采用编辑值；否则自动去除/替换指向打包目录的本机路径。
+  let exportedCommand: string | undefined;
+  if (app.kind === "server" || app.kind === "panel") {
+    if (options.command !== undefined) {
+      exportedCommand = options.command.trim() || undefined;
+    } else if (app.command?.trim()) {
+      exportedCommand = sanitizeCommandForExport(app, scan)?.suggestedCommand || app.command.trim();
+    }
+    if (exportedCommand && options.allowLocalPaths !== true) {
+      const issues = detectHardcodedLocalPaths(exportedCommand, {
+        packageRoot: scan.packageRoot,
+        workspaceRoot: app.workspace,
+        ignoredDirs: PACKAGE_IGNORED_DIRS
+      });
+      if (issues.length > 0) {
+        const previewPaths = issues.slice(0, 3).map((item) => item.path).join("、");
+        throw new Error(
+          `启动命令仍包含本机绝对路径或被排除目录（${previewPaths}），他人下载后将无法运行；请改用相对路径或 \${APP_DIR} 占位符后再打包`
+        );
+      }
+    }
+  }
+
+  const runtimeHints = (options.runtimeHints ?? detectRuntimeHints(scan.packageRoot, exportedCommand)).map((item) => item.trim()).filter(Boolean).slice(0, 8);
 
   const manifest: GalleryWorkManifest = {
     schemaVersion: 1,
@@ -368,10 +555,10 @@ export async function exportGalleryPackage(input: {
     ...(coverName ? { cover: coverName } : {}),
     ...(app.kind === "panel" && app.panel ? { panel: app.panel } : {}),
     ...(app.kind === "panel" && app.capabilities && app.capabilities.length > 0 ? { capabilities: app.capabilities } : {}),
-    ...((app.kind === "server" || app.kind === "panel") && (app.command || app.url || app.runMode || runtimeHints.length > 0)
+    ...((app.kind === "server" || app.kind === "panel") && (exportedCommand || app.url || app.runMode || runtimeHints.length > 0)
       ? {
           service: {
-            ...(app.command ? { command: app.command } : {}),
+            ...(exportedCommand ? { command: exportedCommand } : {}),
             ...(app.url ? { url: app.url } : {}),
             ...(app.kind === "server" && app.runMode ? { runMode: app.runMode } : {}),
             ...(runtimeHints.length > 0 ? { runtimeHints } : {})
@@ -575,6 +762,11 @@ export async function inspectGalleryPackage(input: {
   const verified = await readAndVerifyArchive(input.packagePath);
   const securityLevel = classifyPackageSecurity(verified.manifest);
   const conflict = findPackageConflict(input.existingApps, verified.manifest.slug, input.marketBaseUrl);
+  const rawCommand = verified.manifest.service?.command?.trim();
+  const commandIssues = rawCommand ? detectHardcodedLocalPaths(rawCommand, { ignoredDirs: PACKAGE_IGNORED_DIRS }) : [];
+  const repairedCommand = commandIssues.length > 0
+    ? suggestRepairedImportCommand(rawCommand, verified.manifest.integrity.files.map((item) => item.path))
+    : undefined;
   return {
     packagePath: input.packagePath,
     packageSha256: verified.packageSha256,
@@ -585,7 +777,9 @@ export async function inspectGalleryPackage(input: {
     ...(verified.cover ? { coverDataUrl: `data:${verified.cover.mime};base64,${verified.cover.data.toString("base64")}` } : {}),
     ...(verified.readme ? { readme: verified.readme } : {}),
     securityLevel,
-    ...(conflict ? { conflict } : {})
+    ...(conflict ? { conflict } : {}),
+    ...(commandIssues.length > 0 ? { commandIssues } : {}),
+    ...(repairedCommand ? { repairedCommand } : {})
   };
 }
 
@@ -681,6 +875,9 @@ export async function commitGalleryPackageImport(input: {
   }
 
   const source: "imported" | "market" = options.source === "market" ? "market" : "imported";
+  const resolvedCommand = manifest.service?.command
+    ? (options.commandOverride?.trim() || manifest.service.command)
+    : undefined;
   const app: GalleryApp = {
     id: appId,
     title: manifest.title,
@@ -688,7 +885,7 @@ export async function commitGalleryPackageImport(input: {
     kind: manifest.kind,
     workspace: targetDir,
     entry: manifest.entry,
-    ...(manifest.service?.command ? { command: manifest.service.command } : {}),
+    ...(resolvedCommand ? { command: resolvedCommand } : {}),
     ...(manifest.service?.url ? { url: manifest.service.url } : {}),
     ...(manifest.kind === "server" && manifest.service?.runMode === "background" ? { runMode: "background" } : {}),
     ...(manifest.kind === "panel" && manifest.panel ? { panel: manifest.panel } : {}),

@@ -12,6 +12,9 @@ import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent
 import { Type } from "typebox";
 import type { GalleryApp, GalleryDraft, GalleryKind } from "../shared/protocol.js";
 import {
+  detectHardcodedLocalPaths
+} from "../shared/gallery-command.js";
+import {
   GALLERY_CAPABILITY_LABELS,
   GALLERY_KIND_LABELS,
   galleryPanelServicePairError,
@@ -150,6 +153,13 @@ export function publishReceipt(input: PublishReceiptInput): string {
     lines.push(`已授权底座能力：${app.capabilities.map((cap) => `${GALLERY_CAPABILITY_LABELS[cap]}（${cap}）`).join("、")}。`);
   }
   if (input.coverNote) lines.push(input.coverNote);
+  if (app.command) {
+    const pathIssues = detectHardcodedLocalPaths(app.command);
+    if (pathIssues.length > 0) {
+      const sample = pathIssues.slice(0, 2).map((item) => item.path).join("、");
+      lines.push(`提示：启动命令包含本机绝对路径（${sample}），后续打包发布到作品市场时他人可能无法运行；建议改为相对路径或 \${APP_DIR} 占位符。`);
+    }
+  }
   lines.push(`作品池现有 ${total} 个，可在顶栏「作品」下拉或空会话的作品墙里运行/继续开发。`);
   return lines.join("\n");
 }
@@ -189,7 +199,7 @@ export function buildGalleryTools(ctx: GalleryToolContext): ToolDefinition[] {
         kind: Type.String({ description: "file = 入口文件（单文件网页）；server = 目录 + 启动命令/地址；panel = 网页开成独立小窗口" }),
         path: Type.String({ description: "入口文件或项目目录（相对工作区或绝对）；path 是目录时用 entry 指明目录内的页面" }),
         entry: Type.Optional(Type.String({ description: "kind=file/panel：path 为目录时的最终入口（相对 path，不能越界）；kind=server 禁止传" })),
-        command: Type.Optional(Type.String({ description: "kind=server：启动命令（非交互、前台长期运行）；kind=panel：本地服务启动命令——须与 url 成对" })),
+        command: Type.Optional(Type.String({ description: "kind=server：启动命令（非交互、前台长期运行；请用相对路径或 ${APP_DIR}，勿硬编码本机绝对路径）；kind=panel：本地服务启动命令——须与 url 成对" })),
         url: Type.Optional(Type.String({ description: "kind=server：服务地址（也用于探活）；kind=panel：探活地址——须与 command 成对" })),
         runMode: Type.Optional(Type.String({ description: "kind=server：page（缺省，就绪后打开页面）/ background（纯后台服务：反代 / API / 给别的程序用，只起进程不打开页面）" })),
         panel: Type.Optional(Type.Object({ width: Type.Optional(Type.Number()), height: Type.Optional(Type.Number()), alwaysOnTop: Type.Optional(Type.Boolean()), mode: Type.Optional(Type.String({ description: "窗口形态：window（缺省，系统边框窗口）| pet（桌宠，透明无边框固定尺寸）| drawer（贴边抽屉）" })), edge: Type.Optional(Type.String({ description: "drawer 专用：贴哪条边 left/right/top/bottom，缺省 right" })) }, { description: "kind=panel：窗口形态与尺寸（可选）" })),
