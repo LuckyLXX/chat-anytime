@@ -46,5 +46,11 @@ docs/pi-upstream-issue-nul-redirect.md
 docs/plans/2026-09-11-右侧-Markdown-预览性能与体验优化（借鉴-dock-markdown）.md
 __pycache__/
 
+# 吉祥物「图卡」生图草稿与中间素材（约 130MB，代码无引用，本地保留不入库）
+mascot-drafts/
+
+# ripgrep / 原生工具崩溃转储
+*.stackdump
+
 # 裁剪版离线 draw.io 前端资源（由 scripts/prepare-drawio-assets.mjs 生成，打包时自动准备）
 resources/drawio/
