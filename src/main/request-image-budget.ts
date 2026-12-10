@@ -318,18 +318,7 @@ export async function applyImageBudget(context: Context, deps: ImageBudgetDeps):
       stats: { bytesBefore: 0, bytesAfter: 0, imagesTotal: 0, imagesDownsampled: 0, imagesOmitted: 0, budget: IMAGE_TOTAL_BUDGET_BYTES }
     };
   }
-  // 先比满额预算：不超就免去自适应预算的全文扫描（纯文本/小图会话的常见路径）。
-  if (bytesBefore <= IMAGE_TOTAL_BUDGET_BYTES) {
-    const budget = imageBudgetForContext(context);
-    if (bytesBefore <= budget) {
-      return {
-        context,
-        stats: { bytesBefore, bytesAfter: bytesBefore, imagesTotal: refs.length, imagesDownsampled: 0, imagesOmitted: 0, budget }
-      };
-    }
-  }
-  // 自适应预算：文本越大的会话留给图片的空间越小（实测大工具流会话文本可达 2MB，
-  // 若图片仍按满额 6MB 保留，加上文本就会重新撞上 8MB 网关）。
+  // 自适应预算只算一次：文本越大的会话留给图片的空间越小（避免旧版先算一次预算超限后再重扫一遍全上下文）。
   const budget = imageBudgetForContext(context);
   const stats: ImageBudgetStats = {
     bytesBefore,
@@ -378,12 +367,33 @@ export async function applyImageBudget(context: Context, deps: ImageBudgetDeps):
   const omittedKeys = new Set(omitted);
   stats.imagesOmitted = omitted.length;
   const replacement = new Map<string, string>();
-  for (const ref of refs) {
-    const key = refKey(ref);
-    if (!omittedKeys.has(key)) continue;
-    const size = imagePixelSize(ref.image.data, ref.image.mimeType);
-    const path = resolveImagePath(context, context.messages[ref.messageIndex]!);
-    replacement.set(key, placeholderText(ref.image, { ...(size ? { size } : {}), ...(path ? { path } : {}) }));
+  if (omittedKeys.size > 0) {
+    // 一次性建立 toolCallId → path 索引，消除多图省略时的 O(N_omitted × N_messages) 二次扫描。
+    const toolCallPaths = new Map<string, string>();
+    for (const candidate of context.messages) {
+      if (candidate.role !== "assistant") continue;
+      for (const part of candidate.content) {
+        if (part.type !== "toolCall") continue;
+        const args = part.arguments;
+        if (args && typeof args === "object") {
+          const path = (args as { path?: unknown }).path;
+          if (typeof path === "string" && path.trim()) toolCallPaths.set(part.id, path.trim());
+        }
+      }
+    }
+    for (const ref of refs) {
+      const key = refKey(ref);
+      if (!omittedKeys.has(key)) continue;
+      const size = imagePixelSize(ref.image.data, ref.image.mimeType);
+      const message = context.messages[ref.messageIndex]!;
+      let path: string | undefined;
+      if (message.role === "toolResult") {
+        const details = message.details;
+        const savedPath = details && typeof details === "object" ? (details as { savedPath?: unknown }).savedPath : undefined;
+        path = typeof savedPath === "string" && savedPath.trim() ? savedPath.trim() : toolCallPaths.get(message.toolCallId);
+      }
+      replacement.set(key, placeholderText(ref.image, { ...(size ? { size } : {}), ...(path ? { path } : {}) }));
+    }
   }
 
   // 只对发生变化的 message 造新对象；其余保持引用（未受影响的旧消息零拷贝）。

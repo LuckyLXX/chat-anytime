@@ -1,4 +1,6 @@
 import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { sessionPathKey } from "./session-scope.js";
 import { writeJsonAtomic } from "./settings-store.js";
 
@@ -107,9 +109,25 @@ export function loadSessionTextIndex(filePath: string): SessionTextIndex {
   }
 }
 
-/** 原子落盘（tmp+rename；失败时 writeJsonAtomic 自行降级直写）。 */
+/** 原子落盘（紧凑 JSON + tmp+rename；同步版供退出/单测使用）。 */
 export function saveSessionTextIndex(filePath: string, index: SessionTextIndex): void {
-  writeJsonAtomic(filePath, index);
+  writeJsonAtomic(filePath, index, { compact: true });
+}
+
+let asyncTextIndexTempCounter = 0;
+
+/** 异步原子落盘（紧凑 JSON + fs/promises tmp+rename，供 5s 节流落盘避免阻塞事件循环）。 */
+export async function saveSessionTextIndexAsync(filePath: string, index: SessionTextIndex): Promise<void> {
+  await mkdir(dirname(filePath), { recursive: true });
+  const text = JSON.stringify(index);
+  const tempPath = `${filePath}.${process.pid}.async.${asyncTextIndexTempCounter++}.tmp`;
+  try {
+    await writeFile(tempPath, text, "utf8");
+    await rename(tempPath, filePath);
+  } catch {
+    await unlink(tempPath).catch(() => undefined);
+    await writeFile(filePath, text, "utf8");
+  }
 }
 
 /** 正文提取：只收 text 块；字符串形式的 user content 也算。 */
@@ -164,36 +182,73 @@ export function parseSessionTextLine(line: string): ParsedLine | undefined {
   };
 }
 
+const READ_CHUNK_BYTES = 256 * 1024;
+/** 单行缓冲上限：超过 2MB 的行几乎必然是带巨型 base64 截图或大日志的 toolResult，跳过避免撑爆堆内存。 */
+const MAX_SCAN_LINE_BYTES = 2 * 1024 * 1024;
+
 /**
- * 从字节偏移 `from` 起读出完整的行并解析成 docs。
+ * 从字节偏移 `from` 起分块（256 KiB）读出完整的行并解析成 docs，避免对百 MB 会话分配单块巨型 Buffer。
  * 返回值里的 `nextOffset` 只推进到最后一个完整行之后——半行（写入进行中）
  * 会在下次搜索时重新读到，不会被吞掉。
  */
 function readDocsFrom(filePath: string, from: number, size: number): { docs: SessionTextDoc[]; bytesRead: number; nextOffset: number } {
   const length = Math.max(0, size - from);
   if (length === 0) return { docs: [], bytesRead: 0, nextOffset: from };
-  const buffer = Buffer.alloc(length);
-  let read = 0;
+  const chunkBuf = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, length));
+  const docs: SessionTextDoc[] = [];
+  let totalRead = 0;
+  let lastLineEndOffset = from;
+  let pendingChunks: Buffer[] = [];
+  let pendingBytes = 0;
+  let oversizedLine = false;
   const fd = openSync(filePath, "r");
   try {
-    while (read < length) {
-      const chunk = readSync(fd, buffer, read, length - read, from + read);
-      if (chunk <= 0) break;
-      read += chunk;
+    while (totalRead < length) {
+      const toRead = Math.min(chunkBuf.length, length - totalRead);
+      const n = readSync(fd, chunkBuf, 0, toRead, from + totalRead);
+      if (n <= 0) break;
+      const chunkStartOffset = from + totalRead;
+      totalRead += n;
+      let start = 0;
+      for (let index = 0; index < n; index += 1) {
+        if (chunkBuf[index] !== 0x0a) continue;
+        const segmentLen = index - start;
+        if (!oversizedLine && pendingBytes + segmentLen <= MAX_SCAN_LINE_BYTES) {
+          let rawLine: string;
+          if (pendingChunks.length === 0) {
+            const end = segmentLen > 0 && chunkBuf[index - 1] === 0x0d ? index - 1 : index;
+            rawLine = chunkBuf.subarray(start, end).toString("utf8");
+          } else {
+            if (segmentLen > 0) pendingChunks.push(Buffer.from(chunkBuf.subarray(start, index)));
+            const combined = Buffer.concat(pendingChunks, pendingBytes + segmentLen);
+            const end = combined.length > 0 && combined[combined.length - 1] === 0x0d ? combined.length - 1 : combined.length;
+            rawLine = combined.subarray(0, end).toString("utf8");
+          }
+          const parsed = parseSessionTextLine(rawLine);
+          if (parsed) docs.push(parsed.doc);
+        }
+        pendingChunks = [];
+        pendingBytes = 0;
+        oversizedLine = false;
+        lastLineEndOffset = chunkStartOffset + index + 1;
+        start = index + 1;
+      }
+      const tailLen = n - start;
+      if (tailLen > 0) {
+        if (!oversizedLine && pendingBytes + tailLen <= MAX_SCAN_LINE_BYTES) {
+          pendingChunks.push(Buffer.from(chunkBuf.subarray(start, n)));
+          pendingBytes += tailLen;
+        } else {
+          pendingChunks = [];
+          pendingBytes = 0;
+          oversizedLine = true;
+        }
+      }
     }
   } finally {
     closeSync(fd);
   }
-  const docs: SessionTextDoc[] = [];
-  let start = 0;
-  for (let index = 0; index < read; index += 1) {
-    if (buffer[index] !== 0x0a) continue;
-    const line = buffer.subarray(start, index).toString("utf8").replace(/\r$/u, "");
-    const parsed = parseSessionTextLine(line);
-    if (parsed) docs.push(parsed.doc);
-    start = index + 1;
-  }
-  return { docs, bytesRead: read, nextOffset: from + start };
+  return { docs, bytesRead: totalRead, nextOffset: lastLineEndOffset };
 }
 
 /**

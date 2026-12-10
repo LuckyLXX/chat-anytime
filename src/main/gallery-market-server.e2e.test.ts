@@ -273,6 +273,7 @@ describe("自托管作品市场服务端 ↔ 桌面端真实 HTTP 端到端闭�
   });
 
   it("流式解压在超限时立即中止，拒绝压缩炸弹式作品包", async () => {
+    // @ts-expect-error 纯 JS 独立服务端模块，无 d.ts
     const { verifyCatappBuffer } = await import("../../services/gallery-market-server/src/package-verify.mjs");
     const ws = tempDir("bomb-ws-");
     writeFileSync(join(ws, "index.html"), "A".repeat(64 * 1024), "utf8");

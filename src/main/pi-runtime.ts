@@ -186,7 +186,7 @@ import { buildAutomationTools, type AutomationCreateInput, type AutomationSessio
 import { buildAutomationReminderText } from "./automation-delivery.js";
 import { resolveVisionModel } from "./vision.js";
 import { buildResourceCatalog } from "./resource-catalog.js";
-import { agentWorkspaceSessionDir, backfillUnpersistedSessions, isSessionArchived, isSessionPinned, isUnstartedSession, mergeSessionSummary, overlayLiveRunStatus, pruneVanishedSessions, sameSessionDir, sessionFileMatchesId, setArchivedSessionPaths, sortSessionSummaries, togglePinnedSessionPath, type LiveSessionSeed } from "./session-scope.js";
+import { agentWorkspaceSessionDir, backfillUnpersistedSessions, isSessionArchived, isSessionPinned, isUnstartedSession, mergeSessionSummary, overlayLiveRunStatus, pruneVanishedSessions, sameSessionDir, sessionFileMatchesId, sessionPathKey, setArchivedSessionPaths, sortSessionSummaries, togglePinnedSessionPath, type LiveSessionSeed } from "./session-scope.js";
 import { listSessionScopes, pickRecentSession, resolveSessionOwner, summarizeAllSessions, type SessionScope, type WorkspaceExistsEntry } from "./session-catalog.js";
 import { displaySessionTitle } from "./session-title-display.js";
 import { createWorkspaceResources } from "./workspace-resources.js";
@@ -249,6 +249,7 @@ import {
   loadSessionTextIndex,
   pruneSessionTextIndex,
   saveSessionTextIndex,
+  saveSessionTextIndexAsync,
   updateSessionTextEntry,
   type SessionTextIndex
 } from "./session-text-index.js";
@@ -409,6 +410,8 @@ interface SessionRuntimeRecord {
   mcpBridgeControl?: McpBridgeControl;
   /** 手动改 mcp.json 的热重载监听（dispose 时关闭；重复绑定会先关旧的）。 */
   mcpConfigWatcher?: () => void;
+  /** 启动后的分段 MCP 状态刷新定时器（会话销毁时立即取消）。 */
+  mcpStatusTimers?: Array<ReturnType<typeof setTimeout>>;
   session: AgentSession;
   unsubscribe: () => void;
   workspace: string;
@@ -3947,17 +3950,15 @@ let sessionTextIndexSaveTimer: ReturnType<typeof setTimeout> | undefined;
 /** 最近一次 session.search 的 requestId：扫描途中被新查询取代时提前退出。 */
 let latestSessionSearchRequest: string | undefined;
 
-/** 索引落盘 5s 节流：搜索是用户动作，几 MB 的全量重写不必每次都做。 */
+/** 索引落盘 5s 节流（异步写盘避免阻塞事件循环）：搜索是用户动作，几 MB 的全量重写不必每次都做。 */
 function scheduleSessionTextIndexSave(): void {
   if (sessionTextIndexSaveTimer) return;
   sessionTextIndexSaveTimer = setTimeout(() => {
     sessionTextIndexSaveTimer = undefined;
     if (!sessionTextIndex) return;
-    try {
-      saveSessionTextIndex(sessionTextIndexPath(), sessionTextIndex);
-    } catch (error) {
+    void saveSessionTextIndexAsync(sessionTextIndexPath(), sessionTextIndex).catch((error) => {
       void post({ type: "log", level: "warn", message: `保存会话检索索引失败：${errorText(error)}` });
-    }
+    });
   }, 5_000);
   sessionTextIndexSaveTimer.unref?.();
 }
@@ -4618,6 +4619,10 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
     record.mcpConfigWatcher?.();
   } catch {
     // 同上：best-effort
+  }
+  if (record.mcpStatusTimers) {
+    for (const timer of record.mcpStatusTimers) clearTimeout(timer);
+    record.mcpStatusTimers = undefined;
   }
   // session_end 钩子（app 自造事件）：必须在 dispose 之前发——命令是独立进程，
   // 不等它结束（fire-and-forget）；park 与应用退出收尾不走到这里。总闸与信任门由 rulesFor 过滤。
@@ -5366,10 +5371,7 @@ function applyModelOverrides<T extends Model<Api>>(model: T): T {
  * 请求重发时只压一次。日志只在真实发生裁剪时打（含前后体积与压缩/省略张数），
  * 是这条链路上唯一的可见性来源。
  */
-// 附件入库前先过同一套单图压缩：JSONL 里存的是模型实际会看到的尺寸，避免
-// 一张 13MB 原图永久留在会话 transcript / 每次切会话的快照里。请求侧仍保留
-// budget gate 处理历史图片总量，二者不冲突。
-const promptImageDownsampler = createImageDownsampler();
+// 附件入库前通过共享 imageBudgetGate / 降采样策略处理，避免未使用的重复 downsampler 实例常驻。
 /** 只有超大附件才在入库前压缩，避免普通截图发送时多等一轮压缩（实测 2.28MB PNG 约 850ms）。 */
 const INGEST_IMAGE_DOWNSAMPLE_MIN_CHARS = 8 * 1024 * 1024;
 const imageBudgetGate = createImageBudgetGate({
@@ -7119,8 +7121,13 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   rebuildMcpSummariesFromConfig();
   const mcpStatusTimer = setTimeout(() => void refreshMcpCatalog(), 2500);
   const mcpStatusTimer2 = setTimeout(() => void refreshMcpCatalog(), 9000);
-  void mcpStatusTimer;
-  void mcpStatusTimer2;
+  mcpStatusTimer.unref?.();
+  mcpStatusTimer2.unref?.();
+  // 创建后立刻登记清理：即使在 createAgentSession 之前被取消或抛错，也不泄露定时器。
+  teardown.push(() => {
+    clearTimeout(mcpStatusTimer);
+    clearTimeout(mcpStatusTimer2);
+  });
   // Todos are session-scoped: each session id gets its own store so the task
   // panel follows the opened session. The first session opened after the
   // upgrade inherits the legacy global todo file exactly once.
@@ -7411,338 +7418,342 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     customTools: recordCustomTools
   });
   sdkSessionCreated = true;
-  if (await abandonCheckpoint()) {
-    // 还没绑定扩展：这一阶段没有 MCP 控制柄/监听器可收，直接释放 SDK 会话。
-    discardUncommitted(result.session);
-    if (sessionsPromise) await sessionsPromise;
-    return;
-  }
-  // 交给 Pi 兜底落位的模型（首个可用模型等更深的 findInitialModel 分支）同样
-  // 可能命中用户修正。这里做纯元数据纠偏——不走 setModel（会追加 model_change
-  // 条目、重写 Pi 默认），直接替换 state.model 引用，与 Pi 自身的
-  // _refreshCurrentModelFromRegistry 同一姿势；覆盖只动 contextWindow/maxTokens/
-  // input，不影响 setModel 时已按模型能力钳过的思考档位。
-  if (!resolvedModel && result.session.model) {
-    const corrected = applyModelOverrides(result.session.model);
-    if (corrected !== result.session.model) result.session.agent.state.model = corrected;
-  }
-  // 兜底落位的模型也可能属于**已停用服务**（内置服务缺省停用，Pi 的 findInitialModel
-  // 只看鉴权不看我们的开关）：就地切到一个真正可见的模型；一个都没有时不动模型，
-  // 只如实告知（绝不崩，也不静默用一个不可见的模型继续跑）。
-  if (result.session.model && !isModelEnabled(result.session.model.provider, result.session.model.id, settings?.providers)) {
-    const hidden = result.session.model;
-    const fallback = pickFallbackModel(modelRuntime.getModels(), settings?.providers, providerConfigured);
-    if (fallback) {
-      // setModel 自带思考档位钳制；此刻 record 尚未建好，不能走 switchSessionModel
-      //（它要 reconcileVisionTool / refreshContextBreakdown），工具活动集在后面
-      // 按 result.session.model 重新定型。
-      await result.session.setModel(applyModelOverrides(fallback));
-      post({ type: "log", level: "warn", message: `原模型 ${hidden.provider}/${hidden.id} 所在服务已停用或未勾选，已切换到 ${fallback.name}` });
-    } else {
-      post({ type: "log", level: "warn", message: `原模型 ${hidden.provider}/${hidden.id} 所在服务已停用或未勾选，且没有其它可用模型：请到设置 → 模型服务中启用服务` });
+  let record!: SessionRuntimeRecord;
+  try {
+    if (await abandonCheckpoint()) {
+      // 还没绑定扩展：这一阶段没有 MCP 控制柄/监听器可收，直接释放 SDK 会话。
+      discardUncommitted(result.session);
+      if (sessionsPromise) await sessionsPromise;
+      return;
     }
-  }
-  const displayHistory = createSessionDisplay(activeSessionManager);
-  // 早水合（分屏）：历史已由 createAgentSession 装载，而扩展绑定/工具激活/
-  // activate 还要一小会儿。若该会话已被渲染端 watch（或等待 watch），先推一
-  // 帧会话级快照让格子显示历史，随后的 activate/emitState 与常规推送接管。
-  const earlyPaneId = result.session.sessionId;
-  if (pendingWatchSessions.has(earlyPaneId) || renderedSessions.has(earlyPaneId)) {
-    const earlySession = result.session;
-    post({
-      type: "session.state",
-      snapshot: {
-        sessionId: earlyPaneId,
-        sessionFile: activeSessionManager.getSessionFile(),
-        workspace: recordWorkspace,
-        agentId: recordAgent.id,
-        agentName: recordAgent.name,
-        model: earlySession.model ? { provider: earlySession.model.provider, id: earlySession.model.id } : undefined,
-        thinkingLevel: earlySession.thinkingLevel,
-        busy: false,
-        status: "",
-        queuedMessages: [],
-        planMode: recordPlanState.enabled,
-        computerMode: recordComputerMode.enabled,
-        teamMode: recordTeamMode.enabled,
-        messages: displayHistory.timeline(earlySession.state.streamingMessage),
-        executions: []
+    // 交给 Pi 兜底落位的模型（首个可用模型等更深的 findInitialModel 分支）同样
+    // 可能命中用户修正。这里做纯元数据纠偏——不走 setModel（会追加 model_change
+    // 条目、重写 Pi 默认），直接替换 state.model 引用，与 Pi 自身的
+    // _refreshCurrentModelFromRegistry 同一姿势；覆盖只动 contextWindow/maxTokens/
+    // input，不影响 setModel 时已按模型能力钳过的思考档位。
+    if (!resolvedModel && result.session.model) {
+      const corrected = applyModelOverrides(result.session.model);
+      if (corrected !== result.session.model) result.session.agent.state.model = corrected;
+    }
+    // 兜底落位的模型也可能属于**已停用服务**（内置服务缺省停用，Pi 的 findInitialModel
+    // 只看鉴权不看我们的开关）：就地切到一个真正可见的模型；一个都没有时不动模型，
+    // 只如实告知（绝不崩，也不静默用一个不可见的模型继续跑）。
+    if (result.session.model && !isModelEnabled(result.session.model.provider, result.session.model.id, settings?.providers)) {
+      const hidden = result.session.model;
+      const fallback = pickFallbackModel(modelRuntime.getModels(), settings?.providers, providerConfigured);
+      if (fallback) {
+        // setModel 自带思考档位钳制；此刻 record 尚未建好，不能走 switchSessionModel
+        //（它要 reconcileVisionTool / refreshContextBreakdown），工具活动集在后面
+        // 按 result.session.model 重新定型。
+        await result.session.setModel(applyModelOverrides(fallback));
+        post({ type: "log", level: "warn", message: `原模型 ${hidden.provider}/${hidden.id} 所在服务已停用或未勾选，已切换到 ${fallback.name}` });
+      } else {
+        post({ type: "log", level: "warn", message: `原模型 ${hidden.provider}/${hidden.id} 所在服务已停用或未勾选，且没有其它可用模型：请到设置 → 模型服务中启用服务` });
+      }
+    }
+    const displayHistory = createSessionDisplay(activeSessionManager);
+    // 早水合（分屏）：历史已由 createAgentSession 装载，而扩展绑定/工具激活/
+    // activate 还要一小会儿。若该会话已被渲染端 watch（或等待 watch），先推一
+    // 帧会话级快照让格子显示历史，随后的 activate/emitState 与常规推送接管。
+    const earlyPaneId = result.session.sessionId;
+    if (pendingWatchSessions.has(earlyPaneId) || renderedSessions.has(earlyPaneId)) {
+      const earlySession = result.session;
+      post({
+        type: "session.state",
+        snapshot: {
+          sessionId: earlyPaneId,
+          sessionFile: activeSessionManager.getSessionFile(),
+          workspace: recordWorkspace,
+          agentId: recordAgent.id,
+          agentName: recordAgent.name,
+          model: earlySession.model ? { provider: earlySession.model.provider, id: earlySession.model.id } : undefined,
+          thinkingLevel: earlySession.thinkingLevel,
+          busy: false,
+          status: "",
+          queuedMessages: [],
+          planMode: recordPlanState.enabled,
+          computerMode: recordComputerMode.enabled,
+          teamMode: recordTeamMode.enabled,
+          messages: displayHistory.timeline(earlySession.state.streamingMessage),
+          executions: []
+        }
+      });
+    }
+    record = {
+      session: result.session,
+      mcpStatusTimers: [mcpStatusTimer, mcpStatusTimer2],
+      unsubscribe: () => undefined,
+      workspace: recordWorkspace,
+      ...(options.sessionOrigin ? { origin: options.sessionOrigin } : {}),
+      ...(options.im ? { im: { ...options.im } } : {}),
+      ...(options.personalMode ? { personalMode: true } : {}),
+      ...(options.accessModeOverride ? { accessModeOverride: options.accessModeOverride } : {}),
+      ...(options.dispatchPermission ? { dispatchPermission: options.dispatchPermission } : {}),
+      ...(options.onWorkerReport ? { onWorkerReport: options.onWorkerReport } : {}),
+      readOnlyReason: readOnlyReasonFor(recordWorkspace),
+      agent: recordAgent,
+      busy: false,
+      status: "",
+      turnTiming: undefined,
+      executions: new Map(),
+      displayHistory,
+      todoStore: recordTodoStore,
+      todoPace: recordTodoPace,
+      planState: recordPlanState,
+      fileFreshness: createFileFreshnessState(),
+      turnSkillSlugs: new Set(),
+      turnPendingAutoSkills: new Map(),
+      turnSkipAutoSkillDetection: false,
+      computerMode: recordComputerMode,
+      teamMode: recordTeamMode,
+      teamTools,
+      memoryStore: recordMemoryStore,
+      workspaceMemoryStore: recordWorkspaceMemoryStore,
+      customTools: recordCustomTools,
+      subagentTools,
+      todoTools,
+      memoryTools,
+      questionTools,
+      planTools,
+      extensionApi: undefined,
+      permissionDeps,
+      visionTools,
+      browserTools,
+      sshTools,
+      computerTools,
+      automationTools,
+      personalTools,
+      workerReportTools,
+      galleryTools,
+      jevTools,
+      jevGlobalEnabled: () => settings?.jev?.enabled === true,
+      computerGlobalEnabled: () => settings?.computer?.enabled !== false,
+      shellKill,
+      steeringImages: [],
+      followUpImages: [],
+      unattended: Boolean(options.unattended),
+      runStatus: undefined,
+      abortRequested: false,
+      cacheUsage: runtimeContextUsage.scanCacheUsage(result.session.state.messages),
+      // 恢复会话只回填轮步计数（时间打点不落盘，重启后从零累计）。
+      speedStats: speedStats.seedSpeedStats(result.session.state.messages),
+      activatedAt: Date.now()
+    };
+    recordBox = record;
+    sessionHolder.session = result.session;
+    recordSessionId = result.session.sessionId;
+    // 未提交时按阶段回收：MCP 注销 → 配置监听 → 团队运行时 → 订阅 → 会话本身
+    // （顺序与 disposeRecord 一致，dispose 仍最后）。
+    teardown.push(() => {
+      record.mcpBridgeControl?.unregisterAll();
+      record.mcpConfigWatcher?.();
+      record.teamRuntime?.dispose();
+      record.unsubscribe();
+      if (record.paneFlushTimer) {
+        clearTimeout(record.paneFlushTimer);
+        record.paneFlushTimer = undefined;
       }
     });
-  }
-  const record: SessionRuntimeRecord = {
-    session: result.session,
-    unsubscribe: () => undefined,
-    workspace: recordWorkspace,
-    ...(options.sessionOrigin ? { origin: options.sessionOrigin } : {}),
-    ...(options.im ? { im: { ...options.im } } : {}),
-    ...(options.personalMode ? { personalMode: true } : {}),
-    ...(options.accessModeOverride ? { accessModeOverride: options.accessModeOverride } : {}),
-    ...(options.dispatchPermission ? { dispatchPermission: options.dispatchPermission } : {}),
-    ...(options.onWorkerReport ? { onWorkerReport: options.onWorkerReport } : {}),
-    readOnlyReason: readOnlyReasonFor(recordWorkspace),
-    agent: recordAgent,
-    busy: false,
-    status: "",
-    turnTiming: undefined,
-    executions: new Map(),
-    displayHistory,
-    todoStore: recordTodoStore,
-    todoPace: recordTodoPace,
-    planState: recordPlanState,
-    fileFreshness: createFileFreshnessState(),
-    turnSkillSlugs: new Set(),
-    turnPendingAutoSkills: new Map(),
-    turnSkipAutoSkillDetection: false,
-    computerMode: recordComputerMode,
-    teamMode: recordTeamMode,
-    teamTools,
-    memoryStore: recordMemoryStore,
-    workspaceMemoryStore: recordWorkspaceMemoryStore,
-    customTools: recordCustomTools,
-    subagentTools,
-    todoTools,
-    memoryTools,
-    questionTools,
-    planTools,
-    extensionApi: undefined,
-    permissionDeps,
-    visionTools,
-    browserTools,
-    sshTools,
-    computerTools,
-    automationTools,
-    personalTools,
-    workerReportTools,
-    galleryTools,
-    jevTools,
-    jevGlobalEnabled: () => settings?.jev?.enabled === true,
-    computerGlobalEnabled: () => settings?.computer?.enabled !== false,
-    shellKill,
-    steeringImages: [],
-    followUpImages: [],
-    unattended: Boolean(options.unattended),
-    runStatus: undefined,
-    abortRequested: false,
-    cacheUsage: runtimeContextUsage.scanCacheUsage(result.session.state.messages),
-    // 恢复会话只回填轮步计数（时间打点不落盘，重启后从零累计）。
-    speedStats: speedStats.seedSpeedStats(result.session.state.messages),
-    activatedAt: Date.now()
-  };
-  recordBox = record;
-  sessionHolder.session = result.session;
-  recordSessionId = result.session.sessionId;
-  // 未提交时按阶段回收：MCP 注销 → 配置监听 → 团队运行时 → 订阅 → 会话本身
-  // （顺序与 disposeRecord 一致，dispose 仍最后）。
-  teardown.push(() => {
-    record.mcpBridgeControl?.unregisterAll();
-    record.mcpConfigWatcher?.();
-    record.teamRuntime?.dispose();
-    record.unsubscribe();
-    if (record.paneFlushTimer) {
-      clearTimeout(record.paneFlushTimer);
-      record.paneFlushTimer = undefined;
-    }
-  });
-  teardown.push(() => {
-    clearTimeout(mcpStatusTimer);
-    clearTimeout(mcpStatusTimer2);
-  });
-  // Activate the app-owned inline extension(s) only. The permission hook lives
-  // in the permission extension factory and gates risky tool calls; no
-  // third-party extension code is ever loaded.
-  // uiContext + mode:"rpc"：MCP 扩展的 notify（/mcp 状态板、登录结果）与登录中的
-  // input（回环不可达时的粘贴回退）经宿主上下文导出；commands 扩展在非 TUI 模式
-  // 的所有交互都走这两个面（PoC 实证）。bindExtensions 的 uiContext 也让 ctx.hasUI
-  // 为真——否则 /mcp login 会拒绝执行（"requires interactive mode"）。
-  await result.session.bindExtensions({
-    uiContext: mcpUiContext,
-    mode: "rpc",
-    onError: (error) => {
-      post({ type: "log", level: "warn", message: `权限拦截扩展错误：${error.error}` });
-    }
-  });
-  // Re-check after the awaits: a session switch that started mid-creation must
-  // win, so a superseded pipeline drops its freshly built session instead of
-  // stealing the active slot back. 这一阶段已经拿到扩展（MCP 控制柄/配置监听/
-  // 定时器）：按阶段回收，MCP 注销仍先于 session.dispose。
-  if (await abandonCheckpoint()) {
-    discardUncommitted(result.session);
-    if (sessionsPromise) await sessionsPromise;
-    return;
-  }
-  // 团队运行时：记录装配完成后再建（需要 Lead 的 AgentSession；工具定义已先注册）。
-  // 构造期会做 provisioning 对账（创建中崩溃的成员转 failed），不触发 onChange。
-  teamRef.runtime = new TeamRuntime({
-    leadSession: result.session,
-    workspace: recordWorkspace,
-    agentDir: getAgentDir(),
-    agent: recordAgent,
-    modelRuntime,
-    getThinkingLevel: () => record.session.thinkingLevel,
-    getSubagentCatalog: () => workspaceResources.load(recordWorkspace).subagents,
-    isModelEnabled: (providerId, modelId) => isModelEnabled(providerId, modelId, settings?.providers),
-    transformModel: (candidate) => applyModelOverrides(candidate),
-    // 团队成员权限：principal 带 Lead 会话 + 不可复用的成员 id（审批卡显示成员名，
-    // 长期授权按成员隔离，取消也按成员精确取消）。上限逐次取严：成员 accessModeCap
-    // （可选）与 Lead 当前模式各算一次动作后取更严格结果；缺省成员继承原会话策略。
-    requestPermission: (toolName, args, toolCallId, member, hooks) => runtimePermissions.requestPermission(
-      record.permissionDeps,
-      toolName,
-      args,
-      toolCallId,
-      "subagent",
-      {
-        team: {
-          leadSessionId: record.session.sessionId,
-          memberId: member.memberId,
-          memberName: member.memberName
-        },
-        ...(memberAccessModeCap(record, member.memberId) ? { accessModeCap: memberAccessModeCap(record, member.memberId) } : {}),
-        // 复用 IM 的 10 分钟审批兜底：无人值守时成员不能把回合永久挂住。
-        timeoutMs: TEAM_PERMISSION_TIMEOUT_MS,
-        onPending: (requestId) => hooks.onPending({ memberName: member.memberName, toolName, summary: runtimePermissions.summarizeArgs(toolName, args) }, requestId),
-        onSettled: (settlement) => hooks.onSettled({
-          ...settlement,
-          request: { memberName: member.memberName, toolName, summary: runtimePermissions.summarizeArgs(toolName, args) }
-        })
+    // Activate the app-owned inline extension(s) only. The permission hook lives
+    // in the permission extension factory and gates risky tool calls; no
+    // third-party extension code is ever loaded.
+    // uiContext + mode:"rpc"：MCP 扩展的 notify（/mcp 状态板、登录结果）与登录中的
+    // input（回环不可达时的粘贴回退）经宿主上下文导出；commands 扩展在非 TUI 模式
+    // 的所有交互都走这两个面（PoC 实证）。bindExtensions 的 uiContext 也让 ctx.hasUI
+    // 为真——否则 /mcp login 会拒绝执行（"requires interactive mode"）。
+    await result.session.bindExtensions({
+      uiContext: mcpUiContext,
+      mode: "rpc",
+      onError: (error) => {
+        post({ type: "log", level: "warn", message: `权限拦截扩展错误：${error.error}` });
       }
-    ),
-    cancelMemberPermissions: (memberId) => permissionBroker.cancelTeamMember(memberId),
-    // Codex 外部运行时：配置来自 settings.codex（`codex.settings.save` 是唯一写入口）；
-    // 进程仍归 main 监管。权限轴（C 阶段）有三条，全部在这里注入，不缓存：
-    // - 逐轮读 Lead 会话当前访问模式（`ask` 时才需要本轮确认，`read-only` 恒只读）；
-    // - `ask` 的工作区写入确认走共享 PermissionBroker（成员卡 + 10 分钟兜底超时）；
-    // - 设置关闭接入或权限收紧时，由下面的 `stopCodexMembers` 终止正在跑的 Codex 回合。
-    codex: new CodexTeamBackend({
-      readConfig: readCodexCliConfig,
-      startProcess: (options) => codexBridge.start(options),
-      leadAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
-      requestRoundApproval: async (input) => {
-        // 一张卡只覆盖一轮：toolName 带**逐轮**序号，broker 的 allow-session 授权缓存
-        // 因此永远命中不到下一轮（"本轮批准" 不会被悄悄升级成 "本会话永久批准"）。
-        codexApprovalSeq += 1;
-        const toolName = `codex_round_${codexApprovalSeq}`;
-        const notice = { memberName: input.memberName, toolName: "codex", summary: input.summary };
-        // 审批登记按 broker 的真实请求 id（与 settlement.id 同键）：team_wait 能看到
-        // 成员在等授权，收场时也能精确摘除（用回合序号/工具名登记会留一张永不清的卡）。
-        let pendingId: string | undefined;
-        const decision = await permissionBroker.request({
-          // 固定 ask：无论全局模式是什么，这里都**必须**弹卡（mode 直通不允许绕）。
-          accessMode: "ask",
-          toolName,
-          summary: input.summary,
-          args: { memberName: input.memberName, workspace: input.workspace, turn: input.turn },
-          risk: "write",
-          principal: {
-            kind: "subagent",
-            sessionId: record.session.sessionId,
-            parentSessionId: record.session.sessionId,
-            agentId: record.agent.id,
-            team: {
-              leadSessionId: record.session.sessionId,
-              memberId: input.memberId,
-              memberName: input.memberName
-            }
-          },
-          onPending: (id) => {
-            pendingId = id;
-            teamRef.runtime?.noteCodexApprovalPending(input.memberId, notice, id);
-          },
-          onSettled: (settlement) => {
-            const id = settlement.id || pendingId;
-            if (id) teamRef.runtime?.noteCodexApprovalSettled(input.memberId, id);
-          },
-          // 无人值守时不能把回合永久挂在卡上：超时按拒绝收场（与团队审批同口径）。
-          timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
-        });
-        return decision !== "deny";
-      },
-      log: (level, message) => post({ type: "log", level, message: `Codex：${message}` })
-    }),
-    // Antigravity CLI 外部运行时（与 Codex 同口径：逐轮读 Lead 模式、ask 弹本轮确认卡、收紧即停）。
-    antigravity: new AntigravityTeamBackend({
-      readConfig: readAntigravityCliConfig,
-      startProcess: (options) => antigravityBridge.start(options),
-      leadAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
-      requestRoundApproval: async (input) => {
-        antigravityApprovalSeq += 1;
-        const toolName = `antigravity_round_${antigravityApprovalSeq}`;
-        const notice = { memberName: input.memberName, toolName: "antigravity", summary: input.summary };
-        let pendingId: string | undefined;
-        const decision = await permissionBroker.request({
-          accessMode: "ask",
-          toolName,
-          summary: input.summary,
-          args: { memberName: input.memberName, workspace: input.workspace, turn: input.turn },
-          risk: "write",
-          principal: {
-            kind: "subagent",
-            sessionId: record.session.sessionId,
-            parentSessionId: record.session.sessionId,
-            agentId: record.agent.id,
-            team: {
-              leadSessionId: record.session.sessionId,
-              memberId: input.memberId,
-              memberName: input.memberName
-            }
-          },
-          onPending: (id) => {
-            pendingId = id;
-            teamRef.runtime?.noteCodexApprovalPending(input.memberId, notice, id);
-          },
-          onSettled: (settlement) => {
-            const id = settlement.id || pendingId;
-            if (id) teamRef.runtime?.noteCodexApprovalSettled(input.memberId, id);
-          },
-          timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
-        });
-        return decision !== "deny";
-      },
-      log: (level, message) => post({ type: "log", level, message: `Antigravity：${message}` })
-    }),
-    buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
-      request: (op) => requestBrowserAutomation(record.session.sessionId, op, Boolean(record.unattended)),
-      enabled: () => settings?.browser?.enabled !== false,
-      workspace: () => recordWorkspace || undefined,
-      resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(recordWorkspace, files)),
-      saveScreenshot: (data, mimeType) => saveBrowserScreenshot(recordWorkspace, data, mimeType)
-    }),
-    // Pi 团队成员的写操作快照同样归档进 Lead 的 checkpoints/<leadSessionId>.jsonl
-    // （按成员回合结算 id 标识），看板产物列表可直接一键回滚。
-    checkpoint: {
-      workspace: () => recordWorkspace,
-      sessionId: () => record.session.sessionId,
-      agentSessionRoot: () => join(getAgentDir(), "chatanytime-sessions", recordAgent.id),
-      enabled: () => settings?.checkpoint?.enabled !== false,
-      warn: (message) => void post({ type: "log", level: "warn", message })
-    },
-    onCodexMemberStopped: (memberName, reason) => post({ type: "log", level: "info", message: `Codex 成员「${memberName}」已要求停止：${reason}` }),
-    onAntigravityMemberStopped: (memberName, reason) => post({ type: "log", level: "info", message: `Antigravity 成员「${memberName}」已要求停止：${reason}` }),
-    onChange: () => {
-      if (record === activeRuntime) emitState();
-      else emitPaneStateFor(record);
+    });
+    // Re-check after the awaits: a session switch that started mid-creation must
+    // win, so a superseded pipeline drops its freshly built session instead of
+    // stealing the active slot back. 这一阶段已经拿到扩展（MCP 控制柄/配置监听/
+    // 定时器）：按阶段回收，MCP 注销仍先于 session.dispose。
+    if (await abandonCheckpoint()) {
+      discardUncommitted(result.session);
+      if (sessionsPromise) await sessionsPromise;
+      return;
     }
-  });
-  record.teamRuntime = teamRef.runtime;
-  // Activate the agent's enabled built-in tools plus every customTool (MCP,
-  // subagent delegation, todo, memory, question, vision). customTools are
-  // registered but not active unless explicitly enabled here; the vision tool
-  // is activated only for text-only conversation models (toolNamesFor).
-  result.session.setActiveToolsByName(toolNamesFor(record, !hasImageInput(result.session.model)));
-  // 工具活动集在此定型；三段明细的首次重算放在 record 进入 liveSessions 之后
-  // （applyToolSetChange），与后续的工具事件走同一条路径。
-  record.executions = new Map(restoreToolExecutions(record.displayHistory.committedMessages() as readonly PersistedSessionMessage[], recordWorkspace).map((execution) => [execution.id, execution]));
-  backfillRestoredArtifacts(record);
-  // Background processes launched by earlier sessions keep running across
-  // restarts; rediscover them from the session's bash history (throttled).
-  const discoveryNow = Date.now();
-  if (discoveryNow - lastBackgroundDiscoveryAt > 30_000) {
-    lastBackgroundDiscoveryAt = discoveryNow;
-    void backgroundProcesses.discoverFromHistory(bashCommandsFromMessages(result.session.state.messages as unknown as readonly unknown[])).catch(() => { /* discovery is best-effort */ });
+    // 团队运行时：记录装配完成后再建（需要 Lead 的 AgentSession；工具定义已先注册）。
+    // 构造期会做 provisioning 对账（创建中崩溃的成员转 failed），不触发 onChange。
+    teamRef.runtime = new TeamRuntime({
+      leadSession: result.session,
+      workspace: recordWorkspace,
+      agentDir: getAgentDir(),
+      agent: recordAgent,
+      modelRuntime,
+      getThinkingLevel: () => record.session.thinkingLevel,
+      getSubagentCatalog: () => workspaceResources.load(recordWorkspace).subagents,
+      isModelEnabled: (providerId, modelId) => isModelEnabled(providerId, modelId, settings?.providers),
+      transformModel: (candidate) => applyModelOverrides(candidate),
+      // 团队成员权限：principal 带 Lead 会话 + 不可复用的成员 id（审批卡显示成员名，
+      // 长期授权按成员隔离，取消也按成员精确取消）。上限逐次取严：成员 accessModeCap
+      // （可选）与 Lead 当前模式各算一次动作后取更严格结果；缺省成员继承原会话策略。
+      requestPermission: (toolName, args, toolCallId, member, hooks) => runtimePermissions.requestPermission(
+        record.permissionDeps,
+        toolName,
+        args,
+        toolCallId,
+        "subagent",
+        {
+          team: {
+            leadSessionId: record.session.sessionId,
+            memberId: member.memberId,
+            memberName: member.memberName
+          },
+          ...(memberAccessModeCap(record, member.memberId) ? { accessModeCap: memberAccessModeCap(record, member.memberId) } : {}),
+          // 复用 IM 的 10 分钟审批兜底：无人值守时成员不能把回合永久挂住。
+          timeoutMs: TEAM_PERMISSION_TIMEOUT_MS,
+          onPending: (requestId) => hooks.onPending({ memberName: member.memberName, toolName, summary: runtimePermissions.summarizeArgs(toolName, args) }, requestId),
+          onSettled: (settlement) => hooks.onSettled({
+            ...settlement,
+            request: { memberName: member.memberName, toolName, summary: runtimePermissions.summarizeArgs(toolName, args) }
+          })
+        }
+      ),
+      cancelMemberPermissions: (memberId) => permissionBroker.cancelTeamMember(memberId),
+      // Codex 外部运行时：配置来自 settings.codex（`codex.settings.save` 是唯一写入口）；
+      // 进程仍归 main 监管。权限轴（C 阶段）有三条，全部在这里注入，不缓存：
+      // - 逐轮读 Lead 会话当前访问模式（`ask` 时才需要本轮确认，`read-only` 恒只读）；
+      // - `ask` 的工作区写入确认走共享 PermissionBroker（成员卡 + 10 分钟兜底超时）；
+      // - 设置关闭接入或权限收紧时，由下面的 `stopCodexMembers` 终止正在跑的 Codex 回合。
+      codex: new CodexTeamBackend({
+        readConfig: readCodexCliConfig,
+        startProcess: (options) => codexBridge.start(options),
+        leadAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
+        requestRoundApproval: async (input) => {
+          // 一张卡只覆盖一轮：toolName 带**逐轮**序号，broker 的 allow-session 授权缓存
+          // 因此永远命中不到下一轮（"本轮批准" 不会被悄悄升级成 "本会话永久批准"）。
+          codexApprovalSeq += 1;
+          const toolName = `codex_round_${codexApprovalSeq}`;
+          const notice = { memberName: input.memberName, toolName: "codex", summary: input.summary };
+          // 审批登记按 broker 的真实请求 id（与 settlement.id 同键）：team_wait 能看到
+          // 成员在等授权，收场时也能精确摘除（用回合序号/工具名登记会留一张永不清的卡）。
+          let pendingId: string | undefined;
+          const decision = await permissionBroker.request({
+            // 固定 ask：无论全局模式是什么，这里都**必须**弹卡（mode 直通不允许绕）。
+            accessMode: "ask",
+            toolName,
+            summary: input.summary,
+            args: { memberName: input.memberName, workspace: input.workspace, turn: input.turn },
+            risk: "write",
+            principal: {
+              kind: "subagent",
+              sessionId: record.session.sessionId,
+              parentSessionId: record.session.sessionId,
+              agentId: record.agent.id,
+              team: {
+                leadSessionId: record.session.sessionId,
+                memberId: input.memberId,
+                memberName: input.memberName
+              }
+            },
+            onPending: (id) => {
+              pendingId = id;
+              teamRef.runtime?.noteCodexApprovalPending(input.memberId, notice, id);
+            },
+            onSettled: (settlement) => {
+              const id = settlement.id || pendingId;
+              if (id) teamRef.runtime?.noteCodexApprovalSettled(input.memberId, id);
+            },
+            // 无人值守时不能把回合永久挂在卡上：超时按拒绝收场（与团队审批同口径）。
+            timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
+          });
+          return decision !== "deny";
+        },
+        log: (level, message) => post({ type: "log", level, message: `Codex：${message}` })
+      }),
+      // Antigravity CLI 外部运行时（与 Codex 同口径：逐轮读 Lead 模式、ask 弹本轮确认卡、收紧即停）。
+      antigravity: new AntigravityTeamBackend({
+        readConfig: readAntigravityCliConfig,
+        startProcess: (options) => antigravityBridge.start(options),
+        leadAccessMode: () => (record.permissionDeps ? record.permissionDeps.accessMode() : accessMode),
+        requestRoundApproval: async (input) => {
+          antigravityApprovalSeq += 1;
+          const toolName = `antigravity_round_${antigravityApprovalSeq}`;
+          const notice = { memberName: input.memberName, toolName: "antigravity", summary: input.summary };
+          let pendingId: string | undefined;
+          const decision = await permissionBroker.request({
+            accessMode: "ask",
+            toolName,
+            summary: input.summary,
+            args: { memberName: input.memberName, workspace: input.workspace, turn: input.turn },
+            risk: "write",
+            principal: {
+              kind: "subagent",
+              sessionId: record.session.sessionId,
+              parentSessionId: record.session.sessionId,
+              agentId: record.agent.id,
+              team: {
+                leadSessionId: record.session.sessionId,
+                memberId: input.memberId,
+                memberName: input.memberName
+              }
+            },
+            onPending: (id) => {
+              pendingId = id;
+              teamRef.runtime?.noteCodexApprovalPending(input.memberId, notice, id);
+            },
+            onSettled: (settlement) => {
+              const id = settlement.id || pendingId;
+              if (id) teamRef.runtime?.noteCodexApprovalSettled(input.memberId, id);
+            },
+            timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
+          });
+          return decision !== "deny";
+        },
+        log: (level, message) => post({ type: "log", level, message: `Antigravity：${message}` })
+      }),
+      buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
+        request: (op) => requestBrowserAutomation(record.session.sessionId, op, Boolean(record.unattended)),
+        enabled: () => settings?.browser?.enabled !== false,
+        workspace: () => recordWorkspace || undefined,
+        resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(recordWorkspace, files)),
+        saveScreenshot: (data, mimeType) => saveBrowserScreenshot(recordWorkspace, data, mimeType)
+      }),
+      // Pi 团队成员的写操作快照同样归档进 Lead 的 checkpoints/<leadSessionId>.jsonl
+      // （按成员回合结算 id 标识），看板产物列表可直接一键回滚。
+      checkpoint: {
+        workspace: () => recordWorkspace,
+        sessionId: () => record.session.sessionId,
+        agentSessionRoot: () => join(getAgentDir(), "chatanytime-sessions", recordAgent.id),
+        enabled: () => settings?.checkpoint?.enabled !== false,
+        warn: (message) => void post({ type: "log", level: "warn", message })
+      },
+      onCodexMemberStopped: (memberName, reason) => post({ type: "log", level: "info", message: `Codex 成员「${memberName}」已要求停止：${reason}` }),
+      onAntigravityMemberStopped: (memberName, reason) => post({ type: "log", level: "info", message: `Antigravity 成员「${memberName}」已要求停止：${reason}` }),
+      onChange: () => {
+        if (record === activeRuntime) emitState();
+        else emitPaneStateFor(record);
+      }
+    });
+    record.teamRuntime = teamRef.runtime;
+    // Activate the agent's enabled built-in tools plus every customTool (MCP,
+    // subagent delegation, todo, memory, question, vision). customTools are
+    // registered but not active unless explicitly enabled here; the vision tool
+    // is activated only for text-only conversation models (toolNamesFor).
+    result.session.setActiveToolsByName(toolNamesFor(record, !hasImageInput(result.session.model)));
+    // 工具活动集在此定型；三段明细的首次重算放在 record 进入 liveSessions 之后
+    // （applyToolSetChange），与后续的工具事件走同一条路径。
+    record.executions = new Map(restoreToolExecutions(record.displayHistory.committedMessages() as readonly PersistedSessionMessage[], recordWorkspace).map((execution) => [execution.id, execution]));
+    backfillRestoredArtifacts(record);
+    // Background processes launched by earlier sessions keep running across
+    // restarts; rediscover them from the session's bash history (throttled).
+    const discoveryNow = Date.now();
+    if (discoveryNow - lastBackgroundDiscoveryAt > 30_000) {
+      lastBackgroundDiscoveryAt = discoveryNow;
+      void backgroundProcesses.discoverFromHistory(bashCommandsFromMessages(result.session.state.messages as unknown as readonly unknown[])).catch(() => { /* discovery is best-effort */ });
+    }
+    record.unsubscribe = result.session.subscribe((event) => handleSessionEvent(record, event));
+    record.status = sessionReadyStatus(Boolean(result.session.model), Boolean(result.modelFallbackMessage));
+  } catch (error) {
+    // 任何初始化阶段异常（setModel / bindExtensions / TeamRuntime 等）必须回收尚未提交的会话、MCP 子进程与监听器。
+    discardUncommitted(result.session);
+    throw error;
   }
-  record.unsubscribe = result.session.subscribe((event) => handleSessionEvent(record, event));
-  record.status = sessionReadyStatus(Boolean(result.session.model), Boolean(result.modelFallbackMessage));
   liveSessions.set(result.session.sessionId, record);
   // 初始化窗口的显式兜底：MCP 连接可能在 record 进入 liveSessions 之前就完成了
   // 工具注册（那批通知被 liveSessions 校验挡掉，避免给尚未就绪的会话推帧）。
@@ -8416,6 +8427,14 @@ async function deleteSessionByPath(deleteTarget: string, agentId?: string): Prom
     disposeRecord(live, { cacheForReopen: false });
   }
   recentSessionManagers.forget(deleteTarget);
+  if (sessionTextIndex) {
+    const textKey = sessionPathKey(deleteTarget);
+    if (textKey in sessionTextIndex.files) {
+      delete sessionTextIndex.files[textKey];
+      sessionTextIndex.updatedAt = Date.now();
+      scheduleSessionTextIndexSave();
+    }
+  }
   if (settings?.personal?.mainSessionPath && resolve(settings.personal.mainSessionPath).toLowerCase() === deleteTarget.toLowerCase()) {
     const { mainSessionPath: _dropped, ...restPersonal } = settings.personal;
     settings.personal = restPersonal;

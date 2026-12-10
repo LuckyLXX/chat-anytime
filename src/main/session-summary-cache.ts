@@ -4,7 +4,7 @@ import { join, resolve, sep } from "node:path";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { SessionOrigin } from "../shared/protocol.js";
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, normalizeSessionOrigin } from "../shared/session-origin.js";
-import { writeJsonAtomic } from "./settings-store.js";
+import { writeTextAtomic } from "./settings-store.js";
 
 /**
  * 会话摘要缓存（2026-09-25 性能 P0）。
@@ -219,7 +219,7 @@ export function summarizeEntries(
     if (typeof activity === "number") lastActivity = Math.max(lastActivity ?? 0, activity);
     const text = extractText(message.content);
     if (!text) continue;
-    if (!firstMessage && message.role === "user") firstMessage = text;
+    if (!firstMessage && message.role === "user") firstMessage = text.length > 4_000 ? text.slice(0, 4_000) : text;
   }
   const headerTime = typeof header?.timestamp === "string" ? Date.parse(header.timestamp) : Number.NaN;
   const fallback = stats?.mtime ?? new Date(0);
@@ -469,6 +469,10 @@ interface SerializedSessionEntry {
   summary: SerializedSessionSummary | null;
 }
 
+function safeIsoString(date: Date): string {
+  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
+}
+
 function serializeSummary(summary: SessionFileSummary): SerializedSessionSummary {
   return {
     path: summary.path,
@@ -476,10 +480,10 @@ function serializeSummary(summary: SessionFileSummary): SerializedSessionSummary
     cwd: summary.cwd,
     ...(summary.name === undefined ? {} : { name: summary.name }),
     ...(summary.origin === undefined ? {} : { origin: summary.origin }),
-    created: summary.created.toISOString(),
-    modified: summary.modified.toISOString(),
+    created: safeIsoString(summary.created),
+    modified: safeIsoString(summary.modified),
     messageCount: summary.messageCount,
-    firstMessage: summary.firstMessage
+    firstMessage: summary.firstMessage.length > 4_000 ? summary.firstMessage.slice(0, 4_000) : summary.firstMessage
   };
 }
 
@@ -570,6 +574,7 @@ export function saveSessionIndex(
     });
   }
   const payload = { version: SESSION_INDEX_VERSION, entries: selectIndexEntries(entries, maxEntries, maxEntriesPerAgent) };
-  writeJsonAtomic(filePath, payload);
-  return { entries: payload.entries.length, bytes: JSON.stringify(payload).length };
+  const text = JSON.stringify(payload);
+  writeTextAtomic(filePath, text);
+  return { entries: payload.entries.length, bytes: text.length };
 }

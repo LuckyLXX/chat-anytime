@@ -11,7 +11,7 @@
  *    系统提示前缀字符数，直接服务「迭代、优化描述与淘汰沉睡技能」。
  */
 
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import createReadline from "node:readline";
@@ -124,11 +124,30 @@ export function estimateSkillPrefixChars(skill: Pick<SkillSummary, "name" | "des
   return line.length;
 }
 
-/** 安全追加一条 Skill 调用事件（永不抛异常阻断正常对话）。 */
+const SKILL_USAGE_MAX_BYTES = 4 * 1024 * 1024;
+const SKILL_USAGE_KEEP_LINES = 5_000;
+
+/** 日志超过 4 MB 时保留最新 5,000 行做原子裁剪，避免长期运行后 readFileSync 拖慢事件循环。 */
+function rotateSkillUsageIfOversized(eventsPath: string): void {
+  try {
+    const info = statSync(eventsPath);
+    if (info.size <= SKILL_USAGE_MAX_BYTES) return;
+    const lines = readFileSync(eventsPath, "utf8").split(/\r?\n/u).filter((line) => line.trim().length > 0);
+    const kept = lines.slice(-SKILL_USAGE_KEEP_LINES);
+    const tmp = `${eventsPath}.${process.pid}.tmp`;
+    writeFileSync(tmp, kept.length > 0 ? `${kept.join("\n")}\n` : "", "utf8");
+    renameSync(tmp, eventsPath);
+  } catch {
+    // 轮转失败不影响正常追加与对话
+  }
+}
+
+/** 安全追加一条 Skill 调用事件（永不抛异常阻断正常对话；按体积轮转防无限增长）。 */
 export function appendSkillUsageEvent(eventsPath: string, event: SkillUsageEvent): void {
   try {
     mkdirSync(dirname(eventsPath), { recursive: true });
     appendFileSync(eventsPath, `${JSON.stringify(event)}\n`, "utf8");
+    rotateSkillUsageIfOversized(eventsPath);
   } catch (error) {
     console.warn(`写入 Skill 调用统计失败：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -239,15 +258,11 @@ function resolveExplicitSkillSlug(
   return { slug: displayName, name: displayName };
 }
 
-/**
- * 扫描单份会话 JSONL 内容，按回合提取历史 Skill 调用事件（自动去重 + 排除编辑/审查态误计）。
- */
-export function scanSessionContentForSkillUsage(
-  content: string,
+function createSkillUsageLineScanner(
   agentId: string,
   sessionId: string,
   knownSkills: readonly Pick<DiscoveredSkill, "slug" | "name" | "filePath" | "scope">[]
-): SkillUsageEvent[] {
+): { pushLine(line: string): void; finish(): SkillUsageEvent[] } {
   const events: SkillUsageEvent[] = [];
   let turnExplicit = new Set<string>();
   let turnSkipAuto = false;
@@ -268,15 +283,15 @@ export function scanSessionContentForSkillUsage(
     turnPendingAuto = new Map<string, SkillUsageEvent>();
   };
 
-  for (const line of content.split(/\r?\n/u)) {
-    if (!line.trim()) continue;
+  const pushLine = (line: string): void => {
+    if (!line.trim()) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(line);
     } catch {
-      continue;
+      return;
     }
-    if (!parsed || typeof parsed !== "object") continue;
+    if (!parsed || typeof parsed !== "object") return;
     const envelope = parsed as { timestamp?: unknown; message?: unknown };
     const message = (envelope.message ?? envelope) as { role?: unknown; content?: unknown; timestamp?: unknown };
     const ts = toTimestampMs(envelope.timestamp, message.timestamp);
@@ -284,11 +299,11 @@ export function scanSessionContentForSkillUsage(
     if (message.role === "user") {
       flushTurn();
       const text = textFromMessageContent(message.content);
-      if (!text || ts <= 0) continue;
+      if (!text || ts <= 0) return;
       const invocation = parseInvocationPrompt(text);
-      if (!invocation) continue;
+      if (!invocation) return;
       const skillInvocations = invocation.invocations.filter((item) => item.kind === "skill");
-      if (skillInvocations.length === 0) continue;
+      if (skillInvocations.length === 0) return;
       for (const item of skillInvocations) {
         const resolved = resolveExplicitSkillSlug(item.name, text, knownSkills);
         if (turnExplicit.has(resolved.slug)) continue;
@@ -306,7 +321,7 @@ export function scanSessionContentForSkillUsage(
           backfilled: true
         });
       }
-      continue;
+      return;
     }
 
     if (message.role === "assistant" && ts > 0) {
@@ -334,9 +349,31 @@ export function scanSessionContentForSkillUsage(
         }
       }
     }
+  };
+
+  return {
+    pushLine,
+    finish: () => {
+      flushTurn();
+      return events;
+    }
+  };
+}
+
+/**
+ * 扫描单份会话 JSONL 内容，按回合提取历史 Skill 调用事件（自动去重 + 排除编辑/审查态误计）。
+ */
+export function scanSessionContentForSkillUsage(
+  content: string,
+  agentId: string,
+  sessionId: string,
+  knownSkills: readonly Pick<DiscoveredSkill, "slug" | "name" | "filePath" | "scope">[]
+): SkillUsageEvent[] {
+  const scanner = createSkillUsageLineScanner(agentId, sessionId, knownSkills);
+  for (const line of content.split(/\r?\n/u)) {
+    scanner.pushLine(line);
   }
-  flushTurn();
-  return events;
+  return scanner.finish();
 }
 
 async function scanSessionFileForSkillUsage(
@@ -350,16 +387,16 @@ async function scanSessionFileForSkillUsage(
     if (size <= SMALL_FILE_LIMIT) {
       return scanSessionContentForSkillUsage(await readFile(filePath, "utf8"), agentId, sessionId, knownSkills);
     }
-    const chunks: string[] = [];
+    // 大文件流式逐行消费，避免把过滤行全部攒进 chunks 再 join("\n") 造成双倍峰值内存。
+    const scanner = createSkillUsageLineScanner(agentId, sessionId, knownSkills);
     const stream = createReadStream(filePath, { encoding: "utf8" });
     const reader = createReadline.createInterface({ input: stream, crlfDelay: Infinity });
     for await (const line of reader) {
-      // 大文件快速预过滤：只保留包含 user、toolCall 或 skill 关键词的行，减少 JSON.parse 开销。
       if (line.includes('"role":"user"') || line.includes('"role": "user"') || line.includes("SKILL.md") || line.includes("skill.md") || line.includes("pidesktop-skill-display") || line.includes("pidesktop-invoke-display")) {
-        chunks.push(line);
+        scanner.pushLine(line);
       }
     }
-    return scanSessionContentForSkillUsage(chunks.join("\n"), agentId, sessionId, knownSkills);
+    return scanner.finish();
   } catch {
     return [];
   }

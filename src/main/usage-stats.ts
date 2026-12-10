@@ -115,6 +115,12 @@ function toTimestampMs(...candidates: unknown[]): number {
  */
 export function parseUsageLine(line: string, agentId: string, sessionPath: string): { entry?: UsageScanEntry; userText?: string } {
   if (!line.trim()) return {};
+  // 字节/子串预过滤：跳过不包含 user / assistant 角色的行（例如带数十 MB base64 的 toolResult），
+  // 避免把巨型工具返回全部喂给同步 JSON.parse 后立刻丢弃。
+  const hasUser = line.includes('"role":"user"') || line.includes('"role": "user"');
+  const hasAssistant = line.includes('"role":"assistant"') || line.includes('"role": "assistant"');
+  if (!hasUser && !hasAssistant) return {};
+  if (!hasUser && !line.includes('"usage"')) return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);

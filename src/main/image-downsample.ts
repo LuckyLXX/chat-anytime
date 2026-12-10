@@ -56,6 +56,12 @@ export function createImageDownsampler(options: {
     }
     const result = await resize(image);
     if (!result) return undefined;
+    // 并发 miss 覆盖同 key 时先扣除旧条目字节，避免 cachedBytes 虚增导致 LRU 退化为 1 条。
+    const existing = cache.get(key);
+    if (existing) {
+      cache.delete(key);
+      cachedBytes -= existing.result.data.length;
+    }
     cache.set(key, { result });
     cachedBytes += result.data.length;
     while (cache.size > maxEntries || (cachedBytes > maxBytes && cache.size > 1)) {

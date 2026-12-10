@@ -238,9 +238,8 @@ function appearanceSmallEqual(left: unknown, right: unknown): boolean {
  * 一次半写崩溃 + `readJson` 吞异常回落默认值 = 静默清空 24 MB 主题。
  * rename 失败（少见：被杀软/文件锁占用）回退直接写，并在返回值里如实标记。
  */
-export function writeJsonAtomic(path: string, value: unknown): { atomic: boolean } {
+export function writeTextAtomic(path: string, text: string): { atomic: boolean } {
   mkdirSync(dirname(path), { recursive: true });
-  const text = JSON.stringify(value, null, 2);
   const tempPath = `${path}.${process.pid}.${tempWriteCounter++}.tmp`;
   try {
     writeFileSync(tempPath, text, "utf8");
@@ -255,6 +254,11 @@ export function writeJsonAtomic(path: string, value: unknown): { atomic: boolean
     writeFileSync(path, text, "utf8");
     return { atomic: false };
   }
+}
+
+export function writeJsonAtomic(path: string, value: unknown, options?: { compact?: boolean }): { atomic: boolean } {
+  const text = options?.compact ? JSON.stringify(value) : JSON.stringify(value, null, 2);
+  return writeTextAtomic(path, text);
 }
 
 let tempWriteCounter = 0;

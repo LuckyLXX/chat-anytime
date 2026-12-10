@@ -673,4 +673,28 @@ describe("session summary cache: parsed-manager handoff", () => {
     expect(seedSessionSummary(cache, { path, header, mtimeMs: Number.NaN, size: info.size, manager })).toBeUndefined();
     expect(cache.size).toBe(0);
   });
+
+  it("saveSessionIndex survives an Invalid Date header without breaking persistence and caps firstMessage", () => {
+    const dir = tempDir("invalid-date");
+    const indexPath = join(dir, "index.json");
+    const cache = new Map<string, CachedSessionSummary>();
+    cache.set("c:/broken.jsonl", {
+      mtimeMs: 1000,
+      size: 200,
+      seenAt: 1_700_000_000_000,
+      summary: {
+        path: "C:/broken.jsonl",
+        id: "s-broken",
+        cwd: "C:/work",
+        created: new Date(Number.NaN),
+        modified: new Date("2026-01-02T00:00:00.000Z"),
+        messageCount: 1,
+        firstMessage: "x".repeat(10_000)
+      }
+    });
+    const saved = saveSessionIndex(indexPath, cache, { now: 1_700_000_000_000 });
+    expect(saved.entries).toBe(1);
+    const loaded = loadSessionIndex(indexPath, { now: 1_700_000_000_000 });
+    expect(loaded.get("c:/broken.jsonl")?.summary?.firstMessage.length).toBeLessThanOrEqual(4_000);
+  });
 });

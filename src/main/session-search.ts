@@ -1,6 +1,6 @@
 import type { SessionSearchHit, SessionSummary } from "../shared/protocol.js";
 import { sessionPathKey } from "./session-scope.js";
-import type { SessionTextIndex } from "./session-text-index.js";
+import type { SessionTextDoc, SessionTextIndex } from "./session-text-index.js";
 
 /**
  * 会话正文检索：多词 AND + 可解释打分，不做 BM25。
@@ -31,13 +31,20 @@ export function searchTerms(query: string): string[] {
   return [...new Set(normalizeSearchQuery(query).split(/\s+/u).filter(Boolean))];
 }
 
-/**
- * 截取命中附近的片段。用 NFKC 规范化的文本做切片，保证与匹配位置同一坐标系
- * （片段展示的规范化差异只影响全角/兼容字符，可接受）。
- */
-export function buildSnippet(text: string, terms: readonly string[], radius = SNIPPET_RADIUS): string {
-  const normalized = text.normalize("NFKC");
-  const lower = normalized.toLowerCase();
+/** 文档级 NFKC + 小写缓存（WeakMap 随索引淘汰自动回收），避免每次按键搜索全量重做两次 NFKC。 */
+const normalizedDocCache = new WeakMap<SessionTextDoc, { normalized: string; lower: string }>();
+
+function getNormalizedDoc(doc: SessionTextDoc): { normalized: string; lower: string } {
+  let cached = normalizedDocCache.get(doc);
+  if (!cached) {
+    const normalized = doc.text.normalize("NFKC");
+    cached = { normalized, lower: normalized.toLowerCase() };
+    normalizedDocCache.set(doc, cached);
+  }
+  return cached;
+}
+
+function buildSnippetFromNormalized(normalized: string, lower: string, terms: readonly string[], radius = SNIPPET_RADIUS): string {
   let position = -1;
   for (const term of terms) {
     const at = lower.indexOf(term);
@@ -48,6 +55,15 @@ export function buildSnippet(text: string, terms: readonly string[], radius = SN
   const end = Math.min(normalized.length, position + radius);
   const slice = normalized.slice(start, end).replace(/\s+/gu, " ").trim();
   return `${start > 0 ? "…" : ""}${slice}${end < normalized.length ? "…" : ""}`;
+}
+
+/**
+ * 截取命中附近的片段。用 NFKC 规范化的文本做切片，保证与匹配位置同一坐标系
+ * （片段展示的规范化差异只影响全角/兼容字符，可接受）。
+ */
+export function buildSnippet(text: string, terms: readonly string[], radius = SNIPPET_RADIUS): string {
+  const normalized = text.normalize("NFKC");
+  return buildSnippetFromNormalized(normalized, normalized.toLowerCase(), terms, radius);
 }
 
 function countOccurrences(lower: string, terms: readonly string[], cap: number): number {
@@ -90,8 +106,7 @@ export function searchSessionText(
 
     const sessionHits: SessionSearchHit[] = [];
     for (const doc of entry.docs) {
-      const normalized = doc.text.normalize("NFKC");
-      const lower = normalized.toLowerCase();
+      const { normalized, lower } = getNormalizedDoc(doc);
       if (!terms.every((term) => lower.includes(term))) continue;
       const occurrences = countOccurrences(lower, terms, 5);
       sessionHits.push({
@@ -104,7 +119,7 @@ export function searchSessionText(
         modifiedAt: session.modifiedAt,
         timestamp: doc.timestamp,
         role: doc.role,
-        snippet: buildSnippet(normalized, terms),
+        snippet: buildSnippetFromNormalized(normalized, lower, terms),
         score: 10 + titleBoost + recentBoost + occurrences
       });
     }
