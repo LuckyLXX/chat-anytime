@@ -95,6 +95,8 @@ const AUTOMATION_TAB_PREFIX = "pi-browser-";
 export const AUTOMATION_TAB_IDLE_MS = 30 * 60_000;
 /** How often the orphan sweep runs. */
 export const AUTOMATION_TAB_SWEEP_INTERVAL_MS = 5 * 60_000;
+/** Concurrent automation tab cap: prevents unbounded unthrottled Chromium renderer growth. */
+export const MAX_AUTOMATION_TABS = 12;
 
 /** Interactive element snapshot signature (what a snapshot line remembers). */
 export interface SnapshotElement {
@@ -2006,13 +2008,18 @@ export class BrowserAutomationController {
     if (wasBackground) this.emitBackgroundSessions();
   }
 
-  /** Close orphaned automation tabs: unbound, idle past the threshold, and not what the user is currently looking at. */
+  /**
+   * Close orphaned automation tabs: unbound, idle past the threshold, and not currently visible in the user's foreground.
+   * Background-hosted tabs always report `isTabRendered === true` (for CDP screenshots), so we must NOT exempt
+   * hidden background-hosted tabs from sweeping — only foreground-rendered tabs the user is actually viewing.
+   */
   sweepIdleAutomationTabs(now = Date.now()): void {
     const bound = new Set(this.sessionTabs.values());
     for (const tabId of this.preview.tabIds()) {
       if (!tabId.startsWith(AUTOMATION_TAB_PREFIX)) continue;
       if (bound.has(tabId) || this.busyTabs.has(tabId)) continue;
-      if (this.preview.isTabRendered(tabId)) continue;
+      const hostedInBg = this.preview.isTabBackgroundHosted?.(tabId) === true;
+      if (!hostedInBg && this.preview.isTabRendered(tabId)) continue;
       if (now - (this.tabLastActiveAt.get(tabId) ?? now) < AUTOMATION_TAB_IDLE_MS) continue;
       this.closeAutomationTab(tabId);
     }
@@ -2167,6 +2174,26 @@ export class BrowserAutomationController {
   }
 
   private createAutomationTab(options?: { background?: boolean }): string {
+    const existing = this.preview.tabIds().filter((id) => id.startsWith(AUTOMATION_TAB_PREFIX));
+    if (existing.length >= MAX_AUTOMATION_TABS) {
+      const bound = new Set(this.sessionTabs.values());
+      const evictable = existing
+        .filter((id) => {
+          if (bound.has(id) || this.busyTabs.has(id)) return false;
+          const hostedInBg = this.preview.isTabBackgroundHosted?.(id) === true;
+          return hostedInBg || !this.preview.isTabRendered(id);
+        })
+        .sort((left, right) => (this.tabLastActiveAt.get(left) ?? 0) - (this.tabLastActiveAt.get(right) ?? 0));
+      let count = existing.length;
+      for (const candidate of evictable) {
+        if (count < MAX_AUTOMATION_TABS) break;
+        this.closeAutomationTab(candidate);
+        count -= 1;
+      }
+      if (count >= MAX_AUTOMATION_TABS) {
+        throw new Error(`自动化标签页数量已达上限（${MAX_AUTOMATION_TABS}），请先关闭闲置标签或等待其他会话完成`);
+      }
+    }
     const tabId = automationTabId();
     this.preview.ensureTab(tabId, options);
     this.tabLastActiveAt.set(tabId, Date.now());

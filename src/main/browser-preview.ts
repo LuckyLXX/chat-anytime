@@ -206,6 +206,10 @@ export class BrowserPreviewController {
   /** AI operations that just finished: short window where CDP click pick messages may still arrive. */
   private readonly automationEndedAt = new Map<string, number>();
   private readonly downloadGuardSessions = new Set<Session>();
+  /** 具名下载监听：供 dispose() 从全局单例 Session 上精确卸载，避免窗口重建后残留闭包泄露并误取消下载。 */
+  private readonly onWillDownload = (event: Electron.Event, item: Electron.DownloadItem, webContents: Electron.WebContents): void => {
+    this.handleDownload(event, item, webContents);
+  };
   /** 每个标签页当前导航轮已保存的下载数（导航时重置，防恶意页面刷满磁盘）。 */
   private readonly downloadCounts = new Map<string, number>();
   /** 每个标签页「已定向落盘但 done 未到」的下载 id（操作返回前等它们收敛）。 */
@@ -539,6 +543,10 @@ export class BrowserPreviewController {
     for (const tabId of Array.from(this.tabs.keys())) {
       this.disposeTab(tabId);
     }
+    for (const guardedSession of this.downloadGuardSessions) {
+      guardedSession.removeListener?.("will-download", this.onWillDownload);
+    }
+    this.downloadGuardSessions.clear();
     if (this.backgroundHost && !this.backgroundHost.isDestroyed()) {
       this.backgroundHost.destroy();
     }
@@ -722,7 +730,7 @@ export class BrowserPreviewController {
     contents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     if (!this.downloadGuardSessions.has(contents.session)) {
       this.downloadGuardSessions.add(contents.session);
-      contents.session.on("will-download", (event, item, webContents) => this.handleDownload(event, item, webContents));
+      contents.session.on("will-download", this.onWillDownload);
     }
     contents.setWindowOpenHandler(({ url }) => {
       void this.navigateTab(tabId, url);

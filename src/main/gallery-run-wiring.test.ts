@@ -69,7 +69,10 @@ describe("后台服务生命周期", () => {
   it("应用退出（before-quit）把所有后台进程停掉，不留孤儿", () => {
     expect(main).toContain("galleryServices?.disposeAll();");
     // 顺序上必须在 quitting 之后、且与其它 disposer 同处一个钩子（写成独立钩子会漏掉 dev 退出路径）
-    expect(main).toMatch(/app\.on\("before-quit", \(\) => \{\n\s+quitting = true;/u);
+    expect(main).toMatch(/app\.on\("before-quit", \([^)]*\) => \{\n\s+quitting = true;/u);
+    expect(main).toContain('stdio: app.isPackaged ? "ignore" : "pipe"');
+    expect(main).toContain("galleryServices.stopByAppId(command.id)");
+    expect(main).toContain('{ type: "runtime.shutdown" }');
   });
 
   it("渲染端订阅 gallery.services 并整表替换；重载后靠 bootstrap 补一帧", () => {

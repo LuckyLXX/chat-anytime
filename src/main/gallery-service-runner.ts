@@ -621,6 +621,22 @@ export class GalleryServiceRunner {
   }
 
   /**
+   * 按作品 `appId` 停止其名下所有存活后台服务（含非面板后台服务与面板归属服务），
+   * 并取消同 `appId` 尚未登记的面板在途认领。用于删除作品前的句柄清理。
+   */
+  stopByAppId(appId: string): number {
+    for (const claim of this.ownerStarts.values()) {
+      if (claim.ownerPanelId === appId) claim.cancelled = true;
+    }
+    const ids = [...this.entries.values()]
+      .filter((entry) => entry.record.appId === appId && galleryServiceLive(entry.record))
+      .map((entry) => entry.record.id);
+    let stopped = 0;
+    for (const id of ids) if (this.stopEntry(id)) stopped += 1;
+    return stopped;
+  }
+
+  /**
    * 关窗事件里**同步**调用：把「这一刻这个面板拥有哪些服务、各是第几次认领、还有哪几次
    * 在途 start」钉成快照。
    *

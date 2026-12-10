@@ -271,6 +271,19 @@ describe("GalleryServiceRunner：退出、停止与清理", () => {
     expect(h.runner.list().filter((record) => record.status === "running").map((record) => record.appId)).toEqual(["panel-b", "server-c"]);
   });
 
+  it("stopByAppId：删除作品时可按 appId 停止非面板后台服务与面板服务", async () => {
+    const h = harness();
+    await h.runner.start({ ...baseInput, appId: "server-bg" });
+    await h.runner.start({ ...baseInput, appId: "panel-a", ownerPanelId: "panel-a" });
+    await h.runner.start({ ...baseInput, appId: "other-bg" });
+    expect(h.runner.stopByAppId("server-bg")).toBe(1);
+    expect(h.runner.stopByAppId("panel-a")).toBe(1);
+    expect(h.killed).toEqual([9_000, 9_001]);
+    h.handles[0]?.exit(null);
+    h.handles[1]?.exit(null);
+    expect(h.runner.list().filter((record) => record.status === "running").map((record) => record.appId)).toEqual(["other-bg"]);
+  });
+
   it("disposeAll：把所有活着的进程树都杀掉（应用退出不留孤儿）", async () => {
     const h = harness();
     await h.runner.start({ ...baseInput, appId: "a" });

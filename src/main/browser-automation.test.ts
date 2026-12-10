@@ -2,6 +2,7 @@ import type { WebContents } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AUTOMATION_TAB_IDLE_MS,
+  MAX_AUTOMATION_TABS,
   armWithTimeout,
   awaitCondition,
   buildElementRectScript,
@@ -505,6 +506,38 @@ describe("automation tab release on session dispose", () => {
     preview.rendered.add(orphan);
     controller.sweepIdleAutomationTabs(Date.now() + AUTOMATION_TAB_IDLE_MS + 60_000);
     expect(preview.closed).toEqual([]);
+  });
+
+  it("sweeps orphaned background-hosted automation tabs even though isTabRendered returns true for them", async () => {
+    const preview = makeFakePreview(["default"]);
+    const backgroundHosted = new Set<string>();
+    const origEnsureTab = preview.ensureTab.bind(preview);
+    (preview as unknown as Record<string, unknown>).ensureTab = (id: string, options?: { background?: boolean }) => {
+      origEnsureTab(id);
+      if (options?.background) backgroundHosted.add(id);
+    };
+    (preview as unknown as Record<string, unknown>).isTabBackgroundHosted = (id: string) => backgroundHosted.has(id);
+    (preview as unknown as Record<string, unknown>).isTabRendered = (id: string) => backgroundHosted.has(id) || preview.rendered.has(id);
+    const controller = makeController(preview);
+    const initialBg = activeTabOf(await controller.handle("bg-s1", { op: "tabs", action: "list" }, { background: true }));
+    const activeBg = activeTabOf(await controller.handle("bg-s1", { op: "tabs", action: "new" }, { background: true }));
+    expect(backgroundHosted.has(initialBg)).toBe(true);
+    controller.sweepIdleAutomationTabs(Date.now() + AUTOMATION_TAB_IDLE_MS + 60_000);
+    expect(preview.closed).toEqual([initialBg]);
+    expect(preview.tabIds()).toContain(activeBg);
+  });
+
+  it("evicts oldest unbound orphan automation tab when reaching MAX_AUTOMATION_TABS", async () => {
+    const preview = makeFakePreview(["default"]);
+    const controller = makeController(preview);
+    const created: string[] = [];
+    for (let i = 0; i < MAX_AUTOMATION_TABS; i += 1) {
+      created.push(activeTabOf(await controller.handle("s1", { op: "tabs", action: "new" })));
+    }
+    expect(preview.closed).toEqual([]);
+    const extra = activeTabOf(await controller.handle("s1", { op: "tabs", action: "new" }));
+    expect(preview.closed).toEqual([created[0]]);
+    expect(preview.tabIds()).toContain(extra);
   });
 });
 

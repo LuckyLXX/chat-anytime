@@ -269,6 +269,7 @@ import * as runtimeVision from "./runtime-vision.js";
 import * as runtimeBrowser from "./runtime-browser.js";
 import * as runtimeSsh from "./runtime-ssh.js";
 import * as runtimeComputer from "./runtime-computer.js";
+import { disposeComputerWorkers } from "./computer-worker.js";
 import * as runtimePermissions from "./runtime-permissions.js";
 import * as runtimeMcp from "./runtime-mcp.js";
 import * as runtimeContextUsage from "./runtime-context-usage.js";
@@ -4559,11 +4560,11 @@ function releaseUnusedSessionManager(
   });
 }
 
-function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?: boolean; cacheForReopen?: boolean } = {}): void {
+function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?: boolean; cacheForReopen?: boolean; shuttingDown?: boolean } = {}): void {
   // 趁 manager 还完整时留一份可复用句柄；session.dispose() 不应再被当成可复用来源。
   // 同 id 替换（createSession 内部 dispose existing）不缓存：新会话马上会用新 manager，
   // 缓存旧 manager 只会白占一份大会话内存。
-  if (options.cacheForReopen !== false) rememberSessionManagerForReopen(record);
+  if (options.cacheForReopen !== false && !options.shuttingDown) rememberSessionManagerForReopen(record);
   // MCP 连接先显式收回：Pi 的 dispose() 不发 session_shutdown，MCP 扩展不会自己
   // 关连接（stdio 子进程会活着占住句柄）——这是迁移后必须自己补的一步。
   try {
@@ -4578,13 +4579,15 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
     // 同上：best-effort
   }
   // session_end 钩子（app 自造事件）：必须在 dispose 之前发——命令是独立进程，
-  // 不等它结束（fire-and-forget）；park 不走到这里。总闸与信任门由 rulesFor 过滤。
-  runtimeHooks.fireSessionEndHooks(hooksDepsFor({
-    workspace: () => record.workspace,
-    agentName: () => record.agent.name,
-    sessionId: () => record.session.sessionId,
-    sessionTitle: () => hookSessionTitle(record.session.sessionId, () => record.session.sessionManager.getSessionName())
-  }), "dispose");
+  // 不等它结束（fire-and-forget）；park 与应用退出收尾不走到这里。总闸与信任门由 rulesFor 过滤。
+  if (!options.shuttingDown) {
+    runtimeHooks.fireSessionEndHooks(hooksDepsFor({
+      workspace: () => record.workspace,
+      agentName: () => record.agent.name,
+      sessionId: () => record.session.sessionId,
+      sessionTitle: () => hookSessionTitle(record.session.sessionId, () => record.session.sessionManager.getSessionName())
+    }), "dispose");
+  }
 
   // 团队先停：成员子会话不随 Lead 的 dispose 自动结束（Pi 没有父子生命周期绑定），
   // 必须在轮到 Lead 之前 abort + disconnect，否则后台成员会继续跑并继续付费。
@@ -4607,7 +4610,7 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
   // 重建的会话时绝不能拿旧基线凑合（必须走全量）。
   activeEmit.drop(record.session.sessionId);
   // 会话从运行时消失必须立即反映到面板（否则面板会挂着一条永远「在跑」的幽灵）。
-  scheduleLiveEmit(true);
+  if (!options.shuttingDown) scheduleLiveEmit(true);
   if (record.paneFlushTimer) {
     clearTimeout(record.paneFlushTimer);
     record.paneFlushTimer = undefined;
@@ -4626,12 +4629,12 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
     todos = [];
     memoryStore = undefined;
     memoryTopics = [];
-    refreshGitBranch();
+    if (!options.shuttingDown) refreshGitBranch();
   }
   // 会话真正消亡时释放其绑定的浏览器自动化标签页（main 侧只关 pi-browser-*
   // 自动化建的标签，用户自有标签不动）；同 id 重建豁免——新记录继承绑定，
   // 关掉会把页面状态丢掉。驻留（parked）会话不经此路径，标签按设计保留。
-  if (!options.keepBrowserTab) {
+  if (!options.keepBrowserTab && !options.shuttingDown) {
     post({ type: "browser-automation.session-disposed", sessionKey: record.session.sessionId });
   }
 }
@@ -11569,17 +11572,94 @@ function handlePanelMemoryRequest(requestId: string, panelWorkspace: string, req
 }
 
 let commandQueue = Promise.resolve();
-// 主进程关掉通道（退出/重建运行时）时尽力释放 OAuth 回调服务器；监听已
-// unref，进程被 kill 时由操作系统回收，这里的 dispose 只是优雅路径。
-// （Electron 类型只声明了 message 事件，close 需按通用 EventEmitter 挂。）
-(parentPort as unknown as NodeJS.EventEmitter).on("close", () => {
-  // utility 要退出：尽力停掉自己拉起的外部 CLI 进程（main 在 utility 退出时还会兜底回收）。
+let runtimeShuttingDown = false;
+
+/**
+ * 优雅退出收尾（幂等）：回收全部活跃会话（含 stdio MCP 子进程、Team、目录监听）、
+ * 定时调度器、后台进程扫描、Python Computer Worker、SQLite 记忆库句柄以及待落盘索引。
+ * 同时挂在 `runtime.shutdown` 指令与 `parentPort.on("close")` 两条路径上，保证任何关闭都不漏收。
+ */
+function shutdownRuntime(): void {
+  if (runtimeShuttingDown) return;
+  runtimeShuttingDown = true;
+  if (pendingFlushTimer) {
+    clearTimeout(pendingFlushTimer);
+    pendingFlushTimer = undefined;
+    hasPendingFlush = false;
+  }
+  if (liveFlushTimer) {
+    clearTimeout(liveFlushTimer);
+    liveFlushTimer = undefined;
+  }
   for (const controller of panelAiControllers.values()) controller.abort();
   panelAiControllers.clear();
   codexBridge.shutdown();
   antigravityBridge.shutdown();
+  try {
+    automationScheduler?.stop();
+  } catch {
+    // best-effort
+  }
+  for (const record of [...liveSessions.values()]) {
+    try {
+      disposeRecord(record, { cacheForReopen: false, keepBrowserTab: true, shuttingDown: true });
+    } catch {
+      // best-effort
+    }
+  }
+  for (const store of agentMemoryStores.values()) {
+    try {
+      store.close();
+    } catch {
+      // best-effort
+    }
+  }
+  agentMemoryStores.clear();
+  for (const store of workspaceMemoryStores.values()) {
+    try {
+      store.close();
+    } catch {
+      // best-effort
+    }
+  }
+  workspaceMemoryStores.clear();
+  try {
+    disposeComputerWorkers();
+  } catch {
+    // best-effort
+  }
+  try {
+    backgroundProcesses.dispose();
+  } catch {
+    // best-effort
+  }
+  if (sessionIndexSaveTimer) {
+    flushSessionIndex();
+  }
+  if (sessionTextIndexSaveTimer) {
+    clearTimeout(sessionTextIndexSaveTimer);
+    sessionTextIndexSaveTimer = undefined;
+    if (sessionTextIndex) {
+      try {
+        saveSessionTextIndex(sessionTextIndexPath(), sessionTextIndex);
+      } catch {
+        // best-effort
+      }
+    }
+  }
+}
+
+// 主进程关掉通道（退出/重建运行时）时尽力释放 OAuth 回调服务器与全部子资源；
+// （Electron 类型只声明了 message 事件，close 需按通用 EventEmitter 挂。）
+(parentPort as unknown as NodeJS.EventEmitter).on("close", () => {
+  shutdownRuntime();
 });
 parentPort.on("message", (event: { data: RuntimeCommand }) => {
+  if (event.data.type === "runtime.shutdown") {
+    shutdownRuntime();
+    post({ type: "runtime.shutdown-ack" });
+    return;
+  }
   // 面板作品 AI 底座请求：并发执行、不入会话串行队列，避免阻塞主聊天。
   if (event.data.type === "panel.ai.request") {
     void handlePanelAiRequest(event.data.requestId, event.data.request);

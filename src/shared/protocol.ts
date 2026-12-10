@@ -3929,7 +3929,9 @@ export type RuntimeCommand =
   // —— 面板作品 AI / 记忆底座桥接（main → utility，不入会话串行队列）——
   | { type: "panel.ai.request"; requestId: string; appId: string; request: PanelAiRequest }
   | { type: "panel.ai.cancel"; requestId: string }
-  | { type: "panel.memory.request"; requestId: string; appId: string; workspace: string; request: PanelMemoryRequest };
+  | { type: "panel.memory.request"; requestId: string; appId: string; workspace: string; request: PanelMemoryRequest }
+  /** 应用退出时的优雅关停信号（main → utility，不入串行队列）：回收全部活跃会话、MCP 子进程、SQLite 与 Python Worker。 */
+  | { type: "runtime.shutdown" };
 
 export type RuntimeMessage =
   | { type: "catalog"; models: ModelOption[]; providers: ProviderOption[] }
@@ -4147,7 +4149,9 @@ export type RuntimeMessage =
   /** utility → main：AI 反向推送结构化数据到指定面板作品（主进程缓存并实时经 SSE 推送，不转发给渲染端）。 */
   | { type: "panel.push"; appId: string; channel: string; data: unknown; summary?: string; open?: boolean }
   /** main → renderer：面板作品向主会话派发文本/任务（需授权 session.send）。 */
-  | { type: "panel.session.dispatch"; appId: string; title: string; workspace: string; request: PanelSessionDispatchRequest };
+  | { type: "panel.session.dispatch"; appId: string; title: string; workspace: string; request: PanelSessionDispatchRequest }
+  /** utility → main：优雅关停完成回执（仅主进程消费，不转发渲染端）。 */
+  | { type: "runtime.shutdown-ack" };
 
 export interface DesktopBootstrap {
   platform: string;

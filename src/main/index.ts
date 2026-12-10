@@ -170,6 +170,10 @@ let trayController: TrayController | undefined;
  * 结果是托盘菜单点退出也退不掉。
  */
 let quitting = false;
+let quitCleanupDone = false;
+let quitCleanupInProgress = false;
+let runtimeShutdownWaiter: (() => void) | undefined;
+const RUNTIME_SHUTDOWN_GRACE_MS = 1_200;
 let hidToTrayNoticeShown = false;
 /** 跨域放宽只在第一个面板窗口创建时装一次（见 ensurePanelCorsRelaxation）。 */
 let panelCorsInstalled = false;
@@ -1265,7 +1269,12 @@ function startRuntime(): void {
   // 重建运行时：旧的外部 CLI 进程一律回收（它们归属旧 utility 实例，谁也接不回去）。
   codexSupervisor?.shutdown();
   antigravitySupervisor?.shutdown();
-  runtimeProcess = utilityProcess.fork(runtimeEntry(), [], { serviceName: "Pi 运行时", stdio: "pipe" });
+  // 打包态禁用 stdio pipe：开发态才把 utility 日志转发到主进程控制台；若打包态仍用
+  // `stdio: "pipe"` 却不消费 stdout/stderr，写满 OS 管道缓冲（Windows ~20KB）后会永久阻塞 utility。
+  runtimeProcess = utilityProcess.fork(runtimeEntry(), [], {
+    serviceName: "Pi 运行时",
+    stdio: app.isPackaged ? "ignore" : "pipe"
+  });
   codexSupervisor = new CodexProcessSupervisor({
     onEvent: (handle, event) => {
       // 只发给当前这条 utility；句柄不匹配的旧帧由 utility 侧按 handle 丢弃。
@@ -1550,13 +1559,20 @@ function startRuntime(): void {
       }
       return;
     }
+    if (message.type === "runtime.shutdown-ack") {
+      runtimeShutdownWaiter?.();
+      return;
+    }
     // 面板推送只服务面板窗口（渲染端零消费），不转发——省掉流式期间每 500ms 一次
     // 结构化克隆（载荷含最多 40 条会话摘要 + 各 live 会话的 todo）。
     // main 自己的 ingest 在上一行，不受影响。
-    if (message.type !== "sessions.live") mainWindow?.webContents.send("runtime:message", message.type === "permission" ? { ...message, request: previewPermissionRequest(message.request) } : message);
+    if (message.type !== "sessions.live" && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("runtime:message", message.type === "permission" ? { ...message, request: previewPermissionRequest(message.request) } : message);
+    }
   });
   runtimeProcess.on("exit", (code) => {
     runtimeProcess = undefined;
+    runtimeShutdownWaiter?.();
     // utility 意外退出：它拥有的外部 CLI 进程树必须一起回收（否则成为孤儿进程）。
     panelAiBridge.failAll("Pi 运行时意外停止，AI 推理已中断");
     codexSupervisor?.shutdown();
@@ -1565,7 +1581,9 @@ function startRuntime(): void {
     antigravitySupervisor = undefined;
     pendingQuestions.clear();
     pendingPermissions.clear();
-    mainWindow?.webContents.send("runtime:message", { type: "error", message: `Pi 运行时意外停止（退出代码 ${code}），请重启应用。` } satisfies RuntimeMessage);
+    if (!quitting && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("runtime:message", { type: "error", message: `Pi 运行时意外停止（退出代码 ${code}），请重启应用。` } satisfies RuntimeMessage);
+    }
   });
   // Forward Pi runtime stdio only in development: in packaged builds the Pi
   // runtime is chatty (per-token/tool logs) and piping it through synchronous
@@ -2534,11 +2552,11 @@ function registerIpc(): void {
     if (handleIntranetStoreCommand(command)) return;
     // 作品市场地址配置只由主进程落盘/回推，不转发 utility。
     if (handleGalleryMarketCommand(command)) return;
-    // 删除作品前先关闭其活跃面板窗口并停掉关联后台服务，避免 Windows 删除托管目录时遇到文件句柄占用。
+    // 删除作品前先关闭其活跃面板窗口并停掉关联后台服务（按 appId 覆盖非面板后台服务），避免 Windows 删除托管目录时遇到文件句柄占用。
     if (command.type === "gallery.remove") {
       panelWindows?.close(command.id);
       releasePanelOwnerServices(command.id);
-      if (galleryServices) galleryServices.stop(command.id);
+      if (galleryServices) galleryServices.stopByAppId(command.id);
     }
     // 分屏 watch 订阅由协调器统一计数，避免桌面最大化或切格时把手机观察掐断。
     if (command.type === "session.watch") {
@@ -2571,8 +2589,13 @@ app.whenReady().then(() => {
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else showMainWindow(); });
 });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
-app.on("before-quit", () => {
+app.on("before-quit", (event) => {
   quitting = true;
+  if (quitCleanupDone) return;
+  if (quitCleanupInProgress) {
+    event.preventDefault();
+    return;
+  }
   settingsPersistence?.flush();
   imGateway?.dispose();
   remoteBridge?.dispose();
@@ -2580,6 +2603,7 @@ app.on("before-quit", () => {
   computerOverlayController?.dispose();
   panelAiBridge.dispose();
   panelPushStore.dispose();
+  panelProtocolRoute.dispose();
   browserPreviewController?.dispose();
   panelWindows?.dispose();
   // 后台服务随应用退出全部停掉（用户 2026-11-12 选定：不留孤儿进程；下次启动是干净状态）。
@@ -2605,6 +2629,32 @@ app.on("before-quit", () => {
   sshBatchManager?.dispose();
   for (const timer of sshBatchProgressTimers.values()) clearTimeout(timer);
   sshBatchProgressTimers.clear();
-  runtimeProcess?.kill();
+  if (!runtimeProcess) {
+    quitCleanupDone = true;
+    return;
+  }
+  // 给 utility 短窗口完成优雅收尾（卸载 MCP stdio 子进程、关 SQLite WAL、停 Python Worker、落盘索引），
+  // 超时后强杀兜底，绝不拖住退出。
+  quitCleanupInProgress = true;
+  event.preventDefault();
+  let settled = false;
+  const finishQuit = (): void => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(graceTimer);
+    runtimeShutdownWaiter = undefined;
+    runtimeProcess?.kill();
+    quitCleanupDone = true;
+    quitCleanupInProgress = false;
+    app.quit();
+  };
+  runtimeShutdownWaiter = finishQuit;
+  const graceTimer = setTimeout(finishQuit, RUNTIME_SHUTDOWN_GRACE_MS);
+  graceTimer.unref?.();
+  try {
+    runtimeProcess.postMessage({ type: "runtime.shutdown" } satisfies RuntimeCommand);
+  } catch {
+    finishQuit();
+  }
 });
 app.on("will-quit", () => { globalShortcut.unregisterAll(); });

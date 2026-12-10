@@ -37,7 +37,7 @@ const hoisted = vi.hoisted(() => {
   class FakeWebContents {
     destroyed = false;
     url = "";
-    session = { setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), on: vi.fn() };
+    session = { setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), on: vi.fn(), removeListener: vi.fn() };
     private readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
     setWindowOpenHandler = vi.fn();
     send = vi.fn();
@@ -298,5 +298,15 @@ describe("preview tab visibility contract", () => {
     const nextState = await controller.handle({ type: "navigate", tabId: "crash-tab", url: "http://127.0.0.1:5199/" });
     expect(nextState.error).toBe("ERR_CONNECTION_REFUSED (-102) loading 'http://127.0.0.1:5199/'");
     controller.dispose();
+  });
+
+  it("dispose() 从全局 session 移除 will-download 监听，避免重建窗口后残留监听误取消下载", () => {
+    const controller = makeController();
+    controller.ensureTab("t-dl");
+    const view = hoisted.views[0]!;
+    expect(view.webContents.session.on).toHaveBeenCalledWith("will-download", expect.any(Function));
+    const registeredListener = view.webContents.session.on.mock.calls.find(([event]) => event === "will-download")?.[1];
+    controller.dispose();
+    expect(view.webContents.session.removeListener).toHaveBeenCalledWith("will-download", registeredListener);
   });
 });
