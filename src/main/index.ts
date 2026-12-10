@@ -1566,9 +1566,8 @@ function startRuntime(): void {
     // 面板推送只服务面板窗口（渲染端零消费），不转发——省掉流式期间每 500ms 一次
     // 结构化克隆（载荷含最多 40 条会话摘要 + 各 live 会话的 todo）。
     // main 自己的 ingest 在上一行，不受影响。
-    if (message.type !== "sessions.live" && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("runtime:message", message.type === "permission" ? { ...message, request: previewPermissionRequest(message.request) } : message);
-    }
+    if (mainWindow?.isDestroyed()) return;
+    if (message.type !== "sessions.live") mainWindow?.webContents.send("runtime:message", message.type === "permission" ? { ...message, request: previewPermissionRequest(message.request) } : message);
   });
   runtimeProcess.on("exit", (code) => {
     runtimeProcess = undefined;
