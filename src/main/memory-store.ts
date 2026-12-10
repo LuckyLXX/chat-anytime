@@ -109,6 +109,8 @@ export interface MemoryStore {
   readonly workspace?: string;
   /** 列出本库全部条目（默认含 archived/superseded，UI 与总览用）。 */
   list(options?: { status?: MemoryStatus | "all"; kind?: MemoryKind }): MemoryEntry[];
+  /** 统计当前活跃记忆条数（走 SQL COUNT(*)，避免整表加载与 JSON 解析）。 */
+  countActive(): number;
   /** 按 id 读取单条；touch=true 时自增 use_count 与 last_used_at。 */
   get(id: string, options?: { touch?: boolean }): MemoryEntry | undefined;
   /** 按 ids 批量读取；touch=true 时自增命中统计。 */
@@ -187,6 +189,40 @@ function openConfiguredDb(dbPath: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 3000; PRAGMA synchronous = NORMAL;");
   db.exec(SCHEMA_SQL);
   return db;
+}
+
+/** 进程内按规范化 dbPath 复用的连接池：同文件多角色助手库共享唯一 SQLite 连接，消除同进程锁竞争与句柄倍增。 */
+const sharedDbPool = new Map<string, { db: DatabaseSync; refs: number }>();
+
+function dbPoolKey(dbPath: string): string {
+  return resolve(dbPath).toLowerCase();
+}
+
+function acquireSharedDb(dbPath: string): DatabaseSync {
+  const key = dbPoolKey(dbPath);
+  const existing = sharedDbPool.get(key);
+  if (existing) {
+    existing.refs += 1;
+    return existing.db;
+  }
+  const db = openConfiguredDb(dbPath);
+  sharedDbPool.set(key, { db, refs: 1 });
+  return db;
+}
+
+function releaseSharedDb(dbPath: string, conn: DatabaseSync): void {
+  const key = dbPoolKey(dbPath);
+  const existing = sharedDbPool.get(key);
+  if (existing && existing.db === conn) {
+    existing.refs -= 1;
+    if (existing.refs > 0) return;
+    sharedDbPool.delete(key);
+  }
+  try {
+    conn.close();
+  } catch {
+    // ignore close errors on shutdown
+  }
 }
 
 function generateMemoryId(): string {
@@ -312,7 +348,7 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
   function ensureOpen(createIfMissing: boolean): DatabaseSync | undefined {
     if (db) return db;
     if (!createIfMissing && !existsSync(dbPath)) return undefined;
-    db = openConfiguredDb(dbPath);
+    db = acquireSharedDb(dbPath);
     return db;
   }
 
@@ -383,25 +419,84 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
     return row ? rowToEntry(row) : undefined;
   }
 
+  function countActiveEntries(): number {
+    const conn = ensureOpen(false);
+    if (!conn) return 0;
+    const row = conn
+      .prepare("SELECT COUNT(*) AS count FROM memories WHERE scope = ? AND agent_id = ? AND status = 'active'")
+      .get(scope, agentId) as unknown as { count: number } | undefined;
+    return row?.count ?? 0;
+  }
+
   function touchEntries(conn: DatabaseSync, ids: readonly string[]): void {
     if (ids.length === 0) return;
     const now = Date.now();
     const stmt = conn.prepare("UPDATE memories SET use_count = use_count + 1, last_used_at = ? WHERE id = ? AND scope = ? AND agent_id = ?");
-    for (const id of ids) {
-      stmt.run(now, id, scope, agentId);
+    if (ids.length === 1) {
+      stmt.run(now, ids[0]!, scope, agentId);
+      return;
+    }
+    conn.exec("BEGIN IMMEDIATE");
+    try {
+      for (const id of ids) {
+        stmt.run(now, id, scope, agentId);
+      }
+      conn.exec("COMMIT");
+    } catch (error) {
+      conn.exec("ROLLBACK");
+      throw error;
     }
   }
 
   function findDuplicateCandidates(conn: DatabaseSync, title: string, keywords: readonly string[], body: string): MemoryEntry[] {
-    const active = listEntries({ status: "active" });
-    if (active.length === 0) return [];
+    const totalActive = countActiveEntries();
+    if (totalActive === 0) return [];
+
+    let candidates: MemoryEntry[];
+    if (totalActive <= 50) {
+      candidates = listEntries({ status: "active" });
+    } else {
+      // 大库走 FTS5 预召回 + 标题精确命中，避免每次保存全表拉出并 JSON 解析。
+      const candidateMap = new Map<string, MemoryEntry>();
+      const exactRows = conn
+        .prepare("SELECT * FROM memories WHERE scope = ? AND agent_id = ? AND status = 'active' AND lower(title) = lower(?)")
+        .all(scope, agentId, title) as unknown as MemoryRow[];
+      for (const row of exactRows) candidateMap.set(row.id, rowToEntry(row));
+
+      const ftsQuery = buildFtsQuery(extractSearchTokens(`${title} ${keywords.join(" ")} ${body.slice(0, 240)}`));
+      if (ftsQuery) {
+        try {
+          const ftsRows = conn
+            .prepare(
+              `SELECT m.* FROM memories_fts f
+               JOIN memories m ON m.id = f.id
+               WHERE memories_fts MATCH ? AND m.scope = ? AND m.agent_id = ? AND m.status = 'active'
+               ORDER BY bm25(memories_fts, 4.0, 3.0, 2.0, 1.0)
+               LIMIT 40`
+            )
+            .all(ftsQuery, scope, agentId) as unknown as MemoryRow[];
+          for (const row of ftsRows) {
+            if (!candidateMap.has(row.id)) candidateMap.set(row.id, rowToEntry(row));
+          }
+        } catch {
+          // FTS 查询语法异常时退化为全量检查
+          candidates = listEntries({ status: "active" });
+          candidateMap.clear();
+          for (const item of candidates) candidateMap.set(item.id, item);
+        }
+      } else {
+        for (const item of listEntries({ status: "active" })) candidateMap.set(item.id, item);
+      }
+      candidates = [...candidateMap.values()];
+    }
+    if (candidates.length === 0) return [];
 
     const titleLower = title.normalize("NFKC").toLowerCase();
     const newTitleTokens = tokenizeMemorySimilarity(`${title}\n${keywords.join(" ")}`);
     const newFullTokens = tokenizeMemorySimilarity(`${title}\n${keywords.join(" ")}\n${body}`);
 
     const scored: Array<{ entry: MemoryEntry; score: number }> = [];
-    for (const candidate of active) {
+    for (const candidate of candidates) {
       const candTitleLower = candidate.title.normalize("NFKC").toLowerCase();
       if (candTitleLower === titleLower) {
         scored.push({ entry: candidate, score: 1 });
@@ -650,6 +745,8 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
     ...(workspace ? { workspace } : {}),
 
     list: listEntries,
+
+    countActive: countActiveEntries,
 
     get(id: string, opts?: { touch?: boolean }): MemoryEntry | undefined {
       const conn = ensureOpen(false);
@@ -964,12 +1061,9 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
 
     close(): void {
       if (!db) return;
-      try {
-        db.close();
-      } catch {
-        // ignore close errors on shutdown
-      }
+      const conn = db;
       db = undefined;
+      releaseSharedDb(dbPath, conn);
     }
   };
 }

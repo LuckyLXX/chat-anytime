@@ -103,12 +103,20 @@ export function createTodoStore(filePath: string, onChanged: () => void): TodoSt
     renameSync(tempPath, filePath);
   }
 
+  // 内存缓存：首次 list() 懒加载，后续 replaceAll() 同步刷新。
+  // 避免 scheduleLiveEmit / buildLiveSessions 在每次工具事件和每 500ms 流式合帧时
+  // 对全部活跃会话反复同步 readFileSync + JSON.parse。
+  let cached: Todo[] | undefined;
+
   return {
     list(): Todo[] {
-      return readFile().todos;
+      if (cached === undefined) cached = readFile().todos;
+      return cached.map((todo) => ({ ...todo }));
     },
     replaceAll(items: readonly Todo[]): void {
-      writeFile({ todos: items.map(toStoredTodo) });
+      const stored = items.map(toStoredTodo);
+      writeFile({ todos: stored });
+      cached = stored.map((todo) => ({ ...todo }));
       onChanged();
     }
   };

@@ -742,6 +742,9 @@ export async function runCodexDelegation(input: CodexDelegationInput): Promise<A
     resolveTurn = res;
     rejectTurn = rej;
   });
+  // 防止在 await turnDone 之前的启动阶段（handshake / thread/start / turn/start）进程提前退出或中止时
+  // 触发 UnhandledPromiseRejection 击溃整个 utility 进程。
+  turnDone.catch(() => undefined);
 
   const client = new CodexAppServerClient({
     write: (frame) => handle.write(frame),

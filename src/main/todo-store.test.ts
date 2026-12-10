@@ -91,6 +91,20 @@ describe("todo store", () => {
     store.replaceAll([{ content: "恢复后的任务", status: "pending" } satisfies Todo]);
     expect(store.list()).toHaveLength(1);
   });
+
+  it("serves list() from in-memory cache without mutating internal state", async () => {
+    const { promises: fs } = await import("node:fs");
+    const dir = await mkdtemp(join(tmpdir(), "pi-desktop-todos-"));
+    temporaryDirectories.push(dir);
+    const path = join(dir, "todos.json");
+    const store = createTodoStore(path, () => {});
+    store.replaceAll([{ content: "缓存任务", status: "pending" }]);
+    const first = store.list();
+    first[0]!.content = "被调用方篡改";
+    // 删掉磁盘文件后，仍从内存缓存读到未篡改数据（证明不走重复 readFileSync）
+    await fs.rm(path, { force: true });
+    expect(store.list()).toEqual([{ content: "缓存任务", status: "pending" }]);
+  });
 });
 
 describe("legacy todo migration", () => {

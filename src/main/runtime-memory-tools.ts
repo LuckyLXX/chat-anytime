@@ -198,7 +198,7 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
           : outcome.created
             ? "已新增记忆"
             : "已更新记忆";
-        const activeCount = stores().reduce((sum, item) => sum + item.list({ status: "active" }).length, 0);
+        const activeCount = stores().reduce((sum, item) => sum + item.countActive(), 0);
         const text = `${verb} [${outcome.entry.id}] [${MEMORY_KIND_LABEL[outcome.entry.kind]}] ${outcome.entry.title}（${libraryLabel(outcome.entry)}${outcome.entry.pinned ? " · 常驻" : ""}，当前共 ${activeCount} 条活跃记忆）`;
         return {
           content: [{ type: "text" as const, text }],
@@ -304,14 +304,21 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
         const ids = Array.isArray(params?.ids) ? params.ids.map((item) => String(item).trim()).filter(Boolean) : [];
         if (ids.length === 0) throw new Error("ids 不能为空");
 
+        const uniqueIds = [...new Set(ids)];
+        const matchedById = new Map<string, MemoryEntry>();
+        let remaining = uniqueIds;
+        for (const candidate of stores()) {
+          if (remaining.length === 0) break;
+          const entries = candidate.getMany(remaining, { touch: true });
+          for (const entry of entries) matchedById.set(entry.id, entry);
+          if (entries.length > 0) {
+            remaining = remaining.filter((id) => !matchedById.has(id));
+          }
+        }
         const found: MemoryEntry[] = [];
         const missing: string[] = [];
-        for (const id of [...new Set(ids)]) {
-          let matched: MemoryEntry | undefined;
-          for (const candidate of stores()) {
-            matched = candidate.get(id, { touch: true });
-            if (matched) break;
-          }
+        for (const id of uniqueIds) {
+          const matched = matchedById.get(id);
           if (matched) found.push(matched);
           else missing.push(id);
         }

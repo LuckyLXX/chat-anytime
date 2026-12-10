@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { HookRule, RuntimeMessage } from "../shared/protocol.js";
-import { createHooksExtension, fireSessionEndHooks, formatHookDuration, parseHookJsonOutput, planHookEffects, runHookCommand, testHook, type HooksExtensionDeps } from "./runtime-hooks.js";
+import { createHooksExtension, disposeHookProcesses, fireSessionEndHooks, formatHookDuration, parseHookJsonOutput, planHookEffects, runHookCommand, testHook, type HooksExtensionDeps } from "./runtime-hooks.js";
 
 interface Harness {
   handlers: Map<string, (event: never) => unknown>;
@@ -662,6 +662,15 @@ describe("runHookCommand", () => {
     const rule: HookRule = { name: "x", event: "session_start", timeoutMs: 1_000, action: { kind: "command", command: longCommand } };
     const result = await runHookCommand(rule, { event: "session_start", sessionId: "s", sessionTitle: "t", agentName: "a" });
     expect(result.timedOut).toBe(true);
+    expect(result.durationMs).toBeLessThan(4_500);
+  }, 15_000);
+
+  it("terminates in-flight hooks when disposeHookProcesses(sessionId) is called", async () => {
+    const longCommand = process.platform === "win32" ? "ping -n 10 127.0.0.1" : "sleep 10";
+    const rule: HookRule = { name: "x", event: "session_start", timeoutMs: 15_000, action: { kind: "command", command: longCommand } };
+    const promise = runHookCommand(rule, { event: "session_start", sessionId: "sess-dispose-hook", sessionTitle: "t", agentName: "a" });
+    setTimeout(() => disposeHookProcesses("sess-dispose-hook"), 150);
+    const result = await promise;
     expect(result.durationMs).toBeLessThan(4_500);
   }, 15_000);
 });

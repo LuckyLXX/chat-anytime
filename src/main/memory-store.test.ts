@@ -196,4 +196,25 @@ describe("MemoryStore v5 (node:sqlite + FTS5)", () => {
     projectStore.close();
     agentStore.close();
   });
+
+  it("shares a single SQLite connection per dbPath with refcounted close and exposes countActive()", () => {
+    const dir = makeTempDir();
+    const sharedDbPath = join(dir, "agent-shared.db");
+    const storeA = createMemoryStore({ dbPath: sharedDbPath, library: "agent", agentId: "agent-a" });
+    const storeB = createMemoryStore({ dbPath: sharedDbPath, library: "agent", agentId: "agent-b" });
+
+    expect(storeA.countActive()).toBe(0);
+    const s1 = storeA.save({ kind: "preference", title: "角色A偏好", body: "回复简洁", evidence: "用户要求" });
+    const s2 = storeB.save({ kind: "preference", title: "角色B偏好", body: "保留日志", evidence: "用户要求" });
+    expect(s1.saved).toBe(true);
+    expect(s2.saved).toBe(true);
+    expect(storeA.countActive()).toBe(1);
+    expect(storeB.countActive()).toBe(1);
+
+    // 关闭 storeA 后，共享同一 DB 的 storeB 仍可正常读写
+    storeA.close();
+    expect(storeB.countActive()).toBe(1);
+    expect(storeB.list({ status: "active" })).toHaveLength(1);
+    storeB.close();
+  });
 });

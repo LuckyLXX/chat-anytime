@@ -254,14 +254,24 @@ function runChildToCompletion(
         details: { delegation: tracker.snapshot() }
       });
     };
+    let unsubscribe: (() => void) | undefined;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => {
+      tracker.seal();
+      emit();
+      finish(() => { void child.abort(); reject(new Error("子代理被中止")); });
+    };
     const finish = (action: () => void): void => {
       if (settled) return;
       settled = true;
+      if (timeout !== undefined) clearTimeout(timeout);
+      signal?.removeEventListener("abort", onAbort);
+      unsubscribe?.();
       action();
     };
     // 事件白名单（其余事件忽略，控制推送频率）：工具 start/end 驱动步骤列表，
     // message_end 只取最终文本，agent_end/agent_settled 封口并结算。
-    const unsubscribe = child.subscribe((event: AgentSessionEvent) => {
+    unsubscribe = child.subscribe((event: AgentSessionEvent) => {
       switch (event.type) {
         case "tool_execution_start": {
           const args = (event.args ?? {}) as Record<string, unknown>;
@@ -293,30 +303,27 @@ function runChildToCompletion(
           if (!event.willRetry) {
             tracker.seal();
             emit();
-            finish(() => { unsubscribe(); resolve(lastText); });
+            finish(() => resolve(lastText));
           }
           break;
         case "agent_settled":
           tracker.seal();
           emit();
-          finish(() => { unsubscribe(); resolve(lastText); });
+          finish(() => resolve(lastText));
           break;
       }
     });
-    const timeout = setTimeout(() => {
+    timeout = setTimeout(() => {
       tracker.seal();
       emit();
-      finish(() => { unsubscribe(); void child.abort(); reject(new Error("子代理执行超时（30 分钟）")); });
+      finish(() => { void child.abort(); reject(new Error("子代理执行超时（30 分钟）")); });
     }, DELEGATION_TIMEOUT_MS);
-    signal?.addEventListener("abort", () => {
-      tracker.seal();
-      emit();
-      finish(() => { clearTimeout(timeout); unsubscribe(); void child.abort(); reject(new Error("子代理被中止")); });
-    });
+    timeout.unref?.();
+    signal?.addEventListener("abort", onAbort, { once: true });
     void child.prompt(goal).catch((error) => {
       tracker.seal();
       emit();
-      finish(() => { clearTimeout(timeout); unsubscribe(); reject(error instanceof Error ? error : new Error(String(error))); });
+      finish(() => reject(error instanceof Error ? error : new Error(String(error))));
     });
   });
 }
@@ -518,15 +525,15 @@ async function runDelegation(ctx: SubagentContext, parentToolCallId: string, par
     resourceLoader,
     customTools: childCustomTools
   });
-  const enabledBuiltinTools = subagentDef.tools !== "inherit"
-    ? Object.entries(subagentDef.tools).filter(([, enabled]) => enabled).map(([name]) => name)
-    : Object.entries(ctx.agent.tools ?? {}).filter(([, enabled]) => enabled).map(([name]) => name);
-  // 激活集 = 原生工具 + 浏览器工具名（browser 族与主会话同策略：定义开启即整族
-  // 常驻激活，总闸在 execute 内实时兜底；注册≠激活，两者必须同时成立）。
-  await child.bindExtensions({ onError: () => { /* logged via permission broker path */ } });
-  child.setActiveToolsByName([...enabledBuiltinTools, ...childBrowserTools.map((tool) => tool.name)]);
 
   try {
+    const enabledBuiltinTools = subagentDef.tools !== "inherit"
+      ? Object.entries(subagentDef.tools).filter(([, enabled]) => enabled).map(([name]) => name)
+      : Object.entries(ctx.agent.tools ?? {}).filter(([, enabled]) => enabled).map(([name]) => name);
+    // 激活集 = 原生工具 + 浏览器工具名（browser 族与主会话同策略：定义开启即整族
+    // 常驻激活，总闸在 execute 内实时兜底；注册≠激活，两者必须同时成立）。
+    await child.bindExtensions({ onError: () => { /* logged via permission broker path */ } });
+    child.setActiveToolsByName([...enabledBuiltinTools, ...childBrowserTools.map((tool) => tool.name)]);
     const tracker = new DelegationTracker({
       childSessionId: child.sessionId,
       childSessionFile: child.sessionManager.getSessionFile() ?? child.sessionId,

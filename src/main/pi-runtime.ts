@@ -1529,10 +1529,31 @@ function activeMemoryIndexMarkdown(): string {
   return [project, agent].filter((part) => part.trim()).join("\n\n");
 }
 
-/** 助手库与工作区项目库进程级缓存：同进程复用同步 SQLite 连接，零多余句柄。 */
+/** 助手库与工作区项目库进程级缓存：同进程复用同步 SQLite 连接，项目库按有界 LRU 淘汰防句柄泄露。 */
 const agentMemoryStores = new Map<string, MemoryStore>();
 const workspaceMemoryStores = new Map<string, MemoryStore>();
+const MAX_WORKSPACE_MEMORY_STORES = 8;
 const PROJECT_ROW_PREFIX = "project:";
+
+function evictOverflowWorkspaceMemoryStores(): void {
+  if (workspaceMemoryStores.size <= MAX_WORKSPACE_MEMORY_STORES) return;
+  const pinnedKeys = new Set<string>();
+  const activeWs = activeRuntime?.workspace ?? workspace;
+  if (activeWs) pinnedKeys.add(resolve(activeWs).toLowerCase());
+  for (const record of liveSessions.values()) {
+    if (record.workspace) pinnedKeys.add(resolve(record.workspace).toLowerCase());
+  }
+  for (const [key, store] of [...workspaceMemoryStores.entries()]) {
+    if (workspaceMemoryStores.size <= MAX_WORKSPACE_MEMORY_STORES) break;
+    if (pinnedKeys.has(key)) continue;
+    workspaceMemoryStores.delete(key);
+    try {
+      store.close();
+    } catch {
+      // best-effort
+    }
+  }
+}
 
 function currentAgentId(): string | undefined {
   return activeRuntime?.agent.id;
@@ -1560,7 +1581,12 @@ function workspaceMemoryStoreFor(workspacePath: string | undefined): MemoryStore
   const resolved = resolve(target);
   const key = resolved.toLowerCase();
   const cached = workspaceMemoryStores.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // 刷新 LRU 位置
+    workspaceMemoryStores.delete(key);
+    workspaceMemoryStores.set(key, cached);
+    return cached;
+  }
   const store = createMemoryStore({
     dbPath: workspaceMemoryDbPathFor(resolved),
     library: "project",
@@ -1571,6 +1597,7 @@ function workspaceMemoryStoreFor(workspacePath: string | undefined): MemoryStore
     }
   });
   workspaceMemoryStores.set(key, store);
+  evictOverflowWorkspaceMemoryStores();
   return store;
 }
 
@@ -1660,25 +1687,38 @@ function buildMemoryOverview(): MemoryOverview {
   for (const [key, workspacePath] of seenWorkspaces) {
     const isActiveWs = key === activeWsKey;
     if (!isActiveWs && !existsSync(workspaceMemoryDbPathFor(workspacePath))) continue;
-    const store = workspaceMemoryStoreFor(workspacePath);
+    // 历史项目库若尚未常驻缓存：只读总览时临时打开并在 finally 中立即关闭，避免永久滞留 SQLite/WAL 句柄。
+    const cachedStore = isActiveWs ? workspaceMemoryStoreFor(workspacePath) : workspaceMemoryStores.get(key);
+    const tempStore = cachedStore
+      ? undefined
+      : createMemoryStore({
+          dbPath: workspaceMemoryDbPathFor(workspacePath),
+          library: "project",
+          workspace: workspacePath
+        });
+    const store = cachedStore ?? tempStore;
     if (!store) continue;
-    const entries = store.list();
-    if (entries.length === 0 && !isActiveWs) continue;
-    const index = store.snapshotDetailed(MEMORY_SNAPSHOT_PROJECT_CHARS);
-    const label = basename(workspacePath) || workspacePath;
-    projectRows.push({
-      id: `${PROJECT_ROW_PREFIX}${workspacePath}`,
-      name: `项目库 · ${label}`,
-      library: "project",
-      workspace: workspacePath,
-      entries,
-      index,
-      health: analyzeMemoryHealth(entries, {
-        indexChars: index.characters,
-        indexBudget: MEMORY_SNAPSHOT_PROJECT_CHARS,
-        anchorExists: anchorCheckerFor(workspacePath)
-      })
-    });
+    try {
+      const entries = store.list();
+      if (entries.length === 0 && !isActiveWs) continue;
+      const index = store.snapshotDetailed(MEMORY_SNAPSHOT_PROJECT_CHARS);
+      const label = basename(workspacePath) || workspacePath;
+      projectRows.push({
+        id: `${PROJECT_ROW_PREFIX}${workspacePath}`,
+        name: `项目库 · ${label}`,
+        library: "project",
+        workspace: workspacePath,
+        entries,
+        index,
+        health: analyzeMemoryHealth(entries, {
+          indexChars: index.characters,
+          indexBudget: MEMORY_SNAPSHOT_PROJECT_CHARS,
+          anchorExists: anchorCheckerFor(workspacePath)
+        })
+      });
+    } finally {
+      tempStore?.close();
+    }
   }
   projectRows.sort((left, right) => {
     const leftActive = left.workspace && resolve(left.workspace).toLowerCase() === activeWsKey;
@@ -1868,7 +1908,8 @@ function afterAutomationRun(
 ): void {
   if (run) recordAutomationRun(automationStorePath(agentId), taskId, run, options);
   refreshAutomation();
-  automationScheduler?.refresh();
+  // 运行完成不修改 cron 表达式：保留当前分钟的防重记录，防止快速完成的任务在同分钟内重复触发。
+  automationScheduler?.refresh({ preserveMinuteGuard: true });
 }
 
 /**
@@ -4591,6 +4632,7 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
 
   // 团队先停：成员子会话不随 Lead 的 dispose 自动结束（Pi 没有父子生命周期绑定），
   // 必须在轮到 Lead 之前 abort + disconnect，否则后台成员会继续跑并继续付费。
+  runtimeHooks.disposeHookProcesses(record.session.sessionId);
   record.teamRuntime?.dispose();
   record.unsubscribe();
   try {
@@ -11595,6 +11637,11 @@ function shutdownRuntime(): void {
   panelAiControllers.clear();
   codexBridge.shutdown();
   antigravityBridge.shutdown();
+  try {
+    runtimeHooks.disposeHookProcesses();
+  } catch {
+    // best-effort
+  }
   try {
     automationScheduler?.stop();
   } catch {

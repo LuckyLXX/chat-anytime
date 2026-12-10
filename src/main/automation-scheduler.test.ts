@@ -590,4 +590,62 @@ describe("automation scheduler concurrency, workspace lock, dispatch and catchup
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(started).toEqual(["bg-1", "rem-1", "bg-2"]);
   });
+
+  it("never emits skip on non-matching minutes for a queued daily/weekly cron task", () => {
+    const skips: string[] = [];
+    const daily = makeTask("daily-930", "30 9 * * *");
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [daily],
+      runTask: () => new Promise<void>(() => {}),
+      onSkip: (task) => skips.push(task.id)
+    });
+    scheduler.setPaused(true);
+    scheduler.enqueue(daily, "cron");
+    // 09:31 / 09:32 / 09:33 均不匹配 `30 9 * * *`，不应每分钟刷 onSkip
+    scheduler.tick(new Date(2026, 8, 15, 9, 31));
+    scheduler.tick(new Date(2026, 8, 15, 9, 32));
+    scheduler.tick(new Date(2026, 8, 15, 9, 33));
+    expect(skips).toEqual([]);
+    // 真正再次到达 09:30（次日）且仍在排队时才报一次 skip
+    scheduler.tick(new Date(2026, 8, 16, 9, 30));
+    expect(skips).toEqual(["daily-930"]);
+  });
+
+  it("refresh({ preserveMinuteGuard: true }) prevents same-minute duplicate cron firing", async () => {
+    let calls = 0;
+    const now = new Date();
+    const cron = `${now.getMinutes()} ${now.getHours()} * * *`;
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [makeTask("fast", cron)],
+      runTask: async () => { calls += 1; }
+    });
+    scheduler.tick(now);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(1);
+    scheduler.refresh({ preserveMinuteGuard: true });
+    scheduler.tick(now);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(calls).toBe(1);
+  });
+
+  it("stop() prevents queued tasks from launching when an in-flight task finishes", async () => {
+    const started: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    const scheduler = createAutomationScheduler({
+      getTasks: () => [],
+      getMaxConcurrent: () => 1,
+      runTask: (task) => new Promise<void>((resolve) => {
+        started.push(task.id);
+        if (task.id === "t1") releaseFirst = resolve;
+        else resolve();
+      })
+    });
+    scheduler.enqueue(wsTask("t1", "D:\\repo-a"), "manual");
+    scheduler.enqueue(wsTask("t2", "D:\\repo-b"), "manual");
+    expect(started).toEqual(["t1"]);
+    scheduler.stop();
+    releaseFirst!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(started).toEqual(["t1"]);
+  });
 });

@@ -271,10 +271,22 @@ function hookTimeoutMs(rule: HookRule): number {
   return Math.min(HOOK_TIMEOUT_MAX_MS, Math.max(1_000, value));
 }
 
+const HOOK_FORCE_CLOSE_GRACE_MS = 1_500;
+const activeHookChildren = new Set<{ sessionId: string; terminate: () => void }>();
+
+/** 强制回收指定会话（或全部）在途命令钩子子进程，避免会话销毁/应用退出时留下孤儿进程或挂起 Promise。 */
+export function disposeHookProcesses(sessionId?: string): void {
+  for (const item of [...activeHookChildren]) {
+    if (sessionId && item.sessionId !== sessionId) continue;
+    item.terminate();
+  }
+}
+
 /**
  * 运行一条 command 动作：shell 语义（Windows 下 cmd /c），stdin 收完整上下文
- * JSON，附加 HOOK_* 环境变量；超时强杀（Windows 用 taskkill /T 杀整棵进程树，
- * 避免 cmd 死后子进程残留）。永不 reject——失败信息进结果字段。
+ * JSON，附加 HOOK_* 环境变量；超时强杀（Windows 用 taskkill /T、POSIX 按进程组杀整棵进程树，
+ * 并在短宽限后强制断开 stdio 结算，避免孙进程占住管道导致回合与 commandQueue 永久死锁）。
+ * 永不 reject——失败信息进结果字段。
  */
 export function runHookCommand(rule: HookRule, context: HookContext): Promise<CommandRunResult> {
   return new Promise((resolve) => {
@@ -286,8 +298,10 @@ export function runHookCommand(rule: HookRule, context: HookContext): Promise<Co
     let spawnError: string | undefined;
     let timedOut = false;
     let settled = false;
+    let forceCloseTimer: ReturnType<typeof setTimeout> | undefined;
     const child = spawn(command, {
       shell: true,
+      detached: process.platform !== "win32",
       cwd: context.workspace || undefined,
       windowsHide: true,
       env: {
@@ -300,25 +314,42 @@ export function runHookCommand(rule: HookRule, context: HookContext): Promise<Co
         HOOK_TOOL: context.toolName ?? ""
       }
     });
-    child.stdout?.on("data", (chunk: Buffer) => {
-      if (stdoutText.length < OUTPUT_CAP) stdoutText += chunk.toString("utf8");
-    });
-    child.stderr?.on("data", (chunk: Buffer) => {
-      if (stderrText.length < OUTPUT_CAP) stderrText += chunk.toString("utf8");
-    });
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const killTree = (): void => {
       if (process.platform === "win32" && child.pid) {
         // shell:true 在 Windows 是 cmd 包装进程，kill() 只杀 cmd；taskkill /T 连子进程一起杀。
-        spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
-      } else {
-        child.kill("SIGKILL");
+        try {
+          const killer = spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+          killer.on("error", () => {
+            try { child.kill("SIGKILL"); } catch { /* ignore */ }
+          });
+        } catch {
+          try { child.kill("SIGKILL"); } catch { /* ignore */ }
+        }
+        return;
       }
-    }, timeoutMs);
-    const finish = (exitCode: number | undefined) => {
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch {
+          // 进程组已退或不支持，退回直杀
+        }
+      }
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+    };
+    const finish = (exitCode: number | undefined): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (forceCloseTimer) {
+        clearTimeout(forceCloseTimer);
+        forceCloseTimer = undefined;
+      }
+      activeHookChildren.delete(tracked);
       resolve({
         exitCode,
         stdout: truncateOutput(stdoutText),
@@ -327,6 +358,36 @@ export function runHookCommand(rule: HookRule, context: HookContext): Promise<Co
         durationMs: Date.now() - startedAt
       });
     };
+    const forceAbort = (asTimeout: boolean): void => {
+      if (settled) return;
+      if (asTimeout) timedOut = true;
+      killTree();
+      // 若孙进程继续占住继承的 stdout/stderr 管道，child 的 close 事件可能永不到达；
+      // 设短宽限后强制断开 stdio 并结算 Promise，绝不永久死锁回合与全局 commandQueue。
+      if (!forceCloseTimer) {
+        forceCloseTimer = setTimeout(() => {
+          forceCloseTimer = undefined;
+          try { child.stdout?.destroy(); } catch { /* ignore */ }
+          try { child.stderr?.destroy(); } catch { /* ignore */ }
+          try { child.stdin?.destroy(); } catch { /* ignore */ }
+          finish(undefined);
+        }, HOOK_FORCE_CLOSE_GRACE_MS);
+        forceCloseTimer.unref?.();
+      }
+    };
+    const tracked = {
+      sessionId: context.sessionId,
+      terminate: () => forceAbort(false)
+    };
+    activeHookChildren.add(tracked);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdoutText.length < OUTPUT_CAP) stdoutText += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderrText.length < OUTPUT_CAP) stderrText += chunk.toString("utf8");
+    });
+    const timer = setTimeout(() => forceAbort(true), timeoutMs);
+    timer.unref?.();
     child.on("error", (error) => {
       spawnError = error.message;
       finish(undefined);
@@ -434,6 +495,7 @@ export async function executeHookAction(rule: HookRule, context: HookContext, de
         body: JSON.stringify(context),
         signal: AbortSignal.timeout(10_000)
       });
+      await response.body?.cancel().catch(() => undefined);
       return { ok: response.ok, detail: `HTTP ${response.status} ${response.statusText}`.trim(), durationMs: Date.now() - startedAt };
     } catch (error) {
       return { ok: false, detail: `推送失败：${error instanceof Error ? error.message : String(error)}`, durationMs: Date.now() - startedAt };

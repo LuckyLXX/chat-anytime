@@ -79,8 +79,8 @@ export interface AutomationScheduler {
   appendQueuedPrompt(taskId: string, note: string): AutomationTask | undefined;
   /** 当前活跃 + 排队的只读快照。 */
   snapshot(): SchedulerQueueSnapshot;
-  /** 任务增删改或并发配置变化后清防重键并尝试唤醒队列。 */
-  refresh(): void;
+  /** 任务增删改或并发配置变化后清防重键并尝试唤醒队列；传 preserveMinuteGuard 时保留当前分钟防重（任务运行完成后使用）。 */
+  refresh(options?: { preserveMinuteGuard?: boolean }): void;
   /**
    * 启动时扫描今日已错过的最后一次 cron 命中：
    * - `misfirePolicy === "catchup"` 且错过在 {@link CATCHUP_WINDOW_MS}（4 小时）内 → 补跑一次；
@@ -123,10 +123,24 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
   let timer: ReturnType<typeof setInterval> | undefined;
   let oneShotTimer: ReturnType<typeof setTimeout> | undefined;
   let started = false;
+  let stopped = false;
   let pausedLocal = false;
   const lastFiredMinute = new Map<string, string>();
   /** 已入队的一次性任务（键 taskId:scheduledAt）：防止执行期间跨 tick 重复入队；改期会生成新键。 */
   const firedOneShots = new Set<string>();
+  const MAX_FIRED_ONE_SHOTS = 500;
+  function recordFiredOneShot(oneShotKey: string): void {
+    firedOneShots.add(oneShotKey);
+    if (firedOneShots.size > MAX_FIRED_ONE_SHOTS) {
+      const excess = firedOneShots.size - Math.floor(MAX_FIRED_ONE_SHOTS / 2);
+      let dropped = 0;
+      for (const oldKey of firedOneShots) {
+        firedOneShots.delete(oldKey);
+        dropped += 1;
+        if (dropped >= excess) break;
+      }
+    }
+  }
   const active = new Map<string, SchedulerActiveEntry>();
   const queue: SchedulerQueuedEntry[] = [];
 
@@ -193,6 +207,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
   }
 
   function pump(): void {
+    if (stopped) return;
     const paused = isPaused();
     const limit = maxConcurrent();
     let changed = false;
@@ -241,7 +256,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
       return { accepted: false, reason: "该任务已在排队等待执行" };
     }
     if (task.schedule.kind !== "cron") {
-      firedOneShots.add(`${task.id}:${task.schedule.scheduledAt}`);
+      recordFiredOneShot(`${task.id}:${task.schedule.scheduledAt}`);
     }
     const priority: SchedulerPriority = options.priority === "high" ? "high" : "normal";
     pushQueuedEntry({
@@ -326,7 +341,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
         const oneShotKey = `${task.id}:${task.schedule.scheduledAt}`;
         if (firedOneShots.has(oneShotKey)) continue;
         if (active.has(task.id) || queue.some((candidate) => candidate.task.id === task.id)) continue;
-        firedOneShots.add(oneShotKey);
+        recordFiredOneShot(oneShotKey);
         pushQueuedEntry({
           task,
           trigger: task.kind === "dispatch" ? "dispatch" : "cron",
@@ -340,12 +355,6 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
         continue;
       }
       if (lastFiredMinute.get(task.id) === key) continue;
-      // 同任务已在队列中等待：避免高频 cron（如 `* * * * *`）跨分钟积压。
-      if (queue.some((candidate) => candidate.task.id === task.id)) {
-        deps.onSkip?.(task, "上一轮尚未结束，本轮已跳过（同任务避免并发）", nowMs);
-        lastFiredMinute.set(task.id, key);
-        continue;
-      }
       let hit = false;
       try {
         hit = cronMatches(task.schedule.cron, now, task.schedule.timezone);
@@ -353,6 +362,13 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
         continue;
       }
       if (!hit) continue;
+      // 仅在 cron 真正命中本分钟时才判定是否因同任务已在队列中等待而跳过，
+      // 避免暂停或锁等待期间对未到点的周期任务每分钟刷 skipped 记录冲光 runs.jsonl。
+      if (queue.some((candidate) => candidate.task.id === task.id)) {
+        deps.onSkip?.(task, "上一轮尚未结束，本轮已跳过（同任务避免并发）", nowMs);
+        lastFiredMinute.set(task.id, key);
+        continue;
+      }
       lastFiredMinute.set(task.id, key);
       pushQueuedEntry({
         task,
@@ -413,6 +429,7 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
   function start(): void {
     if (timer) return;
     started = true;
+    stopped = false;
     try {
       tick();
     } catch (error) {
@@ -430,6 +447,8 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
 
   function stop(): void {
     started = false;
+    stopped = true;
+    queue.length = 0;
     if (oneShotTimer) {
       clearTimeout(oneShotTimer);
       oneShotTimer = undefined;
@@ -451,8 +470,15 @@ export function createAutomationScheduler(deps: AutomationSchedulerDeps): Automa
     appendQueuedPrompt,
     snapshot,
     reportMissed,
-    refresh: () => {
-      lastFiredMinute.clear();
+    refresh: (options) => {
+      if (options?.preserveMinuteGuard) {
+        const currentMinute = minuteKey(new Date());
+        for (const [taskId, firedKey] of lastFiredMinute) {
+          if (firedKey !== currentMinute) lastFiredMinute.delete(taskId);
+        }
+      } else {
+        lastFiredMinute.clear();
+      }
       pump();
       notifyQueue();
       scheduleNextOneShot();
