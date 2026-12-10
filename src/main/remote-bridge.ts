@@ -292,13 +292,15 @@ export class RemoteBridge {
   private relayHeartbeatTimer?: ReturnType<typeof setInterval>;
   private relayAlive = false;
   private relayBackoffMs = 1500;
+  private relayAuthFailed = false;
   private disposed = false;
 
   private readonly transports = new Map<string, PeerTransport>();
   private readonly peers = new Map<string, AuthenticatedPeer>();
   private readonly socketByTransportId = new Map<string, WebSocket>();
 
-  // 会话缓存：合并 active 通道与 session.state 通道
+  // 会话缓存：合并 active 通道与 session.state 通道（有界 LRU，仅在启用远程且存在订阅时按需维护）
+  private static readonly SNAPSHOT_CACHE_LIMIT = 6;
   private activeSnapshot?: RuntimeSnapshot;
   private readonly paneSnapshots = new Map<string, SessionPaneSnapshot>();
   private readonly remoteSnapshots = new Map<string, RemoteSessionSnapshot>();
@@ -405,24 +407,43 @@ export class RemoteBridge {
     };
   }
 
+  private isRemoteActive(): boolean {
+    return this.deps.getSettings().remote?.enabled === true || this.peers.size > 0 || this.transports.size > 0;
+  }
+
+  private setLru<T>(map: Map<string, T>, key: string, value: T, limit = RemoteBridge.SNAPSHOT_CACHE_LIMIT): void {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > limit) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
+  }
+
   /** 由 main/index.ts 在收到 utility 消息时调用（不吞掉桌面端消息）。 */
   handleRuntimeMessage(message: RuntimeMessage): void {
     switch (message.type) {
       case "state":
+        if (!this.isRemoteActive()) break;
         this.activeSnapshot = message.snapshot;
         this.indexSummaries(message.snapshot.sessions);
         this.syncActiveToWatchers(message.snapshot, true);
-        this.broadcast("sessions.updated", {
-          sessions: this.buildSessionSummaries(message.snapshot.sessions),
-          ...(message.snapshot.sessionId ? { activeSessionId: message.snapshot.sessionId } : {})
-        });
+        if (this.peers.size > 0) {
+          this.broadcast("sessions.updated", {
+            sessions: this.buildSessionSummaries(message.snapshot.sessions),
+            ...(message.snapshot.sessionId ? { activeSessionId: message.snapshot.sessionId } : {})
+          });
+        }
         break;
       case "state.recovery":
+        if (!this.isRemoteActive()) break;
         this.activeSnapshot = message.snapshot;
         this.indexSummaries(message.snapshot.sessions);
         this.syncActiveToWatchers(message.snapshot, true);
         break;
       case "state.patch": {
+        if (!this.isRemoteActive()) break;
         const baseActive = this.activeSnapshot ?? this.deps.getLatestSnapshot();
         if (baseActive) {
           const prevActiveId = baseActive.sessionId;
@@ -438,6 +459,7 @@ export class RemoteBridge {
         break;
       }
       case "state.resume.patch": {
+        if (!this.isRemoteActive()) break;
         const baseActive = this.activeSnapshot ?? this.deps.getLatestSnapshot();
         if (baseActive && baseActive.sessionId === message.sessionId) {
           const prevActiveId = baseActive.sessionId;
@@ -451,28 +473,41 @@ export class RemoteBridge {
         }
         break;
       }
-      case "session.state":
-        if (message.snapshot.sessionId) {
-          this.paneSnapshots.set(message.snapshot.sessionId, message.snapshot);
-          const remote = mapSessionSnapshot(message.snapshot);
-          if (remote) {
-            this.remoteSnapshots.set(remote.sessionId, remote);
-            this.broadcastToSessionWatchers(remote.sessionId, "session.snapshot", { snapshot: remote });
-          }
+      case "session.state": {
+        if (!this.isRemoteActive()) break;
+        const sid = message.snapshot.sessionId;
+        if (!sid) break;
+        if (this.deps.watchCoordinator.clientsWatching(sid).length === 0) {
+          this.paneSnapshots.delete(sid);
+          this.remoteSnapshots.delete(sid);
+          break;
+        }
+        this.setLru(this.paneSnapshots, sid, message.snapshot);
+        const remote = mapSessionSnapshot(message.snapshot);
+        if (remote) {
+          this.setLru(this.remoteSnapshots, remote.sessionId, remote);
+          this.broadcastToSessionWatchers(remote.sessionId, "session.snapshot", { snapshot: remote });
         }
         break;
+      }
       case "session.state.patch": {
+        if (!this.isRemoteActive()) break;
         const sid = message.snapshot.sessionId;
         if (sid) {
+          if (this.deps.watchCoordinator.clientsWatching(sid).length === 0) {
+            this.paneSnapshots.delete(sid);
+            this.remoteSnapshots.delete(sid);
+            break;
+          }
           const prev = this.paneSnapshots.get(sid);
           if (prev) {
             const next = applySessionStatePatch(prev, message);
             if (next) {
-              this.paneSnapshots.set(sid, next);
+              this.setLru(this.paneSnapshots, sid, next);
               const prevRemote = this.remoteSnapshots.get(sid);
               const nextRemote = mapSessionSnapshot(next);
               if (nextRemote) {
-                this.remoteSnapshots.set(sid, nextRemote);
+                this.setLru(this.remoteSnapshots, sid, nextRemote);
                 if (prevRemote) {
                   this.broadcastToSessionWatchers(sid, "session.patch", {
                     sessionId: sid,
@@ -513,6 +548,7 @@ export class RemoteBridge {
         break;
       }
       case "sessions.live": {
+        if (!this.isRemoteActive() || this.peers.size === 0) break;
         const latest = this.activeSnapshot ?? this.deps.getLatestSnapshot();
         if (latest?.sessions) {
           const liveMap = new Map(message.sessions.map((s) => [s.sessionId, s]));
@@ -693,6 +729,7 @@ export class RemoteBridge {
   }
 
   private indexSummaries(sessions: SessionSummary[]): void {
+    this.lastSessionSummaryById.clear();
     for (const s of sessions) {
       this.lastSessionSummaryById.set(s.id, s);
     }
@@ -700,10 +737,14 @@ export class RemoteBridge {
 
   private syncActiveToWatchers(snap: RuntimeSnapshot, forceSnapshot: boolean): void {
     if (!snap.sessionId) return;
+    if (this.deps.watchCoordinator.clientsWatching(snap.sessionId).length === 0) {
+      this.remoteSnapshots.delete(snap.sessionId);
+      return;
+    }
     const remote = mapSessionSnapshot(snap);
     if (!remote) return;
-    this.remoteSnapshots.set(remote.sessionId, remote);
-    if (forceSnapshot && this.deps.watchCoordinator.clientsWatching(remote.sessionId).length > 0) {
+    this.setLru(this.remoteSnapshots, remote.sessionId, remote);
+    if (forceSnapshot) {
       this.broadcastToSessionWatchers(remote.sessionId, "session.snapshot", { snapshot: remote });
     }
   }
@@ -717,12 +758,14 @@ export class RemoteBridge {
   ): void {
     const sid = next.sessionId;
     if (!sid) return;
+    if (this.deps.watchCoordinator.clientsWatching(sid).length === 0) {
+      this.remoteSnapshots.delete(sid);
+      return;
+    }
     const prevRemote = this.remoteSnapshots.get(sid);
     const nextRemote = mapSessionSnapshot(next);
     if (!nextRemote) return;
-    this.remoteSnapshots.set(sid, nextRemote);
-
-    if (this.deps.watchCoordinator.clientsWatching(sid).length === 0) return;
+    this.setLru(this.remoteSnapshots, sid, nextRemote);
 
     if (!prevRemote || prevSessionId !== sid) {
       this.broadcastToSessionWatchers(sid, "session.snapshot", { snapshot: nextRemote });
@@ -901,6 +944,7 @@ export class RemoteBridge {
 
     this.relayState = "connecting";
     this.relayError = undefined;
+    this.relayAuthFailed = false;
     this.relayAlive = false;
     const sock: RemoteBridgeSocketLike = this.deps.createRelaySocket
       ? this.deps.createRelaySocket(relayUrl)
@@ -932,7 +976,6 @@ export class RemoteBridge {
     sock.on("open", () => {
       if (this.relaySocket !== sock) return;
       this.relayAlive = true;
-      this.relayBackoffMs = 1500;
       const reg: RelayFrame = {
         type: "relay.register",
         deviceId: settings.deviceId,
@@ -958,6 +1001,8 @@ export class RemoteBridge {
           clearTimeout(this.relayConnectTimer);
           this.relayConnectTimer = undefined;
         }
+        this.relayBackoffMs = 1500;
+        this.relayAuthFailed = false;
         this.relayState = "connected";
         this.relayError = undefined;
         this.startRelayHeartbeat(sock);
@@ -968,6 +1013,7 @@ export class RemoteBridge {
         this.relayError = frame.message;
         if (frame.code === "unauthorized" || frame.code === "secret_mismatch") {
           this.relayState = "error";
+          this.relayAuthFailed = true;
         }
         this.pushStatus();
         return;
@@ -1026,7 +1072,12 @@ export class RemoteBridge {
         if (tid.startsWith("relay:")) this.onTransportClosed(tid);
       }
       const cur = this.deps.getSettings().remote;
-      if (!this.disposed && cur?.enabled && cur.relayUrl) {
+      if (!this.disposed && this.relayAuthFailed && cur?.enabled && cur.relayUrl) {
+        // 永久鉴权错误（accessKey/desktopSecret 不匹配）：保持 error 状态并停止自动重连，
+        // 避免每 1.5s 无限撞击中转服务并冲掉 UI 错误提示，待用户修改配置后由 start()/restart() 恢复。
+        this.relayState = "error";
+        this.pushStatus();
+      } else if (!this.disposed && cur?.enabled && cur.relayUrl) {
         this.relayState = "connecting";
         this.pushStatus();
         const delay = this.relayBackoffMs;
@@ -1034,7 +1085,7 @@ export class RemoteBridge {
         this.relayReconnectTimer = setTimeout(() => {
           this.relayReconnectTimer = undefined;
           const latest = this.deps.getSettings().remote;
-          if (!this.disposed && latest?.enabled && latest.relayUrl) {
+          if (!this.disposed && !this.relayAuthFailed && latest?.enabled && latest.relayUrl) {
             this.ensureRelayConnection(latest.relayUrl);
           }
         }, delay);
@@ -1064,6 +1115,8 @@ export class RemoteBridge {
     for (const tid of [...this.transports.keys()]) {
       if (tid.startsWith("relay:")) this.onTransportClosed(tid);
     }
+    this.relayBackoffMs = 1500;
+    this.relayAuthFailed = false;
     this.relayState = "off";
     this.relayError = undefined;
   }
@@ -1071,6 +1124,10 @@ export class RemoteBridge {
   private stopAllTransports(): void {
     this.stopLanServer();
     this.stopRelay();
+    this.activeSnapshot = undefined;
+    this.paneSnapshots.clear();
+    this.remoteSnapshots.clear();
+    this.lastSessionSummaryById.clear();
   }
 
   private onTransportClosed(transportId: string): void {
@@ -1080,6 +1137,12 @@ export class RemoteBridge {
     this.peers.delete(transportId);
     for (const cmd of this.deps.watchCoordinator.releaseClient(peer.clientId)) {
       this.safeSendToRuntime(cmd);
+    }
+    for (const sid of [...this.remoteSnapshots.keys()]) {
+      if (this.deps.watchCoordinator.clientsWatching(sid).length === 0) {
+        this.remoteSnapshots.delete(sid);
+        this.paneSnapshots.delete(sid);
+      }
     }
     for (const ptyId of peer.ptys) {
       try {
@@ -1400,7 +1463,8 @@ export class RemoteBridge {
       }
       case "session.subscribe": {
         const p = params as RemoteRpcSchema["session.subscribe"]["params"];
-        for (const cmd of this.deps.watchCoordinator.subscribeRemote(peer.clientId, p.sessionId)) {
+        const emitted = this.deps.watchCoordinator.subscribeRemote(peer.clientId, p.sessionId);
+        for (const cmd of emitted) {
           this.deps.sendToRuntime(cmd);
         }
         // 如果该会话恰是当前桌面激活会话，直接返回激活快照；否则返回已缓存的 pane 快照（随后 session.state 到达会推全量）
@@ -1408,10 +1472,22 @@ export class RemoteBridge {
         const activeFallback = this.activeSnapshot ?? this.deps.getLatestSnapshot();
         if (!snapshot && activeFallback?.sessionId === p.sessionId) {
           snapshot = mapSessionSnapshot(activeFallback);
-          if (snapshot) this.remoteSnapshots.set(p.sessionId, snapshot);
+          if (snapshot) this.setLru(this.remoteSnapshots, p.sessionId, snapshot);
         }
         if (!snapshot) {
-          const summary = this.lastSessionSummaryById.get(p.sessionId);
+          const paneFallback = this.paneSnapshots.get(p.sessionId);
+          if (paneFallback) {
+            snapshot = mapSessionSnapshot(paneFallback);
+            if (snapshot) this.setLru(this.remoteSnapshots, p.sessionId, snapshot);
+          }
+        }
+        if (!snapshot) {
+          // 桌面分屏已处于 watch 状态时 watchCoordinator 不会重发 session.watch，补发一次以拉取当前快照
+          if (emitted.length === 0) {
+            this.deps.sendToRuntime({ type: "session.watch", sessionId: p.sessionId, watch: true });
+          }
+          const summary = this.lastSessionSummaryById.get(p.sessionId)
+            ?? activeFallback?.sessions.find((s) => s.id === p.sessionId);
           if (summary) {
             this.deps.sendToRuntime({
               type: "session.open",
@@ -1428,6 +1504,10 @@ export class RemoteBridge {
         const p = params as RemoteRpcSchema["session.unsubscribe"]["params"];
         for (const cmd of this.deps.watchCoordinator.unsubscribeRemote(peer.clientId, p.sessionId)) {
           this.deps.sendToRuntime(cmd);
+        }
+        if (this.deps.watchCoordinator.clientsWatching(p.sessionId).length === 0) {
+          this.paneSnapshots.delete(p.sessionId);
+          this.remoteSnapshots.delete(p.sessionId);
         }
         return { ok: true } as RemoteRpcSchema[M]["result"];
       }

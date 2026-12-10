@@ -455,4 +455,139 @@ describe("RemoteBridge", () => {
 
     fakeRelay.close();
   });
+
+  it("stops reconnecting and preserves error state when relay rejects registration with unauthorized/secret_mismatch", async () => {
+    const fakeRelay = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => fakeRelay.once("listening", () => resolve()));
+    const relayPort = (fakeRelay.address() as { port: number }).port;
+
+    let attempts = 0;
+    fakeRelay.on("connection", (sock) => {
+      attempts += 1;
+      sock.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString()) as RelayFrame;
+        if (frame.type === "relay.register") {
+          sock.send(JSON.stringify({ type: "relay.error", code: "unauthorized", message: "访问密钥错误" } satisfies RelayFrame));
+          sock.close(4001, "unauthorized");
+        }
+      });
+    });
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      remote: {
+        enabled: true,
+        lanPort: 0,
+        deviceId: "pc-relay-auth-fail",
+        desktopName: "AuthFailPC",
+        e2ee: false,
+        tokenConfigured: true,
+        relayUrl: `ws://127.0.0.1:${relayPort}/ws`
+      }
+    };
+
+    const bridge = new RemoteBridge({
+      getSettings: () => settings,
+      getSecrets: () => ({ token: "tok", desktopSecret: "dsec", relayAccessKey: "bad-key" }),
+      getDesktopMeta: () => ({ name: "AuthFailPC", platform: "win32", version: "2.1.0" }),
+      sendToRuntime: () => {},
+      pushToDesktop: () => {},
+      getLatestSnapshot: () => undefined,
+      getLatestCatalog: () => ({ models: [] }),
+      getPendingPermissions: () => [],
+      getPendingQuestions: () => [],
+      listWorkspaceDirectory: async () => ({ relativePath: "", entries: [] }),
+      searchWorkspaceFiles: async () => ({ entries: [] }),
+      readWorkspaceFilePreview: async (ws, rel) => ({ workspace: ws, relativePath: rel, name: rel, kind: "text", size: 0, content: "" }),
+      handleTerminalCommand: () => {},
+      handleSshCommand: async () => ({ kind: "hosts", hosts: [], groups: [], connectedHostIds: [] }),
+      watchCoordinator: new RemoteWatchCoordinator(),
+      getLanAddresses: () => ["127.0.0.1"],
+      relayHeartbeatIntervalMs: 0
+    });
+    bridges.push(bridge);
+    bridge.start();
+
+    await vi.waitFor(() => expect(bridge.status().relayState).toBe("error"), { timeout: 3_000 });
+    expect(bridge.status().relayError).toBe("访问密钥错误");
+    // 等待超过原 1.5s 退避窗口：绝不再发起第二次重连，且错误状态不被 "connecting" 冲掉
+    await new Promise((resolve) => setTimeout(resolve, 1_800));
+    expect(attempts).toBe(1);
+    expect(bridge.status().relayState).toBe("error");
+    expect(bridge.status().relayError).toBe("访问密钥错误");
+
+    fakeRelay.close();
+  });
+
+  it("skips snapshot caching when disabled and bounds watched remoteSnapshots with LRU", () => {
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      remote: { enabled: false, lanPort: 0, deviceId: "pc-off", desktopName: "OffPC", e2ee: false, tokenConfigured: false }
+    };
+    const watchCoordinator = new RemoteWatchCoordinator();
+    const bridge = new RemoteBridge({
+      getSettings: () => settings,
+      getSecrets: () => ({}),
+      getDesktopMeta: () => ({ name: "OffPC", platform: "win32", version: "2.1.0" }),
+      sendToRuntime: () => {},
+      pushToDesktop: () => {},
+      getLatestSnapshot: () => undefined,
+      getLatestCatalog: () => ({ models: [] }),
+      getPendingPermissions: () => [],
+      getPendingQuestions: () => [],
+      listWorkspaceDirectory: async () => ({ relativePath: "", entries: [] }),
+      searchWorkspaceFiles: async () => ({ entries: [] }),
+      readWorkspaceFilePreview: async (ws, rel) => ({ workspace: ws, relativePath: rel, name: rel, kind: "text", size: 0, content: "" }),
+      handleTerminalCommand: () => {},
+      handleSshCommand: async () => ({ kind: "hosts", hosts: [], groups: [], connectedHostIds: [] }),
+      watchCoordinator,
+      getLanAddresses: () => ["127.0.0.1"]
+    });
+    bridges.push(bridge);
+
+    const makeSnap = (id: string, revision: number): RuntimeSnapshot => ({
+      revision,
+      workspace: "D:\\work\\repo",
+      agentId: "default",
+      agentName: "Pi",
+      sessionId: id,
+      thinkingLevel: "off",
+      busy: false,
+      status: "就绪",
+      queuedMessages: [],
+      messages: [{ id: `m-${id}`, role: "user", timestamp: 1, blocks: [{ type: "text", text: "hi" }] }],
+      executions: [],
+      backgroundProcesses: [],
+      sessions: [{ id, path: `D:\\s\\${id}.jsonl`, workspace: "D:\\work\\repo", agentId: "default", title: id, modifiedAt: 1, messageCount: 1 }],
+      recentWorkspaces: []
+    });
+
+    // 关闭状态下：不缓存 activeSnapshot / remoteSnapshots / paneSnapshots
+    bridge.handleRuntimeMessage({ type: "state", snapshot: makeSnap("s-off", 1) });
+    const internal = bridge as unknown as {
+      activeSnapshot?: RuntimeSnapshot;
+      remoteSnapshots: Map<string, unknown>;
+      paneSnapshots: Map<string, unknown>;
+      lastSessionSummaryById: Map<string, unknown>;
+    };
+    expect(internal.activeSnapshot).toBeUndefined();
+    expect(internal.remoteSnapshots.size).toBe(0);
+    expect(internal.paneSnapshots.size).toBe(0);
+    expect(internal.lastSessionSummaryById.size).toBe(0);
+
+    // 启用但无人订阅该会话：不缓存 remoteSnapshots
+    settings.remote!.enabled = true;
+    bridge.handleRuntimeMessage({ type: "state", snapshot: makeSnap("s-unwatched", 2) });
+    expect(internal.remoteSnapshots.size).toBe(0);
+
+    // 订阅 8 个不同会话：remoteSnapshots 受 LRU 6 条上限约束
+    for (let i = 1; i <= 8; i += 1) {
+      const sid = `s-w-${i}`;
+      watchCoordinator.subscribeRemote("mobile-1", sid);
+      bridge.handleRuntimeMessage({ type: "state", snapshot: makeSnap(sid, 10 + i) });
+    }
+    expect(internal.remoteSnapshots.size).toBe(6);
+    expect(internal.remoteSnapshots.has("s-w-1")).toBe(false);
+    expect(internal.remoteSnapshots.has("s-w-8")).toBe(true);
+  });
 });
