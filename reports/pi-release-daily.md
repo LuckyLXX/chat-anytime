@@ -542,3 +542,57 @@
 
 ---
 2026-12-08 | v1.8.0 | 无更新（沿用上次发布时间 2026-12-03T12:41:14Z）
+
+## 2026-12-11 · v1.9.0 → v1.9.1（较上次已报告版本 v1.8.0 的增量）
+
+### v1.9.0（2026-12-09T21:11:14Z）
+
+**✨ 新功能**
+
+- Google AI Ultra 套餐登录：`/login google-ai-ultra` 可用 Gemini 4 Hydrogen、Neon、Carbon 与 Gemini 3.5 Flash-Lite，走套餐月度额度。
+- codemode 新增 `api()` 查工具：按命名空间签名、按任意写法的工具名（`github`、`mcp__github__get_me`、`github.get_me`）或搜索 `{ query, namespace? }` 取紧凑 TypeScript 声明。
+- `/model` 与 `/scoped-models` 显示模型 `label`（如 `preset`、`hf cache`、`draft for <preset>`）并可搜索，按 `rank` 排序；`--list-models` 在 provider 内按 rank 排序，模糊 `--model` 优先取 rank 最低者；扩展 provider 可设置这两个字段。
+- `pi.getAllTools()` 报告每个工具的 `outputSchema`。
+
+**📝 变更与默认值**
+
+- `codemode` 描述缩短到约三分之一且各会话一致，并提示模型首次使用前用 `api()` 查 API；脚本可调用的工具（含延迟工具的命名空间与已连接 MCP 服务器的摘要）移到 `codemode` system prompt 段；`codemode.inlineBudget` 默认由 3000 改为 0。
+- 工具名大小写或标点不同（`tools.Bash`、`tools.MCP__Docs__search`）现在同样调用该工具并等待其 MCP 服务器，不再报 "Did you mean"。
+- `/model` 与 `/llama` 给 llama.cpp 模型打 `preset`、`models-dir`、`hf cache` 标签，排序改为已加载 → 预设与 `--models-dir` → 其他下载 → 预设加载的下载（`same repo as <preset>`）→ 草稿模型（`draft for <preset>`）。
+
+**🐛 修复**
+
+- codemode `searchTools(query, { namespace })` 排序按命名空间自身的描述与指令（其下工具共享），一个词就命中该命名空间全部工具。
+- `direct` 暴露的 MCP 工具参数名被 provider 拒绝（如 `$vectorSearch`）时所有请求失败；该工具改由 codemode 访问，`/mcp` 的问题列表会说明。
+- 仅通过 `LLAMA_BASE_URL`（与 `LLAMA_API_KEY`）配置的 llama.cpp 模型列表始终为空：启动与 `/login` 后的目录刷新只读已存的 `/login` 凭据。
+- 导出的 `ProviderModelConfig` 类型缺 `samplingParamsByThinkingLevel` 与 classifier 模型的 `compat`（`pi.registerProvider()` 早已应用）；扩展与 provider 运行时现共用一份定义。
+- 无效的 `keybindings.json`（如尾逗号）被静默忽略；交互模式在启动与 `/reload` 后警告并回退默认键位。
+- `pi update` 会为仅过滤全局包的 `autoload: false` 项目包条目另装一份项目副本，并误报该副本有更新。
+- stdio MCP 服务器自行退出后，其 wrapper/辅助进程仍存活。
+- MCP OAuth 回调服务器遇到非 URL 的请求目标会抛错；现在返回 400。
+
+**⚠️ 破坏性变更**：无标注的 breaking change。行为变更见上：`codemode.inlineBudget` 默认 3000 → 0，codemode 描述与 system prompt 结构变化。
+
+### v1.9.1（2026-12-10T21:52:39Z）
+
+**✨ 新功能**
+
+- 上线 Radius memberships：Radius 从 Inference 开始扩展 Pi（详见 https://earendil.com/posts/radius/）。
+
+**📝 变更与默认值**
+
+- system prompt 新增 `model` 段指明所发模型并跟随模型切换（缺失时 Qwen4 35B A3B 约一半 agent 回合跳过推理）。
+- Radius 默认模型改为 `deepseek-v4.1-flash`；`balanced` 虚拟模型已退役。
+
+**🐛 修复**
+
+- 导出的会话头（`/export`、`/share`、`--export`）token 与成本统计与 `/session` 不一致：此前只算助手回复，现计入工具结果、cache warming、压缩与分支摘要。
+- 长 transcript 缩放与重绘缓慢：框线字符、拉丁字母、箭头、CJK 等非 ASCII 文本的宽度测量每行都回退 `Intl.Segmenter`。
+- `pi update` 在 Bun 全局安装下把改过的 `#!/usr/bin/env bun` 启动器重置回 Node；更新现在保留 Bun shebang。
+- stdio 服务器启动器退出后仍有进程占着其输出，导致 pi 退出、`/reload` 或禁用 MCP 服务器时挂起；关闭最多等约 2.5 秒。
+- 经 wrapper（`cmd /c x.bat`、`npx`）启动的 MCP 服务器及其子进程，在 pi 未正常关闭就退出（崩溃或关停时重复 SIGTERM）时在 Windows 上残留。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.9.1 ｜ 共 2 个新版本
+
+---
+2026-12-11 | v1.9.1 | 2026-12-10T21:52:39Z
