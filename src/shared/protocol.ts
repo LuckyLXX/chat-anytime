@@ -3630,6 +3630,8 @@ export type RuntimeCommand =
   /** 渲染端重载/启动水合后请求一次全量状态（激活会话 + 所有 watched 分屏格）：
    *  补上订阅建立前错过的增量帧，并重置补丁基线。 */
   | { type: "state.sync" }
+  /** 只读会话的工作区目录可用性轻量复检：仅在 readOnlyReason 实际变化时推送补丁，不重置任何会话基线。 */
+  | { type: "workspace.recheck"; sessionId?: string }
   /**
    * 定向全量恢复（`state.resume.patch` 的基线缺失/不匹配/补丁无法应用时由 main 或
    * 渲染端请求）：只对**仍 live 且仍是当前 active** 的目标回一帧 `state.recovery`

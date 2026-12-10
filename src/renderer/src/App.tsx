@@ -1049,14 +1049,17 @@ export function App(): ReactNode {
     setMemoryCenterEntryId(undefined);
   }
   /** 上下文中心：只读的会话成分页，与记忆/工作台/预览互斥（都占 work-area 覆盖层）。 */
-  function openContextCenter(): void {
+  const openContextCenter = useCallback((): void => {
     setContextCenterOpen(true);
     setMemoryCenterOpen(false);
     setAutomationCenterOpen(false);
     dismissSettings();
     setPreviewOpened(false);
     setPreviewAddMenuOpen(false);
-  }
+  }, [dismissSettings]);
+  const personalNewSession = useCallback((): void => {
+    void window.piDesktop.send({ type: "personal.newSession" });
+  }, []);
   function closeContextCenter(): void {
     setContextCenterOpen(false);
   }
@@ -4149,7 +4152,7 @@ export function App(): ReactNode {
                   showDock
                   hideAutomationOriginBanner={!isViewingPersonalMain}
                   focused
-                  onNewSession={() => void window.piDesktop.send({ type: "personal.newSession" })}
+                  onNewSession={personalNewSession}
                   registerComposerApi={registerComposerApi}
                   draftStore={draftStore}
                   onOpenArtifact={openArtifactPreview}

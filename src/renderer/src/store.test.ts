@@ -1299,3 +1299,32 @@ describe("作品市场状态归约（applyGalleryMarketMessage）", () => {
     expect(switched.galleryMarket?.listWorks).toEqual([]);
   });
 });
+
+describe("automationTranscripts 有界缓存", () => {
+  it("caps automationTranscripts at 16 entries and automationTranscriptErrors at 32 entries", () => {
+    useDesktopStore.setState({ automationTranscripts: {}, automationTranscriptErrors: {} });
+    const handle = useDesktopStore.getState().handleRuntimeMessage;
+    for (let i = 1; i <= 20; i += 1) {
+      handle({
+        type: "automation.run.transcript-result",
+        key: `run-${i}`,
+        messages: [{ id: `m-${i}`, role: "assistant", timestamp: i, blocks: [{ type: "text", text: `ok ${i}` }] }]
+      });
+    }
+    const transcripts = useDesktopStore.getState().automationTranscripts;
+    expect(Object.keys(transcripts)).toHaveLength(16);
+    expect(transcripts["run-1"]).toBeUndefined();
+    expect(transcripts["run-4"]).toBeUndefined();
+    expect(transcripts["run-5"]).toBeDefined();
+    expect(transcripts["run-20"]).toBeDefined();
+
+    for (let i = 1; i <= 36; i += 1) {
+      handle({ type: "automation.run.transcript-error", key: `err-${i}`, message: `fail ${i}` });
+    }
+    const errors = useDesktopStore.getState().automationTranscriptErrors;
+    expect(Object.keys(errors)).toHaveLength(32);
+    expect(errors["err-1"]).toBeUndefined();
+    expect(errors["err-4"]).toBeUndefined();
+    expect(errors["err-36"]).toBe("fail 36");
+  });
+});

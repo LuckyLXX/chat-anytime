@@ -188,4 +188,12 @@ describe("assistant HTML sanitizer", () => {
     // collapses to "" rather than leaking the unsafe declaration.
     expect(scoped).not.toContain("expression");
   });
+
+  it("caches sanitized style tag CSS across identical calls without repeating CSSOM parsing", () => {
+    const css = ".card { color: #123456; padding: 8px; }";
+    const first = sanitizeStyleTagCss(css, ".cache-scope-1");
+    const second = sanitizeStyleTagCss(css, ".cache-scope-1");
+    expect(second).toBe(first);
+    expect(sanitizeStyleTagCss(css, ".cache-scope-2")).not.toContain(".cache-scope-1");
+  });
 });

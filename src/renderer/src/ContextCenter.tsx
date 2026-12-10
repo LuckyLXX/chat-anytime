@@ -29,12 +29,16 @@ import { useDesktopStore } from "./store";
  */
 export function ContextCenter({ onClose }: { onClose(): void }): ReactNode {
   const inspectionState = useDesktopStore((state) => state.contextInspection);
-  const snapshot = useDesktopStore((state) => state.snapshot);
+  // 细粒度字段订阅：避免流式期间 snapshot.messages / executions 每 50ms 变化引发整页 20fps 重渲染。
+  const sessionId = useDesktopStore((state) => state.snapshot.sessionId);
+  const snapshotBusy = useDesktopStore((state) => state.snapshot.busy);
+  const snapshotContextUsage = useDesktopStore((state) => state.snapshot.contextUsage);
+  const snapshotModel = useDesktopStore((state) => state.snapshot.model);
+  const snapshotSessions = useDesktopStore((state) => state.snapshot.sessions);
   const providers = useDesktopStore((state) => state.providers);
   const resources = useDesktopStore((state) => state.resources);
   const memoryTopics = useDesktopStore((state) => state.memory);
 
-  const sessionId = snapshot.sessionId;
   /** 只认当前会话的数据：切会话的瞬间旧快照仍在 store 里，先当作没有。 */
   const inspection = inspectionState?.data && inspectionState.data.sessionId === sessionId ? inspectionState.data : undefined;
   const loading = inspectionState?.loading ?? false;
@@ -47,7 +51,7 @@ export function ContextCenter({ onClose }: { onClose(): void }): ReactNode {
   const [toolFilter, setToolFilter] = useState("all");
   const contentRef = useRef<HTMLDivElement>(null);
   const initialisedBlocksFor = useRef<string | undefined>(undefined);
-  const previousBusy = useRef(snapshot.busy);
+  const previousBusy = useRef(snapshotBusy);
 
   const requestInspection = useCallback((targetSessionId: string) => {
     const requestId = `inspect-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -81,9 +85,9 @@ export function ContextCenter({ onClose }: { onClose(): void }): ReactNode {
   // 回合从「运行中」回到就绪后再拉一次：这一轮的消息/工具集已经稳定。
   useEffect(() => {
     const wasBusy = previousBusy.current;
-    previousBusy.current = snapshot.busy;
-    if (wasBusy && !snapshot.busy && sessionId) requestInspection(sessionId);
-  }, [requestInspection, sessionId, snapshot.busy]);
+    previousBusy.current = snapshotBusy;
+    if (wasBusy && !snapshotBusy && sessionId) requestInspection(sessionId);
+  }, [requestInspection, sessionId, snapshotBusy]);
 
   // 首个可读块默认展开一次；切会话时重来，之后尊重用户的展开状态。
   useEffect(() => {
@@ -125,13 +129,13 @@ export function ContextCenter({ onClose }: { onClose(): void }): ReactNode {
     root.scrollTo?.({ top, behavior: "smooth" });
   };
 
-  const usage = snapshot.contextUsage ?? inspection?.usage;
+  const usage = snapshotContextUsage ?? inspection?.usage;
   const segments = compositionSegments(usage);
   const breakdownTotal = segments.reduce((sum, segment) => sum + segment.value, 0);
-  const modelInfo = inspection?.model ?? snapshot.model;
+  const modelInfo = inspection?.model ?? snapshotModel;
   const providerName = modelInfo ? providers.find((provider) => provider.id === modelInfo.provider)?.name ?? modelInfo.provider : undefined;
   const modelId = modelInfo?.id;
-  const sessionTitle = snapshot.sessions.find((session) => session.id === sessionId)?.title ?? "当前话题";
+  const sessionTitle = snapshotSessions.find((session) => session.id === sessionId)?.title ?? "当前话题";
   const updatedAt = inspectionState?.at ?? inspection?.at;
 
   const promptChars = inspection?.prompt.text.length ?? 0;

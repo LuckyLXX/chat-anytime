@@ -367,6 +367,7 @@ function ReviewCanvas({
   const transcriptError = useDesktopStore((state) => (key ? state.automationTranscriptErrors[key] : undefined));
 
   const targetRunId = isRun ? target.run.id : undefined;
+  const targetRunStatus = isRun ? target.run.status : undefined;
   const targetSessionId = isRun ? target.run.sessionId : isLive ? target.active.sessionId : undefined;
   const targetAgentId = isRun ? target.run.agentId : isLive ? target.active.agentId : target.queued.agentId;
 
@@ -388,9 +389,9 @@ function ReviewCanvas({
 
   // 键盘快捷键 R 唤起内联回复框。
   useEffect(() => {
-    if (replySignal <= 0 || !isRun || target.run.status === "skipped") return;
+    if (replySignal <= 0 || !isRun || targetRunStatus === "skipped") return;
     setRejectOpen(true);
-  }, [replySignal, isRun, target]);
+  }, [replySignal, isRun, targetRunStatus]);
 
   useEffect(() => {
     if (!rejectOpen) return;
@@ -399,9 +400,10 @@ function ReviewCanvas({
   }, [rejectOpen]);
 
   // 预拉转写：实时任务 2.5s 轮询，历史/收件箱条目打开即预载以直接呈现完整最终输出。
+  // 仅依赖原始标识字段，避免父组件 1Hz 时钟重渲染传入新 target 引用时反复重发 IPC。
   useEffect(() => {
     if (isQueued || !key) return;
-    if (isRun && (target.run.status === "skipped" || !target.run.sessionId)) return;
+    if (isRun && (targetRunStatus === "skipped" || !targetSessionId)) return;
     const fetchTranscript = (): void => {
       if (targetRunId) {
         void window.piDesktop.send({ type: "automation.run.transcript", runId: targetRunId });
@@ -413,7 +415,7 @@ function ReviewCanvas({
     if (!isLive) return;
     const timer = window.setInterval(fetchTranscript, 2_500);
     return () => window.clearInterval(timer);
-  }, [isQueued, isRun, isLive, key, targetRunId, targetSessionId, targetAgentId, target]);
+  }, [isQueued, isRun, isLive, key, targetRunId, targetRunStatus, targetSessionId, targetAgentId]);
 
   const taskId = isRun ? target.run.taskId : isLive ? target.active.taskId : target.queued.taskId;
   const taskName = isRun ? target.run.taskName : isLive ? target.active.taskName : target.queued.taskName;
@@ -1276,16 +1278,21 @@ export function AutomationCenter({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sortedRuns, showSkipped, historyStatus, historyQuery, historyWorkspace, personalRoutes]);
 
+  const todayDayStart = useMemo(() => {
+    const d = new Date(now);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }, [Math.floor((now - new Date(now).getTimezoneOffset() * 60_000) / 86_400_000)]);
+
   const historyByDay = useMemo(() => {
     const map = new Map<string, AutomationRunRecord[]>();
     for (const run of filteredHistoryRuns) {
-      const label = historyDayLabel(run.startedAt, now);
+      const label = historyDayLabel(run.startedAt, todayDayStart);
       const list = map.get(label) ?? [];
       list.push(run);
       map.set(label, list);
     }
     return [...map.entries()];
-  }, [filteredHistoryRuns, now]);
+  }, [filteredHistoryRuns, todayDayStart]);
 
   const historyByTask = useMemo(() => {
     const map = new Map<string, { taskId: string; taskName: string; agentName: string; workspace?: string; runs: AutomationRunRecord[]; okCount: number; errCount: number }>();
@@ -1317,6 +1324,11 @@ export function AutomationCenter({
     const bucket = classifyWorkbenchRun(picked, { taskById });
     return { kind: "run", run: picked, bucket };
   }, [historySelectionId, filteredHistoryRuns, taskById]);
+
+  const taskDetailPreviewTarget: CanvasTarget | undefined = useMemo(() => {
+    if (!taskDetailPreviewRun) return undefined;
+    return { kind: "run", run: taskDetailPreviewRun, bucket: classifyWorkbenchRun(taskDetailPreviewRun, { taskById }) };
+  }, [taskDetailPreviewRun, taskById]);
 
   // 定时规则视图数据
   const scheduledRulesCount = useMemo(() => automation.filter((task) => !isDispatchTask(task)).length, [automation]);
@@ -2369,10 +2381,10 @@ export function AutomationCenter({
                         onOpenSession={onOpenSession}
                       />
                     </section>
-                    {taskDetailPreviewRun ? (
+                    {taskDetailPreviewTarget ? (
                       <ReviewCanvas
                         inline
-                        target={{ kind: "run", run: taskDetailPreviewRun, bucket: classifyWorkbenchRun(taskDetailPreviewRun, { taskById }) }}
+                        target={taskDetailPreviewTarget}
                         tasks={automation}
                         now={now}
                         workspaceLabelFor={workspaceLabelFor}

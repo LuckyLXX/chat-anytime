@@ -361,14 +361,20 @@ export function SshBatchWorkbench({
       (result) => {
         inFlightRef.current.delete(inflightKey);
         if (result.kind === "ssh-batch-detail" && result.detail.hostId) {
-          setOutputs((current) => ({
-            ...current,
-            [cacheKey]: {
+          setOutputs((current) => {
+            const next = { ...current };
+            delete next[cacheKey];
+            next[cacheKey] = {
               stdout: result.detail.stdout ?? "",
               stderr: result.detail.stderr ?? "",
               status
+            };
+            const keys = Object.keys(next);
+            for (const oldKey of keys.slice(0, Math.max(0, keys.length - 64))) {
+              delete next[oldKey];
             }
-          }));
+            return next;
+          });
         }
         setLoadingKeys((current) => {
           if (!current[cacheKey]) return current;
@@ -556,6 +562,16 @@ export function SshBatchWorkbench({
     setBusy(true);
     try {
       await window.piDesktop.ssh({ type: "ssh.batch.clear", batchId });
+      setOutputs((current) => {
+        const prefix = `${batchId}:`;
+        let changed = false;
+        const next: typeof current = {};
+        for (const [k, v] of Object.entries(current)) {
+          if (k.startsWith(prefix)) changed = true;
+          else next[k] = v;
+        }
+        return changed ? next : current;
+      });
       if (activeBatchId === batchId) setActiveBatchId("");
       await refreshBatches();
     } catch (error) {

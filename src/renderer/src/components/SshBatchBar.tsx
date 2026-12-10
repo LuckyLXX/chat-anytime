@@ -120,7 +120,16 @@ export function SshBatchBar({ refreshSignal = 0, onOpenHost, compact = false, on
       if (!live) return;
       if (result.kind === "ssh-batch-detail" && result.detail.hostId) {
         const { stdout = "", stderr = "" } = result.detail;
-        setOutputs((current) => ({ ...current, [cacheKey]: { stdout, stderr } }));
+        setOutputs((current) => {
+          const next = { ...current };
+          delete next[cacheKey];
+          next[cacheKey] = { stdout, stderr };
+          const keys = Object.keys(next);
+          for (const oldKey of keys.slice(0, Math.max(0, keys.length - 32))) {
+            delete next[oldKey];
+          }
+          return next;
+        });
       }
       setLoadingKeys((current) => {
         if (!current[cacheKey]) return current;

@@ -797,9 +797,6 @@ interface ActionTimelineProps {
 
 function ActionTimeline({ message, executions, turnActive, showThinking, thinkingLabel, onOpenArtifact, onHtmlAction, timing, onOpenTranscript, workspace }: ActionTimelineProps): ReactNode {
   const segments = actionTimelineSegments(message, showThinking);
-  // 时钟必须在本组件顶层（早期 return 之前）取；active 用与下方 processActive
-  // 同一表达式，只多不少，保证需要计时的分支一定有活时钟。
-  const now = useElapsedNow(turnActive || Boolean(message.streaming));
   const lastActionIndex = segments.reduce((index, segment, currentIndex) => segment.type === "thinking" || segment.type === "tool-call" ? currentIndex : index, -1);
   if (lastActionIndex < 0) return segments[0]?.type === "text" ? <RichContent streaming={message.streaming} artifactPrefix={message.id} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace}>{segments[0].text}</RichContent> : null;
   const process = segments.slice(0, lastActionIndex + 1);
@@ -837,8 +834,8 @@ function ActionTimeline({ message, executions, turnActive, showThinking, thinkin
   }
   const historicalStartedAt = stats.startedAt === undefined ? message.timestamp : Math.min(message.timestamp, stats.startedAt);
   const startedAt = timing?.startedAt ?? historicalStartedAt;
-  const completedAt = stats.active ? now : timing?.completedAt ?? stats.completedAt;
-  const elapsed = startedAt === undefined ? undefined : formatProcessDuration(startedAt, completedAt ?? now);
+  const completedAt = timing?.completedAt ?? stats.completedAt;
+  const elapsed = !stats.active && startedAt !== undefined && completedAt !== undefined ? formatProcessDuration(startedAt, completedAt) : undefined;
   const summary = stats.active ? "正在处理" : elapsed ? `已处理 ${elapsed}` : "已处理";
   return (
     <>
@@ -1694,15 +1691,16 @@ export const ConversationPane = memo(function ConversationPane({
   // （Enter 走 requestSubmit()，会绕过 disabled 的提交按钮）。
   const readOnlyReason = data.readOnlyReason?.trim() || undefined;
   const canSubmit = Boolean(!readOnlyReason && data.workspace && (input.trim() || attachments.length > 0 || invocations.length > 0 || mentionedFiles.length > 0 || galleryContext) && data.model);
-  // 只读是“10s 复检”的状态：目录恢复后如果用户正好停在这一格，主动拉一次全量
-  // 快照让后端重新 stat（否则 UI 的旧 readOnlyReason 会一直挡住发送按钮）。
+  // 只读是“10s 复检”的状态：目录恢复后如果用户正好停在这一格，按 10s 轻量复检
+  // （不走会清空全部会话基线的 state.sync；窗口不可见时暂停）。
   useEffect(() => {
     if (!readOnlyReason) return;
     const timer = window.setInterval(() => {
-      void window.piDesktop.send({ type: "state.sync" }).catch(() => undefined);
-    }, 2_000);
+      if (document.hidden) return;
+      void window.piDesktop.send({ type: "workspace.recheck", ...(data.sessionId ? { sessionId: data.sessionId } : {}) }).catch(() => undefined);
+    }, 10_000);
     return () => window.clearInterval(timer);
-  }, [readOnlyReason]);
+  }, [readOnlyReason, data.sessionId]);
   const workingLabel = `${title ?? "Pi"}正在努力输出中……`;
   let composerPlaceholder = "请先打开一个项目";
   if (readOnlyReason) composerPlaceholder = "工作区不可用，当前会话只读";

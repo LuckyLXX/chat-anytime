@@ -5115,11 +5115,11 @@ const READ_ONLY_CHECK_TTL_MS = 10_000;
  * 工作区目录可用性判定（10s 缓存）：目录不存在/不是目录 → 只读原因。
  * 每次 activate 与写入入口都重查，目录被删/移动后最长 10s 转只读，恢复后同样自动解除。
  */
-function readOnlyReasonFor(targetWorkspace: string): string | undefined {
+function readOnlyReasonFor(targetWorkspace: string, options?: { force?: boolean }): string | undefined {
   const key = resolve(targetWorkspace).toLowerCase();
   const now = Date.now();
   const cached = readOnlyChecks.get(key);
-  if (cached && now - cached.checkedAt < READ_ONLY_CHECK_TTL_MS) return cached.reason;
+  if (!options?.force && cached && now - cached.checkedAt < READ_ONLY_CHECK_TTL_MS) return cached.reason;
   let reason: string | undefined;
   try {
     const info = statSync(targetWorkspace);
@@ -9093,6 +9093,18 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         const record = liveSessions.get(sessionId);
         if (record && record !== activeRuntime) emitPaneSnapshot(record, true);
       }
+      break;
+    }
+    case "workspace.recheck": {
+      // 轻量目录复检：绝不重置 activeEmit 基线，只在目录可用性（readOnlyReason）真实变化时推送增量帧。
+      const target = command.sessionId ? liveSessions.get(command.sessionId) : activeRuntime;
+      if (!target) break;
+      const previous = target.readOnlyReason;
+      const next = readOnlyReasonFor(target.workspace, { force: true });
+      if (next === previous) break;
+      target.readOnlyReason = next;
+      if (target === activeRuntime) emitActiveSnapshot();
+      else if (renderedSessions.has(target.session.sessionId)) emitPaneSnapshot(target, false);
       break;
     }
     case "state.recover": {

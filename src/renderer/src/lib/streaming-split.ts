@@ -46,39 +46,59 @@ const INDENTED_LINE_PATTERN = /^(?: {4}|\t)/u;
 
 const EMPTY_CHUNKS: string[] = [];
 
-/**
- * 从 `cursor` 往前找最近的一个「空行之后的下一行行首」位置；找不到返回 -1。
- * 空行允许只含空格/制表符。
- */
-function blankLineBoundary(text: string, cursor: number): number {
-  let best = -1;
-  let index = 0;
-  while (index < cursor) {
-    const lineEnd = text.indexOf("\n", index);
-    const end = lineEnd < 0 ? text.length : lineEnd + 1;
-    const line = text.slice(index, lineEnd < 0 ? text.length : lineEnd);
-    if (!line.trim()) {
-      if (end <= cursor) best = end;
-      else break;
+function isBlankRange(text: string, start: number, end: number): boolean {
+  for (let index = start; index < end; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code !== 32 && code !== 9 && code !== 13 && code !== 12 && code !== 11 && code !== 160 && !/\s/u.test(text[index]!)) {
+      return false;
     }
-    if (lineEnd < 0) break;
-    index = end;
   }
-  return best;
+  return true;
 }
 
-function firstNonEmptyLine(text: string): string {
-  for (const line of text.split("\n")) {
-    if (line.trim()) return line;
+/**
+ * 从 `cursor` 往前找最近的一个「空行之后的下一行行首」位置（至少 >= minBoundary）；找不到返回 -1。
+ * 空行允许只含空格/制表符。直接用 lastIndexOf("\n") 逆向定位，避免每次尝试从 0 扫到 cursor。
+ */
+function blankLineBoundary(text: string, cursor: number, minBoundary = 0): number {
+  if (cursor <= 0 || cursor < minBoundary) return -1;
+  if (cursor >= text.length) {
+    const lastNl = text.lastIndexOf("\n");
+    if (lastNl + 1 < text.length && isBlankRange(text, lastNl + 1, text.length)) {
+      return text.length >= minBoundary ? text.length : -1;
+    }
+  }
+  let nlPos = text.lastIndexOf("\n", Math.min(cursor, text.length) - 1);
+  while (nlPos >= 0) {
+    const end = nlPos + 1;
+    if (end < minBoundary) return -1;
+    const prevNl = nlPos > 0 ? text.lastIndexOf("\n", nlPos - 1) : -1;
+    const lineStart = prevNl + 1;
+    if (isBlankRange(text, lineStart, nlPos)) return end;
+    nlPos = prevNl;
+  }
+  return -1;
+}
+
+function firstNonEmptyLine(text: string, from: number): string {
+  let index = from;
+  while (index < text.length) {
+    const lineEnd = text.indexOf("\n", index);
+    const end = lineEnd < 0 ? text.length : lineEnd;
+    if (!isBlankRange(text, index, end)) return text.slice(index, end);
+    if (lineEnd < 0) break;
+    index = lineEnd + 1;
   }
   return "";
 }
 
-function lastNonEmptyLine(text: string): string {
-  const lines = text.split("\n");
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index] ?? "";
-    if (line.trim()) return line;
+function lastNonEmptyLine(text: string, to: number): string {
+  let end = Math.min(to, text.length);
+  while (end > 0) {
+    const nl = text.lastIndexOf("\n", end - 1);
+    const start = nl + 1;
+    if (!isBlankRange(text, start, end)) return text.slice(start, end);
+    end = nl;
   }
   return "";
 }
@@ -88,11 +108,11 @@ function lastNonEmptyLine(text: string): string {
  * 只否决可判定的危险情形，其余照切（残余差异由流式结束时的整篇精确渲染兜底）。
  */
 export function isSafeFreezeBoundary(text: string, boundary: number): boolean {
-  const nextLine = firstNonEmptyLine(text.slice(boundary));
+  const nextLine = firstNonEmptyLine(text, boundary);
   if (!nextLine) return false;
   // 引用式定义会「向后」生效：切到尾部后，前缀里的引用链接会退化成字面文本。
   if (REFERENCE_DEFINITION_PATTERN.test(nextLine)) return false;
-  const lastLine = lastNonEmptyLine(text.slice(0, boundary));
+  const lastLine = lastNonEmptyLine(text, boundary);
   if (!lastLine) return false;
   // 松列表（空行分隔的列表项）与松散引用块会被切成两个块，间距不同。
   if (LIST_ITEM_PATTERN.test(lastLine) && LIST_ITEM_PATTERN.test(nextLine)) return false;
@@ -111,12 +131,13 @@ export function planChunkFreeze(text: string, frozenLength: number): number {
   if (text.length - frozenLength < STREAM_TAIL_MIN_CHARS + STREAM_CHUNK_MIN_CHARS) return frozenLength;
   // 边界不得越过未闭合的围栏/HTML 块（safeSplitLimit），且冻结后要留足尾部。
   const limit = Math.min(safeSplitLimit(text), text.length - STREAM_TAIL_MIN_CHARS);
-  if (limit - frozenLength < STREAM_CHUNK_MIN_CHARS) return frozenLength;
+  const minBoundary = frozenLength + STREAM_CHUNK_MIN_CHARS;
+  if (limit < minBoundary) return frozenLength;
   let cursor = limit;
   // 最多回退几个空行候选，避免在一段长列表里来回扫。
   for (let attempt = 0; attempt < 12; attempt += 1) {
-    const boundary = blankLineBoundary(text, cursor);
-    if (boundary - frozenLength < STREAM_CHUNK_MIN_CHARS) return frozenLength;
+    const boundary = blankLineBoundary(text, cursor, minBoundary);
+    if (boundary < minBoundary) return frozenLength;
     if (isSafeFreezeBoundary(text, boundary)) return boundary;
     cursor = boundary - 1;
   }
@@ -168,14 +189,21 @@ export function useStreamingChunks(text: string, streaming: boolean): StreamingC
     if (pendingRef.current !== undefined) clearTimeout(pendingRef.current);
   }, []);
 
-  // ① 分块：每次推进只把「新增的那一段」切出去，已冻结的块不再重算。
+  // 文本缩短（重生成）时立刻归零，但避免未节流的 20fps token 更新反复触发 planChunkFreeze。
+  useEffect(() => {
+    if (!streaming || chunks.length === 0) return;
+    const frozenLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    if (frozenLength > text.length) setChunks(EMPTY_CHUNKS);
+  }, [text.length, streaming, chunks]);
+
+  // ① 分块：仅在节流后的 `shown` 推进时计算冻结边界，已冻结的块不再重算。
   useEffect(() => {
     const frozenLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
     if (!streaming) {
       if (chunks.length > 0) setChunks(EMPTY_CHUNKS);
       return;
     }
-    if (frozenLength > shown.length || frozenLength > text.length) {
+    if (frozenLength > shown.length || frozenLength > textRef.current.length) {
       setChunks(EMPTY_CHUNKS);
       return;
     }
@@ -190,7 +218,7 @@ export function useStreamingChunks(text: string, streaming: boolean): StreamingC
     }
     const next = planChunkFreeze(shown, frozenLength);
     if (next > frozenLength) setChunks([...chunks, shown.slice(frozenLength, next)]);
-  }, [shown, text, streaming, chunks]);
+  }, [shown, streaming, chunks]);
 
   return useMemo(() => {
     const frozenLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);

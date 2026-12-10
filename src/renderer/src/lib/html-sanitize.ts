@@ -269,29 +269,47 @@ function serializeScopedCssRule(rule: CssRuleLike, scopeSelector: string, scoped
   return "";
 }
 
+const SANITIZED_CSS_CACHE_LIMIT = 64;
+const sanitizedCssCache = new Map<string, string>();
+
 /** Sanitize and scope assistant-authored CSS without allowing it to reach the app shell. */
 export function sanitizeStyleTagCss(styleText: string, scopeSelector: string): string {
   const raw = String(styleText || "").trim();
   const scope = scopeSelector.trim();
   if (!raw || !scope || typeof document === "undefined") return "";
+  const cacheKey = `${scope}\0${raw}`;
+  const cached = sanitizedCssCache.get(cacheKey);
+  if (cached !== undefined) {
+    sanitizedCssCache.delete(cacheKey);
+    sanitizedCssCache.set(cacheKey, cached);
+    return cached;
+  }
   const sourceWithoutImports = raw.replace(/@import\s+[^;{}]+;?/giu, "");
   if (/expression\s*\(|javascript\s*:|behavior\s*:|-moz-binding/iu.test(sourceWithoutImports)) return "";
 
   const openCount = (sourceWithoutImports.match(/\{/gu) ?? []).length;
   const closeCount = (sourceWithoutImports.match(/\}/gu) ?? []).length;
   const source = openCount > closeCount ? `${sourceWithoutImports}${"\n}".repeat(openCount - closeCount)}` : sourceWithoutImports;
+  let result = "";
   try {
     const cssDocument = document.implementation.createHTMLDocument("");
     const style = cssDocument.createElement("style");
     style.textContent = source;
     cssDocument.head.append(style);
-    return Array.from(style.sheet?.cssRules ?? [])
+    result = Array.from(style.sheet?.cssRules ?? [])
       .map((rule) => serializeScopedCssRule(rule, scope))
       .filter(Boolean)
       .join("\n");
   } catch {
     return "";
   }
+  sanitizedCssCache.set(cacheKey, result);
+  while (sanitizedCssCache.size > SANITIZED_CSS_CACHE_LIMIT) {
+    const oldest = sanitizedCssCache.keys().next().value;
+    if (oldest === undefined) break;
+    sanitizedCssCache.delete(oldest);
+  }
+  return result;
 }
 
 /** Rehype plugin: sanitize raw assistant HTML before the schema sanitizer runs. */

@@ -1097,7 +1097,12 @@ const DynamicHtmlBubble = memo(function DynamicHtmlBubble({ content, closed, str
   const tokens = useThemeTokens(scopeRef);
   const scopeClass = htmlBubbleScopeClass(artifactPrefix);
   const artifactIndex = useRef(0);
-  const components = useMemo(() => markdownComponents(artifactIndex, artifactPrefix, onOpenArtifact, tokens.dark, true, onHtmlAction, workspace, { markdownPath }), [artifactPrefix, markdownPath, onHtmlAction, onOpenArtifact, tokens.dark, workspace]);
+  // 传 liveTail: streaming：确保流式未闭合期间气泡内大段代码块走流式高亮限流，
+  // 不绕过 STREAMING_HIGHLIGHT_MAX_LINES/CHARS 每 100ms 同步重算 hljs.highlight 并冲刷缓存。
+  const components = useMemo(
+    () => markdownComponents(artifactIndex, artifactPrefix, onOpenArtifact, tokens.dark, true, onHtmlAction, workspace, { markdownPath, liveTail: streaming }),
+    [artifactPrefix, markdownPath, onHtmlAction, onOpenArtifact, streaming, tokens.dark, workspace]
+  );
   const scopeSelector = `.${scopeClass}`;
   // 流式未闭合期间照常保留 <style>（消除闭合瞬间无样式→有样式的撕裂跳变），
   // 但不输出脚本节点（allowBubbleScripts = closed），确保半截脚本绝不落入 DOM。

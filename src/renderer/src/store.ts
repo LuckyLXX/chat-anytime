@@ -1448,18 +1448,33 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "automation.run.transcript-result":
         set((state) => {
+          // 与 subagent transcripts 同口径：保留最近 16 条按访问/写入序淘汰，防止连续翻阅运行记录无限占堆。
+          const automationTranscripts = { ...state.automationTranscripts };
+          delete automationTranscripts[message.key];
+          automationTranscripts[message.key] = { messages: message.messages, live: message.live };
+          const keys = Object.keys(automationTranscripts);
+          for (const key of keys.slice(0, Math.max(0, keys.length - 16))) {
+            delete automationTranscripts[key];
+          }
           const automationTranscriptErrors = { ...state.automationTranscriptErrors };
           delete automationTranscriptErrors[message.key];
           return {
-            automationTranscripts: { ...state.automationTranscripts, [message.key]: { messages: message.messages, live: message.live } },
+            automationTranscripts,
             automationTranscriptErrors
           };
         });
         break;
       case "automation.run.transcript-error":
-        set((state) => ({
-          automationTranscriptErrors: { ...state.automationTranscriptErrors, [message.key]: message.message }
-        }));
+        set((state) => {
+          const automationTranscriptErrors = { ...state.automationTranscriptErrors };
+          delete automationTranscriptErrors[message.key];
+          automationTranscriptErrors[message.key] = message.message;
+          const keys = Object.keys(automationTranscriptErrors);
+          for (const key of keys.slice(0, Math.max(0, keys.length - 32))) {
+            delete automationTranscriptErrors[key];
+          }
+          return { automationTranscriptErrors };
+        });
         break;
       case "automation-run":
         set({ automationRun: { id: message.id, status: message.status, taskName: message.taskName, runId: message.runId, message: message.message, at: Date.now() } });
