@@ -127,6 +127,22 @@ function attachmentError(): string {
   return container.querySelector(".attachment-error")?.textContent ?? "";
 }
 
+/**
+ * 等到条件成立再断言（最多 3s）。
+ *
+ * 粘贴链路里 FileReader 读位图是宏任务，固定 `setTimeout(20)` 在 CI 高并发下会被
+ * 事件循环滞后拖过（2026-12-10 CI 红：20ms 后 importAttachments 还没被调用）。
+ * 这里按真实状态轮询，不放大超时也不会假绿。
+ */
+async function flushUntil(predicate: () => boolean, timeoutMs = 3000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate() && Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+}
+
 describe("附件来源不受工作区限制", () => {
   it("拖拽别的目录里的文件：走统一导入，不再提示「不在当前工作区内」", async () => {
     const { root } = render();
@@ -156,9 +172,9 @@ describe("附件来源不受工作区限制", () => {
 
     await act(async () => {
       textarea.dispatchEvent(paste);
-      // FileReader 是宏任务：等它读完剪贴板位图，导入才收尾。
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
+    // 等到位图也读完（chips 同时有磁盘文件与内联图片）再断言，避免时序抖动。
+    await flushUntil(() => attachmentChips().includes("image.png"));
 
     expect(importAttachments).toHaveBeenCalledWith({ workspace: "D:/w", paths: ["D:/另一个目录/外部文件.txt"] });
     expect(attachmentChips()).toContain("外部文件.txt");
