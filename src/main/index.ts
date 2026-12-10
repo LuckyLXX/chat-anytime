@@ -6,7 +6,7 @@ import { extname, join, resolve } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
-import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledToolsDir } from "./bundled-skills.js";
+import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledThemesDir, resolveBundledToolsDir } from "./bundled-skills.js";
 import { BUNDLED_GALLERY_THUMB_PREFIX, readBundledGalleryThumb } from "./bundled-gallery.js";
 import { isDrawioAssetUrl, serveDrawioAsset } from "./drawio-protocol.js";
 import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
@@ -25,7 +25,7 @@ import { OfficePdfConverter } from "./office-pdf-converter.js";
 import { createMainSnapshotCache } from "./snapshot-baselines.js";
 import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
 import type { ThemeImportOutcome } from "../shared/theme-assets.js";
-import { serveThemeAsset, migrateInlineThemeAssets, reconcileThemeAssetDirs, themeAssetsDirFor, resolveThemeAgentDir, importThemeCssFile, importThemeDirectory, promoteThemeScope } from "./theme-assets.js";
+import { serveThemeAsset, setBundledThemesDir, migrateInlineThemeAssets, reconcileThemeAssetDirs, themeAssetsDirFor, resolveThemeAgentDir, importThemeCssFile, importThemeDirectory, promoteThemeScope } from "./theme-assets.js";
 import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, listWorkspaceDirectory, previewFileMimeType, previewFileResponse, readWorkspaceFileBytes, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, safeRelativePath, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
 import { isProviderEnabled, pruneDisabledModelRefs } from "./model-catalog.js";
 import { BrowserPreviewController } from "./browser-preview.js";
@@ -542,6 +542,7 @@ function getOfficePdfConverter(): OfficePdfConverter {
  * `office-pdf` = 主进程受控转换缓存 PDF，`w-<作品>` = 面板作品（页面 / 资产 / 状态端点 / 数据量测页）。
  */
 function registerPreviewFileProtocol(): void {
+  setBundledThemesDir(resolveBundledThemesDir(app.getAppPath(), app.isPackaged));
   protocol.handle(PREVIEW_FILE_SCHEME, async (request) => {
     if (isPanelRequest(request.url)) return panelProtocolRoute.handle(request);
     if (request.method.toUpperCase() === "OPTIONS") {

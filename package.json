@@ -105,6 +105,10 @@
       {
         "from": "resources/gallery",
         "to": "gallery"
+      },
+      {
+        "from": "resources/themes",
+        "to": "themes"
       }
     ],
     "asarUnpack": [

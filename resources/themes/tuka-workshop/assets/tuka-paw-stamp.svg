@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28" fill="none">
+  <defs>
+    <linearGradient id="pawg" x1="3" y1="3" x2="25" y2="25" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2F80F7"/>
+      <stop offset="100%" stop-color="#2BD48F"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="7.4" cy="11.2" rx="2.3" ry="3.0" transform="rotate(-18 7.4 11.2)" fill="url(#pawg)"/>
+  <ellipse cx="12.2" cy="7.8" rx="2.3" ry="3.1" transform="rotate(-6 12.2 7.8)" fill="url(#pawg)"/>
+  <ellipse cx="17.6" cy="8.2" rx="2.3" ry="3.1" transform="rotate(8 17.6 8.2)" fill="url(#pawg)"/>
+  <ellipse cx="21.8" cy="12.2" rx="2.2" ry="2.9" transform="rotate(22 21.8 12.2)" fill="url(#pawg)"/>
+  <path d="M14.4 12.8C10.5 12.8 7.8 15.8 8.2 19.2C8.5 21.6 10.6 22.8 12.6 22.1C13.7 21.7 15.1 21.7 16.2 22.1C18.2 22.8 20.3 21.6 20.6 19.2C21.0 15.8 18.3 12.8 14.4 12.8Z" fill="url(#pawg)"/>
+</svg>

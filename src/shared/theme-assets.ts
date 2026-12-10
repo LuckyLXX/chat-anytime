@@ -22,6 +22,15 @@ export const THEME_ASSET_URL_HOST = "theme";
 /** 未保存为主题的活动资产所用作用域目录名（导入 CSS 后还没点「保存主题」的状态）。 */
 export const THEME_ASSET_CURRENT_SCOPE = "current";
 
+/** 官方随包内置主题的作用域前缀（只读，从 `<resources>/themes/<slug>/` 直接提供，不落盘到 agentDir）。 */
+export const THEME_ASSET_BUILTIN_PREFIX = "builtin-";
+
+/** 若作用域为内置主题作用域（`builtin-<slug>`），返回安全的目录名 `<slug>`；否则返回 undefined。 */
+export function builtinThemeSlugFromScope(scope: string): string | undefined {
+  if (!scope.startsWith(THEME_ASSET_BUILTIN_PREFIX)) return undefined;
+  return themeAssetScopeName(scope.slice(THEME_ASSET_BUILTIN_PREFIX.length));
+}
+
 /**
  * 与 `PREVIEW_FILE_SCHEME` 同值。这里单独声明是刻意的：本模块被 `protocol.ts`
  * 反向引用（DesktopApi 的返回类型），从 protocol 取值会形成循环导入。

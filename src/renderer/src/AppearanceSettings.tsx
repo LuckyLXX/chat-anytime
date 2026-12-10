@@ -7,13 +7,13 @@ import type {
   InterfaceTuning,
   ThemeMode
 } from "../../shared/protocol";
-import { activeThemeScope, resolveThemeAssetUrls } from "../../shared/theme-assets";
+import { resolveThemeAssetUrls } from "../../shared/theme-assets";
 import { AgentAvatar } from "./components/AgentAvatar";
 import { RichContent } from "./components/RichContent";
 import { ThemeStoreDialog } from "./components/ThemeStoreDialog";
 import { BUILTIN_THEMES, bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
 import { customCssHasWallpaper, resolveEffectiveChatStyle } from "./lib/theme-runtime";
-import { STORE_BUILTIN_THEMES, buildThemeStoreItems, extractThemePalette, resolveActiveStoreTheme } from "./lib/theme-store";
+import { STORE_BUILTIN_THEMES, buildThemeStoreItems, extractThemePalette, resolveActiveStoreTheme, resolveActiveThemeAssetScope } from "./lib/theme-store";
 import { useDesktopStore } from "./store";
 
 /**
@@ -70,7 +70,7 @@ export function AppearanceSettings({ settings, onSaved, onThemeApplied, onCancel
     () => extractThemePalette(
       appearance.customCss,
       effectiveThemeMode,
-      activeStoreMatch?.item.assetScope ?? activeThemeScope(appearance)
+      activeStoreMatch?.item.assetScope ?? resolveActiveThemeAssetScope(appearance)
     ),
     [appearance, effectiveThemeMode, activeStoreMatch]
   );
@@ -495,7 +495,7 @@ function ThemePreview({ appearance }: { appearance: AppearanceSettingsValue }): 
   const previewCss = useMemo(() => {
     const chatStyle = appearance.tune?.chatStyle ?? (resolveEffectiveChatStyle(appearance) === "editorial" ? "editorial" : undefined);
     return `${themePreviewCss(appearance.themePreset)}
-${scopeCustomThemeCssForPreview(resolveThemeAssetUrls(appearance.customCss, activeThemeScope(appearance)))}
+${scopeCustomThemeCssForPreview(resolveThemeAssetUrls(appearance.customCss, resolveActiveThemeAssetScope(appearance)))}
 ${wallpaperOpacityCss(appearance.wallpaperOpacity, ".theme-preview-scope[data-theme-custom]")}
 ${bubbleOpacityCss(appearance.bubbleOpacity, ".theme-preview-scope[data-theme-custom]")}
 ${panelOpacityCss(appearance.panelOpacity, ".theme-preview-scope[data-theme-custom]")}

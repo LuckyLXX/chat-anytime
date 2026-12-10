@@ -4,7 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSettings } from "../../../shared/protocol";
 import { overlayLayersOpen } from "../lib/overlay-layers";
-import { DEFAULT_DARK_STORE_THEME_ID, DEFAULT_LIGHT_STORE_THEME_ID, STORE_BUILTIN_THEMES } from "../lib/theme-store";
+import {
+  DEFAULT_DARK_STORE_THEME_ID,
+  DEFAULT_LIGHT_STORE_THEME_ID,
+  STORE_BUILTIN_THEMES,
+  TUKA_WORKSHOP_STORE_THEME_ID
+} from "../lib/theme-store";
 import { useDesktopStore } from "../store";
 import { ThemeStoreDialog } from "./ThemeStoreDialog";
 
@@ -97,9 +102,9 @@ describe("ThemeStoreDialog", () => {
     expect(dialog!.textContent).not.toContain("自定义 CSS");
     expect(dialog!.querySelector("textarea")).toBeNull();
 
-    expect(STORE_BUILTIN_THEMES).toHaveLength(2);
+    expect(STORE_BUILTIN_THEMES).toHaveLength(3);
     const cards = dialog!.querySelectorAll(".theme-store-card");
-    expect(cards.length).toBe(3);
+    expect(cards.length).toBe(4);
 
     // 自定义主题展示浅色 + 深色两张壁纸，下方紧跟对应两个气泡配色预览条（不单独标色值文字）
     const customCard = dialog!.querySelector('[data-theme-item="custom-ocean"]')!;
@@ -125,6 +130,13 @@ describe("ThemeStoreDialog", () => {
     const darkCard = dialog!.querySelector(`[data-theme-item="${DEFAULT_DARK_STORE_THEME_ID}"]`)!;
     expect(darkCard.querySelectorAll(".theme-store-wallpaper-shot").length).toBe(1);
     expect(darkCard.querySelectorAll(".theme-store-bubble-strip").length).toBe(1);
+
+    // 内置官方主题「图卡工坊」同时展示浅色 / 深色随包壁纸预览
+    const tukaCard = dialog!.querySelector(`[data-theme-item="${TUKA_WORKSHOP_STORE_THEME_ID}"]`)!;
+    const tukaShots = tukaCard.querySelectorAll<HTMLElement>(".theme-store-wallpaper-shot");
+    expect(tukaShots.length).toBe(2);
+    expect(tukaShots[0]!.style.backgroundImage).toContain("pidesktop-file://theme/builtin-tuka-workshop/wallpaper-light.webp");
+    expect(tukaShots[1]!.style.backgroundImage).toContain("pidesktop-file://theme/builtin-tuka-workshop/wallpaper-dark.webp");
   });
 
   it("imports a theme directly into My Themes, promotes assets, and switches live preview", async () => {
@@ -152,7 +164,7 @@ describe("ThemeStoreDialog", () => {
     expect(live.customThemes).toHaveLength(2);
     expect(live.customThemes[1]!.name).toBe("霜焰");
     expect(live.customCssThemeId).toBe(live.customThemes[1]!.id);
-    expect(document.body.querySelectorAll(".theme-store-card").length).toBe(4);
+    expect(document.body.querySelectorAll(".theme-store-card").length).toBe(5);
   });
 
   it("switches overall style immediately on card click and persists on Apply", async () => {

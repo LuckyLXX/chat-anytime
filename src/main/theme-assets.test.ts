@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { themeAssetFileUrl } from "../shared/theme-assets.js";
+import { themeAssetFileUrl, themeAssetReferences } from "../shared/theme-assets.js";
+import { TUKA_WORKSHOP_THEME_CSS } from "../shared/tuka-workshop-theme.js";
 import {
   THEME_ASSET_EXTENSIONS,
   THEME_ASSET_MAX_FILE_BYTES,
@@ -101,5 +102,52 @@ describe("协议 URL 与 handler 的接缝", () => {
     const response = await serveThemeAsset({ scope: "custom-a", relativePath: "assets/bg.webp" }, themesDir);
     expect(url).toContain("/theme/custom-a/");
     expect(response.status).toBe(200);
+  });
+
+  it("builtin-* 作用域只读映射到随包内置主题目录（图卡工坊真盘可读，且拒绝越界与缺失目录）", async () => {
+    const bundledThemesDir = join(process.cwd(), "resources", "themes");
+    const wp = await serveThemeAsset(
+      { scope: "builtin-tuka-workshop", relativePath: "wallpaper-dark.webp" },
+      themesDir,
+      bundledThemesDir
+    );
+    expect(wp.status).toBe(200);
+    expect(wp.headers.get("content-type")).toBe("image/webp");
+
+    const svg = await serveThemeAsset(
+      { scope: "builtin-tuka-workshop", relativePath: "assets/corner-tl.svg" },
+      themesDir,
+      bundledThemesDir
+    );
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get("content-type")).toBe("image/svg+xml");
+
+    const noDir = await serveThemeAsset(
+      { scope: "builtin-tuka-workshop", relativePath: "wallpaper-dark.webp" },
+      themesDir,
+      undefined
+    );
+    expect(noDir.status).toBe(404);
+
+    const escapeAttempt = await serveThemeAsset(
+      { scope: "builtin-tuka-workshop", relativePath: "../../package.json" },
+      themesDir,
+      bundledThemesDir
+    );
+    expect(escapeAttempt.status).toBe(403);
+  });
+
+  it("图卡工坊 TS 镜像与 resources/themes/tuka-workshop/theme.css 逐字一致，且所有引用资产全部存在", () => {
+    const tukaDir = join(process.cwd(), "resources", "themes", "tuka-workshop");
+    const diskCss = readFileSync(join(tukaDir, "theme.css"), "utf8").replace(/\r\n?/gu, "\n");
+    expect(TUKA_WORKSHOP_THEME_CSS.replace(/\r\n?/gu, "\n")).toBe(diskCss);
+
+    const refs = themeAssetReferences(diskCss);
+    expect(refs.length).toBeGreaterThanOrEqual(10);
+    for (const rel of refs) {
+      expect(existsSync(join(tukaDir, ...rel.split("/"))), `缺少主题引用资产: ${rel}`).toBe(true);
+    }
+    // .composer 本体是 position: absolute 悬浮底栏，主题绝不能覆写 [data-pane="composer"] 的 position
+    expect(diskCss).not.toMatch(/\[data-pane="composer"\]\s*\{[^}]*\bposition\s*:/u);
   });
 });

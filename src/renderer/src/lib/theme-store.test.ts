@@ -3,20 +3,24 @@ import {
   DEFAULT_DARK_STORE_THEME_ID,
   DEFAULT_LIGHT_STORE_THEME_ID,
   STORE_BUILTIN_THEMES,
+  TUKA_WORKSHOP_ASSET_SCOPE,
+  TUKA_WORKSHOP_STORE_THEME_ID,
   buildThemeStoreItems,
   extractThemePalette,
   formatColorBadge,
-  resolveActiveStoreTheme
+  resolveActiveStoreTheme,
+  resolveActiveThemeAssetScope
 } from "./theme-store";
 
 describe("theme store registry & palette extractor", () => {
-  it("contains only the two official light and dark built-in themes by default", () => {
+  it("contains default light/dark plus official built-in Tuka Workshop theme", () => {
     expect(STORE_BUILTIN_THEMES.map((theme) => theme.id)).toEqual([
       DEFAULT_LIGHT_STORE_THEME_ID,
-      DEFAULT_DARK_STORE_THEME_ID
+      DEFAULT_DARK_STORE_THEME_ID,
+      TUKA_WORKSHOP_STORE_THEME_ID
     ]);
-    expect(STORE_BUILTIN_THEMES.map((theme) => theme.name)).toEqual(["默认浅色", "默认黑色"]);
-    expect(STORE_BUILTIN_THEMES.map((theme) => theme.fixedMode)).toEqual(["light", "dark"]);
+    expect(STORE_BUILTIN_THEMES.map((theme) => theme.name)).toEqual(["默认浅色", "默认黑色", "图卡工坊"]);
+    expect(STORE_BUILTIN_THEMES.map((theme) => theme.fixedMode)).toEqual(["light", "dark", undefined]);
 
     const light = extractThemePalette(STORE_BUILTIN_THEMES[0]!.css, "light");
     const dark = extractThemePalette(STORE_BUILTIN_THEMES[1]!.css, "dark");
@@ -32,6 +36,15 @@ describe("theme store registry & palette extractor", () => {
       "气泡:#1E1F26",
       "强调色:#3B82F6"
     ]);
+
+    const tuka = STORE_BUILTIN_THEMES[2]!;
+    expect(tuka.assetScope).toBe(TUKA_WORKSHOP_ASSET_SCOPE);
+    const tukaLight = extractThemePalette(tuka.css, "light", tuka.assetScope);
+    const tukaDark = extractThemePalette(tuka.css, "dark", tuka.assetScope);
+    expect(tukaLight.hasWallpaper).toBe(true);
+    expect(tukaLight.wallpaperImage).toContain("pidesktop-file://theme/builtin-tuka-workshop/wallpaper-light.webp");
+    expect(tukaDark.hasWallpaper).toBe(true);
+    expect(tukaDark.wallpaperImage).toContain("pidesktop-file://theme/builtin-tuka-workshop/wallpaper-dark.webp");
   });
 
   it("extracts light/dark variables, legacy aliases, and scoped wallpaper URLs", () => {
@@ -113,5 +126,14 @@ describe("theme store registry & palette extractor", () => {
     expect(modifiedCustom).toMatchObject({ item: { id: "custom-a" }, modified: true });
 
     expect(resolveActiveStoreTheme({ theme: "dark", customCss: ":root { --accent: orange; }", customThemes }, "dark", items)).toBeUndefined();
+
+    const tukaCss = STORE_BUILTIN_THEMES.find((t) => t.id === TUKA_WORKSHOP_STORE_THEME_ID)!.css;
+    expect(resolveActiveStoreTheme({ theme: "dark", customCss: tukaCss, customThemes }, "dark", items)).toMatchObject({
+      item: { id: TUKA_WORKSHOP_STORE_THEME_ID, assetScope: TUKA_WORKSHOP_ASSET_SCOPE },
+      modified: false
+    });
+    expect(resolveActiveThemeAssetScope({ customCss: tukaCss, customThemes })).toBe(TUKA_WORKSHOP_ASSET_SCOPE);
+    expect(resolveActiveThemeAssetScope({ customCss: "/* Theme Name: 图卡工坊 legacy */\n:root {}", customThemes })).toBe(TUKA_WORKSHOP_ASSET_SCOPE);
+    expect(resolveActiveThemeAssetScope({ customCss: customThemes[0]!.css, customThemes, customCssThemeId: "custom-a" })).toBe("custom-a");
   });
 });

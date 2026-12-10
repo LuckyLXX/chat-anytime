@@ -59,3 +59,11 @@ export function resolveBundledDrawioDir(appPath: string, isPackaged: boolean, ex
 export function resolveBundledGalleryDir(appPath: string, isPackaged: boolean, exists: (path: string) => boolean = existsSync): string | undefined {
   return resolveBundledDir(appPath, isPackaged, "gallery", exists);
 }
+
+/**
+ * 内置官方主题资产目录（打包 `<安装目录>/themes`，dev `<repo>/resources/themes`）：
+ * 经主进程 `pidesktop-file://theme/builtin-<slug>/...` 协议只读提供给渲染端，不复制到用户目录。
+ */
+export function resolveBundledThemesDir(appPath: string, isPackaged: boolean, exists: (path: string) => boolean = existsSync): string | undefined {
+  return resolveBundledDir(appPath, isPackaged, "themes", exists);
+}

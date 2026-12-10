@@ -1,5 +1,6 @@
 import type { AppearanceSettings, CustomThemeDefinition, ThemeMode } from "../../../shared/protocol";
-import { resolveThemeAssetUrls } from "../../../shared/theme-assets";
+import { activeThemeScope, resolveThemeAssetUrls } from "../../../shared/theme-assets";
+import { TUKA_WORKSHOP_THEME_CSS } from "../../../shared/tuka-workshop-theme";
 import { customCssHasWallpaper } from "./theme-runtime";
 import { themeWallpaperOpacity } from "./theme-presets";
 
@@ -22,6 +23,10 @@ export interface StoreBuiltinTheme {
   tags: readonly string[];
   /** 若指定（如默认浅色 / 默认黑色），点击切换时会同步设置明暗模式，预览框也固定按该模式展示。 */
   fixedMode?: ThemeMode;
+  /** 随包只读资产作用域（如 `builtin-tuka-workshop`，对应 `resources/themes/tuka-workshop/`）。 */
+  assetScope?: string;
+  /** 升级兼容兜底：即使旧版本落盘的 CSS 文本有细微更新，也能据此找回内置资产作用域。 */
+  cssNamePrefix?: string;
   css: string;
 }
 
@@ -66,6 +71,8 @@ export interface ThemePreviewPalette {
 
 export const DEFAULT_LIGHT_STORE_THEME_ID = "builtin:default-light";
 export const DEFAULT_DARK_STORE_THEME_ID = "builtin:default-dark";
+export const TUKA_WORKSHOP_STORE_THEME_ID = "builtin:tuka-workshop";
+export const TUKA_WORKSHOP_ASSET_SCOPE = "builtin-tuka-workshop";
 
 export const STORE_BUILTIN_THEMES: readonly StoreBuiltinTheme[] = [
   {
@@ -83,6 +90,15 @@ export const STORE_BUILTIN_THEMES: readonly StoreBuiltinTheme[] = [
     tags: ["内置", "深色"],
     fixedMode: "dark",
     css: ""
+  },
+  {
+    id: TUKA_WORKSHOP_STORE_THEME_ID,
+    name: "图卡工坊",
+    description: "官方虚拟形象「图卡」明暗双模式 · 多图层立绘与边角装饰",
+    tags: ["内置", "官方", "双模式", "壁纸"],
+    assetScope: TUKA_WORKSHOP_ASSET_SCOPE,
+    cssNamePrefix: "/* Theme Name: 图卡工坊",
+    css: TUKA_WORKSHOP_THEME_CSS
   }
 ];
 
@@ -328,6 +344,7 @@ export function buildThemeStoreItems(customThemes: readonly CustomThemeDefinitio
     source: "builtin",
     tags: theme.tags,
     ...(theme.fixedMode ? { fixedMode: theme.fixedMode } : {}),
+    ...(theme.assetScope ? { assetScope: theme.assetScope } : {}),
     css: theme.css
   }));
   const customs: ThemeStoreItem[] = customThemes.map((theme) => ({
@@ -369,5 +386,40 @@ export function resolveActiveStoreTheme(
   if (byCustomCss) return { item: byCustomCss, modified: false };
   const byBuiltinCss = items.find((item) => item.source === "builtin" && item.css.trim().length > 0 && item.css === appearance.customCss);
   if (byBuiltinCss) return { item: byBuiltinCss, modified: false };
+  const trimmedCss = appearance.customCss.trimStart();
+  const byBuiltinHeader = STORE_BUILTIN_THEMES.find(
+    (theme) => theme.cssNamePrefix && trimmedCss.startsWith(theme.cssNamePrefix)
+  );
+  if (byBuiltinHeader) {
+    const matched = items.find((item) => item.id === byBuiltinHeader.id);
+    if (matched) return { item: matched, modified: matched.css !== appearance.customCss };
+  }
   return undefined;
+}
+
+/**
+ * 渲染端统一解析当前主题资产作用域：
+ * - 自定义主题（含编辑来源 id）沿用 `activeThemeScope`；
+ * - 命中带随包资产的内置主题（如「图卡工坊」`builtin-tuka-workshop`）时返回该内置作用域，
+ *   确保主窗口与外观预览都能经 `pidesktop-file://theme/builtin-<slug>/...` 直读随包资产。
+ */
+export function resolveActiveThemeAssetScope(
+  appearance: Pick<AppearanceSettings, "customCss" | "customThemes" | "customCssThemeId">
+): string {
+  if (appearance.customCssThemeId && appearance.customThemes.some((theme) => theme.id === appearance.customCssThemeId)) {
+    return appearance.customCssThemeId;
+  }
+  if (appearance.customThemes.some((theme) => theme.css === appearance.customCss)) {
+    return activeThemeScope(appearance);
+  }
+  if (appearance.customCss.trim().length > 0) {
+    const trimmed = appearance.customCss.trimStart();
+    const builtin = STORE_BUILTIN_THEMES.find(
+      (theme) =>
+        theme.assetScope
+        && (theme.css === appearance.customCss || (theme.cssNamePrefix && trimmed.startsWith(theme.cssNamePrefix)))
+    );
+    if (builtin?.assetScope) return builtin.assetScope;
+  }
+  return activeThemeScope(appearance);
 }

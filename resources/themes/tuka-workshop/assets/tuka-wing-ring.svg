@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 1960" width="900" height="1960" fill="none">
+  <defs>
+    <linearGradient id="tuka-ring-grad" x1="60" y1="260" x2="840" y2="710" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2F80F7" />
+      <stop offset="52%" stop-color="#35A9E0" />
+      <stop offset="100%" stop-color="#3CD99A" />
+    </linearGradient>
+    <linearGradient id="tuka-spark-left" x1="88" y1="432" x2="156" y2="500" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3D8DF7" />
+      <stop offset="100%" stop-color="#58A8FA" />
+    </linearGradient>
+    <linearGradient id="tuka-spark-right" x1="734" y1="358" x2="804" y2="474" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#439AF7" />
+      <stop offset="100%" stop-color="#3FD2A6" />
+    </linearGradient>
+  </defs>
+
+  <!-- Lossless vector gradient halo ring (100% clean alpha inside & outside, infinite 4K sharpness) -->
+  <circle
+    cx="450"
+    cy="482"
+    r="404"
+    stroke="url(#tuka-ring-grad)"
+    stroke-width="40"
+    stroke-linecap="round"
+  />
+
+  <!-- Left 4-point diamond sparkle -->
+  <path
+    d="M122 436 C125 458 132 465 154 468 C132 471 125 478 122 500 C119 478 112 471 90 468 C112 465 119 458 122 436 Z"
+    fill="url(#tuka-spark-left)"
+  />
+
+  <!-- Right primary 4-point diamond sparkle -->
+  <path
+    d="M764 360 C767 380 773 386 793 389 C773 392 767 398 764 418 C761 398 755 392 735 389 C755 386 761 380 764 360 Z"
+    fill="url(#tuka-spark-right)"
+  />
+
+  <!-- Right secondary micro sparkle -->
+  <path
+    d="M782 444 C783.5 452 786.5 455 794.5 456.5 C786.5 458 783.5 461 782 469 C780.5 461 777.5 458 769.5 456.5 C777.5 455 780.5 452 782 444 Z"
+    fill="url(#tuka-spark-right)"
+  />
+</svg>

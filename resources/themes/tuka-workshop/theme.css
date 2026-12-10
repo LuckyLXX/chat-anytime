@@ -1,0 +1,829 @@
+/* Theme Name: 图卡工坊 TuKa Workshop */
+/*
+ * 图卡工坊 —— ChatAnyTime 官方虚拟形象「图卡（TuKa）」主题（明暗双模式全套结构主题）。
+ *
+ *   亮色 = 白昼蓝绿工坊（wallpaper-light.webp）：
+ *          左中 65% 是极简冰蓝奶白绘图纸阅读带，右侧 35% 是清爽工坊桌角与悬浮终端窗；
+ *          左侧走廊立着面向对话区的图卡工坊塔竖幅主立绘（--pi-layer-tuka-wing-left），
+ *          输入框顶边有趴边探头的小图卡陪写代码。
+ *
+ *   暗色 = 深夜终端工坊（wallpaper-dark.webp）：
+ *          左中 65% 沉入深海蓝炭夜色，右侧 35% 透出 #2F80F7 → #2BD48F 极光屏幕微光；
+ *          左侧高挑图卡工坊塔与右侧极简蓝图 HUD 刻度呼应，右下桌面留白通透不堆砌。
+ *
+ * 多图层组件搭配：
+ *   · 左翼图卡竖幅主立绘（--pi-layer-tuka-wing-left）：图卡站在发光工坊控制台塔顶面向右侧对话区，
+ *     清晰高亮存在感；侧栏折叠自动跟随宽度平移，窄屏（≤1420px）/ 分屏 / 开预览时自动柔和隐去；
+ *   · 右翼蓝图 HUD 刻度（--pi-layer-tuka-wing-right）：极简竖向蓝绿标尺与微光节点，右侧保留呼吸空间；
+ *   · 氛围层（--pi-layer-reading-veil / --pi-layer-blueprint-grid / --pi-layer-aurora-glow）
+ *     + 轻覆盖层（--pi-overlay-hud-vignette）：工坊蓝图点阵 + 右下护目镜极光晕 + 护眼轻纱；
+ *   · 输入框装饰（[data-pane="composer"]）：四角蓝绿工坊精密护角（::before）+ 图卡趴边探头（::after）
+ *     + 护目镜蓝绿立体键帽发送/停止按钮；本体保持 overflow: visible，绝不裁切下拉弹层；
+ *   · 输出框边框角饰（[data-role="assistant"] [data-part="bubble"]）：左上角蓝绿护目镜折角标 +
+ *     右下角图卡小猫爪印章；用户气泡右上角挂极简猫耳微标；无框阅读流（editorial）下自动收起角饰；
+ *   · 侧栏展开态底部柔和渐隐并嵌入图卡小憩徽记，折叠成 48px 窄条时自动收起。
+ */
+
+/* ============================================================
+ * 一、亮色 —— 白昼蓝绿工坊（Bright Workshop）
+ * ============================================================ */
+:root[data-theme-effective="light"] {
+  --chat-bg-image: url("wallpaper-light.webp");
+  --chat-bg-opacity: 1;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: center;
+
+  /* —— 表面：晴空冰白 —— */
+  --surface: #f7fbff;
+  --surface-muted: #edf5fc;
+  --surface-raised: #ffffff;
+  --surface-conversation: #f9fcff;
+  --surface-sidebar: #eef5fc;
+  --surface-sidebar-tabs: #e2eef9;
+  --surface-sidebar-hover: #dceaf7;
+  --surface-sidebar-active: #d7ebff;
+  --surface-sidebar-badge: #d9f3ea;
+  --surface-input: #ffffff;
+  --surface-footer: #f1f7fd;
+  --surface-detail: #f2f8fd;
+  --surface-button-hover: #e1eef9;
+  --preview-surface: #ffffff;
+  --blockquote-surface: #ebf6f5;
+  --panel-bg: rgb(249 252 255 / 86%);
+  --bubble-alpha: 90%;
+
+  /* —— 分面玻璃材质 —— */
+  --panel-bg-sidebar: rgb(239 246 253 / 82%);
+  --panel-bg-topbar: rgb(248 252 255 / 78%);
+  --panel-bg-composer: rgb(255 255 255 / 92%);
+  --panel-bg-dialog: rgb(252 254 255 / 95%);
+  --panel-bg-preview: rgb(250 253 255 / 93%);
+  --panel-blur: 16px;
+  --panel-blur-strong: 20px;
+  --panel-saturate: 114%;
+
+  /* —— 文本：深海图卡描边墨色 —— */
+  --text: #132238;
+  --text-muted: #4b607a;
+  --text-sidebar-active: #124ea8;
+  --text-on-accent: #ffffff;
+  --on-accent: #ffffff;
+  --text-on-user-bubble: #ffffff;
+  --avatar-user-text: #ffffff;
+  --avatar-assistant-text: #0d4a3a;
+  --link: #1258c4;
+
+  /* —— 边框：晴空细边 —— */
+  --border: #d5e4f2;
+  --border-strong: #b4cce3;
+  --border-message: #dbe9f5;
+  --border-assistant: #cfe5f0;
+  --blockquote-border: #2bd48f;
+  --user-bubble-border: #175bc4;
+  --accent-border: #7cb6fa;
+
+  /* —— 强调：图卡品牌蓝（文字配纯白 ≥5.3:1） —— */
+  --accent: #1d66d6;
+  --accent-hover: #1454b8;
+  --accent-soft: #e3f0ff;
+  --accent-text: #1250ad;
+  --focus-ring: rgb(47 128 247 / 32%);
+  --selection-bg: #c6e6ff;
+  --selection-text: #0f2544;
+
+  /* —— 状态 —— */
+  --success: #0c7550;
+  --success-soft: #dbf7ec;
+  --success-border: #48c998;
+  --completed-border: #48c998;
+  --warning: #9a5a08;
+  --warning-soft: #fef1d6;
+  --danger: #bf2c3a;
+  --danger-soft: #fde8e8;
+  --danger-border: #eca0a8;
+  --danger-text: #a61e2a;
+
+  /* —— 气泡与头像 —— */
+  --blue: #1d66d6;
+  --user-bubble: #1860cc;
+  --ai-bubble: #ffffff;
+  --avatar-user: #1860cc;
+  --avatar-assistant: #dcf7ee;
+  --tool-bubble-bg: #edf6fc;
+  --tool-bubble-border: #d4e6f3;
+
+  /* —— 代码：图卡终端小屏同款深蓝底 —— */
+  --code-surface: #0c1626;
+  --code-text: #e6f2f8;
+  --inline-code-surface: #e4f3fc;
+  --inline-code-text: #0f5299;
+  --syntax-keyword: #7ec4ff;
+  --syntax-string: #62e5b2;
+  --syntax-number: #ffd17a;
+  --syntax-comment: #8fa6c2;
+  --syntax-title: #9fd6ff;
+  --syntax-meta: #ff9ec0;
+
+  /* —— Diff —— */
+  --diff-add-text: #0f6848;
+  --diff-remove-text: #a61e2a;
+  --diff-hunk-text: #1250ad;
+  --diff-meta-text: #0e587a;
+
+  /* —— 交互与阴影 —— */
+  --user-action-border: rgb(255 255 255 / 50%);
+  --user-action-surface: rgb(255 255 255 / 20%);
+  --overlay: rgb(21 34 56 / 34%);
+  --shadow-sm: 0 1px 3px rgb(21 34 56 / 7%);
+  --shadow-md: 0 10px 26px rgb(21 34 56 / 10%);
+  --shadow-lg: 0 24px 64px rgb(21 34 56 / 18%);
+  --scrollbar-track: #edf5fc;
+  --scrollbar-thumb: rgb(47 128 247 / 32%);
+  --scrollbar-thumb-hover: rgb(47 128 247 / 56%);
+
+  /* —— 图卡主题专属辅助量 —— */
+  --tk-hair: rgb(255 255 255 / 78%);
+  --tk-grad: linear-gradient(135deg, #2f80f7 0%, #2bd48f 100%);
+  --tk-grad-h: linear-gradient(90deg, #2f80f7 0%, #2bd48f 100%);
+  --tk-key-top: #5aa3ff;
+  --tk-key-mid: #1d66d6;
+  --tk-key-bottom: #1353b3;
+  --tk-key-wall: #0c397e;
+  --tk-glow: rgb(47 128 247 / 22%);
+  --tk-mint-glow: rgb(43 212 143 / 24%);
+  --tk-halo: 0 1px 10px rgb(255 255 255 / 88%);
+  --tk-peek-img: url("assets/tuka-composer-peek-light.webp");
+  --tk-sidebar-img: url("assets/tuka-sidebar-sleep-light.webp");
+
+  /* —— 视口装饰层（壁纸之上、界面之下） —— */
+  --pi-layer-reading-veil:
+    linear-gradient(98deg, rgb(247 251 255 / 44%) 0%, rgb(247 251 255 / 22%) 52%, rgb(247 251 255 / 4%) 74%, transparent 100%);
+  --pi-layer-blueprint-grid:
+    radial-gradient(circle 1.1px at 14px 14px, rgb(47 128 247 / 13%) 100%, transparent 100%) 0 0 / 28px 28px;
+  --pi-layer-aurora-glow:
+    radial-gradient(34% 36% at 88% 82%, rgb(43 212 143 / 18%), transparent 70%),
+    radial-gradient(30% 34% at 78% 18%, rgb(47 128 247 / 14%), transparent 72%);
+  --pi-layer-tuka-wing-left:
+    url("assets/tuka-wing-cat.webp") left var(--tk-wing-x) bottom 8px / var(--tk-wing-w) auto no-repeat,
+    url("assets/tuka-wing-tower.webp") left var(--tk-wing-x) bottom 8px / var(--tk-wing-w) auto no-repeat,
+    url("assets/tuka-wing-ring.svg") left var(--tk-wing-x) bottom 8px / var(--tk-wing-w) auto no-repeat;
+  --pi-layer-tuka-wing-right:
+    url("assets/tuka-wing-right-hud.svg") right 24px top 104px / var(--tk-hud-w) auto no-repeat;
+
+  /* —— 极轻覆盖层（不压字） —— */
+  --pi-overlay-hud-vignette:
+    linear-gradient(to bottom, rgb(47 128 247 / 6%), transparent 10%, transparent 90%, rgb(43 212 143 / 6%));
+}
+
+/* ============================================================
+ * 二、暗色 —— 深夜终端工坊（Midnight Lab）
+ * ============================================================ */
+:root[data-theme-effective="dark"] {
+  --chat-bg-image: url("wallpaper-dark.webp");
+  --chat-bg-opacity: 1;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: center;
+
+  /* —— 表面：深海蓝炭 —— */
+  --surface: #0e1624;
+  --surface-muted: #090f1a;
+  --surface-raised: #152136;
+  --surface-conversation: #0d1522;
+  --surface-sidebar: #0a101c;
+  --surface-sidebar-tabs: #131e30;
+  --surface-sidebar-hover: #1a2a42;
+  --surface-sidebar-active: #142a3d;
+  --surface-sidebar-badge: #133136;
+  --surface-input: #111b2c;
+  --surface-footer: #0b1220;
+  --surface-detail: #0f1828;
+  --surface-button-hover: #1a2a42;
+  --preview-surface: #0d1522;
+  --blockquote-surface: #112232;
+  --panel-bg: rgb(13 21 34 / 86%);
+  --bubble-alpha: 86%;
+
+  /* —— 分面玻璃材质 —— */
+  --panel-bg-sidebar: rgb(9 15 26 / 80%);
+  --panel-bg-topbar: rgb(11 18 31 / 74%);
+  --panel-bg-composer: rgb(16 25 41 / 86%);
+  --panel-bg-dialog: rgb(13 21 35 / 95%);
+  --panel-bg-preview: rgb(12 20 33 / 92%);
+  --panel-blur: 15px;
+  --panel-blur-strong: 20px;
+  --panel-saturate: 122%;
+
+  /* —— 文本：月光冰白 —— */
+  --text: #edf4fc;
+  --text-muted: #93a9c4;
+  --text-sidebar-active: #8fe8cb;
+  --text-on-accent: #062119;
+  --on-accent: #062119;
+  --text-on-user-bubble: #f0f8ff;
+  --avatar-user-text: #ffffff;
+  --avatar-assistant-text: #062119;
+  --link: #7dc0ff;
+
+  /* —— 边框：深海蓝线 —— */
+  --border: #20314b;
+  --border-strong: #2e4568;
+  --border-message: #1c2d45;
+  --border-assistant: #1f3548;
+  --blockquote-border: #2bd48f;
+  --user-bubble-border: #3a89f8;
+  --accent-border: #2c7a78;
+
+  /* —— 强调：图卡护目镜薄荷绿（配深墨绿字 ≥9.5:1） —— */
+  --accent: #2bd48f;
+  --accent-hover: #4be3a6;
+  --accent-soft: #102d2d;
+  --accent-text: #7ef0c4;
+  --focus-ring: rgb(43 212 143 / 36%);
+  --selection-bg: #1c4c78;
+  --selection-text: #eef7ff;
+
+  /* —— 状态 —— */
+  --success: #4be3a6;
+  --success-soft: #0e2e26;
+  --success-border: #2ea87e;
+  --completed-border: #2ea87e;
+  --warning: #ffc766;
+  --warning-soft: #36270e;
+  --danger: #ff8596;
+  --danger-soft: #381822;
+  --danger-border: #a8495a;
+  --danger-text: #ffb3be;
+
+  /* —— 气泡与头像 —— */
+  --blue: #7dc0ff;
+  --user-bubble: #16447a;
+  --ai-bubble: #121e30;
+  --avatar-user: #1e65d1;
+  --avatar-assistant: #2bd48f;
+  --tool-bubble-bg: #112032;
+  --tool-bubble-border: #20364f;
+
+  /* —— 代码 —— */
+  --code-surface: #08101c;
+  --code-text: #e2eff8;
+  --inline-code-surface: #13253a;
+  --inline-code-text: #83e6c4;
+  --syntax-keyword: #7ac2ff;
+  --syntax-string: #5ae5b0;
+  --syntax-number: #ffd27d;
+  --syntax-comment: #879eb8;
+  --syntax-title: #9cd8ff;
+  --syntax-meta: #ff9ec2;
+
+  /* —— Diff —— */
+  --diff-add-text: #7cebc0;
+  --diff-remove-text: #ffb3be;
+  --diff-hunk-text: #85c5ff;
+  --diff-meta-text: #7ef0c4;
+
+  /* —— 交互与阴影 —— */
+  --user-action-border: rgb(255 255 255 / 34%);
+  --user-action-surface: rgb(255 255 255 / 12%);
+  --overlay: rgb(4 9 18 / 64%);
+  --shadow-sm: 0 1px 3px rgb(0 0 0 / 32%);
+  --shadow-md: 0 10px 28px rgb(0 0 0 / 38%);
+  --shadow-lg: 0 24px 72px rgb(0 0 0 / 56%);
+  --scrollbar-track: #0a111d;
+  --scrollbar-thumb: rgb(43 212 143 / 34%);
+  --scrollbar-thumb-hover: rgb(43 212 143 / 62%);
+
+  /* —— 图卡主题专属辅助量 —— */
+  --tk-hair: rgb(162 222 255 / 14%);
+  --tk-grad: linear-gradient(135deg, #2f80f7 0%, #2bd48f 100%);
+  --tk-grad-h: linear-gradient(90deg, #2f80f7 0%, #2bd48f 100%);
+  --tk-key-top: #74f2be;
+  --tk-key-mid: #2bd48f;
+  --tk-key-bottom: #189e6b;
+  --tk-key-wall: #0e6343;
+  --tk-glow: rgb(43 212 143 / 28%);
+  --tk-mint-glow: rgb(47 128 247 / 24%);
+  --tk-halo: 0 1px 10px rgb(4 10 18 / 84%);
+  --tk-peek-img: url("assets/tuka-composer-peek-dark.webp");
+  --tk-sidebar-img: url("assets/tuka-sidebar-sleep-dark.webp");
+
+  /* —— 视口装饰层 —— */
+  --pi-layer-reading-veil:
+    linear-gradient(98deg, rgb(8 14 25 / 52%) 0%, rgb(10 17 30 / 26%) 52%, rgb(10 17 30 / 6%) 74%, transparent 100%);
+  --pi-layer-blueprint-grid:
+    radial-gradient(circle 1.1px at 14px 14px, rgb(43 212 143 / 12%) 100%, transparent 100%) 0 0 / 30px 30px;
+  --pi-layer-aurora-glow:
+    radial-gradient(30% 34% at 88% 82%, rgb(43 212 143 / 22%), transparent 70%),
+    radial-gradient(28% 30% at 80% 30%, rgb(47 128 247 / 16%), transparent 72%);
+  --pi-layer-tuka-wing-left:
+    url("assets/tuka-wing-cat.webp") left var(--tk-wing-x) bottom 8px / var(--tk-wing-w) auto no-repeat,
+    url("assets/tuka-wing-tower.webp") left var(--tk-wing-x) bottom 8px / var(--tk-wing-w) auto no-repeat,
+    url("assets/tuka-wing-ring.svg") left var(--tk-wing-x) bottom 8px / var(--tk-wing-w) auto no-repeat;
+  --pi-layer-tuka-wing-right:
+    url("assets/tuka-wing-right-hud.svg") right 24px top 104px / var(--tk-hud-w) auto no-repeat;
+
+  /* —— 轻覆盖层 —— */
+  --pi-overlay-hud-vignette:
+    radial-gradient(ellipse 120% 94% at 50% 48%, transparent 56%, rgb(4 9 18 / 22%) 100%);
+}
+
+/* ============================================================
+ * 三、分面圆角与造型量
+ * ============================================================ */
+:root {
+  --ui-container-radius: 12px;
+  --ui-control-radius: 8px;
+  --radius-composer: 16px;
+  --radius-bubble-user: 16px 16px 4px 16px;
+  --radius-bubble-ai: 6px 16px 16px 16px;
+  --radius-code-block: 10px;
+}
+
+/* ============================================================
+ * 三·五、左右翼竖幅主立绘：随窗口宽高实时等比缩放，始终居中于走廊不压正文
+ *   可用左走廊宽度 = (100vw - 侧栏宽度 - 962px居中对话列) / 2
+ *   宽按 min(315px, 33vh, 走廊宽 - 28px) 计算，高度 auto 等比跟随，
+ *   窗口拉窄或拉矮都会平滑等比缩小；空间过窄 / 分屏 / 开预览时自动柔和隐去。
+ * ============================================================ */
+:root {
+  --tk-wing-sb: var(--layout-sidebar-width, 256px);
+  --tk-wing-corridor: calc((100vw - var(--tk-wing-sb) - 962px) / 2);
+  --tk-wing-w: max(0px, min(315px, 33vh, calc(var(--tk-wing-corridor) - 28px)));
+  --tk-wing-x: calc(var(--tk-wing-sb) + max(12px, calc((var(--tk-wing-corridor) - var(--tk-wing-w)) / 2)));
+  --tk-hud-w: max(0px, min(116px, 12vh, calc(var(--tk-wing-corridor) - 36px)));
+}
+/* 侧栏折叠成 48px 窄条时，走廊宽度自动多出 ~208px，立绘同步左移并等比舒展 */
+html[data-ui-sidebar-collapsed] {
+  --tk-wing-sb: var(--layout-sidebar-collapsed-width, 48px);
+}
+
+[data-theme-layer="tuka-wing-left"] {
+  opacity: 0.92;
+  transition: opacity 0.22s ease;
+}
+:root[data-theme-effective="dark"] [data-theme-layer="tuka-wing-left"] {
+  opacity: 0.9;
+}
+[data-theme-layer="tuka-wing-right"] {
+  opacity: 0.78;
+  transition: opacity 0.22s ease;
+}
+
+/* 分屏或打开右侧预览面板时：左右翼柔和隐藏，不挤占内容区 */
+html[data-ui-preview-open] [data-theme-layer="tuka-wing-left"],
+html[data-ui-preview-open] [data-theme-layer="tuka-wing-right"],
+html[data-ui-split-open] [data-theme-layer="tuka-wing-left"],
+html[data-ui-split-open] [data-theme-layer="tuka-wing-right"] {
+  opacity: 0;
+}
+/* 窗口过窄时避免缩成邮票大小：展开侧栏 <1380px / 折叠侧栏 <1180px 平滑淡出 */
+@media (max-width: 1380px) {
+  html:not([data-ui-sidebar-collapsed]) [data-theme-layer="tuka-wing-left"],
+  html:not([data-ui-sidebar-collapsed]) [data-theme-layer="tuka-wing-right"] {
+    opacity: 0;
+  }
+}
+@media (max-width: 1180px) {
+  [data-theme-layer="tuka-wing-left"],
+  [data-theme-layer="tuka-wing-right"] {
+    opacity: 0;
+  }
+}
+
+/* 无框阅读流（editorial）护眼加厚 */
+html[data-ui-chat-style="editorial"][data-theme-effective="dark"] {
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(7 13 24 / 80%) 0%, rgb(8 15 28 / 64%) 50%, rgb(9 16 30 / 34%) 76%, rgb(9 16 30 / 10%) 100%);
+}
+html[data-ui-chat-style="editorial"][data-theme-effective="light"] {
+  --pi-layer-reading-veil:
+    linear-gradient(96deg, rgb(252 254 255 / 78%) 0%, rgb(249 253 255 / 60%) 50%, rgb(247 251 255 / 26%) 76%, rgb(247 251 255 / 6%) 100%);
+}
+html[data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-role="assistant"] [data-part="bubble"],
+html[data-ui-chat-style="editorial"][data-theme-wallpaper="true"] [data-part="timeline"] {
+  text-shadow: var(--tk-halo);
+}
+
+/* ============================================================
+ * 四、外壳：侧栏图卡小憩角标 & 蓝绿渐变光条
+ * ============================================================ */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
+  position: relative;
+  border-right: 1px solid var(--border);
+  box-shadow: inset -1px 0 0 var(--tk-hair);
+}
+/* 展开态侧栏右下角嵌入安静打盹的小图卡（折叠态自动隐藏） */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"]::after {
+  content: "";
+  position: absolute;
+  right: 10px;
+  bottom: 48px;
+  width: 68px;
+  height: 82px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.36;
+  background: var(--tk-sidebar-img) center bottom / contain no-repeat;
+}
+[data-ui-sidebar-collapsed] [data-pane="sidebar"] {
+  width: var(--layout-sidebar-collapsed-width);
+  border-right: 1px solid var(--border);
+}
+
+[data-pane="topbar"] {
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--tk-hair);
+}
+
+[data-pane="sidebar"] [data-row-kind="session"],
+[data-pane="sidebar"] [data-row-kind="workspace"],
+[data-pane="sidebar"] [data-row-kind="agent"] {
+  border-radius: var(--ui-control-radius, 8px);
+  transition: background-color 0.16s ease, box-shadow 0.16s ease;
+}
+[data-pane="sidebar"] [data-row-active] {
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px var(--accent-border);
+}
+[data-pane="sidebar"] [data-row-active]:hover {
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px var(--accent), 0 4px 14px var(--tk-glow);
+}
+
+/* 新建话题按钮：图卡品牌蓝绿渐变 + 立体按压手感 */
+[data-pane="sidebar"] [data-control="new-session"] {
+  background: var(--tk-grad-h);
+  color: #ffffff;
+  border: 1px solid rgb(255 255 255 / 22%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 34%), 0 4px 12px var(--tk-glow);
+  text-shadow: 0 1px 2px rgb(12 36 68 / 28%);
+  transition: transform 90ms ease, filter 160ms ease, box-shadow 160ms ease;
+}
+[data-pane="sidebar"] [data-control="new-session"]:hover:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 42%), 0 6px 18px var(--tk-glow);
+}
+[data-pane="sidebar"] [data-control="new-session"]:active:not(:disabled) {
+  transform: translateY(1px);
+}
+[data-pane="sidebar"] [data-control="new-session"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
+}
+
+/* ============================================================
+ * 五、输入卡：四角工坊精密护角 + 图卡趴边探头装饰 + 蓝绿立体键帽
+ * 注：.composer 本体已是 position: absolute 悬浮定位，绝不可改写 position。
+ * ============================================================ */
+[data-pane="composer"] {
+  overflow: visible;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-composer);
+  box-shadow: inset 0 1px 0 var(--tk-hair), var(--shadow-md);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+[data-pane="composer"]:focus-within {
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 1px 0 var(--tk-hair),
+    0 0 0 1px var(--accent-border),
+    0 12px 32px var(--tk-glow);
+}
+
+/* ::before 铺设四角蓝绿工坊护角 + 顶边细微护目镜光带（绝不裁切 popup 浮层） */
+[data-pane="composer"]::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: calc(var(--radius-composer) + 4px);
+  background:
+    url("assets/corner-tl.svg") left top / 22px 22px no-repeat,
+    url("assets/corner-tr.svg") right top / 22px 22px no-repeat,
+    url("assets/corner-bl.svg") left bottom / 22px 22px no-repeat,
+    url("assets/corner-br.svg") right bottom / 22px 22px no-repeat,
+    linear-gradient(90deg, transparent 10%, #2f80f7 38%, #2bd48f 62%, transparent 90%) center top 3px / 70% 2px no-repeat;
+  opacity: 0.88;
+  transition: opacity 0.2s ease, filter 0.2s ease;
+}
+[data-pane="composer"]:focus-within::before {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px var(--tk-glow));
+}
+
+/* ::after 图卡趴在输入框右上边缘探头偷看你打字！ */
+[data-pane="composer"]::after {
+  content: "";
+  position: absolute;
+  top: -39px;
+  right: 26px;
+  width: 60px;
+  height: 51px;
+  z-index: 3;
+  pointer-events: none;
+  background: var(--tk-peek-img) center bottom / contain no-repeat;
+  filter: drop-shadow(0 3px 6px rgb(15 28 48 / 22%));
+  transition: transform 0.22s ease;
+}
+[data-pane="composer"]:focus-within::after {
+  transform: translateY(-2px);
+}
+/* 提问面板弹出紧贴输入卡上方时，先让探头图卡轻柔让位避免重叠 */
+[data-ui-question-pending] [data-pane="composer"]::after {
+  opacity: 0;
+}
+
+[data-pane="composer"] textarea {
+  caret-color: var(--accent);
+}
+[data-pane="composer"] textarea::placeholder {
+  color: var(--text-muted);
+}
+
+/* 发送 / 停止：与图卡护目镜同源的立体键帽 */
+[data-pane="composer"] [data-control="send"],
+[data-pane="composer"] [data-control="stop"] {
+  border-radius: 999px;
+  color: var(--text-on-accent);
+  background: linear-gradient(180deg, var(--tk-key-top), var(--tk-key-mid) 50%, var(--tk-key-bottom));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 44%),
+    inset 0 -3px 5px rgb(0 0 0 / 22%),
+    0 3px 0 var(--tk-key-wall),
+    0 8px 18px var(--tk-glow);
+  transition: transform 85ms ease, box-shadow 85ms ease, filter 160ms ease;
+}
+[data-pane="composer"] [data-control="send"]:hover:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:hover:not(:disabled) {
+  filter: brightness(1.08) saturate(1.06);
+}
+[data-pane="composer"] [data-control="send"]:active:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 32%),
+    inset 0 -1px 3px rgb(0 0 0 / 22%),
+    0 1px 0 var(--tk-key-wall),
+    0 3px 8px var(--tk-glow);
+}
+[data-pane="composer"] [data-control="send"]:focus-visible,
+[data-pane="composer"] [data-control="stop"]:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--accent),
+    0 8px 18px var(--tk-glow);
+}
+[data-pane="composer"] [data-control="send"]:disabled,
+[data-pane="composer"] [data-control="stop"]:disabled {
+  opacity: 0.44;
+  filter: none;
+  transform: none;
+  box-shadow: none;
+}
+
+/* 暗色壁纸下为浮在壁纸上的小字补一层柔和光晕 */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-composer-zone="stats"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="thinking"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-role="assistant"] [data-node-kind="tool-call"] {
+  text-shadow: var(--tk-halo);
+}
+
+/* ============================================================
+ * 六、消息输出框：蓝绿折角装饰 + 图卡小猫爪印章 + 猫耳微标
+ * ============================================================ */
+[data-role="assistant"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-ai);
+  box-shadow: inset 0 1px 0 var(--tk-hair), var(--shadow-sm);
+}
+
+/* AI 输出框左上角：图卡工坊蓝绿精密折角 */
+[data-role="assistant"] [data-part="bubble"]::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: -2px;
+  width: 22px;
+  height: 22px;
+  pointer-events: none;
+  background: url("assets/corner-tl.svg") left top / contain no-repeat;
+  opacity: 0.94;
+}
+
+/* AI 输出框右下角：图卡小猫爪印章 + 微折角，温柔落在气泡内边距角落不挡字 */
+[data-role="assistant"] [data-part="bubble"]::after {
+  content: "";
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  width: 20px;
+  height: 20px;
+  pointer-events: none;
+  background: url("assets/tuka-paw-stamp.svg") center / contain no-repeat;
+  opacity: 0.56;
+}
+
+/* 用户提问气泡：非对称对话角 + 右上角极简图卡猫耳微标 */
+[data-role="user"] [data-part="bubble"] {
+  border-radius: var(--radius-bubble-user);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 26%), var(--shadow-sm);
+}
+[data-role="user"] [data-part="bubble"]::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  right: 12px;
+  width: 22px;
+  height: 18px;
+  pointer-events: none;
+  background: url("assets/tuka-ear-tag.svg") center / contain no-repeat;
+  opacity: 0.85;
+}
+
+/* 无框阅读流（editorial）下气泡无实体底框，自动隐藏角饰避免压文字 */
+html[data-ui-chat-style="editorial"] [data-role="assistant"] [data-part="bubble"]::before,
+html[data-ui-chat-style="editorial"] [data-role="assistant"] [data-part="bubble"]::after {
+  display: none;
+}
+
+/* 代码块：图卡手里的黑屏 >_ 终端风格（左侧蓝绿渐变指示边） */
+[data-part="code-block"] {
+  border-radius: var(--radius-code-block);
+  border-left: 3px solid #2bd48f;
+  box-shadow: inset 0 1px 0 rgb(135 206 255 / 12%), var(--shadow-sm);
+}
+
+/* 思维链与工具折叠盒：微光边框 */
+[data-part="timeline"] {
+  border-radius: 10px;
+}
+
+[data-role="assistant"] blockquote {
+  border-left: 3px solid var(--blockquote-border);
+  border-radius: 0 8px 8px 0;
+}
+
+/* 消息头像框：带图卡蓝绿双环高光 */
+[data-role="assistant"] [data-part="avatar"],
+[data-role="user"] [data-part="avatar"] {
+  border-radius: 11px;
+  box-shadow: 0 0 0 1.5px var(--accent-border), var(--shadow-sm);
+}
+
+/* ============================================================
+ * 七、浮层与弹窗：与工坊玻璃材质一致，不跳戏
+ * ============================================================ */
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="dark"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(12 20 34 / 95%);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 1px 0 var(--tk-hair), var(--shadow-md);
+}
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="context-menu"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="popover"],
+:root[data-theme-effective="light"][data-theme-wallpaper="true"] [data-surface="toast"] {
+  background: rgb(252 254 255 / 95%);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 1px 0 var(--tk-hair), var(--shadow-md);
+}
+
+[data-pane="settings-dialog"],
+[data-pane="permission-dialog"],
+[data-pane="theme-store"] {
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 var(--tk-hair), var(--shadow-lg);
+}
+
+/* ============================================================
+ * 八、状态反应、分屏聚焦与空态渐变大字
+ * ============================================================ */
+[data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
+  border-color: #2bd48f;
+  box-shadow:
+    inset 0 1px 0 var(--tk-hair),
+    var(--shadow-md),
+    0 0 20px 1px var(--tk-mint-glow);
+}
+
+[data-node-state="running"] {
+  box-shadow: inset 2.5px 0 0 var(--accent);
+}
+[data-node-state="completed"] {
+  box-shadow: inset 2.5px 0 0 var(--success);
+}
+[data-node-state="error"] {
+  box-shadow: inset 2.5px 0 0 var(--danger);
+}
+[data-node-state="aborted"] {
+  box-shadow: inset 2.5px 0 0 var(--border-strong);
+}
+
+[data-ui-question-pending] [data-pane="question-panel"] {
+  border-color: var(--accent-border);
+  box-shadow: var(--shadow-lg), 0 0 0 1px var(--accent-border);
+}
+[data-ui-permission-pending] [data-pane="topbar"] {
+  border-bottom-color: var(--warning);
+}
+
+/* 空态标题：图卡护目镜蓝绿渐变大字 */
+[data-ui-chat-empty] [data-pane="landing"] h1,
+[data-ui-chat-empty] [data-pane="timeline"] h1 {
+  background: linear-gradient(96deg, #2f80f7 0%, #2bd48f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* 分屏下非焦点格输入卡柔和退隐 */
+[data-ui-split-open] [data-pane="conversation"]:not([data-pane-active]) [data-pane="composer"] {
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+[data-ui-split-open] [data-pane="conversation"]:not([data-pane-active]) [data-pane="composer"]::after {
+  opacity: 0.45;
+}
+
+/* ============================================================
+ * 九、克制的工坊动效（严守 prefers-reduced-motion 与 data-ui-motion="off"）
+ * ============================================================ */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-ui-motion="off"]) [data-theme-layer="blueprint-grid"] {
+    animation: tk-grid-drift 28s linear infinite;
+  }
+  :root:not([data-ui-motion="off"]) [data-theme-layer="aurora-glow"] {
+    animation: tk-aurora-breathe 9s ease-in-out infinite alternate;
+  }
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
+    animation: tk-composer-pulse 2.4s ease-in-out infinite;
+  }
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"]::after {
+    animation: tk-peek-bob 1.8s ease-in-out infinite;
+  }
+  html[data-ui-generating]:not([data-ui-motion="off"]) [data-pane="conversation"][data-pane-active] [data-pane="composer"] [data-control="stop"] {
+    animation: tk-stop-glow 1.5s ease-in-out infinite;
+  }
+  html[data-ui-permission-pending]:not([data-ui-motion="off"]) [data-pane="topbar"] {
+    animation: tk-warn-bar 2.4s ease-in-out infinite;
+  }
+}
+
+@keyframes tk-grid-drift {
+  from {
+    background-position: 0 0;
+  }
+  to {
+    background-position: 28px 28px;
+  }
+}
+
+@keyframes tk-aurora-breathe {
+  from {
+    opacity: 0.72;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tk-composer-pulse {
+  0%,
+  100% {
+    box-shadow: inset 0 1px 0 var(--tk-hair), 0 0 0 1px var(--accent-border), 0 8px 24px var(--tk-glow);
+  }
+  50% {
+    box-shadow: inset 0 1px 0 var(--tk-hair), 0 0 0 1px #2bd48f, 0 12px 36px var(--tk-mint-glow);
+  }
+}
+
+@keyframes tk-peek-bob {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes tk-stop-glow {
+  0%,
+  100% {
+    filter: brightness(1);
+  }
+  50% {
+    filter: brightness(1.18) saturate(1.08);
+  }
+}
+
+@keyframes tk-warn-bar {
+  0%,
+  100% {
+    border-bottom-color: var(--border);
+  }
+  50% {
+    border-bottom-color: var(--warning);
+  }
+}

@@ -132,7 +132,8 @@ import { pickTopicAgentId } from "./lib/topic-agent";
 import { archivedSessionCount, personalArchivedSessionCount, personalSessionsForView, selectSessionPaths, selectedPathsInView, sessionsForView, toggleSessionSelection, type SessionSelection, type SessionView } from "./lib/session-view";
 import { collectRunningSessions, hasRunningSession } from "./lib/running-sessions";
 import { collectRecentCompletedSessions } from "./lib/recent-completions";
-import { resolveThemeAssetUrls, activeThemeScope } from "../../shared/theme-assets";
+import { resolveThemeAssetUrls } from "../../shared/theme-assets";
+import { resolveActiveThemeAssetScope } from "./lib/theme-store";
 import { bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, themePresetCss, wallpaperOpacityCss } from "./lib/theme-presets";
 import { panePermissionRequest, paneQuestionRequest, dropPaneStates, pruneParkedPanels, useDesktopStore } from "./store";
 import { ConversationPane, type PaneComposerApi, type PaneDraftStore } from "./ConversationPane";
@@ -2022,7 +2023,7 @@ export function App(): ReactNode {
     }
     // 资产已落磁盘（<agentDir>/pidesktop-themes/<scope>/）：相对 url() 改写成
     // pidesktop-file://theme/<scope>/<relative> 交给浏览器自己取，不再走 base64。
-    const customCss = resolveThemeAssetUrls(settings.appearance.customCss, activeThemeScope(settings.appearance));
+    const customCss = resolveThemeAssetUrls(settings.appearance.customCss, resolveActiveThemeAssetScope(settings.appearance));
     style.textContent = `${themePresetCss(settings.appearance.themePreset)}\n${scopeCustomThemeCss(customCss)}\n${wallpaperOpacityCss(settings.appearance.wallpaperOpacity, ":root[data-theme-custom]")}\n${bubbleOpacityCss(settings.appearance.bubbleOpacity, ":root[data-theme-custom]")}\n${panelOpacityCss(settings.appearance.panelOpacity, ":root[data-theme-custom]")}\n${chatStyleOverrideCss(settings.appearance.tune?.chatStyle, ":root[data-theme-custom]")}`;
     return () => {
       style?.remove();

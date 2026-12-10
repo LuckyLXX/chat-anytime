@@ -7,6 +7,7 @@ import type { AppearanceSettings } from "../shared/protocol.js";
 import {
   THEME_ASSET_CURRENT_SCOPE,
   activeThemeScope,
+  builtinThemeSlugFromScope,
   themeAssetReferences,
   themeAssetRelativePath,
   themeAssetScopeName
@@ -93,20 +94,35 @@ export function themeScopeDir(themesDir: string, scope: string): string | undefi
   return safeScope ? join(themesDir, safeScope) : undefined;
 }
 
+/** 启动期由主进程注入的内置主题目录（`resources/themes`），供 `builtin-*` 只读作用域解析。 */
+let configuredBundledThemesDir: string | undefined;
+
+export function setBundledThemesDir(dir: string | undefined): void {
+  configuredBundledThemesDir = dir;
+}
+
 /**
  * 主题资产的协议服务体（`pidesktop-file://theme/<scope>/<relative>`）。
  *
  * 放在本模块而不是 `index.ts`：`protocol.handle` 需要 Electron，但"读盘 + 状态码"
  * 这段逻辑必须能单测（真文件 200 / 穿越 403 / 目录 404 / 未知类型 415）。
- * 根目录固定为 `<themesDir>/<scope>`，`safeRelativePath` 再兜一次包含关系（纵深防御：
- * URL 解析器已经拒过 `..` 与绝对路径）。
+ * 根目录固定为 `<themesDir>/<scope>`（`builtin-<slug>` 只读映射至随包 `<bundledThemesDir>/<slug>`），
+ * `safeRelativePath` 再兜一次包含关系（纵深防御：URL 解析器已经拒过 `..` 与绝对路径）。
  */
 export async function serveThemeAsset(
   parsed: { scope: string; relativePath: string },
-  themesDir = themeAssetsDirFor(resolveThemeAgentDir())
+  themesDir = themeAssetsDirFor(resolveThemeAgentDir()),
+  bundledThemesDir = configuredBundledThemesDir
 ): Promise<Response> {
-  const scopeDir = themeScopeDir(themesDir, parsed.scope);
-  if (!scopeDir) return new Response("主题资产地址无效", { status: 400 });
+  const builtinSlug = builtinThemeSlugFromScope(parsed.scope);
+  const scopeDir = builtinSlug
+    ? (bundledThemesDir ? themeScopeDir(bundledThemesDir, builtinSlug) : undefined)
+    : themeScopeDir(themesDir, parsed.scope);
+  if (!scopeDir) {
+    return builtinSlug
+      ? new Response("内置主题资产目录不可用", { status: 404 })
+      : new Response("主题资产地址无效", { status: 400 });
+  }
   try {
     const rootReal = await realpath(scopeDir);
     if (!safeRelativePath(rootReal, parsed.relativePath)) {
