@@ -104,4 +104,44 @@ describe("OfficePdfConverter", () => {
     });
     expect(await converter.convertToPdf(docx)).toMatchObject({ ok: false, reason: "failed" });
   });
+
+  it("限制并发转换上限并在 dispose 时释放排队任务", async () => {
+    const root = await makeTempDir();
+    const files = await Promise.all([1, 2, 3, 4].map(async (index) => {
+      const target = join(root, `doc-${index}.docx`);
+      await writeFile(target, `content-${index}`);
+      return target;
+    }));
+
+    let current = 0;
+    let peak = 0;
+    const releases: Array<() => void> = [];
+    const converter = new OfficePdfConverter({
+      cacheDir: join(root, "cache"),
+      maxConcurrency: 2,
+      detectEngine: async () => ({ engine: "libreoffice", target: "soffice" }),
+      runConversion: async (_d, _f, _i, out) => {
+        current += 1;
+        peak = Math.max(peak, current);
+        await new Promise<void>((resolve) => { releases.push(resolve); });
+        current -= 1;
+        await writeFile(out, "%PDF-1.7\n%ok\n");
+      }
+    });
+
+    const tasks = files.map((file) => converter.convertToPdf(file));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(peak).toBe(2);
+    expect(releases).toHaveLength(2);
+
+    // 放行前两个后，后两个按顺序补位，并发峰值仍不超过 2。
+    releases.splice(0).forEach((fn) => fn());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(peak).toBe(2);
+    releases.splice(0).forEach((fn) => fn());
+
+    const results = await Promise.all(tasks);
+    expect(results.every((item) => item.ok)).toBe(true);
+    converter.dispose();
+  });
 });

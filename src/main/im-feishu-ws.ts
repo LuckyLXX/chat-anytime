@@ -100,6 +100,9 @@ export const IM_WS_RECONNECT_MAX_MS = 60_000;
  * （对平台是刷接口，对日志是刷屏）。
  */
 export const IM_WS_STABLE_RESET_MS = 10_000;
+/** HTTP 握手与 WebSocket 建连超时上限（防半开连接永久卡在 connecting）。 */
+export const IM_WS_HANDSHAKE_TIMEOUT_MS = 15_000;
+export const IM_WS_OPEN_TIMEOUT_MS = 15_000;
 
 /**
  * 第 n 次失败后的等待时间：1s → 2s → 4s…上限 60s，再叠加抖动
@@ -149,11 +152,25 @@ function positiveSeconds(value: unknown, fallback: number): number {
 /** 默认握手（可被 options.handshake 覆盖）。 */
 export async function feishuWsHandshake(config: ImWsHandshakeConfig, fetchImpl: typeof fetch = fetch): Promise<ImWsHandshakeResult> {
   const host = (config.domain ?? "open.feishu.cn").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "") || "open.feishu.cn";
-  const response = await fetchImpl(`https://${host}/callback/ws/endpoint`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", locale: "zh" },
-    body: JSON.stringify({ AppID: config.appId, AppSecret: config.appSecret })
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), IM_WS_HANDSHAKE_TIMEOUT_MS);
+  timer.unref?.();
+  let response: Response;
+  try {
+    response = await fetchImpl(`https://${host}/callback/ws/endpoint`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", locale: "zh" },
+      body: JSON.stringify({ AppID: config.appId, AppSecret: config.appSecret }),
+      signal: controller.signal
+    });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`握手超时（${Math.round(IM_WS_HANDSHAKE_TIMEOUT_MS / 1000)} 秒未响应）`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
   const payload = await response.json() as Record<string, unknown>;
   const code = typeof payload.code === "number" ? payload.code : Number.NaN;
   const data = payload.data && typeof payload.data === "object" ? payload.data as Record<string, unknown> : {};
@@ -182,10 +199,12 @@ interface FragmentBuffer {
 
 export class ImWsClient {
   private socket: ImSocketLike | undefined;
+  private socketOpen = false;
   private disposed = false;
   private connectInFlight = false;
   private reconnectAttempt = 0;
   private reconnectTimer: number | undefined;
+  private openTimer: number | undefined;
   private pingTimer: number | undefined;
   private watchdogTimer: number | undefined;
   private stableTimer: number | undefined;
@@ -226,7 +245,7 @@ export class ImWsClient {
 
   /** 当前是否已连上（网关状态兜底用）。 */
   connected(): boolean {
-    return Boolean(this.socket);
+    return Boolean(this.socket && this.socketOpen);
   }
 
   private async connect(): Promise<void> {
@@ -252,8 +271,19 @@ export class ImWsClient {
     this.serviceId = serviceIdFromUrl(handshake.url);
     const socket = (this.options.createSocket ?? ((url) => createWsSocket(url)))(handshake.url);
     this.socket = socket;
+    this.socketOpen = false;
+    this.clearOpenTimer();
+    this.openTimer = this.schedule(() => {
+      this.openTimer = undefined;
+      if (this.disposed || this.socket !== socket || this.socketOpen) return;
+      this.log("warn", `飞书长连接建连超时（${Math.round(IM_WS_OPEN_TIMEOUT_MS / 1000)} 秒未完成握手），主动重连`);
+      this.teardownSocket(true);
+      this.scheduleReconnect();
+    }, IM_WS_OPEN_TIMEOUT_MS);
     socket.on("open", () => {
       if (this.disposed || this.socket !== socket) return;
+      this.clearOpenTimer();
+      this.socketOpen = true;
       this.connectInFlight = false;
       this.lastInboundAt = this.now();
       this.setStatus("connected");
@@ -525,7 +555,9 @@ export class ImWsClient {
   private teardownSocket(terminate: boolean): void {
     const socket = this.socket;
     this.socket = undefined;
+    this.socketOpen = false;
     this.connectInFlight = false;
+    this.clearOpenTimer();
     this.clearPingTimer();
     this.clearWatchdogTimer();
     this.clearStableTimer();
@@ -537,6 +569,12 @@ export class ImWsClient {
     } catch {
       /* 已断开的 socket 再关一次会抛，忽略 */
     }
+  }
+
+  private clearOpenTimer(): void {
+    if (this.openTimer === undefined) return;
+    this.cancel(this.openTimer);
+    this.openTimer = undefined;
   }
 
   private clearReconnectTimer(): void {

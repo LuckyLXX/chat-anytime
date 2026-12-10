@@ -60,9 +60,20 @@ export class AntigravityProcessBridge {
     if (this.disposed) return Promise.reject(new Error("Antigravity 进程桥已关闭（运行时正在退出）"));
     const handle = this.newHandleId();
     const requestId = `agy-start-${handle}`;
+    // 先登记句柄再发 start：避免极早到达的 stdout/stderr/exit 在 start-result 前被静默丢弃。
+    const live: LiveHandle = { handle, listeners: new Set(), stopping: false, settled: false, buffer: [] };
+    this.handles.set(handle, live);
+    const dropLive = (): void => {
+      if (live.cleanupTimer) {
+        clearTimeout(live.cleanupTimer);
+        live.cleanupTimer = undefined;
+      }
+      this.handles.delete(handle);
+    };
     return new Promise<AntigravityProcessHandle>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingStarts.delete(requestId);
+        dropLive();
         this.post({ type: "antigravity.process.stop", handle, reason: "启动超时" });
         reject(new Error(`Antigravity 进程启动超时（${Math.round(this.startTimeoutMs / 1000)} 秒未受理）`));
       }, this.startTimeoutMs);
@@ -71,8 +82,7 @@ export class AntigravityProcessBridge {
         handle,
         timer,
         resolve: (pid) => {
-          const live: LiveHandle = { handle, listeners: new Set(), stopping: false, settled: false, buffer: [], ...(pid === undefined ? {} : { pid }) };
-          this.handles.set(handle, live);
+          if (pid !== undefined) live.pid = pid;
           resolve({
             handle,
             get pid() { return live.pid; },
@@ -82,13 +92,17 @@ export class AntigravityProcessBridge {
             get closed() { return live.settled; }
           });
         },
-        reject
+        reject: (error) => {
+          dropLive();
+          reject(error);
+        }
       });
       try {
         this.post({ type: "antigravity.process.start", requestId, handle, options });
       } catch (error) {
         clearTimeout(timer);
         this.pendingStarts.delete(requestId);
+        dropLive();
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
@@ -114,6 +128,10 @@ export class AntigravityProcessBridge {
       if (event.kind === "exit") {
         if (live.settled) return true;
         live.settled = true;
+        if (live.cleanupTimer) {
+          clearTimeout(live.cleanupTimer);
+          live.cleanupTimer = undefined;
+        }
         if (live.listeners.size === 0) {
           live.buffer.push(event);
           live.cleanupTimer = setTimeout(() => this.handles.delete(live.handle), 60_000);
@@ -169,6 +187,17 @@ export class AntigravityProcessBridge {
     const live = this.handles.get(handle);
     if (!live || live.stopping) return;
     live.stopping = true;
+    if (!live.settled && !live.cleanupTimer) {
+      live.cleanupTimer = setTimeout(() => {
+        live.cleanupTimer = undefined;
+        if (this.handles.get(handle) === live && !live.settled) {
+          live.settled = true;
+          live.listeners.clear();
+          this.handles.delete(handle);
+        }
+      }, 60_000);
+      live.cleanupTimer.unref?.();
+    }
     this.post({ type: "antigravity.process.stop", handle, ...(reason ? { reason } : {}) });
   }
 
@@ -179,7 +208,14 @@ export class AntigravityProcessBridge {
       const pending = live.buffer.splice(0);
       for (const event of pending) listener(event);
     }
-    if (live.settled) return () => undefined;
+    if (live.settled) {
+      if (live.cleanupTimer) {
+        clearTimeout(live.cleanupTimer);
+        live.cleanupTimer = undefined;
+      }
+      this.handles.delete(handle);
+      return () => undefined;
+    }
     live.listeners.add(listener);
     return () => live.listeners.delete(listener);
   }

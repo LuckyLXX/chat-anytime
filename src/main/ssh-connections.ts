@@ -1574,26 +1574,49 @@ export class SshConnectionManager {
     if (record.sftpInit) return record.sftpInit;
     if (record.status !== "connected") return Promise.reject(new Error("SSH 连接尚未就绪，请等待终端连上后再传输文件"));
     const init = new Promise<SshSftpTransferService>((resolveService, rejectService) => {
-      record.client.sftp((error, sftp) => {
-        record.sftpInit = undefined;
-        if (record.status === "closed") {
-          try { sftp?.end(); } catch { /* 幂等 */ }
-          rejectService(new Error("SSH 连接已关闭，无法打开 SFTP 通道"));
-          return;
-        }
-        if (error || !sftp) {
-          rejectService(new Error(`无法打开 SFTP 通道（服务器可能未启用 SFTP 子系统）：${error?.message ?? "未知错误"}`));
-          return;
-        }
-        record.sftpChannel = sftp;
-        const service = new SshSftpTransferService({
-          sftp,
-          terminalId: record.terminalId,
-          publish: (event) => this.deps.publish(record.terminalId, event)
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        if (record.sftpInit === init) record.sftpInit = undefined;
+        rejectService(new Error("打开 SFTP 通道超时（20 秒未响应，请检查远端 sshd 是否启用了 SFTP 子系统）"));
+      }, 20_000);
+      timer.unref?.();
+      try {
+        record.client.sftp((error, sftp) => {
+          clearTimeout(timer);
+          if (record.sftpInit === init) record.sftpInit = undefined;
+          if (settled) {
+            try { sftp?.end(); } catch { /* 幂等 */ }
+            return;
+          }
+          settled = true;
+          if (record.status === "closed") {
+            try { sftp?.end(); } catch { /* 幂等 */ }
+            rejectService(new Error("SSH 连接已关闭，无法打开 SFTP 通道"));
+            return;
+          }
+          if (error || !sftp) {
+            rejectService(new Error(`无法打开 SFTP 通道（服务器可能未启用 SFTP 子系统）：${error?.message ?? "未知错误"}`));
+            return;
+          }
+          record.sftpChannel = sftp;
+          const service = new SshSftpTransferService({
+            sftp,
+            terminalId: record.terminalId,
+            publish: (event) => this.deps.publish(record.terminalId, event)
+          });
+          record.sftp = service;
+          resolveService(service);
         });
-        record.sftp = service;
-        resolveService(service);
-      });
+      } catch (error) {
+        clearTimeout(timer);
+        if (record.sftpInit === init) record.sftpInit = undefined;
+        if (!settled) {
+          settled = true;
+          rejectService(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
     });
     record.sftpInit = init;
     return init;

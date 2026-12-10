@@ -737,4 +737,47 @@ describe("SshSftpTransferService file access sanity", () => {
     expect(peakInflight).toBeGreaterThan(1);
     expect(readFileSync(outcome.path).equals(payload)).toBe(true);
   });
+
+  it("times out a hung remote CLOSE on download, closes local handle, cleans .part, and releases active slot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pidesktop-sftp-close-"));
+    testDirs.push(dir);
+    const sftp = new FakeSftp();
+    const content = Buffer.from("hello-close-timeout");
+    sftp.files.set("/root/hang.bin", content);
+    sftp.open = (path, _flags, callback) => callback(undefined, Buffer.from(path));
+    sftp.read = (_handle, buffer, offset, length, position, callback) => {
+      if (position >= content.length) {
+        callback(undefined, 0, buffer, position);
+        return;
+      }
+      const len = Math.min(length, content.length - position);
+      content.copy(buffer, offset, position, position + len);
+      callback(undefined, len, buffer, position);
+    };
+    sftp.close = () => { /* 模拟远端永久不回 CLOSE */ };
+
+    const service = new SshSftpTransferService({
+      sftp,
+      terminalId: "term-close",
+      publish: () => undefined,
+      metaTimeoutMs: 80,
+      closeTimeoutMs: 80
+    });
+    await expect(service.download("t-close-hang", { remotePath: "/root/hang.bin", localDir: dir }))
+      .rejects.toThrow(/关闭远端文件句柄超时/u);
+    expect(service.activeTransferId()).toBeUndefined();
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it("times out a hung remote readdir during list()", async () => {
+    const sftp = new FakeSftp();
+    sftp.readdir = () => { /* 永不回调 */ };
+    const service = new SshSftpTransferService({
+      sftp,
+      terminalId: "term-meta",
+      publish: () => undefined,
+      metaTimeoutMs: 60
+    });
+    await expect(service.list("/root")).rejects.toThrow(/读取目录超时/u);
+  });
 });

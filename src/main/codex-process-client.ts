@@ -75,9 +75,20 @@ export class CodexProcessBridge {
     if (this.disposed) return Promise.reject(new Error("Codex 进程桥已关闭（运行时正在退出）"));
     const handle = this.newHandleId();
     const requestId = `codex-start-${handle}`;
+    // 必须在发送 start 之前预注册句柄：main 可能在 start-result 到达之前或紧随其后就发出早期 stdout/stderr/exit 事件。
+    const live: LiveHandle = { handle, listeners: new Set(), stopping: false, settled: false, buffer: [] };
+    this.handles.set(handle, live);
+    const dropLive = (): void => {
+      if (live.cleanupTimer) {
+        clearTimeout(live.cleanupTimer);
+        live.cleanupTimer = undefined;
+      }
+      this.handles.delete(handle);
+    };
     return new Promise<CodexProcessHandle>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingStarts.delete(requestId);
+        dropLive();
         this.post({ type: "codex.process.stop", handle, reason: "启动超时" });
         reject(new Error(`Codex 进程启动超时（${Math.round(this.startTimeoutMs / 1000)} 秒未受理）`));
       }, this.startTimeoutMs);
@@ -86,8 +97,7 @@ export class CodexProcessBridge {
         handle,
         timer,
         resolve: (pid) => {
-          const live: LiveHandle = { handle, listeners: new Set(), stopping: false, settled: false, buffer: [], ...(pid === undefined ? {} : { pid }) };
-          this.handles.set(handle, live);
+          if (pid !== undefined) live.pid = pid;
           resolve({
             handle,
             get pid() { return live.pid; },
@@ -97,13 +107,17 @@ export class CodexProcessBridge {
             get closed() { return live.settled; }
           });
         },
-        reject
+        reject: (error) => {
+          dropLive();
+          reject(error);
+        }
       });
       try {
         this.post({ type: "codex.process.start", requestId, handle, options });
       } catch (error) {
         clearTimeout(timer);
         this.pendingStarts.delete(requestId);
+        dropLive();
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
@@ -130,6 +144,10 @@ export class CodexProcessBridge {
       if (event.kind === "exit") {
         if (live.settled) return true;
         live.settled = true;
+        if (live.cleanupTimer) {
+          clearTimeout(live.cleanupTimer);
+          live.cleanupTimer = undefined;
+        }
         if (live.listeners.size === 0) {
           // 还没人订阅：先留着，等订阅时补发（超时后丢弃）。
           live.buffer.push(event);
@@ -187,6 +205,18 @@ export class CodexProcessBridge {
     const live = this.handles.get(handle);
     if (!live || live.stopping) return;
     live.stopping = true;
+    // 若主进程侧迟迟未回 exit（例如异常丢帧），兜底回收句柄表条目防长期泄漏。
+    if (!live.settled && !live.cleanupTimer) {
+      live.cleanupTimer = setTimeout(() => {
+        live.cleanupTimer = undefined;
+        if (this.handles.get(handle) === live && !live.settled) {
+          live.settled = true;
+          live.listeners.clear();
+          this.handles.delete(handle);
+        }
+      }, 60_000);
+      live.cleanupTimer.unref?.();
+    }
     this.post({ type: "codex.process.stop", handle, ...(reason ? { reason } : {}) });
   }
 
@@ -198,7 +228,14 @@ export class CodexProcessBridge {
       const pending = live.buffer.splice(0);
       for (const event of pending) listener(event);
     }
-    if (live.settled) return () => undefined;
+    if (live.settled) {
+      if (live.cleanupTimer) {
+        clearTimeout(live.cleanupTimer);
+        live.cleanupTimer = undefined;
+      }
+      this.handles.delete(handle);
+      return () => undefined;
+    }
     live.listeners.add(listener);
     return () => live.listeners.delete(listener);
   }

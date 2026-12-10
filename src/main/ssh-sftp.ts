@@ -65,6 +65,10 @@ export const SFTP_DEFAULT_TIMEOUT_MS = 60_000;
 export const SFTP_MAX_TIMEOUT_MS = 1_800_000;
 /** 空闲/总时长到点后核对远端文件大小的短看门狗：核对本身不能再挂住。 */
 const STALL_VERIFY_TIMEOUT_MS = 15_000;
+/** SFTP 元数据操作（realpath / readdir / stat）超时上限：远端挂起时不能无限卡住连接。 */
+const SFTP_META_TIMEOUT_MS = 30_000;
+/** 下载收尾等待远端 CLOSE 确认的超时上限：防止远端静默丢失 CLOSE 回复把 active 锁死。 */
+const SFTP_CLOSE_TIMEOUT_MS = 15_000;
 
 /** 空闲预算收敛：下限 1 秒（单测要能跑到），上限 SFTP_MAX_TIMEOUT_MS。 */
 function resolveIdleTimeout(timeoutMs?: number): number {
@@ -80,11 +84,14 @@ function resolveIdleTimeout(timeoutMs?: number): number {
  */
 function createProgressTimers(options: { idleMs: number; totalMs: number; onIdle(): void; onTotal(): void }): { touch(): void; stop(): void } {
   let idleTimer = setTimeout(options.onIdle, options.idleMs);
+  idleTimer.unref?.();
   const totalTimer = setTimeout(options.onTotal, options.totalMs);
+  totalTimer.unref?.();
   return {
     touch(): void {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(options.onIdle, options.idleMs);
+      idleTimer.unref?.();
     },
     stop(): void {
       clearTimeout(idleTimer);
@@ -142,6 +149,10 @@ export interface SshSftpDeps {
   publish(event: SshEventData): void;
   /** Test seam：节流调度（缺省 setTimeout）。 */
   schedule?(callback: () => void): () => void;
+  /** Test seam：元数据操作（realpath/readdir/stat）超时上限。 */
+  metaTimeoutMs?: number;
+  /** Test seam：下载 CLOSE 确认等待超时上限。 */
+  closeTimeoutMs?: number;
 }
 
 // ——— 纯函数（无 IO，测试主战场） ———
@@ -279,17 +290,34 @@ export class SshSftpTransferService {
   /** beginTransfer 之后、真实中断器注册之前收到的取消请求（注册时兑现，见 beginTransfer）。 */
   private pendingCancelId: string | undefined;
   private disposed = false;
+  private readonly metaTimeoutMs: number;
+  private readonly closeTimeoutMs: number;
 
   constructor(private readonly deps: SshSftpDeps) {
     this.sftp = deps.sftp;
+    this.metaTimeoutMs = Math.max(50, deps.metaTimeoutMs ?? SFTP_META_TIMEOUT_MS);
+    this.closeTimeoutMs = Math.max(50, deps.closeTimeoutMs ?? SFTP_CLOSE_TIMEOUT_MS);
   }
 
-  /** 远端 home（面包屑「主目录」）。失败返回 undefined，由调用方退化到 `/`。 */
+  /** 远端 home（面包屑「主目录」）。失败或超时返回 undefined，由调用方退化到 `/`。 */
   home(): Promise<string | undefined> {
     return new Promise((resolveHome) => {
-      this.sftp.realpath(".", (error, resolved) => {
-        resolveHome(error || !resolved ? undefined : resolved);
-      });
+      let settled = false;
+      const done = (value: string | undefined): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveHome(value);
+      };
+      const timer = setTimeout(() => done(undefined), this.metaTimeoutMs);
+      timer.unref?.();
+      try {
+        this.sftp.realpath(".", (error, resolved) => {
+          done(error || !resolved ? undefined : resolved);
+        });
+      } catch {
+        done(undefined);
+      }
     });
   }
 
@@ -299,10 +327,27 @@ export class SshSftpTransferService {
     const home = await this.home();
     const target = path?.trim() ? path.trim() : (home ?? "/");
     const list = await new Promise<SshRemoteStatsEntry[]>((resolveList, rejectList) => {
-      this.sftp.readdir(target, (error, entries) => {
-        if (error) rejectList(new Error(describeSftpError(error, `读取目录失败：${target}`)));
-        else resolveList(entries ?? []);
-      });
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        rejectList(new Error(`读取目录超时（${Math.round(this.metaTimeoutMs / 1000)} 秒未响应）：${target}`));
+      }, this.metaTimeoutMs);
+      timer.unref?.();
+      try {
+        this.sftp.readdir(target, (error, entries) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (error) rejectList(new Error(describeSftpError(error, `读取目录失败：${target}`)));
+          else resolveList(entries ?? []);
+        });
+      } catch (error) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        rejectList(error instanceof Error ? error : new Error(String(error)));
+      }
     });
     return { path: target, ...(home ? { home } : {}), entries: toRemoteEntries(list) };
   }
@@ -314,27 +359,25 @@ export class SshSftpTransferService {
     this.assertUsable();
     this.beginTransfer(transferId, "upload");
 
-    let size: number;
     try {
-      const info = await stat(request.localPath);
-      if (!info.isFile()) throw new Error(`只能上传普通文件：${request.localPath}`);
-      size = info.size;
-    } catch (error) {
-      this.finish();
-      throw error instanceof Error && error.message.startsWith("只能上传") ? error : new Error(`无法读取本地文件：${request.localPath}`);
-    }
-    if (size > SSH_TRANSFER_MAX_BYTES) {
-      this.finish();
-      throw new Error(`文件超过单次传输上限 ${formatRemoteSize(SSH_TRANSFER_MAX_BYTES, "file")}：${basename(request.localPath)}（${formatRemoteSize(size, "file")}）`);
-    }
+      let size: number;
+      try {
+        const info = await stat(request.localPath);
+        if (!info.isFile()) throw new Error(`只能上传普通文件：${request.localPath}`);
+        size = info.size;
+      } catch (error) {
+        throw error instanceof Error && error.message.startsWith("只能上传") ? error : new Error(`无法读取本地文件：${request.localPath}`);
+      }
+      if (size > SSH_TRANSFER_MAX_BYTES) {
+        throw new Error(`文件超过单次传输上限 ${formatRemoteSize(SSH_TRANSFER_MAX_BYTES, "file")}：${basename(request.localPath)}（${formatRemoteSize(size, "file")}）`);
+      }
 
-    const name = request.remoteName?.trim() ? safeRemoteName(request.remoteName) : safeRemoteName(basename(request.localPath));
-    const dir = request.remoteDir.replace(/\/+$/u, "") || "/";
-    const taken = await this.remoteNames(dir);
-    const finalName = nextAvailableName(name, taken);
-    const remotePath = remoteJoin(dir, finalName);
+      const name = request.remoteName?.trim() ? safeRemoteName(request.remoteName) : safeRemoteName(basename(request.localPath));
+      const dir = request.remoteDir.replace(/\/+$/u, "") || "/";
+      const taken = await this.remoteNames(dir);
+      const finalName = nextAvailableName(name, taken);
+      const remotePath = remoteJoin(dir, finalName);
 
-    try {
       const result = await this.pipeUpload(transferId, "upload", finalName, {
         localPath: request.localPath,
         total: size,
@@ -365,16 +408,15 @@ export class SshSftpTransferService {
     this.assertUsable();
     this.beginTransfer(transferId, "download");
 
-    const dir = resolve(request.localDir);
-    const rawName = request.remotePath.split("/").pop() ?? "";
-    const name = safeRemoteName(rawName) || "download";
-    const total = await this.remoteSize(request.remotePath);
-    if (total !== undefined && total > SSH_TRANSFER_MAX_BYTES) {
-      this.finish();
-      throw new Error(`远端文件超过单次传输上限 ${formatRemoteSize(SSH_TRANSFER_MAX_BYTES, "file")}：${name}（${formatRemoteSize(total, "file")}）`);
-    }
-
     try {
+      const dir = resolve(request.localDir);
+      const rawName = request.remotePath.split("/").pop() ?? "";
+      const name = safeRemoteName(rawName) || "download";
+      const total = await this.remoteSize(request.remotePath);
+      if (total !== undefined && total > SSH_TRANSFER_MAX_BYTES) {
+        throw new Error(`远端文件超过单次传输上限 ${formatRemoteSize(SSH_TRANSFER_MAX_BYTES, "file")}：${name}（${formatRemoteSize(total, "file")}）`);
+      }
+
       await mkdir(dir, { recursive: true });
       // 用 `wx` 独占创建 `.part` 占位：同名冲突时递增，避免覆盖也避免竞态。
       const { finalName, partPath } = await reserveLocalPart(dir, name);
@@ -468,27 +510,41 @@ export class SshSftpTransferService {
 
   private async remoteNames(dir: string): Promise<Set<string>> {
     return new Promise((resolveNames) => {
-      this.sftp.readdir(dir, (error, entries) => {
-        // 目录不可读（新建目录/无权限）不该阻断上传：空集合 → 直接用原名。
-        resolveNames(new Set(error ? [] : (entries ?? []).map((entry) => entry.filename)));
-      });
+      let settled = false;
+      const done = (names: Set<string>): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveNames(names);
+      };
+      const timer = setTimeout(() => done(new Set()), this.metaTimeoutMs);
+      timer.unref?.();
+      try {
+        this.sftp.readdir(dir, (error, entries) => {
+          // 目录不可读（新建目录/无权限）不该阻断上传：空集合 → 直接用原名。
+          done(new Set(error ? [] : (entries ?? []).map((entry) => entry.filename)));
+        });
+      } catch {
+        done(new Set());
+      }
     });
   }
 
   /**
-   * 远端文件大小。timeoutMs 给定时加一层短看门狗（核对路径用）：stat 自己也可能挂住，
-   * 而它跑在「已经超时」的分支上，不能再把整个调用拖住。
+   * 远端文件大小。默认带 `metaTimeoutMs` 上限，核对路径可传更短看门狗：
+   * stat 自己挂住时绝不永久占住连接。
    */
-  private remoteSize(remotePath: string, timeoutMs?: number): Promise<number | undefined> {
+  private remoteSize(remotePath: string, timeoutMs = this.metaTimeoutMs): Promise<number | undefined> {
     return new Promise((resolveSize) => {
       let settled = false;
       const finish = (value: number | undefined): void => {
         if (settled) return;
         settled = true;
-        if (timer) clearTimeout(timer);
+        clearTimeout(timer);
         resolveSize(value);
       };
-      const timer = timeoutMs === undefined ? undefined : setTimeout(() => finish(undefined), timeoutMs);
+      const timer = setTimeout(() => finish(undefined), timeoutMs);
+      timer.unref?.();
       try {
         this.sftp.stat(remotePath, (error, stats) => {
           finish(error || !stats ? undefined : stats.size);
@@ -748,7 +804,12 @@ export class SshSftpTransferService {
       });
 
       this.sftp.open(options.remotePath, "w", (error, openedHandle) => {
-        if (settled) return;
+        if (settled) {
+          if (openedHandle) {
+            try { this.sftp.close(openedHandle, () => { /* 幂等 */ }); } catch { /* 幂等 */ }
+          }
+          return;
+        }
         if (error || !openedHandle) {
           fail(error ?? new Error(`无法在远端创建文件：${options.remotePath}`), cancelled ? "cancelled" : "error");
           return;
@@ -782,6 +843,9 @@ export class SshSftpTransferService {
 
       let remoteHandle: Buffer | undefined;
       let localHandle: FileHandle | undefined;
+      let localClosePromise: Promise<void> | undefined;
+      let closeTimer: ReturnType<typeof setTimeout> | undefined;
+      let finalizing = false;
       let nextOffset = 0;
       let inflight = 0;
       let transferred = 0;
@@ -790,18 +854,31 @@ export class SshSftpTransferService {
       let cancelled = false;
       let lastPublishedAt = 0;
 
+      const clearCloseTimer = (): void => {
+        if (closeTimer !== undefined) {
+          clearTimeout(closeTimer);
+          closeTimer = undefined;
+        }
+      };
+
+      const closeLocalOnce = (): Promise<void> => {
+        if (localClosePromise) return localClosePromise;
+        const closingLocal = localHandle;
+        localHandle = undefined;
+        if (!closingLocal) return Promise.resolve();
+        localClosePromise = closingLocal.close();
+        return localClosePromise;
+      };
+
       const closeHandles = async (): Promise<void> => {
         timers.stop();
+        clearCloseTimer();
         if (remoteHandle) {
           const closing = remoteHandle;
           remoteHandle = undefined;
           try { this.sftp.close(closing, () => { /* 幂等 */ }); } catch { /* 幂等 */ }
         }
-        if (localHandle) {
-          const closingLocal = localHandle;
-          localHandle = undefined;
-          try { await closingLocal.close(); } catch { /* 幂等 */ }
-        }
+        try { await closeLocalOnce(); } catch { /* 幂等 */ }
       };
 
       const fail = (error: Error, state: "error" | "cancelled"): void => {
@@ -841,24 +918,20 @@ export class SshSftpTransferService {
       };
 
       const finishIfDrained = (): void => {
-        if (settled || inflight > 0) return;
+        if (settled || finalizing || inflight > 0) return;
         if (!eof && nextOffset < total) return;
+        finalizing = true;
         const closingRemote = remoteHandle;
         remoteHandle = undefined;
-        const closingLocal = localHandle;
-        localHandle = undefined;
         timers.stop();
         const finalize = (): void => {
           if (settled) return;
           settled = true;
+          clearCloseTimer();
           resolveDone(transferred);
         };
         const closeLocalAndDone = (): void => {
-          if (!closingLocal) {
-            finalize();
-            return;
-          }
-          void closingLocal.close().then(finalize, (error: unknown) => {
+          void closeLocalOnce().then(finalize, (error: unknown) => {
             fail(error instanceof Error ? error : new Error(String(error)), cancelled ? "cancelled" : "error");
           });
         };
@@ -866,7 +939,14 @@ export class SshSftpTransferService {
           closeLocalAndDone();
           return;
         }
+        // 等远端 CLOSE 确认期间必须有看门狗且保留 localHandle：
+        // 若远端报错、取消或永不回 CLOSE，fail() 仍能先关本地句柄再 unlink .part，绝不锁死 active。
+        closeTimer = setTimeout(() => {
+          fail(new Error(`关闭远端文件句柄超时（${Math.round(this.closeTimeoutMs / 1000)} 秒未响应），已中止并清理未完成的文件`), "error");
+        }, this.closeTimeoutMs);
+        closeTimer.unref?.();
         this.sftp.close(closingRemote, (error) => {
+          clearCloseTimer();
           if (settled) return;
           if (error) {
             fail(error, cancelled ? "cancelled" : "error");

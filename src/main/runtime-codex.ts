@@ -195,15 +195,20 @@ export async function probeCodexVersion(
   let output = "";
   return await new Promise<CodexVersionProbe>((resolve) => {
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unsubscribe: (() => void) | undefined;
     const finish = (result: CodexVersionProbe): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      unsubscribe();
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      unsubscribe?.();
       current.stop("版本探测完成");
       resolve(result);
     };
-    const unsubscribe = current.onEvent((event) => {
+    unsubscribe = current.onEvent((event) => {
       if (event.kind === "stdout" || event.kind === "stderr") {
         if (output.length < 2_000) output += event.text;
         return;
@@ -214,7 +219,11 @@ export async function probeCodexVersion(
         else finish({ ok: false, error: event.error ?? `版本探测失败（退出码 ${event.code ?? "未知"}）` });
       }
     });
-    const timer = setTimeout(() => finish({ ok: false, error: "版本探测超时" }), timeoutMs);
+    if (settled) {
+      unsubscribe();
+      return;
+    }
+    timer = setTimeout(() => finish({ ok: false, error: "版本探测超时" }), timeoutMs);
     timer.unref?.();
   });
 }

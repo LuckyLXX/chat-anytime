@@ -2605,6 +2605,7 @@ app.on("before-quit", (event) => {
   panelProtocolRoute.dispose();
   browserPreviewController?.dispose();
   panelWindows?.dispose();
+  officePdfConverterInstance?.dispose();
   // 后台服务随应用退出全部停掉（用户 2026-11-12 选定：不留孤儿进程；下次启动是干净状态）。
   if (galleryServicesTimer) {
     clearTimeout(galleryServicesTimer);

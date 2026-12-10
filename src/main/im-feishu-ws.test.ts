@@ -4,6 +4,7 @@ import {
   feishuWsHandshake,
   ImWsClient,
   IM_WS_MAX_RECONNECT_ATTEMPTS,
+  IM_WS_OPEN_TIMEOUT_MS,
   retryDelayMs,
   serviceIdFromUrl,
   type ImSocketLike,
@@ -289,6 +290,20 @@ describe("connection lifecycle", () => {
       await flush();
     }
     expect(sockets).toHaveLength(1);
+    client.dispose();
+  });
+
+  it("terminates a half-open socket after IM_WS_OPEN_TIMEOUT_MS and schedules reconnect", async () => {
+    const { client, sockets, clock } = harness();
+    await client.start();
+    expect(client.connected()).toBe(false);
+    clock.advance(IM_WS_OPEN_TIMEOUT_MS);
+    expect(sockets[0]!.terminated).toBe(true);
+    clock.advance(1_000);
+    await flush();
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.emit("open");
+    expect(client.connected()).toBe(true);
     client.dispose();
   });
 });

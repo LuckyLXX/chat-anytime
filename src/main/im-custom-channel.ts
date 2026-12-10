@@ -332,6 +332,7 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
     sendJson(res, 404, { ok: false, error: `未知路由 ${req.method ?? "?"} ${url.pathname}（可用：POST /v1/messages · GET /v1/replies · GET /v1/health）` });
   };
 
+  let disposed = false;
   const ws: CustomChannelWs = {
     start: async () => {
       if (!token) {
@@ -339,6 +340,7 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
         throw new Error("未设置接入 Token");
       }
       if (server) return;
+      disposed = false;
       options.onStatus("connecting");
       await new Promise<void>((resolve, reject) => {
         const created = createServer((req, res) => {
@@ -350,6 +352,10 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
         created.on("error", (error: NodeJS.ErrnoException) => {
           server = undefined;
           listening = false;
+          if (disposed) {
+            resolve();
+            return;
+          }
           // EADDRINUSE 是可自解释的常见误配：内网脚本常把「通道监听端口」与「回调端口」
           // 写成同一个（协议文档示例的回调服务就是 8799），原样抛 code 会让人以为是 bug。
           const detail = error.code === "EADDRINUSE"
@@ -361,6 +367,17 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
           reject(error.code === "EADDRINUSE" ? Object.assign(new Error(detail), { code: error.code }) : error);
         });
         created.listen({ host, port: desiredPort }, () => {
+          // 启动过程中若已经 dispose()（例如快速保存/切设置），立即关掉刚绑上的监听端口，防 EADDRINUSE 泄漏。
+          if (disposed) {
+            try {
+              created.close();
+              created.closeAllConnections?.();
+            } catch {
+              /* 已关闭 */
+            }
+            resolve();
+            return;
+          }
           server = created;
           listening = true;
           const address = created.address() as AddressInfo | string | null;
@@ -373,6 +390,7 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
       });
     },
     dispose: () => {
+      disposed = true;
       const current = server;
       server = undefined;
       listening = false;

@@ -322,6 +322,10 @@ export class ImGateway {
 
   dispose(): void {
     this.disposed = true;
+    if (this.diagEmitTimer !== undefined) {
+      this.cancel(this.diagEmitTimer);
+      this.diagEmitTimer = undefined;
+    }
     for (const approval of this.approvals.values()) {
       if (approval.timer !== undefined) this.cancel(approval.timer);
     }

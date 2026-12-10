@@ -37,6 +37,9 @@ export const IM_TOKEN_REFRESH_MARGIN_MS = 30 * 60 * 1000;
 export const IM_SEND_MIN_INTERVAL_MS = 200;
 /** 卡片更新仅限 14 天内的消息。 */
 export const IM_CARD_UPDATE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+/** 单次 OpenAPI 请求超时上限，避免半开连接把串行发送链永久卡死。 */
+export const IM_API_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_LAST_SENT_KEYS = 512;
 
 export interface ImFeishuApiOptions {
   appId: string;
@@ -191,7 +194,8 @@ export class ImFeishuApi {
     const previous = this.sendChains.get(key) ?? Promise.resolve();
     let release!: () => void;
     const current = new Promise<void>((resolve) => { release = resolve; });
-    this.sendChains.set(key, previous.then(() => current));
+    const tail = previous.then(() => current);
+    this.sendChains.set(key, tail);
     await previous;
     try {
       const last = this.lastSentAt.get(key);
@@ -199,9 +203,17 @@ export class ImFeishuApi {
         const wait = this.sendMinIntervalMs - (this.now() - last);
         if (wait > 0) await this.sleep(wait);
       }
-      this.lastSentAt.set(key, this.now());
+      const sentAt = this.now();
+      this.lastSentAt.delete(key);
+      this.lastSentAt.set(key, sentAt);
+      if (this.lastSentAt.size > MAX_LAST_SENT_KEYS) {
+        const oldestKey = this.lastSentAt.keys().next().value;
+        if (oldestKey !== undefined) this.lastSentAt.delete(oldestKey);
+      }
     } finally {
       release();
+      // 本链已无后续排队者时立即回收 Map 条目，避免 `message:${messageId}` 长期累积。
+      if (this.sendChains.get(key) === tail) this.sendChains.delete(key);
     }
   }
 
@@ -217,15 +229,24 @@ export class ImFeishuApi {
       if (!token.ok) return token;
       headers.Authorization = `Bearer ${token.data}`;
     }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), IM_API_REQUEST_TIMEOUT_MS);
+    timer.unref?.();
     let response: Response;
     try {
       response = await this.fetchImpl(`${this.baseUrl}${path}`, {
         method,
         headers,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) })
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: controller.signal
       });
     } catch (error) {
+      if (controller.signal.aborted) {
+        return { ok: false, message: `请求超时（${Math.round(IM_API_REQUEST_TIMEOUT_MS / 1000)} 秒未响应）` };
+      }
       return { ok: false, message: `网络错误：${error instanceof Error ? error.message : String(error)}` };
+    } finally {
+      clearTimeout(timer);
     }
     let payload: unknown;
     try {

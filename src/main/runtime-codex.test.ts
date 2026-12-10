@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import type { CodexProcessEvent, CodexProcessStartOptions, SubagentDefinition } from "../shared/protocol.js";
-import type { CodexProcessHandle } from "./codex-process-client.js";
+import { CodexProcessBridge, type CodexProcessHandle } from "./codex-process-client.js";
 import {
   CodexTeamBackend,
   DEFAULT_CODEX_CLI_CONFIG,
@@ -12,6 +12,7 @@ import {
   detectCodexExecutable,
   normalizeCodexCliConfig,
   probeCodexConnection,
+  probeCodexVersion,
   resolveCodexExecutable,
   runCodexDelegation,
   type CodexCliConfig
@@ -685,5 +686,21 @@ describe("runCodexDelegation", () => {
       readAccessMode: () => "read-only",
       startProcess: async () => { throw new Error("should not start"); }
     })).rejects.toThrow(/Codex CLI 接入未启用/u);
+  });
+
+  it("probeCodexVersion handles early buffered stdout+exit arriving before start-result without TDZ error", async () => {
+    const bridge = new CodexProcessBridge({
+      post: (msg) => {
+        if (msg.type === "codex.process.start") {
+          // 模拟进程极速输出并退出：事件甚至早于 start-result 到达。
+          bridge.handleMessage({ type: "codex.process.event", handle: msg.handle, event: { kind: "stdout", text: "codex-cli 0.99.0\n" } });
+          bridge.handleMessage({ type: "codex.process.event", handle: msg.handle, event: { kind: "exit", code: 0 } });
+          bridge.handleMessage({ type: "codex.process.start-result", requestId: msg.requestId, ok: true, pid: 1234 });
+        }
+      }
+    });
+    const probe = await probeCodexVersion((options) => bridge.start(options), "codex", process.cwd(), 1_000);
+    expect(probe).toEqual({ ok: true, version: "codex-cli 0.99.0" });
+    bridge.shutdown();
   });
 });
