@@ -7124,10 +7124,11 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   mcpStatusTimer.unref?.();
   mcpStatusTimer2.unref?.();
   // 创建后立刻登记清理：即使在 createAgentSession 之前被取消或抛错，也不泄露定时器。
-  teardown.push(() => {
+  const clearMcpStatusTimers = (): void => {
     clearTimeout(mcpStatusTimer);
     clearTimeout(mcpStatusTimer2);
-  });
+  };
+  teardown.push(clearMcpStatusTimers);
   // Todos are session-scoped: each session id gets its own store so the task
   // panel follows the opened session. The first session opened after the
   // upgrade inherits the legacy global todo file exactly once.
@@ -7418,7 +7419,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     customTools: recordCustomTools
   });
   sdkSessionCreated = true;
-  let record!: SessionRuntimeRecord;
+  const createdSession = result.session;
+  let committedRecord!: SessionRuntimeRecord;
   try {
     if (await abandonCheckpoint()) {
       // 还没绑定扩展：这一阶段没有 MCP 控制柄/监听器可收，直接释放 SDK 会话。
@@ -7479,7 +7481,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
         }
       });
     }
-    record = {
+    const record: SessionRuntimeRecord = {
       session: result.session,
       mcpStatusTimers: [mcpStatusTimer, mcpStatusTimer2],
       unsubscribe: () => undefined,
@@ -7749,11 +7751,13 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     }
     record.unsubscribe = result.session.subscribe((event) => handleSessionEvent(record, event));
     record.status = sessionReadyStatus(Boolean(result.session.model), Boolean(result.modelFallbackMessage));
+    committedRecord = record;
   } catch (error) {
     // 任何初始化阶段异常（setModel / bindExtensions / TeamRuntime 等）必须回收尚未提交的会话、MCP 子进程与监听器。
-    discardUncommitted(result.session);
+    discardUncommitted(createdSession);
     throw error;
   }
+  const record = committedRecord;
   liveSessions.set(result.session.sessionId, record);
   // 初始化窗口的显式兜底：MCP 连接可能在 record 进入 liveSessions 之前就完成了
   // 工具注册（那批通知被 liveSessions 校验挡掉，避免给尚未就绪的会话推帧）。

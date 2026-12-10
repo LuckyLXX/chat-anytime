@@ -129,14 +129,22 @@ describe("OfficePdfConverter", () => {
       }
     });
 
+    const waitUntil = async (predicate: () => boolean, timeoutMs = 2_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error("waitUntil timeout");
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    };
+
     const tasks = files.map((file) => converter.convertToPdf(file));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitUntil(() => releases.length === 2);
     expect(peak).toBe(2);
     expect(releases).toHaveLength(2);
 
     // 放行前两个后，后两个按顺序补位，并发峰值仍不超过 2。
     releases.splice(0).forEach((fn) => fn());
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitUntil(() => releases.length === 2);
     expect(peak).toBe(2);
     releases.splice(0).forEach((fn) => fn());
 

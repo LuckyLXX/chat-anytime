@@ -1102,12 +1102,12 @@ export class GalleryServiceRunner {
     return this.ownerStarts.get(claimId)?.cancelled === true;
   }
 
-  private appendLog(entry: Entry, chunk: string): void {
-    if (!chunk) return;
+  private appendLog(entry: Entry, rawChunk: string): void {
+    if (!rawChunk) return;
     // 只对新增 chunk 去 ANSI，避免高频日志每次都对整块 64KB 环形缓冲重跑全量正则。
-    const clean = stripAnsi(chunk);
-    if (!clean) return;
-    entry.buffer = tail(entry.buffer + clean, this.logBufferChars);
+    const chunk = stripAnsi(rawChunk);
+    if (!chunk) return;
+    entry.buffer = tail(entry.buffer + chunk, this.logBufferChars);
     entry.record.log = tail(entry.buffer, GALLERY_SERVICE_LOG_TAIL_CHARS);
     this.emit();
   }

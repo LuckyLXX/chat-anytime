@@ -36,6 +36,29 @@ function PreviewPaneFallback({ label }: { label: string }): ReactNode {
   return <div className="preview-empty-state"><LoaderCircle size={18} className="spinning" /><span>{label}</span></div>;
 }
 
+const ArtifactPreviewIframe = memo(function ArtifactPreviewIframe({
+  artifact,
+  assetBase,
+  frameRef,
+  onLoad
+}: {
+  artifact: Artifact;
+  assetBase: string | null | undefined;
+  frameRef: { current: HTMLIFrameElement | null };
+  onLoad(event: SyntheticEvent<HTMLIFrameElement>): void;
+}): ReactNode {
+  return (
+    <iframe
+      ref={frameRef}
+      title={artifact.title}
+      sandbox={artifactSandbox(artifact)}
+      referrerPolicy="no-referrer"
+      srcDoc={buildArtifactPreviewSource(artifact, assetBase ? { baseHref: assetBase } : undefined)}
+      onLoad={onLoad}
+    />
+  );
+});
+
 export type PreviewTarget =
   | { type: "artifact"; artifact: Artifact }
   /** galleryId：该浏览器标签属于哪个作品（「运行」重开时据此找旧标签；关闭时清理）。
@@ -342,12 +365,6 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const assetBase = assetKey ? assetBases[assetKey] : null;
   // 等目录地址就绪再挂 iframe：先无 base 后带 base 会让整页（可能几百张图）白跑一趟。
   const assetBasePending = assetKey !== undefined && !(assetKey in assetBases);
-  const artifactPreviewSrcDoc = useMemo(
-    () => (showSource || !artifact || assetBasePending
-      ? undefined
-      : buildArtifactPreviewSource(artifact, assetBase ? { baseHref: assetBase } : undefined)),
-    [showSource, artifact, assetBasePending, assetBase]
-  );
 
   function changeDeviceMode(id: PreviewDeviceId): void {
     setDeviceModes((prev) => ({ ...prev, [activeTabId]: id }));
@@ -516,6 +533,11 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
     if (paused) postPreviewAction(DYNAMIC_PREVIEW_ACTIONS.pause);
     measureFragmentSize(event.currentTarget, activeTabId, 3);
   }
+  const handleLoadRef = useRef(handleLoad);
+  handleLoadRef.current = handleLoad;
+  const onIframeLoad = useCallback((event: SyntheticEvent<HTMLIFrameElement>): void => {
+    handleLoadRef.current(event);
+  }, []);
 
   const selectionSupported = (target.type === "artifact" && showSource)
     || (target.type === "file" && (["markdown", "code", "text", "html", "svg"].includes(target.file.kind) || (target.file.kind === "drawio" && showSource)))
@@ -615,7 +637,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
               {assetBasePending ? (
                 <div className="preview-empty-state"><LoaderCircle size={18} className="spinning" /><span>正在准备预览资源…</span></div>
               ) : (
-                <iframe ref={frameRef} title={artifact.title} sandbox={artifactSandbox(artifact)} referrerPolicy="no-referrer" srcDoc={artifactPreviewSrcDoc} onLoad={handleLoad} />
+                <ArtifactPreviewIframe artifact={artifact} assetBase={assetBase} frameRef={frameRef} onLoad={onIframeLoad} />
               )}
             </div>
           </div>

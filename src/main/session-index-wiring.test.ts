@@ -24,9 +24,10 @@ describe("session index wiring contract", () => {
     expect(source).toContain("loadSessionIndex(sessionIndexPath())");
   });
 
-  it("落盘走原子写（复用 settings-store 的 writeJsonAtomic）", () => {
+  it("落盘走原子写（复用 settings-store 的原子写原语，避免重复 JSON.stringify）", () => {
     expect(source).toContain("saveSessionIndex(sessionIndexPath(), sessionSummaryCache)");
     const cacheSource = readFileSync(join(__dirname, "session-summary-cache.ts"), "utf8");
-    expect(cacheSource).toContain("writeJsonAtomic(filePath, payload)");
+    expect(cacheSource).toContain('from "./settings-store.js"');
+    expect(cacheSource).toMatch(/write(?:Json|Text)Atomic\(filePath,\s*(?:payload|text)\)/u);
   });
 });
