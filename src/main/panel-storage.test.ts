@@ -140,7 +140,8 @@ describe("measurePanelData", () => {
     expect(result.ok).toBe(false);
   });
 
-  it("executeJavaScript 抛错同样降级（面板已销毁等场景）", async () => {
+  it("executeJavaScript 抛错同样降级并立即退出轮询（面板已销毁等场景）", async () => {
+    let sleepCalls = 0;
     const result = await measurePanelData("g-abc", {
       createMeasureWindow: async () => ({
         contents: {
@@ -150,9 +151,10 @@ describe("measurePanelData", () => {
         },
         close: () => {}
       }),
-      sleep: async () => {}
+      sleep: async () => { sleepCalls += 1; }
     });
     expect(result.ok).toBe(false);
+    expect(sleepCalls).toBe(0);
   });
 });
 

@@ -104,7 +104,13 @@ export async function measurePanelData(appId: string, deps: PanelDataDeps): Prom
     if (reused) await contents.executeJavaScript(PANEL_MEASURE_SCRIPT, true).catch(() => undefined);
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
     for (let attempt = 0; attempt < PANEL_DATA_POLL_ATTEMPTS; attempt += 1) {
-      const value = await contents.executeJavaScript("window.__pidesktopData ?? null", true).catch(() => null);
+      let value: unknown;
+      try {
+        value = await contents.executeJavaScript("window.__pidesktopData ?? null", true);
+      } catch {
+        // 窗口已销毁或脚本执行上下文已失效：立刻收手，不再白等 3 秒。
+        break;
+      }
       const parsed = parsePanelDataProbe(value);
       if (parsed) return { ok: true, usage: { origin, ...parsed } };
       await sleep(PANEL_DATA_POLL_MS);

@@ -247,6 +247,12 @@ export class PanelProtocolRoute {
           }
         };
         const group = this.eventStreams.get(mount.appId) ?? new Set<() => void>();
+        // 单作品最多保留 8 条并发 SSE，避免频繁重载/异常脚本持续泄漏定时器与订阅。
+        while (group.size >= 8) {
+          const oldest = group.values().next().value;
+          if (!oldest) break;
+          oldest();
+        }
         group.add(closeStream);
         this.eventStreams.set(mount.appId, group);
         request.signal?.addEventListener("abort", closeStream, { once: true });
@@ -257,6 +263,7 @@ export class PanelProtocolRoute {
           if (closed) return;
           try { controller.enqueue(encoder.encode(": ping\n\n")); } catch { closeStream(); }
         }, 25_000);
+        keepalive.unref?.();
       },
       cancel: () => {
         cleanup();

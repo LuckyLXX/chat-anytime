@@ -609,6 +609,18 @@ export class BrowserPreviewController {
     this.updateState(tabId, { backgroundOwned: true, background: true });
   }
 
+  private releaseBackgroundHostIfIdle(): void {
+    if (!this.backgroundHost) return;
+    // 仍有后台归属标签（含暂时切到前台围观的）时保留宿主供无损放回；全部关闭后立即释放离屏合成窗口。
+    for (const tab of this.tabs.values()) {
+      if (tab.view && (tab.hostedIn === "background" || tab.background)) return;
+    }
+    if (!this.backgroundHost.isDestroyed()) {
+      try { this.backgroundHost.destroy(); } catch { /* already destroyed */ }
+    }
+    this.backgroundHost = undefined;
+  }
+
   private mountViewInMain(tabId: string, wrapper: BrowserTabView): void {
     const view = wrapper.view;
     if (!view || this.window.isDestroyed()) return;
@@ -1126,6 +1138,7 @@ export class BrowserPreviewController {
     this.tabs.delete(tabId);
     this.downloadCounts.delete(tabId);
     this.downloadStarts.delete(tabId);
+    this.automationEndedAt.delete(tabId);
     // 该标签页上待决策的人工下载：记录随标签页一起消失。已下载完的文件保留
     // （用户没点取消 = 不丢文件），仍在下的取消并清掉半成品。
     for (const [id, record] of [...this.pendingManual]) {
@@ -1150,6 +1163,7 @@ export class BrowserPreviewController {
       this.detachView(tab);
       if (!view.webContents.isDestroyed()) view.webContents.close();
     }
+    this.releaseBackgroundHostIfIdle();
     this.publish(emptyBrowserState(), tabId);
     this.onTabLifecycle?.({ action: "closed", tabId });
   }

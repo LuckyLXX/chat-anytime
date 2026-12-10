@@ -54,12 +54,26 @@ interface DirectoryRowProps {
   onContextMenu(relativePath: string, name: string, kind: EntryKind, x: number, y: number): void;
 }
 
+function sameDirectoryEntries(
+  left: readonly WorkspaceDirectoryEntry[] | undefined,
+  right: readonly WorkspaceDirectoryEntry[]
+): boolean {
+  if (!left || left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i]!.relativePath !== right[i]!.relativePath || left[i]!.kind !== right[i]!.kind || left[i]!.name !== right[i]!.name) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function DirectoryRow({ workspace, relativePath, name, depth, reloadToken, created, onOpenFile, onContextMenu }: DirectoryRowProps): ReactNode {
   const [expanded, setExpanded] = useState(false);
   const [entries, setEntries] = useState<WorkspaceDirectoryEntry[]>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const expandedByCreateRef = useRef<CreatedEntry>(undefined);
+  const wasExpandedRef = useRef(false);
   const highlighted = created?.path === relativePath;
 
   const load = useCallback(async (withSpinner: boolean): Promise<void> => {
@@ -67,7 +81,7 @@ function DirectoryRow({ workspace, relativePath, name, depth, reloadToken, creat
     setError(undefined);
     try {
       const listing = await window.piDesktop.listWorkspaceDirectory(workspace, relativePath || undefined);
-      setEntries(listing.entries);
+      setEntries((prev) => (sameDirectoryEntries(prev, listing.entries) ? prev : listing.entries));
     } catch (err) {
       setError(err instanceof Error ? err.message : "无法读取目录");
     } finally {
@@ -75,14 +89,15 @@ function DirectoryRow({ workspace, relativePath, name, depth, reloadToken, creat
     }
   }, [relativePath, workspace]);
 
-  // 首次展开时加载（带加载指示）。
+  // 合并首次展开与静默重载：避免 reloadToken > 0 后再展开目录时两个 effect 同时触发双倍 IPC。
   useEffect(() => {
-    if (expanded) void load(true);
-  }, [expanded, load]);
-
-  // 刷新令牌变化时静默重载（仅对已展开目录生效）。
-  useEffect(() => {
-    if (expanded && reloadToken > 0) void load(false);
+    if (!expanded) {
+      wasExpandedRef.current = false;
+      return;
+    }
+    const justExpanded = !wasExpandedRef.current;
+    wasExpandedRef.current = true;
+    void load(justExpanded);
   }, [expanded, reloadToken, load]);
 
   // 新建发生在自己身上时自动展开：右键折叠目录创建完，不展开就等于什么都没发生。
@@ -233,7 +248,7 @@ export function WorkspaceTree({ workspace, onOpenFile, onAddToChat, onError, onP
     setError(undefined);
     try {
       const listing = await window.piDesktop.listWorkspaceDirectory(workspace);
-      setEntries(listing.entries);
+      setEntries((prev) => (sameDirectoryEntries(prev, listing.entries) ? prev : listing.entries));
     } catch (err) {
       setError(err instanceof Error ? err.message : "无法读取目录");
     } finally {
@@ -250,12 +265,24 @@ export function WorkspaceTree({ workspace, onOpenFile, onAddToChat, onError, onP
   // 外部刷新信号（文件视图头部刷新按钮）变化时静默重载。
   useEffect(() => { if (refreshSignal && refreshSignal > 0) void load(false); }, [refreshSignal, load]);
 
-  // 轮询 + 窗口聚焦：捕获 AI 之外的外部文件变动（删除、重命名、外部编辑器等）。
+  // 轮询 + 窗口聚焦/可见：捕获 AI 之外的外部文件变动，后台隐藏时暂停轮询省主进程 IO。
   useEffect(() => {
-    const interval = window.setInterval(refresh, AUTO_REFRESH_INTERVAL_MS);
-    const onFocus = (): void => refresh();
+    const interval = window.setInterval(() => {
+      if (!document.hidden) refresh();
+    }, AUTO_REFRESH_INTERVAL_MS);
+    const onFocus = (): void => {
+      if (!document.hidden) refresh();
+    };
+    const onVisibility = (): void => {
+      if (!document.hidden) refresh();
+    };
     window.addEventListener("focus", onFocus);
-    return () => { window.clearInterval(interval); window.removeEventListener("focus", onFocus); };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [refresh]);
 
   // AI 写文件即时刷新：快照中出现新的带 changedFile / 产物列表的工具执行时立刻重载。

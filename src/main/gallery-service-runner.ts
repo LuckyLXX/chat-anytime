@@ -170,20 +170,31 @@ export function killProcessTree(pid: number, platform: NodeJS.Platform = process
   if (!Number.isInteger(pid) || pid <= 0) return;
   if (platform === "win32") {
     try {
-      spawn("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+      const killer = spawn("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+      killer.on("error", () => undefined);
+      killer.unref?.();
     } catch {
       // taskkill 不可用（极端精简的系统镜像）：交给 handle.kill() 兜底。
     }
     return;
   }
-  try {
-    process.kill(-pid, "SIGTERM");
-  } catch {
+  const sendSignal = (signal: NodeJS.Signals): boolean => {
     try {
-      process.kill(pid, "SIGTERM");
+      process.kill(-pid, signal);
+      return true;
     } catch {
-      // 进程已经没了：无事可做。
+      try {
+        process.kill(pid, signal);
+        return true;
+      } catch {
+        return false;
+      }
     }
+  };
+  if (sendSignal("SIGTERM")) {
+    // 忽略 SIGTERM 的服务进程在 3 秒后升级 SIGKILL，防止退出或重启残留孤儿。
+    const escalate = setTimeout(() => { sendSignal("SIGKILL"); }, 3_000);
+    escalate.unref?.();
   }
 }
 
@@ -1093,8 +1104,11 @@ export class GalleryServiceRunner {
 
   private appendLog(entry: Entry, chunk: string): void {
     if (!chunk) return;
-    entry.buffer = tail(entry.buffer + chunk, this.logBufferChars);
-    entry.record.log = galleryServiceLogTail(entry.buffer);
+    // 只对新增 chunk 去 ANSI，避免高频日志每次都对整块 64KB 环形缓冲重跑全量正则。
+    const clean = stripAnsi(chunk);
+    if (!clean) return;
+    entry.buffer = tail(entry.buffer + clean, this.logBufferChars);
+    entry.record.log = tail(entry.buffer, GALLERY_SERVICE_LOG_TAIL_CHARS);
     this.emit();
   }
 

@@ -210,7 +210,9 @@ function subscribeDocumentTheme(onChange: (tokens: ThemeTokens) => void): () => 
 }
 
 function useThemeTokens(anchorRef?: ThemeAnchorRef): ThemeTokens {
-  const [tokens, setTokens] = useState<ThemeTokens>(() => readThemeTokens(anchorRef?.current));
+  const [tokens, setTokens] = useState<ThemeTokens>(() => (
+    !anchorRef?.current && documentThemeTokens ? documentThemeTokens : readThemeTokens(anchorRef?.current)
+  ));
   useEffect(() => {
     const source = resolveThemeSource(anchorRef?.current ?? null);
     // Document-scoped (the common chat-area case): reuse the shared singleton
@@ -471,7 +473,7 @@ function ArtifactCard({ artifact, onOpenArtifact }: { artifact: Artifact; onOpen
   const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
   const previewObserverRef = useRef<ResizeObserver | undefined>(undefined);
   const dynamic = isDynamicArtifact(artifact);
-  const previewSource = buildArtifactPreviewSource(artifact);
+  const previewSource = useMemo(() => (previewOpen ? buildArtifactPreviewSource(artifact) : undefined), [previewOpen, artifact]);
   const fullPage = isFullArtifactDocument(artifact);
 
   function postPreviewAction(action: DynamicPreviewAction): void {

@@ -493,11 +493,22 @@ async function readPrefix(path: string, limit: number): Promise<Buffer> {
   }
 }
 
-function looksBinary(buffer: Buffer): boolean {
-  if (buffer.includes(0)) return true;
-  const text = buffer.toString("utf8");
-  const replacements = [...text].filter((character) => character === "\uFFFD").length;
-  return replacements > Math.max(2, text.length * 0.01);
+const BINARY_SAMPLE_BYTES = 64 * 1024;
+
+/** 仅扫描前 64 KiB 判定二进制；对 <=64 KiB 文本直接返回已解码字符串，避免大文件二次 UTF-8 解码与百万元素数组分配。 */
+function decodeTextIfNotBinary(buffer: Buffer): string | undefined {
+  if (buffer.includes(0)) return undefined;
+  const sample = buffer.length <= BINARY_SAMPLE_BYTES ? buffer : buffer.subarray(0, BINARY_SAMPLE_BYTES);
+  const sampleText = sample.toString("utf8");
+  const threshold = Math.max(2, sampleText.length * 0.01);
+  let replacements = 0;
+  for (let i = 0; i < sampleText.length; i += 1) {
+    if (sampleText.charCodeAt(i) === 0xfffd) {
+      replacements += 1;
+      if (replacements > threshold) return undefined;
+    }
+  }
+  return buffer.length <= BINARY_SAMPLE_BYTES ? sampleText : buffer.toString("utf8");
 }
 
 export async function readWorkspaceFilePreview(workspace: string, requestedPath: string): Promise<WorkspaceFilePreview> {
@@ -541,8 +552,8 @@ export async function readWorkspaceFilePreview(workspace: string, requestedPath:
   }
 
   const data = await readPrefix(candidate, textPreviewLimit);
-  if (looksBinary(data)) return { ...base, kind: "binary" };
-  const content = data.toString("utf8");
+  const content = decodeTextIfNotBinary(data);
+  if (content === undefined) return { ...base, kind: "binary" };
   const truncated = info.size > data.length || undefined;
   if (officeFormat === "csv" || officeFormat === "tsv") {
     return { ...base, kind: "office", officeFormat, language: "text", mimeType: officeMimeTypes[extension], content, truncated };
@@ -636,44 +647,60 @@ export async function listWorkspaceDirectory(workspace: string, requestedPath?: 
 // 同一 workspace 只保留一份，且仅在工作区内文件变动时失效（Pi 会频繁编辑文件，
 // 每次按键都全盘扫描大仓库太昂贵）。
 let workspaceFileIndexCache: { workspace: string; root: string; version: number; entries: WorkspaceFileSearchEntry[] } | undefined;
+let workspaceFileIndexInFlight: { workspace: string; version: number; promise: Promise<WorkspaceFileSearchEntry[]> } | undefined;
 let workspaceFileIndexVersion = 0;
 
 function invalidateWorkspaceFileIndex(): void {
   workspaceFileIndexVersion++;
   workspaceFileIndexCache = undefined;
+  workspaceFileIndexInFlight = undefined;
 }
 
 const fileIndexScanLimit = 20000;
 
 /**
  * 递归扫描工作区（跳过忽略目录与符号链接目录），返回文件+目录扁平索引。
- * 超过条目上限时停止扫描，避免在巨型仓库里卡死 @ 菜单。
+ * 超过条目上限时停止扫描，避免在巨型仓库里卡死 @ 菜单；并发请求共享同一次在途扫描。
  */
 async function collectWorkspaceFileIndex(workspace: string): Promise<WorkspaceFileSearchEntry[]> {
   if (workspaceFileIndexCache?.workspace === workspace && workspaceFileIndexCache.version === workspaceFileIndexVersion) {
     return workspaceFileIndexCache.entries;
   }
-  const root = resolve(workspace);
-  const entries: WorkspaceFileSearchEntry[] = [];
-  const queue: string[] = [""];
-  while (queue.length > 0 && entries.length < fileIndexScanLimit) {
-    const current = queue.shift()!;
-    const dirents = await readdir(current ? join(root, current) : root, { withFileTypes: true }).catch(() => []);
-    dirents.sort((a, b) => a.name.localeCompare(b.name));
-    for (const dirent of dirents) {
-      if (!dirent.name || ignoredWorkspaceEntries.has(dirent.name)) continue;
-      if (entries.length >= fileIndexScanLimit) break;
-      const relativePath = current ? `${current}/${dirent.name}` : dirent.name;
-      if (dirent.isDirectory()) {
-        entries.push({ name: dirent.name, relativePath, kind: "directory" });
-        queue.push(relativePath);
-      } else {
-        entries.push({ name: dirent.name, relativePath, kind: "file" });
+  if (workspaceFileIndexInFlight?.workspace === workspace && workspaceFileIndexInFlight.version === workspaceFileIndexVersion) {
+    return workspaceFileIndexInFlight.promise;
+  }
+  const scanVersion = workspaceFileIndexVersion;
+  const scanPromise = (async (): Promise<WorkspaceFileSearchEntry[]> => {
+    const root = resolve(workspace);
+    const entries: WorkspaceFileSearchEntry[] = [];
+    const queue: string[] = [""];
+    while (queue.length > 0 && entries.length < fileIndexScanLimit) {
+      const current = queue.shift()!;
+      const dirents = await readdir(current ? join(root, current) : root, { withFileTypes: true }).catch(() => []);
+      dirents.sort((a, b) => a.name.localeCompare(b.name));
+      for (const dirent of dirents) {
+        if (!dirent.name || ignoredWorkspaceEntries.has(dirent.name)) continue;
+        if (entries.length >= fileIndexScanLimit) break;
+        const relativePath = current ? `${current}/${dirent.name}` : dirent.name;
+        if (dirent.isDirectory()) {
+          entries.push({ name: dirent.name, relativePath, kind: "directory" });
+          queue.push(relativePath);
+        } else {
+          entries.push({ name: dirent.name, relativePath, kind: "file" });
+        }
       }
     }
-  }
-  workspaceFileIndexCache = { workspace, root, version: workspaceFileIndexVersion, entries };
-  return entries;
+    if (workspaceFileIndexVersion === scanVersion) {
+      workspaceFileIndexCache = { workspace, root, version: scanVersion, entries };
+    }
+    return entries;
+  })().finally(() => {
+    if (workspaceFileIndexInFlight?.promise === scanPromise) {
+      workspaceFileIndexInFlight = undefined;
+    }
+  });
+  workspaceFileIndexInFlight = { workspace, version: scanVersion, promise: scanPromise };
+  return scanPromise;
 }
 
 /** @ 提及评分：basename 精确 < basename 前缀 < basename 包含 < 路径包含；同分路径短者优先。 */

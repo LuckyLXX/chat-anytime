@@ -47,8 +47,10 @@ let pickActive = false;
 let hoverElement: (HTMLElement | SVGElement) | null = null;
 /** Documents (top-level + same-origin iframes) that already carry the listeners. */
 const installedDocs = new WeakSet<Document>();
-/** Live MutationObservers tracking iframe insertion per document. */
+/** Live MutationObservers tracking iframe insertion while pick mode is active. */
 const pickObservers: MutationObserver[] = [];
+/** Known documents (top-level + same-origin iframes) tracked so pick mode can observe them lazily. */
+const trackedDocs = new Set<Document>();
 /** The in-page confirm card ({url, element} captured, awaiting the note). */
 let pickCard: { host: HTMLDivElement; input: HTMLInputElement; dispose: () => void } | null = null;
 
@@ -279,6 +281,7 @@ function handleClick(event: Event): void {
   event.stopPropagation();
   const el = firstElementTarget(event.composedPath());
   pickActive = false;
+  stopPickObservers();
   clearHover();
   if (!el) return;
   const doc = (el as Node).ownerDocument ?? document;
@@ -310,23 +313,22 @@ function attachIframe(frame: HTMLIFrameElement): void {
   attach();
 }
 
-/** Install hover/click capture into one document (top-level or same-origin iframe) and track its iframes. */
-function installPickDocument(doc: Document): void {
-  if (installedDocs.has(doc)) return;
-  installedDocs.add(doc);
-  // window capture at install time beats every page-side capture handler, so
-  // a page can never swallow a pick click first. Each document has its own
-  // window; only one capture layer is registered per document.
-  const win = doc.defaultView ?? window;
-  win.addEventListener("mouseover", handleHover, true);
-  win.addEventListener("click", handleClick, true);
-  installBrowserSelectionUI(doc, (selection) => ipcRenderer.send(SELECTION_RESULT_CHANNEL, selection));
-  for (const frame of Array.from(doc.querySelectorAll("iframe"))) attachIframe(frame);
+function stopPickObservers(): void {
+  while (pickObservers.length > 0) {
+    try { pickObservers.pop()?.disconnect(); } catch { /* ignore */ }
+  }
+}
+
+function observeIframesForDoc(doc: Document): void {
+  if (!pickActive) return;
   const observer = new MutationObserver((mutations) => {
+    if (!pickActive) return;
     for (const mutation of mutations) {
       for (const node of Array.from(mutation.addedNodes)) {
         if (node instanceof HTMLIFrameElement) attachIframe(node);
-        else if (node instanceof HTMLElement) for (const frame of Array.from(node.querySelectorAll("iframe"))) attachIframe(frame);
+        else if (node instanceof HTMLElement && node.firstElementChild) {
+          for (const frame of Array.from(node.querySelectorAll("iframe"))) attachIframe(frame);
+        }
       }
     }
   });
@@ -334,9 +336,47 @@ function installPickDocument(doc: Document): void {
   pickObservers.push(observer);
 }
 
+function startPickObservers(): void {
+  stopPickObservers();
+  for (const doc of [...trackedDocs]) {
+    if (!doc.defaultView || doc.defaultView.closed) {
+      trackedDocs.delete(doc);
+      continue;
+    }
+    for (const frame of Array.from(doc.querySelectorAll("iframe"))) attachIframe(frame);
+    observeIframesForDoc(doc);
+  }
+}
+
+/** Install hover/click capture into one document (top-level or same-origin iframe). */
+function installPickDocument(doc: Document): void {
+  if (installedDocs.has(doc)) return;
+  installedDocs.add(doc);
+  trackedDocs.add(doc);
+  // window capture at install time beats every page-side capture handler, so
+  // a page can never swallow a pick click first. Each document has its own
+  // window; only one capture layer is registered per document.
+  const win = doc.defaultView ?? window;
+  win.addEventListener("mouseover", handleHover, true);
+  win.addEventListener("click", handleClick, true);
+  win.addEventListener("unload", () => { trackedDocs.delete(doc); }, { once: true });
+  installBrowserSelectionUI(doc, (selection) => ipcRenderer.send(SELECTION_RESULT_CHANNEL, selection));
+  const scanInitialIframes = (): void => {
+    for (const frame of Array.from(doc.querySelectorAll("iframe"))) attachIframe(frame);
+  };
+  if (doc.readyState === "loading") {
+    doc.addEventListener("DOMContentLoaded", scanInitialIframes, { once: true });
+  } else {
+    scanInitialIframes();
+  }
+  if (pickActive) observeIframesForDoc(doc);
+}
+
 ipcRenderer.on(PICK_MODE_CHANNEL, (_event, enabled: unknown) => {
   pickActive = enabled === true;
   setBrowserSelectionPickMode(pickActive);
+  if (pickActive) startPickObservers();
+  else stopPickObservers();
   clearHover();
   removePickCard();
 });

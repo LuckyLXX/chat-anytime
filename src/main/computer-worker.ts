@@ -238,27 +238,51 @@ class PythonWorkerInstance {
     if (typeof this.idleTimer.unref === "function") this.idleTimer.unref();
   }
 
+  private terminateChild(child: ChildProcessWithoutNullStreams): void {
+    try {
+      child.stdin.end();
+    } catch {
+      // ignore
+    }
+    const pid = child.pid;
+    if (process.platform === "win32" && pid && pid > 0) {
+      // Windows 下 py.exe 启动器会派生真实的 python.exe 子进程，必须整棵进程树清理。
+      try {
+        const killer = spawn("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+        killer.on("error", () => undefined);
+        killer.unref?.();
+      } catch {
+        // fallback below
+      }
+    }
+    if (!child.killed && child.exitCode === null) {
+      try {
+        child.kill(process.platform === "win32" ? undefined : "SIGKILL");
+      } catch {
+        // ignore
+      }
+    }
+  }
+
   private gracefulClose(): void {
     this.clearIdleTimer();
     const child = this.proc;
+    this.proc = undefined;
+    this.startPromise = undefined;
     if (!child || child.killed || child.exitCode !== null) {
-      this.proc = undefined;
-      this.startPromise = undefined;
       return;
     }
     try {
       child.stdin.write(`${JSON.stringify({ id: 0, op: "shutdown", args: {} })}\n`);
       child.stdin.end();
     } catch {
-      this.killProcess("idle shutdown");
+      this.terminateChild(child);
+      this.failPending(new Error("idle shutdown"));
+      return;
     }
     const force = setTimeout(() => {
       if (child.exitCode === null && !child.killed) {
-        try {
-          child.kill();
-        } catch {
-          // ignore
-        }
+        this.terminateChild(child);
       }
     }, 1000);
     if (typeof force.unref === "function") force.unref();
@@ -269,13 +293,7 @@ class PythonWorkerInstance {
     const child = this.proc;
     this.proc = undefined;
     this.startPromise = undefined;
-    if (child && !child.killed && child.exitCode === null) {
-      try {
-        child.kill();
-      } catch {
-        // ignore
-      }
-    }
+    if (child) this.terminateChild(child);
     this.failPending(new Error(reason));
   }
 

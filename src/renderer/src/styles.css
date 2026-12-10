@@ -4223,20 +4223,21 @@ html[data-theme-effective="dark"] .office-pptx-stage { background: #1c1f26; }
 /* 流式生成时消息会从 composer 底下持续滚过，带 backdrop-filter 的 composer 每帧
    都要重新模糊底层内容（弱 GPU 上直接掉帧）。生成期退回纯半透明底色，视觉差异
    很小，结束后自动恢复模糊。 */
-html[data-theme-wallpaper="true"][data-ui-generating] .composer {
+html[data-theme-wallpaper="true"][data-ui-generating] .composer,
+html[data-theme-wallpaper="true"][data-ui-generating] .conversation-stats-line {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
 
-/* 主窗口隐藏到托盘/最小化：暂停持续动画与模糊（Chromium 对隐藏页的 CSS 动画
+/* 主窗口隐藏到托盘/最小化：暂停全部持续动画与模糊（Chromium 对隐藏页的 CSS 动画
    仍可能跑在合成器上；用户开了浏览器自动化截图兜底后窗口被遮挡时尤其值得省）。 */
-html[data-ui-window-hidden] .session-status-dot.running,
-html[data-ui-window-hidden] .spinning,
-html[data-ui-window-hidden] .rich-content.is-streaming::after,
-html[data-ui-window-hidden] .ssh-transfer-progress.indeterminate {
+html[data-ui-window-hidden] *,
+html[data-ui-window-hidden] *::before,
+html[data-ui-window-hidden] *::after {
   animation-play-state: paused !important;
 }
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .composer,
+html[data-theme-wallpaper="true"][data-ui-window-hidden] .conversation-stats-line,
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .topbar,
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .sidebar,
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel {

@@ -342,6 +342,12 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const assetBase = assetKey ? assetBases[assetKey] : null;
   // 等目录地址就绪再挂 iframe：先无 base 后带 base 会让整页（可能几百张图）白跑一趟。
   const assetBasePending = assetKey !== undefined && !(assetKey in assetBases);
+  const artifactPreviewSrcDoc = useMemo(
+    () => (showSource || !artifact || assetBasePending
+      ? undefined
+      : buildArtifactPreviewSource(artifact, assetBase ? { baseHref: assetBase } : undefined)),
+    [showSource, artifact, assetBasePending, assetBase]
+  );
 
   function changeDeviceMode(id: PreviewDeviceId): void {
     setDeviceModes((prev) => ({ ...prev, [activeTabId]: id }));
@@ -609,7 +615,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
               {assetBasePending ? (
                 <div className="preview-empty-state"><LoaderCircle size={18} className="spinning" /><span>正在准备预览资源…</span></div>
               ) : (
-                <iframe ref={frameRef} title={artifact.title} sandbox={artifactSandbox(artifact)} referrerPolicy="no-referrer" srcDoc={buildArtifactPreviewSource(artifact, assetBase ? { baseHref: assetBase } : undefined)} onLoad={handleLoad} />
+                <iframe ref={frameRef} title={artifact.title} sandbox={artifactSandbox(artifact)} referrerPolicy="no-referrer" srcDoc={artifactPreviewSrcDoc} onLoad={handleLoad} />
               )}
             </div>
           </div>

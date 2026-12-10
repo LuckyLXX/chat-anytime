@@ -166,7 +166,9 @@ export function bashCommandsFromMessages(messages: readonly unknown[]): string[]
 
 export class BackgroundProcessRegistry {
   private readonly processes = new Map<number, BackgroundProcess>();
-  private readonly pendingChecks = new Map<number, { command: string; fingerprints: string[]; timer: ReturnType<typeof setTimeout> }>();
+  private readonly pendingChecks = new Map<number, { command: string; fingerprints: string[]; dueAt: number }>();
+  private recheckTimer: ReturnType<typeof setTimeout> | undefined;
+  private recheckInFlight = false;
   private pollTimer: ReturnType<typeof setInterval> | undefined;
   private lastScanAt = 0;
 
@@ -181,7 +183,9 @@ export class BackgroundProcessRegistry {
     const entry = this.list().find((item) => item.id === id);
     if (!entry) return false;
     try {
-      spawn("taskkill", ["/F", "/T", "/PID", String(entry.pid)], { stdio: "ignore", windowsHide: true, detached: true });
+      const killer = spawn("taskkill", ["/F", "/T", "/PID", String(entry.pid)], { stdio: "ignore", windowsHide: true, detached: true });
+      killer.on("error", () => undefined);
+      killer.unref?.();
     } catch { /* taskkill may be unavailable */ }
     // Optimistic removal: the panel card must disappear the moment the user
     // clicks stop, without waiting for the liveness poll. If taskkill failed
@@ -265,51 +269,92 @@ export class BackgroundProcessRegistry {
       clearInterval(this.pollTimer);
       this.pollTimer = undefined;
     }
-    for (const pending of this.pendingChecks.values()) {
-      clearTimeout(pending.timer);
+    if (this.recheckTimer) {
+      clearTimeout(this.recheckTimer);
+      this.recheckTimer = undefined;
     }
     this.pendingChecks.clear();
     this.processes.clear();
   }
 
-  /** Defer registration until the process has survived MIN_AGE_MS, then re-check. */
+  /** Defer registration until the process has survived MIN_AGE_MS, coalescing concurrent PIDs into one snapshot. */
   private scheduleRecheck(pid: number, command: string, fingerprints: string[], created: number): void {
     if (this.pendingChecks.has(pid)) return;
-    const delay = Math.max(0, created + MIN_AGE_MS - Date.now() + 250);
-    const timer = setTimeout(() => { void this.recheckPending(pid); }, delay);
-    this.pendingChecks.set(pid, { command, fingerprints, timer });
+    const dueAt = Math.max(Date.now(), created + MIN_AGE_MS + 250);
+    this.pendingChecks.set(pid, { command, fingerprints, dueAt });
+    this.armRecheckTimer();
   }
 
-  /** Re-check a deferred process: register it only if it is still alive and still matches. */
-  private async recheckPending(pid: number): Promise<void> {
-    const pending = this.pendingChecks.get(pid);
-    this.pendingChecks.delete(pid);
-    if (!pending || this.processes.has(pid)) return;
+  private armRecheckTimer(): void {
+    if (this.recheckTimer || this.recheckInFlight || this.pendingChecks.size === 0) return;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const item of this.pendingChecks.values()) {
+      if (item.dueAt < earliest) earliest = item.dueAt;
+    }
+    const delay = Math.max(0, earliest - Date.now());
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = undefined;
+      void this.recheckDuePending();
+    }, delay);
+    this.recheckTimer.unref?.();
+  }
+
+  /** Batch-recheck all due deferred processes in a single CIM snapshot instead of spawning N PowerShells. */
+  private async recheckDuePending(): Promise<void> {
+    if (this.recheckInFlight) return;
+    const now = Date.now();
+    const due: Array<[number, { command: string; fingerprints: string[]; dueAt: number }]> = [];
+    for (const [pid, pending] of this.pendingChecks) {
+      if (pending.dueAt <= now) {
+        due.push([pid, pending]);
+        this.pendingChecks.delete(pid);
+      }
+    }
+    if (due.length === 0) {
+      this.armRecheckTimer();
+      return;
+    }
+    this.recheckInFlight = true;
     try {
       const entries = await snapshotProcesses();
-      const entry = entries.find((item) => Number(item.ProcessId) === pid);
-      if (!entry) return; // process already exited — nothing to show
-      const name = typeof entry.Name === "string" ? entry.Name.toLowerCase() : "";
-      if (SHELL_PROCESS_NAMES.has(name)) return;
-      if (!commandLineMatches(typeof entry.CommandLine === "string" ? entry.CommandLine : "", pending.fingerprints)) return;
-      const created = wmiDateToMs(typeof entry.CreationDate === "string" ? entry.CreationDate : null);
-      const process: BackgroundProcess = {
-        id: randomUUID(),
-        command: pending.command,
-        pid,
-        startedAt: created > 0 ? created : Date.now()
-      };
-      this.processes.set(pid, process);
-      this.ensurePolling();
-      this.onChanged();
+      const byPid = new Map<number, ProcessSnapshotEntry>();
+      for (const entry of entries) {
+        const id = Number(entry.ProcessId);
+        if (Number.isInteger(id) && id > 0) byPid.set(id, entry);
+      }
+      let added = false;
+      for (const [pid, pending] of due) {
+        if (this.processes.has(pid)) continue;
+        const entry = byPid.get(pid);
+        if (!entry) continue;
+        const name = typeof entry.Name === "string" ? entry.Name.toLowerCase() : "";
+        if (SHELL_PROCESS_NAMES.has(name)) continue;
+        if (!commandLineMatches(typeof entry.CommandLine === "string" ? entry.CommandLine : "", pending.fingerprints)) continue;
+        const created = wmiDateToMs(typeof entry.CreationDate === "string" ? entry.CreationDate : null);
+        this.processes.set(pid, {
+          id: randomUUID(),
+          command: pending.command,
+          pid,
+          startedAt: created > 0 ? created : Date.now()
+        });
+        added = true;
+      }
+      if (added) {
+        this.ensurePolling();
+        this.onChanged();
+      }
     } catch {
       // Snapshot unavailable — skip; the next scan may pick the process up.
+    } finally {
+      this.recheckInFlight = false;
+      this.armRecheckTimer();
     }
   }
 
   private ensurePolling(): void {
     if (this.pollTimer) return;
     this.pollTimer = setInterval(() => this.poll(), POLL_INTERVAL_MS);
+    this.pollTimer.unref?.();
   }
 
   /** Remove tracked processes that are no longer alive. */

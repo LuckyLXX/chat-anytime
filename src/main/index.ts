@@ -592,6 +592,7 @@ function registerPreviewFileProtocol(): void {
   });
 }
 
+let credentialsLoaded = false;
 function loadCredentials(): Record<string, string> {
   const raw = readJson(credentialsPath());
   if (!raw || typeof raw !== "object" || !safeStorage.isEncryptionAvailable()) return {};
@@ -601,6 +602,11 @@ function loadCredentials(): Record<string, string> {
     try { result[id] = safeStorage.decryptString(Buffer.from(value, "base64")); } catch { /* ignore corrupt entries */ }
   }
   return result;
+}
+function ensureCredentialsLoaded(): void {
+  if (credentialsLoaded) return;
+  credentialsCache = loadCredentials();
+  credentialsLoaded = true;
 }
 function saveCredential(providerId: string, apiKey: string): boolean {
   if (!safeStorage.isEncryptionAvailable()) return false;
@@ -642,6 +648,7 @@ function loadSettings(): DesktopSettings {
   const migrated = migrateSettings(themeAssetMigration.raw);
   settingsCache = migrated.settings;
   credentialsCache = loadCredentials();
+  credentialsLoaded = true;
   if (themeAssetMigration.migrated) {
     // 两个文件一起写：settings.json 去掉内联资产、appearance-assets.json 只剩余主题定义。
     persistSettings().writeNow({ small: true, assets: true });
@@ -855,11 +862,8 @@ const REMOTE_RELAY_ACCESS_KEY = `${REMOTE_CREDENTIAL_PREFIX}relayAccessKey`;
 
 function imCredentialKey(kind: ImChannelKind, channelId: string): string { return `${IM_CREDENTIAL_PREFIX}${kind}.${channelId}`; }
 function imSecret(kind: ImChannelKind, channelId: string): string | undefined {
-  const key = imCredentialKey(kind, channelId);
-  const cached = credentialsCache[key];
-  if (cached) return cached;
-  // 缓存未命中（例如刚启动就测试连接）：读一次解密文件，不把 IM 密钥塞回全局缓存。
-  return loadCredentials()[key];
+  ensureCredentialsLoaded();
+  return credentialsCache[imCredentialKey(kind, channelId)];
 }
 /**
  * 下发给 utility 的密钥表：**剥掉 IM 通道与移动端远程桥接密钥**。
@@ -998,7 +1002,8 @@ function handleImCommand(command: RuntimeCommand): boolean {
 }
 
 function remoteSecret(key: string): string | undefined {
-  return credentialsCache[key] || loadCredentials()[key];
+  ensureCredentialsLoaded();
+  return credentialsCache[key];
 }
 
 function ensureRemoteSecrets(rotateToken = false): { token?: string; e2eeKey?: string; desktopSecret?: string; relayAccessKey?: string; ok: boolean } {

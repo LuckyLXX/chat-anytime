@@ -244,6 +244,7 @@ export function MarkdownEditor(props: MarkdownEditorProps): ReactNode {
       toolbarConfig: { pin: true },
       preview: { hljs: { lineNumber: true, style: hljsStyle() } },
       after: () => {
+        if (!aliveRef.current) return;
         readyRef.current = true;
         // 以编辑器当前内容为准：Vditor IR 的 getValue() 是 Lute 的往返转换（行尾
         // 归一化、补末尾换行等），且初始化期间用户的输入也会体现在这里。

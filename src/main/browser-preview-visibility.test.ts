@@ -309,4 +309,14 @@ describe("preview tab visibility contract", () => {
     controller.dispose();
     expect(view.webContents.session.removeListener).toHaveBeenCalledWith("will-download", registeredListener);
   });
+
+  it("关闭最后一个后台标签后立即销毁闲置的 backgroundHost 合成窗口", async () => {
+    const controller = makeController();
+    controller.ensureTab("bg-only", { background: true });
+    expect(hoisted.bgHosts).toHaveLength(1);
+    const host = hoisted.bgHosts[0]!;
+    await controller.handle({ type: "close", tabId: "bg-only" });
+    expect(host.destroy).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
 });

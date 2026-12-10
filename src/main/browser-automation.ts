@@ -1884,7 +1884,8 @@ export class BrowserAutomationController {
    */
   private ensureDialogWatch(tabId: string, contents: WebContents): void {
     if (contents.isDestroyed()) return;
-    if (!this.dialogListenerContents.has(contents)) {
+    const newlyAttached = !this.dialogListenerContents.has(contents);
+    if (newlyAttached) {
       // 监听器随 WebContents 销毁自动失效（debugger detach），无需手动 off。
       // 同一个监听同时承接弹窗自动应答与低频错误日志（Log.entryAdded / Runtime.exceptionThrown）。
       try {
@@ -1921,7 +1922,8 @@ export class BrowserAutomationController {
         return;
       }
     }
-    if (this.dialogWatchTabs.has(tabId)) return;
+    // 休眠后唤醒的新 WebContents 必须重新 Page.enable / Log.enable，不能被旧 tabId 标记挡掉。
+    if (!newlyAttached && this.dialogWatchTabs.has(tabId)) return;
     this.dialogWatchTabs.add(tabId);
     // 不回包不是失败信号（无文档时必然不回包），所以既不等也不因超时清标记：
     // 把逾期结果吞掉，避免 unhandled rejection。Log.enable 同口径，低频只推 error 级日志。
@@ -1955,6 +1957,7 @@ export class BrowserAutomationController {
     // 回执很可能取不到这条记录，而那正是最需要它的时刻（「弹窗阻塞」还是「页面
     // 卡死」）。
     const notes = this.pendingDialogs.get(tabId) ?? [];
+    if (notes.length >= 20) notes.shift();
     notes.push({ type, message: message.slice(0, 200), accepted: true });
     this.pendingDialogs.set(tabId, notes);
     try {
@@ -2043,7 +2046,7 @@ export class BrowserAutomationController {
     return planned.filter((tabId) => this.preview.hibernateTab(tabId));
   }
 
-  private closeAutomationTab(tabId: string): void {
+  private clearTabState(tabId: string): void {
     this.tabRefs.delete(tabId);
     this.tabJevNodes.delete(tabId);
     this.tabJevOptions.delete(tabId);
@@ -2060,6 +2063,11 @@ export class BrowserAutomationController {
     this.tabLockOwners.delete(tabId);
     this.tabQueueTails.delete(tabId);
     this.tabQueueDepth.delete(tabId);
+    this.cancelRequests.delete(tabId);
+  }
+
+  private closeAutomationTab(tabId: string): void {
+    this.clearTabState(tabId);
     void this.preview.handle({ type: "close", tabId });
   }
 
@@ -3310,17 +3318,26 @@ export class BrowserAutomationController {
         try { if (check()) { resolve(true); return; } } catch (error) { /* ignore */ }
         let settled = false;
         let observer = null;
+        let throttleTimer = null;
         const finish = (value) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
+          if (throttleTimer !== null) clearTimeout(throttleTimer);
           clearInterval(fallback);
           try { observer && observer.disconnect(); } catch (error) { /* ignore */ }
           resolve(value);
         };
         const probe = () => { try { if (check()) finish(true); } catch (error) { /* ignore */ } };
+        const onMutate = () => {
+          if (settled || throttleTimer !== null) return;
+          throttleTimer = setTimeout(() => {
+            throttleTimer = null;
+            if (!settled) probe();
+          }, 50);
+        };
         try {
-          observer = new MutationObserver(probe);
+          observer = new MutationObserver(onMutate);
           observer.observe(document.documentElement || document, { childList: true, subtree: true, attributes: true, characterData: true });
         } catch (error) { /* fallback interval covers it */ }
         const fallback = setInterval(probe, 200);
@@ -3522,12 +3539,10 @@ export class BrowserAutomationController {
       case "close": {
         if (!targetTabId) throw new Error("请提供要关闭的 tabId（用 browser_tabs list 查看）");
         await this.preview.handle({ type: "close", tabId: targetTabId });
-        this.tabRefs.delete(targetTabId);
-        this.tabJevNodes.delete(targetTabId);
-        this.tabJevOptions.delete(targetTabId);
-        this.downloadDirs.delete(targetTabId);
-        this.pendingDownloads.delete(targetTabId);
-        if (this.sessionTabs.get(sessionKey) === targetTabId) this.sessionTabs.delete(sessionKey);
+        this.clearTabState(targetTabId);
+        for (const [boundSession, boundTab] of [...this.sessionTabs]) {
+          if (boundTab === targetTabId) this.sessionTabs.delete(boundSession);
+        }
         if (this.backgroundSessions.has(sessionKey)) this.emitBackgroundSessions();
         const remaining: BrowserTabSummary[] = this.preview.tabIds().map((id) => {
           const state = this.preview.snapshot(id);
