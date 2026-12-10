@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
@@ -71,6 +71,119 @@ describe("bundled-gallery", () => {
         expect(pageIds.has(match[1]!)).toBe(true);
       }
     }
+  });
+
+  it("从仓库 resources/gallery 加载内置图卡桌宠并校验 6 态素材与状态联动引擎", () => {
+    const bundledDir = resolve(process.cwd(), "resources", "gallery");
+    const apps = loadBundledGalleryApps(bundledDir);
+    const petApp = apps.find((item) => item.id === "builtin-tuka-pet");
+    expect(petApp).toBeDefined();
+    expect(petApp!.builtin).toBe(true);
+    expect(petApp!.kind).toBe("panel");
+    expect(petApp!.entry).toBe("index.html");
+    expect(petApp!.panel).toEqual({ mode: "pet", width: 240, height: 270, alwaysOnTop: true });
+    expect(petApp!.thumb).toBe(`${BUNDLED_GALLERY_THUMB_PREFIX}tuka-pet/cover.webp`);
+
+    const thumb = readBundledGalleryThumb(bundledDir, petApp!.thumb!);
+    expect(thumb).toBeDefined();
+    expect(thumb!.mime).toBe("image/webp");
+    expect(thumb!.data.byteLength).toBeGreaterThan(1024);
+
+    // 校验 state-engine.js 可正常执行且全部 6 态精灵文件齐备
+    const sandbox: { window: Record<string, unknown>; globalThis?: Record<string, unknown> } = { window: {} };
+    sandbox.globalThis = sandbox.window;
+    vm.runInNewContext(readFileSync(join(petApp!.workspace, "state-engine.js"), "utf8"), sandbox);
+    const engine = sandbox.window.TuKaPetEngine as {
+      PET_STATES: string[];
+      STATE_META: Record<string, { sprite: string }>;
+      createTracker: (now: number) => Record<string, unknown>;
+      derivePetState: (
+        payload: Record<string, unknown> | null,
+        tracker: Record<string, unknown>,
+        options: Record<string, unknown>,
+        now: number
+      ) => { state: string; headline: string; urgent: boolean; nextTracker: Record<string, unknown> };
+    };
+    expect(engine).toBeDefined();
+    expect(engine.PET_STATES).toEqual(["idle", "thinking", "running", "done", "error", "sleep"]);
+    for (const st of engine.PET_STATES) {
+      expect(existsSync(join(petApp!.workspace, engine.STATE_META[st]!.sprite))).toBe(true);
+    }
+
+    const t0 = 1_700_000_000_000;
+    const opts = { sleepAfterMs: 300_000, manualState: "auto", forceSleep: false };
+    let tracker = engine.createTracker(t0);
+
+    // 1. 默认空闲待机
+    const rIdle = engine.derivePetState({ live: [], sessions: [] }, tracker, opts, t0 + 1_000);
+    expect(rIdle.state).toBe("idle");
+    tracker = rIdle.nextTracker;
+
+    // 2. 正在思考（busy 且无正在执行的工具）
+    const rThink = engine.derivePetState(
+      {
+        activeSessionId: "s1",
+        live: [{ sessionId: "s1", title: "重构主题", busy: true, status: "正在思考", currentTools: [], todos: [], todoSummary: { total: 0, completed: 0, inProgress: 0 }, updatedAt: t0 + 2_000 }],
+        sessions: []
+      },
+      tracker,
+      opts,
+      t0 + 2_000
+    );
+    expect(rThink.state).toBe("thinking");
+    tracker = rThink.nextTracker;
+
+    // 3. 执行工具（currentTools 非空）
+    const rRun = engine.derivePetState(
+      {
+        activeSessionId: "s1",
+        live: [{ sessionId: "s1", title: "重构主题", busy: true, status: "运行中", startedAt: t0 + 2_000, currentTools: [{ id: "t1", name: "bash", startedAt: t0 + 3_000 }], todos: [], todoSummary: { total: 3, completed: 1, inProgress: 1 }, updatedAt: t0 + 5_000 }],
+        sessions: []
+      },
+      tracker,
+      opts,
+      t0 + 5_000
+    );
+    expect(rRun.state).toBe("running");
+    expect(rRun.headline).toContain("终端命令");
+    tracker = rRun.nextTracker;
+
+    // 4. 权限等待优先切入 error/提醒
+    const rPerm = engine.derivePetState(
+      {
+        activeSessionId: "s1",
+        pendingPermissions: 1,
+        live: [{ sessionId: "s1", title: "重构主题", busy: true, status: "运行中", currentTools: [{ id: "t1", name: "bash", startedAt: t0 + 3_000 }], todos: [], todoSummary: { total: 0, completed: 0, inProgress: 0 }, updatedAt: t0 + 6_000 }],
+        sessions: []
+      },
+      tracker,
+      opts,
+      t0 + 6_000
+    );
+    expect(rPerm.state).toBe("error");
+    expect(rPerm.urgent).toBe(true);
+    tracker = rPerm.nextTracker;
+
+    // 5. 回合完成 → 切入 done 庆祝 10s → 之后回到 idle → 超过 5 分钟进入 sleep
+    const rDone = engine.derivePetState(
+      {
+        activeSessionId: "s1",
+        live: [{ sessionId: "s1", title: "重构主题", busy: false, status: "空闲", currentTools: [], todos: [], todoSummary: { total: 0, completed: 0, inProgress: 0 }, updatedAt: t0 + 8_000 }],
+        sessions: [{ id: "s1", title: "重构主题", completedOutcome: "completed", completedAt: t0 + 8_000 }]
+      },
+      tracker,
+      opts,
+      t0 + 8_000
+    );
+    expect(rDone.state).toBe("done");
+    tracker = rDone.nextTracker;
+
+    const rAfterDone = engine.derivePetState({ live: [], sessions: [] }, tracker, opts, t0 + 25_000);
+    expect(rAfterDone.state).toBe("idle");
+    tracker = rAfterDone.nextTracker;
+
+    const rSleep = engine.derivePetState({ live: [], sessions: [] }, tracker, opts, t0 + 320_000);
+    expect(rSleep.state).toBe("sleep");
   });
 
   it("拒绝越界路径、非法扩展名与损坏条目", () => {

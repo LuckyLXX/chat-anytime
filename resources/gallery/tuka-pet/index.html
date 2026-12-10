@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>图卡桌面宠物 · TuKa Pet</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-state="idle">
+  <main class="pet-root" id="petRoot">
+    <!-- 顶部状态气泡（按住可拖动整窗，右侧按钮唤回主界面） -->
+    <div class="bubble-wrap">
+      <div class="bubble" id="statusBubble" title="按住拖动桌宠位置">
+        <span class="bubble-led" aria-hidden="true"></span>
+        <div class="bubble-text">
+          <div class="bubble-top" id="bubbleHeadline">工坊就绪 · 双击回主窗</div>
+          <div class="bubble-sub" id="bubbleDetail">随时待命，有活喊我～</div>
+        </div>
+        <button class="bubble-go" id="btnBubbleMain" type="button" title="唤回 ChatAnyTime 主界面" aria-label="唤回主界面">↗</button>
+      </div>
+    </div>
+
+    <!-- 中央图卡立绘舞台（点击戳一戳 / 双击回主界面 / 右键开控制台） -->
+    <div class="stage" id="petStage" title="单击戳图卡 · 双击回主界面 · 右键打开控制台">
+      <div class="aura" aria-hidden="true"></div>
+      <div class="mascot-shell" id="mascotShell">
+        <img class="mascot-img" id="mascotImg" src="./assets/tuka-idle.webp" alt="图卡（TuKa）" draggable="false" />
+      </div>
+      <div class="todo-pill" id="todoPill" hidden>0/0</div>
+    </div>
+
+    <!-- 底部悬浮快控栏（悬停显现） -->
+    <div class="dock" id="petDock" role="toolbar" aria-label="图卡快捷控制">
+      <div class="drag-grip" title="按住拖动桌宠" aria-label="拖动桌宠">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+          <circle cx="3.5" cy="2.5" r="1.1" /><circle cx="8.5" cy="2.5" r="1.1" />
+          <circle cx="3.5" cy="6" r="1.1" /><circle cx="8.5" cy="6" r="1.1" />
+          <circle cx="3.5" cy="9.5" r="1.1" /><circle cx="8.5" cy="9.5" r="1.1" />
+        </svg>
+      </div>
+      <span class="dock-sep" aria-hidden="true"></span>
+      <button class="dock-btn" id="btnMain" type="button" title="唤回 ChatAnyTime 主界面">主窗</button>
+      <button class="dock-btn" id="btnSize" type="button" title="切换桌宠尺寸（小 / 中 / 大）">中</button>
+      <button class="dock-btn" id="btnNap" type="button" title="让图卡小憩 / 唤醒">小憩</button>
+      <button class="dock-btn" id="btnMenu" type="button" title="状态试看与偏好设置">⚙</button>
+      <button class="dock-btn danger" id="btnClose" type="button" title="关闭图卡桌面宠物" aria-label="关闭">×</button>
+    </div>
+
+    <!-- 控制台浮层 -->
+    <section class="sheet" id="controlSheet" hidden aria-label="图卡控制台">
+      <div class="sheet-head">
+        <div class="sheet-title">
+          <span>图卡控制台</span>
+          <span class="sheet-conn" id="connBadge">连接中</span>
+        </div>
+        <button class="sheet-close" id="btnSheetClose" type="button" aria-label="收起控制台">×</button>
+      </div>
+
+      <div>
+        <div class="sec-label">
+          <span>表情联动 · <em id="liveCountLabel">0 个运行中</em></span>
+          <button class="chip-btn auto-pill is-selected" data-manual="auto" type="button">⚡ 自动</button>
+        </div>
+        <div class="state-grid">
+          <button class="chip-btn" data-manual="idle" type="button">待机</button>
+          <button class="chip-btn" data-manual="thinking" type="button">思考</button>
+          <button class="chip-btn" data-manual="running" type="button">执行</button>
+          <button class="chip-btn" data-manual="done" type="button">完工</button>
+          <button class="chip-btn" data-manual="error" type="button">提醒</button>
+          <button class="chip-btn" data-manual="sleep" type="button">小憩</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-label"><span>窗口尺寸</span></div>
+        <div class="row-inline">
+          <button class="chip-btn" data-size="sm" type="button">小 S</button>
+          <button class="chip-btn is-selected" data-size="md" type="button">中 M</button>
+          <button class="chip-btn" data-size="lg" type="button">大 L</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-label"><span>自动休眠</span></div>
+        <div class="row-4">
+          <button class="chip-btn" data-sleep="60000" type="button">1分</button>
+          <button class="chip-btn is-selected" data-sleep="300000" type="button">5分</button>
+          <button class="chip-btn" data-sleep="900000" type="button">15分</button>
+          <button class="chip-btn" data-sleep="0" type="button">关闭</button>
+        </div>
+      </div>
+
+      <button class="toggle-row" id="btnQuietToggle" type="button">
+        <span>空闲时自动隐藏气泡</span>
+        <span class="toggle-pill" id="quietLabel">关</span>
+      </button>
+
+      <div class="sheet-actions">
+        <button class="btn-primary" id="btnSheetMain" type="button">↗ 唤回主界面</button>
+        <button class="btn-danger" id="btnSheetClosePet" type="button">关闭</button>
+      </div>
+    </section>
+  </main>
+
+  <script src="./state-engine.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

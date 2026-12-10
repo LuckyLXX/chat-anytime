@@ -382,10 +382,21 @@ const REQUIRED_GALLERY = [
   'chatanytime-docs/styles.css',
   'chatanytime-docs/app.js',
   'chatanytime-docs/docs-data.js',
-  'chatanytime-docs/cover.svg'
+  'chatanytime-docs/cover.svg',
+  'tuka-pet/index.html',
+  'tuka-pet/styles.css',
+  'tuka-pet/state-engine.js',
+  'tuka-pet/app.js',
+  'tuka-pet/cover.webp',
+  'tuka-pet/assets/tuka-idle.webp',
+  'tuka-pet/assets/tuka-thinking.webp',
+  'tuka-pet/assets/tuka-running.webp',
+  'tuka-pet/assets/tuka-done.webp',
+  'tuka-pet/assets/tuka-error.webp',
+  'tuka-pet/assets/tuka-sleep.webp'
 ]
 
-check('内置作品（产品说明手册）资产齐备', () => {
+check('内置作品（产品说明手册与图卡桌宠）资产齐备', () => {
   const galleryDir = path.join(UNPACKED, 'resources', 'gallery')
   assert(fs.existsSync(galleryDir), `缺少 ${galleryDir}`)
   const missing = REQUIRED_GALLERY.filter((p) => !fs.existsSync(path.join(galleryDir, ...p.split('/'))))
@@ -393,6 +404,31 @@ check('内置作品（产品说明手册）资产齐备', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(galleryDir, 'manifest.json'), 'utf8'))
   assert(Array.isArray(manifest.apps) && manifest.apps.length > 0, 'manifest.json 缺少 apps 声明')
   return `${manifest.apps.length} 个内置作品，${REQUIRED_GALLERY.length} 个关键文件齐备`
+})
+
+const REQUIRED_THEMES = [
+  'tuka-workshop/theme.css',
+  'tuka-workshop/wallpaper-light.webp',
+  'tuka-workshop/wallpaper-dark.webp',
+  'tuka-workshop/assets/tuka-composer-peek-light.webp',
+  'tuka-workshop/assets/tuka-composer-peek-dark.webp',
+  'tuka-workshop/assets/tuka-wing-cat.webp',
+  'tuka-workshop/assets/tuka-wing-tower.webp',
+  'tuka-workshop/assets/tuka-wing-ring.svg',
+  'tuka-workshop/assets/tuka-wing-right-hud.svg',
+  'tuka-workshop/assets/tuka-sidebar-sleep-light.webp',
+  'tuka-workshop/assets/tuka-sidebar-sleep-dark.webp',
+  'tuka-workshop/assets/corner-tl.svg',
+  'tuka-workshop/assets/tuka-paw-stamp.svg',
+  'tuka-workshop/assets/tuka-ear-tag.svg'
+]
+
+check('内置官方主题（图卡工坊）资产齐备', () => {
+  const themesDir = path.join(UNPACKED, 'resources', 'themes')
+  assert(fs.existsSync(themesDir), `缺少 ${themesDir}`)
+  const missing = REQUIRED_THEMES.filter((p) => !fs.existsSync(path.join(themesDir, ...p.split('/'))))
+  assert(missing.length === 0, `缺少：${missing.join(', ')}`)
+  return `${REQUIRED_THEMES.length} 个关键主题文件齐备`
 })
 
 check('资产里没有 __pycache__ / .pyc 残留', () => {

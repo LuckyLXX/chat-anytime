@@ -13,6 +13,22 @@
         "height": 800
       },
       "tags": ["官方文档", "快速开始", "使用手册"]
+    },
+    {
+      "id": "builtin-tuka-pet",
+      "title": "图卡桌面宠物",
+      "description": "ChatAnyTime 官方吉祥物「图卡」透明无边框桌面伴侣：SSE 实时联动全会话状态，自动切换待机 / 思考 / 执行工具 / 完工庆祝 / 报错或待审批提醒 / 久置小憩 6 种表情，支持多档缩放与一键唤回主界面。",
+      "kind": "panel",
+      "dir": "tuka-pet",
+      "entry": "index.html",
+      "thumb": "cover.webp",
+      "panel": {
+        "mode": "pet",
+        "width": 240,
+        "height": 270,
+        "alwaysOnTop": true
+      },
+      "tags": ["官方内置", "桌面宠物", "状态联动", "图卡"]
     }
   ]
 }

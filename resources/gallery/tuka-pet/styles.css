@@ -1,0 +1,658 @@
+/* ============================================================================
+ * 图卡桌面宠物 · TuKa Pet（panel.mode = "pet" 透明无边框浮窗）
+ *   · 透明背景，零滚动条，自适应 S (196×224) / M (240×270) / L (296×332)
+ *   · 拖动区严格分区：气泡头部 + 底部抓手标 -webkit-app-region: drag；
+ *     图卡主体与所有按钮标 no-drag，保证点击 / 双击 / 右键 / hover 100% 灵敏。
+ * ========================================================================== */
+
+:root {
+  --tk-blue: #2f80f7;
+  --tk-mint: #2bd48f;
+  --tk-coral: #ff6b7a;
+  --tk-amber: #fbbf24;
+  --tk-sleep: #818cf8;
+  --tk-glass: rgba(11, 18, 32, 0.88);
+  --tk-glass-strong: rgba(9, 15, 27, 0.95);
+  --tk-border: rgba(148, 163, 184, 0.24);
+  --tk-text: #f1f5f9;
+  --tk-muted: #94a3b8;
+  --tk-accent: #2bd48f;
+  --tk-accent-soft: rgba(43, 212, 143, 0.22);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: var(--tk-text);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 态色令牌 */
+body[data-state="idle"] {
+  --tk-accent: #38bdf8;
+  --tk-accent-soft: rgba(56, 189, 248, 0.22);
+}
+body[data-state="thinking"] {
+  --tk-accent: #60a5fa;
+  --tk-accent-soft: rgba(47, 128, 247, 0.28);
+}
+body[data-state="running"] {
+  --tk-accent: #2bd48f;
+  --tk-accent-soft: rgba(43, 212, 143, 0.30);
+}
+body[data-state="done"] {
+  --tk-accent: #34d399;
+  --tk-accent-soft: rgba(52, 211, 153, 0.32);
+}
+body[data-state="error"] {
+  --tk-accent: #ff6b7a;
+  --tk-accent-soft: rgba(255, 107, 122, 0.34);
+}
+body[data-state="sleep"] {
+  --tk-accent: #94a3b8;
+  --tk-accent-soft: rgba(129, 140, 248, 0.22);
+}
+
+.pet-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 8px 8px;
+  gap: 2px;
+}
+
+/* ==================== 顶部状态气泡（整条可拖动，右侧按钮 no-drag） ==================== */
+.bubble-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  min-height: 44px;
+  align-items: flex-end;
+  z-index: 5;
+}
+
+.bubble {
+  position: relative;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 6px 9px;
+  border-radius: 13px;
+  background: var(--tk-glass);
+  border: 1px solid color-mix(in srgb, var(--tk-accent) 44%, rgba(255, 255, 255, 0.14));
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  -webkit-app-region: drag;
+  cursor: grab;
+  transition: opacity 0.22s ease, transform 0.22s ease, border-color 0.22s ease;
+}
+
+.bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--tk-glass);
+  border-right: 1px solid color-mix(in srgb, var(--tk-accent) 44%, rgba(255, 255, 255, 0.14));
+  border-bottom: 1px solid color-mix(in srgb, var(--tk-accent) 44%, rgba(255, 255, 255, 0.14));
+}
+
+body.quiet-bubble[data-state="idle"]:not(.is-hovered):not(.has-quip):not(.sheet-open) .bubble,
+body.quiet-bubble[data-state="sleep"]:not(.is-hovered):not(.has-quip):not(.sheet-open) .bubble {
+  opacity: 0;
+  transform: translateY(4px) scale(0.96);
+  pointer-events: none;
+}
+
+.bubble-led {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--tk-accent);
+  box-shadow: 0 0 8px var(--tk-accent);
+}
+
+body[data-state="running"] .bubble-led,
+body[data-state="thinking"] .bubble-led,
+body[data-state="error"] .bubble-led {
+  animation: ledPulse 1.3s ease-in-out infinite;
+}
+
+.bubble-text {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.bubble-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--tk-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bubble-sub {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--tk-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bubble-go {
+  -webkit-app-region: no-drag;
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tk-text);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.bubble-go:hover {
+  background: var(--tk-accent);
+  color: #06101c;
+}
+
+body[data-state="error"] .bubble {
+  animation: urgentGlow 1.6s ease-in-out infinite;
+}
+
+/* ==================== 中央图卡立绘舞台（no-drag 保持交互灵敏） ==================== */
+.stage {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+}
+
+.aura {
+  position: absolute;
+  bottom: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 68%;
+  height: 22px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, var(--tk-accent-soft) 0%, rgba(4, 10, 20, 0.36) 52%, transparent 76%);
+  filter: blur(4px);
+  pointer-events: none;
+  transition: background 0.3s ease, transform 0.3s ease, opacity 0.3s ease;
+}
+
+.mascot-shell {
+  position: relative;
+  width: min(84%, 174px);
+  height: 100%;
+  max-height: 174px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  transform-origin: center bottom;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage:hover .mascot-shell {
+  transform: translateY(-2px) scale(1.025);
+}
+
+.mascot-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  filter: drop-shadow(0 6px 12px rgba(4, 10, 22, 0.42));
+  pointer-events: none;
+  transform-origin: center bottom;
+  will-change: transform;
+}
+
+/* 6 态专属微动效 */
+body[data-state="idle"] .mascot-img {
+  animation: idleFloat 3.6s ease-in-out infinite;
+}
+body[data-state="thinking"] .mascot-img {
+  animation: thinkSway 2.8s ease-in-out infinite;
+}
+body[data-state="running"] .mascot-img {
+  animation: runType 0.52s ease-in-out infinite;
+}
+body[data-state="done"] .mascot-img {
+  animation: doneBounce 0.9s ease-in-out infinite;
+}
+body[data-state="error"] .mascot-img {
+  animation: errorAlert 1.4s ease-in-out infinite;
+}
+body[data-state="sleep"] .mascot-img {
+  animation: sleepBreathe 4.6s ease-in-out infinite;
+}
+
+.mascot-shell.is-poked .mascot-img {
+  animation: pokeSquish 0.42s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
+}
+
+/* 待办微型进度胶囊（仅在有 todo 时紧贴图卡底缘展示） */
+.todo-pill {
+  position: absolute;
+  bottom: 2px;
+  right: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(11, 18, 32, 0.86);
+  border: 1px solid rgba(43, 212, 143, 0.45);
+  color: #86efac;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  pointer-events: none;
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.35);
+}
+.todo-pill[hidden] {
+  display: none;
+}
+
+/* ==================== 底部悬浮快控栏（悬停显现，含专属拖动手柄） ==================== */
+.dock {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 999px;
+  background: var(--tk-glass);
+  border: 1px solid var(--tk-border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  z-index: 6;
+}
+
+body.is-hovered .dock,
+body.sheet-open .dock,
+body[data-state="error"] .dock,
+.dock:hover,
+.dock:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+.drag-grip {
+  -webkit-app-region: drag;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: var(--tk-muted);
+  cursor: grab;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.drag-grip:hover {
+  color: var(--tk-text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.dock-btn {
+  -webkit-app-region: no-drag;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.dock-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.dock-btn.is-active {
+  background: rgba(43, 212, 143, 0.2);
+  color: #6ee7b7;
+}
+
+.dock-btn.danger:hover {
+  background: rgba(255, 107, 122, 0.24);
+  color: #fecdd3;
+}
+
+.dock-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(148, 163, 184, 0.24);
+  margin: 0 1px;
+}
+
+/* ==================== 控制台浮层（窗口内自适应，绝不裁切溢出） ==================== */
+.sheet {
+  position: absolute;
+  inset: 5px;
+  border-radius: 15px;
+  background: var(--tk-glass-strong);
+  border: 1px solid rgba(100, 116, 139, 0.42);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  padding: 8px 9px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  z-index: 20;
+  -webkit-app-region: no-drag;
+  overflow-y: auto;
+}
+
+.sheet[hidden] {
+  display: none;
+}
+
+.sheet::-webkit-scrollbar {
+  width: 4px;
+}
+.sheet::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 4px;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  -webkit-app-region: drag;
+  cursor: grab;
+}
+
+.sheet-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.sheet-conn {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: rgba(43, 212, 143, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(43, 212, 143, 0.34);
+}
+
+.sheet-close {
+  -webkit-app-region: no-drag;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  cursor: pointer;
+  font-size: 13px;
+  display: grid;
+  place-items: center;
+}
+.sheet-close:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
+.sec-label {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-bottom: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.state-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+}
+
+.chip-btn {
+  border: 1px solid rgba(71, 85, 105, 0.6);
+  background: rgba(22, 34, 53, 0.85);
+  color: #cbd5e1;
+  border-radius: 7px;
+  padding: 3px 4px;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.chip-btn:hover {
+  border-color: rgba(47, 128, 247, 0.65);
+  color: #fff;
+}
+
+.chip-btn.is-selected {
+  background: linear-gradient(135deg, rgba(47, 128, 247, 0.28), rgba(43, 212, 143, 0.26));
+  border-color: rgba(43, 212, 143, 0.72);
+  color: #ecfdf5;
+}
+
+.sec-label em {
+  font-style: normal;
+  color: #64748b;
+  font-weight: 600;
+}
+
+.auto-pill {
+  padding: 2px 7px;
+  font-size: 9.5px;
+  border-radius: 999px;
+}
+
+.row-inline {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 3px;
+}
+
+.row-4 {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: rgba(22, 34, 53, 0.72);
+  border: 1px solid rgba(51, 65, 85, 0.65);
+  font-size: 10px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.toggle-pill {
+  font-size: 9.5px;
+  font-weight: 700;
+  color: #6ee7b7;
+}
+
+.sheet-actions {
+  margin-top: auto;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px;
+}
+
+.btn-primary {
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 8px;
+  background: linear-gradient(135deg, #2f80f7 0%, #2bd48f 100%);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-primary:hover {
+  filter: brightness(1.08);
+}
+
+.btn-danger {
+  border: 1px solid rgba(255, 107, 122, 0.45);
+  border-radius: 8px;
+  padding: 5px 8px;
+  background: rgba(255, 107, 122, 0.14);
+  color: #fda4af;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.btn-danger:hover {
+  background: rgba(255, 107, 122, 0.28);
+  color: #ffe4e6;
+}
+
+/* ==================== 小号 S / 大号 L 尺寸微调 ==================== */
+@media (max-width: 210px) {
+  .pet-root { padding: 4px 6px 6px; }
+  .bubble { padding: 4px 6px 4px 7px; border-radius: 10px; }
+  .bubble-top { font-size: 10px; }
+  .bubble-sub { display: none; }
+  .bubble-go { width: 19px; height: 19px; font-size: 11px; }
+  .mascot-shell { max-height: 140px; }
+  .dock { padding: 2px 4px; gap: 2px; }
+  .dock-btn, .drag-grip { height: 21px; min-width: 21px; font-size: 10px; padding: 0 4px; }
+}
+
+@media (min-width: 270px) {
+  .pet-root { padding: 8px 10px 10px; }
+  .bubble { padding: 7px 10px 7px 11px; border-radius: 14px; }
+  .bubble-top { font-size: 12px; }
+  .bubble-sub { font-size: 10.5px; }
+  .mascot-shell { max-height: 214px; }
+}
+
+/* ==================== 关键帧动画 ==================== */
+@keyframes idleFloat {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  50% { transform: translateY(-4px) scaleY(1.015); }
+}
+
+@keyframes thinkSway {
+  0%, 100% { transform: translateY(0) rotate(-1.5deg); }
+  50% { transform: translateY(-3px) rotate(1.8deg); }
+}
+
+@keyframes runType {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-3px) scale(1.02, 0.985); }
+}
+
+@keyframes doneBounce {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  35% { transform: translateY(-9px) scale(0.98, 1.03); }
+  65% { transform: translateY(0) scale(1.04, 0.96); }
+}
+
+@keyframes errorAlert {
+  0%, 72%, 100% { transform: translateX(0) rotate(0deg); }
+  78% { transform: translateX(-3px) rotate(-2.2deg); }
+  84% { transform: translateX(3px) rotate(2.2deg); }
+  90% { transform: translateX(-2px) rotate(-1.2deg); }
+  95% { transform: translateX(2px) rotate(1.2deg); }
+}
+
+@keyframes sleepBreathe {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(1px) scale(1.025, 0.975); }
+}
+
+@keyframes pokeSquish {
+  0% { transform: scale(1, 1); }
+  30% { transform: scale(1.08, 0.90); }
+  65% { transform: scale(0.96, 1.05); }
+  100% { transform: scale(1, 1); }
+}
+
+@keyframes ledPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.84); }
+}
+
+@keyframes urgentGlow {
+  0%, 100% { box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), 0 0 0 0 rgba(255, 107, 122, 0.35); }
+  50% { box-shadow: 0 8px 22px rgba(0, 0, 0, 0.38), 0 0 0 5px rgba(255, 107, 122, 0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mascot-img,
+  .bubble-led,
+  .bubble {
+    animation: none !important;
+  }
+}
