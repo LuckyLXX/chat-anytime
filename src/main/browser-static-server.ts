@@ -6,7 +6,8 @@
 // workspace files by guessing the address.
 
 import { randomUUID } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +62,7 @@ export class BrowserStaticServer {
   private readonly immutableAssets = new Map<string, string>();
   private startError: string | undefined;
   private starting: Promise<void> | undefined;
+  private disposed = false;
 /**
  * 面板作品的虚拟端点；未注册时该路径回 404（不是抛错）。
  *
@@ -147,6 +149,7 @@ export class BrowserStaticServer {
   }
 
   dispose(): void {
+    this.disposed = true;
     const server = this.server;
     this.server = undefined;
     this.port = 0;
@@ -155,7 +158,10 @@ export class BrowserStaticServer {
     this.roots.clear();
     this.rootIndex.clear();
     this.immutableAssets.clear();
-    if (server) server.close();
+    if (server) {
+      server.close();
+      server.closeAllConnections?.();
+    }
   }
 
   private mount(root: string): number {
@@ -171,6 +177,7 @@ export class BrowserStaticServer {
   private ensureRunning(): Promise<void> {
     if (this.server) return Promise.resolve();
     if (this.starting) return this.starting;
+    this.disposed = false;
     this.startError = undefined;
     this.token = randomUUID().replace(/-/gu, "").slice(0, 16);
     const server = createServer((request, response) => {
@@ -188,6 +195,13 @@ export class BrowserStaticServer {
       // Ephemeral port on the loopback interface only — never reachable from
       // other machines, and the URL path carries a per-run token anyway.
       server.listen(0, "127.0.0.1", () => {
+        if (this.disposed) {
+          server.close();
+          server.closeAllConnections?.();
+          this.starting = undefined;
+          rejectStart(new Error("本地预览服务已关闭"));
+          return;
+        }
         const address = server.address();
         if (address && typeof address === "object") this.port = address.port;
         this.server = server;
@@ -196,6 +210,35 @@ export class BrowserStaticServer {
       });
     });
     return this.starting;
+  }
+
+  private async streamFile(
+    request: IncomingMessage,
+    response: ServerResponse,
+    filePath: string,
+    headers: Record<string, string | number>,
+    notFoundMessage: string
+  ): Promise<void> {
+    const fileInfo = await stat(filePath).catch(() => undefined);
+    if (!fileInfo || !fileInfo.isFile()) {
+      respond(response, 404, notFoundMessage);
+      return;
+    }
+    response.writeHead(200, { ...headers, "Content-Length": fileInfo.size });
+    if (request.method === "HEAD") {
+      response.end();
+      return;
+    }
+    const stream = createReadStream(filePath);
+    const cleanup = (): void => {
+      if (!stream.destroyed) stream.destroy();
+    };
+    response.once("close", cleanup);
+    stream.once("error", () => {
+      if (!response.headersSent) respond(response, 500, "本地文件读取失败");
+      else if (!response.writableEnded) response.destroy();
+    });
+    stream.pipe(response);
   }
 
   private async handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -213,19 +256,19 @@ export class BrowserStaticServer {
           respond(response, 404, "本地资产不存在");
           return;
         }
-        const body = await readFile(assetFile).catch(() => undefined);
-        if (!body) {
-          respond(response, 404, "本地资产不可读");
-          return;
-        }
         const type = staticMimeType(assetFile) ?? "application/octet-stream";
-        response.writeHead(200, {
-          "Content-Type": type,
-          "Cache-Control": "public, max-age=31536000, immutable",
-          "Access-Control-Allow-Origin": "*",
-          "X-Content-Type-Options": "nosniff"
-        });
-        response.end(request.method === "HEAD" ? undefined : body);
+        await this.streamFile(
+          request,
+          response,
+          assetFile,
+          {
+            "Content-Type": type,
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "Access-Control-Allow-Origin": "*",
+            "X-Content-Type-Options": "nosniff"
+          },
+          "本地资产不可读"
+        );
         return;
       }
       const match = /^\/w\/([0-9a-f]{16})\/(\d+)(\/.*)?$/u.exec(url.pathname);
@@ -261,14 +304,14 @@ export class BrowserStaticServer {
         respond(response, 403, "路径越出预览目录");
         return;
       }
-      const body = await readFile(real).catch(() => undefined);
-      if (!body) {
-        respond(response, 404, `文件不存在：${rel}`);
-        return;
-      }
       const type = staticMimeType(real) ?? "application/octet-stream";
-      response.writeHead(200, { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-      response.end(body);
+      await this.streamFile(
+        request,
+        response,
+        real,
+        { "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" },
+        `文件不存在：${rel}`
+      );
     } catch (error) {
       respond(response, 500, `本地预览失败：${error instanceof Error ? error.message : String(error)}`);
     }

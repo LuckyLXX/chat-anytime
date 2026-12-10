@@ -271,4 +271,21 @@ describe("自托管作品市场服务端 ↔ 桌面端真实 HTTP 端到端闭�
     const badBytes = await badZip.generateAsync({ type: "nodebuffer" });
     await expect(marketUploadPackage(baseUrl, badBytes, { overwrite: true })).rejects.toThrow("本机绝对路径");
   });
+
+  it("流式解压在超限时立即中止，拒绝压缩炸弹式作品包", async () => {
+    const { verifyCatappBuffer } = await import("../../services/gallery-market-server/src/package-verify.mjs");
+    const ws = tempDir("bomb-ws-");
+    writeFileSync(join(ws, "index.html"), "A".repeat(64 * 1024), "utf8");
+    const bombOut = join(tempDir("bomb-out-"), "zip-bomb-1.0.0.catapp");
+    await exportGalleryPackage({
+      app: { id: "bomb-1", title: "Zip Bomb", kind: "file", workspace: ws, entry: "index.html", createdAt: 1, updatedAt: 1 },
+      options: { appId: "bomb-1", slug: "zip-bomb", version: "1.0.0", title: "Zip Bomb" },
+      outputPath: bombOut,
+      thumbsDir: tempDir("bomb-thumbs-")
+    });
+    const compressed = readFileSync(bombOut);
+    expect(compressed.length).toBeLessThan(8 * 1024);
+    // 给 verifyCatappBuffer 设 16KB 总上限：包体仅 ~1KB 可过压缩上限，但解压流在 16KB 处立即截停拒绝
+    await expect(verifyCatappBuffer(compressed, 16 * 1024)).rejects.toThrow("超过上限");
+  });
 });

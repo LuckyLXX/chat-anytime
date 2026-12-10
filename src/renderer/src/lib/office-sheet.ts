@@ -66,14 +66,17 @@ export async function parseSpreadsheetBuffer(
       FS: format === "tsv" ? "\t" : undefined,
       raw: false,
       cellFormula: true,
-      cellDates: true
+      cellDates: true,
+      // 提前按预览上限 + 1 截断解析，避免 10 万行表格在主线程白解析几万行再丢弃，同时保留 truncated 信号。
+      sheetRows: MAX_PREVIEW_ROWS + 1
     });
   } else {
     workbook = XLSX.read(new Uint8Array(buffer), {
       type: "array",
       cellFormula: true,
       cellDates: true,
-      cellNF: true
+      cellNF: true,
+      sheetRows: MAX_PREVIEW_ROWS + 1
     });
   }
 

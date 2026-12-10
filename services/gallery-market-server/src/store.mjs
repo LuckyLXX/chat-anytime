@@ -8,7 +8,7 @@
  * └── covers/<slug><ext>                 # 提取的最新封面图
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { compareSemver, COVER_MIME, normalizeSlug, normalizeVersion } from "./package-verify.mjs";
 
@@ -127,8 +127,8 @@ export class MarketStore {
     }
   }
 
-  /** 读取 `.catapp` 包字节并累加下载计数。 */
-  readPackage(rawSlug, rawVersion) {
+  /** 打开 `.catapp` 包元数据供流式下载并累加下载计数（防抖写盘，避免每次下载阻塞事件循环）。 */
+  openPackageDownload(rawSlug, rawVersion) {
     const slug = normalizeSlug(rawSlug);
     if (!slug) return undefined;
     const work = this.db.works[slug];
@@ -139,13 +139,52 @@ export class MarketStore {
     if (!verMeta) return undefined;
     const filePath = join(this.packagesDir, slug, `${targetVersion}.catapp`);
     if (!existsSync(filePath)) return undefined;
-    const data = readFileSync(filePath);
+    let size = 0;
+    try {
+      size = statSync(filePath).size;
+    } catch {
+      return undefined;
+    }
     work.downloads = (work.downloads ?? 0) + 1;
-    this.#save();
+    this.#scheduleSave();
     return {
       slug,
       version: targetVersion,
       sha256: verMeta.sha256,
+      filePath,
+      size
+    };
+  }
+
+  #scheduleSave() {
+    if (this._saveTimer) return;
+    this._saveTimer = setTimeout(() => {
+      this._saveTimer = undefined;
+      try {
+        this.#save();
+      } catch {
+        // ignore transient background flush error
+      }
+    }, 1_000);
+    this._saveTimer.unref?.();
+  }
+
+  flush() {
+    if (!this._saveTimer) return;
+    clearTimeout(this._saveTimer);
+    this._saveTimer = undefined;
+    this.#save();
+  }
+
+  /** 读取 `.catapp` 包字节并累加下载计数（兼容单测/同步调用方）。 */
+  readPackage(rawSlug, rawVersion) {
+    const meta = this.openPackageDownload(rawSlug, rawVersion);
+    if (!meta) return undefined;
+    const data = readFileSync(meta.filePath);
+    return {
+      slug: meta.slug,
+      version: meta.version,
+      sha256: meta.sha256,
       data
     };
   }

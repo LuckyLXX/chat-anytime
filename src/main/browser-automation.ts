@@ -2875,6 +2875,10 @@ export class BrowserAutomationController {
       let bytes: Buffer;
       let sniffedMime: string | undefined;
       if (source === "data" || source === "canvas") {
+        // 先按字符长度粗筛（base64 膨胀约 4/3），避免在主进程分配巨型解码 Buffer 后再拒。
+        if (candidateUrl.length > Math.ceil(MAX_SAVE_IMAGE_BYTES * 1.45) + 256) {
+          throw new Error(`图片超过 ${MAX_SAVE_IMAGE_BYTES / 1024 / 1024} MB 上限，请改用页面自带的下载按钮`);
+        }
         const decoded = decodeDataUrl(candidateUrl);
         if (!decoded) throw new Error("data: URL 解析失败（内容为空或编码非法）");
         bytes = decoded.bytes;
@@ -2886,7 +2890,11 @@ export class BrowserAutomationController {
           `(async () => {
             try {
               const response = await fetch(${JSON.stringify(candidateUrl)});
-              const buffer = await response.arrayBuffer();
+              const blob = await response.blob();
+              if (blob.size > ${MAX_SAVE_IMAGE_BYTES}) {
+                return 'oversize:' + blob.size;
+              }
+              const buffer = await blob.arrayBuffer();
               const view = new Uint8Array(buffer);
               let binary = '';
               const chunk = 0x8000;
@@ -2899,6 +2907,9 @@ export class BrowserAutomationController {
             }
           })()`
         );
+        if (typeof encoded === "string" && encoded.startsWith("oversize:")) {
+          throw new Error(`图片超过 ${MAX_SAVE_IMAGE_BYTES / 1024 / 1024} MB 上限，请改用页面自带的下载按钮`);
+        }
         if (typeof encoded !== "string" || encoded.startsWith("error:")) {
           throw new Error(`blob 图片读取失败：${String(encoded).slice(5, 200)}（页面可能已撤销该 object URL，请重新触发页面生成图片后重试）`);
         }
@@ -2907,31 +2918,68 @@ export class BrowserAutomationController {
         bytes = decoded.bytes;
         sniffedMime = sniffImageMime(bytes);
       } else {
-        // http(s)：主通道 session.fetch（带该 partition 的 Cookie）。
+        // http(s)：主通道 session.fetch（带该 partition 的 Cookie），带超时与流式上限防主进程 OOM。
         const sameOrigin = isSameOrigin(contents.getURL(), candidateUrl);
+        const controller = new AbortController();
+        const fetchTimer = setTimeout(() => controller.abort(), 30_000);
+        fetchTimer.unref?.();
         let response: Response | undefined;
         try {
           response = await contents.session.fetch(candidateUrl, {
             credentials: "include",
+            signal: controller.signal,
             ...(sameOrigin ? { headers: { Referer: contents.getURL() } } : {})
           });
         } catch {
           response = undefined;
         }
-        if (response && response.ok) {
-          const arrayBuffer = await response.arrayBuffer();
-          if (arrayBuffer.byteLength > MAX_SAVE_IMAGE_BYTES) {
-            throw new Error(`图片超过 ${MAX_SAVE_IMAGE_BYTES / 1024 / 1024} MB 上限，请改用页面自带的下载按钮`);
+        try {
+          if (response && response.ok) {
+            const contentLength = Number(response.headers.get("content-length") ?? "");
+            if (Number.isFinite(contentLength) && contentLength > MAX_SAVE_IMAGE_BYTES) {
+              await response.body?.cancel().catch(() => undefined);
+              controller.abort();
+              throw new Error(`图片超过 ${MAX_SAVE_IMAGE_BYTES / 1024 / 1024} MB 上限，请改用页面自带的下载按钮`);
+            }
+            if (response.body && typeof response.body.getReader === "function") {
+              const reader = response.body.getReader();
+              const chunks: Uint8Array[] = [];
+              let total = 0;
+              try {
+                for (;;) {
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (!value) continue;
+                  total += value.byteLength;
+                  if (total > MAX_SAVE_IMAGE_BYTES) {
+                    await reader.cancel().catch(() => undefined);
+                    controller.abort();
+                    throw new Error(`图片超过 ${MAX_SAVE_IMAGE_BYTES / 1024 / 1024} MB 上限，请改用页面自带的下载按钮`);
+                  }
+                  chunks.push(value);
+                }
+              } finally {
+                reader.releaseLock();
+              }
+              bytes = Buffer.concat(chunks, total);
+            } else {
+              const arrayBuffer = await response.arrayBuffer();
+              if (arrayBuffer.byteLength > MAX_SAVE_IMAGE_BYTES) {
+                throw new Error(`图片超过 ${MAX_SAVE_IMAGE_BYTES / 1024 / 1024} MB 上限，请改用页面自带的下载按钮`);
+              }
+              bytes = Buffer.from(arrayBuffer);
+            }
+            sniffedMime = sniffImageMime(bytes) ?? response.headers.get("content-type")?.split(";")[0]?.trim() ?? undefined;
+          } else {
+            // 降级：浏览器下载通道（Cookie/Referer 天然正确；落盘结果由既有下载回执报）。
+            contents.downloadURL(candidateUrl, sameOrigin ? { headers: { Referer: contents.getURL() } } : undefined);
+            return {
+              ok: true,
+              data: { kind: "saveImage", mode: "download", source }
+            };
           }
-          bytes = Buffer.from(arrayBuffer);
-          sniffedMime = sniffImageMime(bytes) ?? response.headers.get("content-type")?.split(";")[0]?.trim() ?? undefined;
-        } else {
-          // 降级：浏览器下载通道（Cookie/Referer 天然正确；落盘结果由既有下载回执报）。
-          contents.downloadURL(candidateUrl, sameOrigin ? { headers: { Referer: contents.getURL() } } : undefined);
-          return {
-            ok: true,
-            data: { kind: "saveImage", mode: "download", source }
-          };
+        } finally {
+          clearTimeout(fetchTimer);
         }
       }
 

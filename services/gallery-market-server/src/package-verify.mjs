@@ -247,6 +247,40 @@ function parseManifest(raw) {
 }
 
 /**
+ * 流式解压 ZIP 条目并在超限时立即中止，防止 Zip Bomb 在校验前耗尽服务端内存。
+ */
+async function readZipEntryBounded(entry, maxBytes, overflowMessage) {
+  return await new Promise((resolve, reject) => {
+    const stream = entry.nodeStream("nodebuffer");
+    const chunks = [];
+    let total = 0;
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { stream.destroy(); } catch { /* ignore */ }
+      reject(err);
+    };
+    stream.on("data", (chunk) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      total += buf.length;
+      if (total > maxBytes) {
+        fail(new Error(overflowMessage));
+        return;
+      }
+      chunks.push(buf);
+    });
+    stream.on("error", (err) => fail(err instanceof Error ? err : new Error(String(err))));
+    stream.on("end", () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, total));
+    });
+  });
+}
+
+/**
  * 校验上传的 `.catapp` Buffer，返回提取出的元数据、封面、README 与包体 sha256。
  */
 export async function verifyCatappBuffer(archiveBuffer, maxPackageBytes = DEFAULT_MAX_PACKAGE_BYTES) {
@@ -293,8 +327,7 @@ export async function verifyCatappBuffer(archiveBuffer, maxPackageBytes = DEFAUL
   if (!manifestEntry || manifestEntry.dir) {
     throw new Error(`作品包缺少 ${MANIFEST_FILE}`);
   }
-  const manifestBuf = await manifestEntry.async("nodebuffer");
-  if (manifestBuf.length > 2 * 1024 * 1024) throw new Error("清单文件过大");
+  const manifestBuf = await readZipEntryBounded(manifestEntry, 2 * 1024 * 1024, "清单文件过大");
   let rawManifest;
   try {
     rawManifest = JSON.parse(manifestBuf.toString("utf8"));
@@ -311,10 +344,13 @@ export async function verifyCatappBuffer(archiveBuffer, maxPackageBytes = DEFAUL
   for (const spec of manifest.files) {
     const entry = archiveFiles.get(spec.path.toLowerCase());
     if (!entry) throw new Error(`缺少清单中声明的文件：${spec.path}`);
-    const data = await entry.async("nodebuffer");
-    if (data.length > MAX_SINGLE_FILE_BYTES) throw new Error(`文件 ${spec.path} 超过单文件上限`);
+    const remaining = Math.max(0, maxPackageBytes - unpackedTotal);
+    const limit = Math.min(MAX_SINGLE_FILE_BYTES, remaining);
+    const overflowMsg = remaining < MAX_SINGLE_FILE_BYTES
+      ? "解压后总体积超过上限（疑似压缩炸弹），已拒绝"
+      : `文件 ${spec.path} 超过单文件上限`;
+    const data = await readZipEntryBounded(entry, limit, overflowMsg);
     unpackedTotal += data.length;
-    if (unpackedTotal > maxPackageBytes) throw new Error("解压后总体积超过上限（疑似压缩炸弹），已拒绝");
     if (data.length !== spec.size) throw new Error(`文件 ${spec.path} 大小与清单不符`);
     if (sha256Hex(data) !== spec.sha256) throw new Error(`文件 ${spec.path} sha256 校验失败`);
   }
@@ -323,11 +359,13 @@ export async function verifyCatappBuffer(archiveBuffer, maxPackageBytes = DEFAUL
   if (manifest.cover) {
     const coverEntry = zip.file(manifest.cover);
     if (coverEntry && !coverEntry.dir) {
-      const data = await coverEntry.async("nodebuffer");
       const ext = extname(manifest.cover).toLowerCase();
       const mime = COVER_MIME[ext];
-      if (mime && data.length > 0 && data.length <= MAX_COVER_BYTES) {
-        cover = { ext, mime, data };
+      if (mime) {
+        const data = await readZipEntryBounded(coverEntry, MAX_COVER_BYTES, "封面图超过体积上限").catch(() => undefined);
+        if (data && data.length > 0) {
+          cover = { ext, mime, data };
+        }
       }
     }
   }
@@ -335,8 +373,8 @@ export async function verifyCatappBuffer(archiveBuffer, maxPackageBytes = DEFAUL
   let readme;
   const readmeEntry = zip.file(README_FILE);
   if (readmeEntry && !readmeEntry.dir) {
-    const data = await readmeEntry.async("nodebuffer");
-    if (data.length <= MAX_README_BYTES) {
+    const data = await readZipEntryBounded(readmeEntry, MAX_README_BYTES, "README 超过体积上限").catch(() => undefined);
+    if (data) {
       const text = data.toString("utf8").trim();
       if (text) readme = text;
     }

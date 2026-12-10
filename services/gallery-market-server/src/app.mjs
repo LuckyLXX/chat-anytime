@@ -5,6 +5,7 @@
  * 也可在单元测试中直接监听 `127.0.0.1:0` 做真实端到端 HTTP 联调测试。
  */
 
+import { createReadStream } from "node:fs";
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { DEFAULT_MAX_PACKAGE_BYTES, verifyCatappBuffer } from "./package-verify.mjs";
@@ -272,20 +273,27 @@ export function createMarketServer(options = {}) {
 
         if (method === "GET" && sub === "download") {
           const version = parsedUrl.searchParams.get("version") || undefined;
-          const pkg = store.readPackage(slug, version);
+          const pkg = store.openPackageDownload(slug, version);
           if (!pkg) {
             sendError(res, 404, "NOT_FOUND", "找不到指定的作品或版本");
             return;
           }
           res.writeHead(200, {
             "Content-Type": "application/octet-stream",
-            "Content-Length": pkg.data.length,
+            "Content-Length": pkg.size,
             "Content-Disposition": `attachment; filename="${pkg.slug}-${pkg.version}.catapp"`,
             "X-Content-SHA256": pkg.sha256,
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Expose-Headers": "X-Content-SHA256, Content-Disposition"
           });
-          res.end(pkg.data);
+          const stream = createReadStream(pkg.filePath);
+          res.once("close", () => {
+            if (!stream.destroyed) stream.destroy();
+          });
+          stream.once("error", () => {
+            if (!res.writableEnded) res.destroy();
+          });
+          stream.pipe(res);
           return;
         }
 
@@ -327,6 +335,9 @@ export function createMarketServer(options = {}) {
   const server = createServer((req, res) => {
     void handler(req, res);
   });
+  server.requestTimeout = 60_000;
+  server.headersTimeout = 15_000;
+  server.on("close", () => store.flush());
 
   return { server, store, handler };
 }

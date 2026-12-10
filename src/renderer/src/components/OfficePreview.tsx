@@ -1,5 +1,5 @@
 import { AlertCircle, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, FileText, FolderOpen, Layers, LoaderCircle, Lock, Search, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { OfficeFileFormat, OfficePdfConvertResult, WorkspaceFilePreview } from "../../../shared/protocol";
 import { workspaceFilePreviewUrl } from "../../../shared/protocol";
 import { cellAddress, cellCoordKey, columnLabel, parseSpreadsheetBuffer, type ParsedWorkbookData } from "../lib/office-sheet";
@@ -171,18 +171,28 @@ function PptxLightViewer({
   const stageRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const previewerRef = useRef<{ renderSingleSlide(index: number): void; destroy(): void; slideCount: number } | null>(null);
+  const bufferCacheRef = useRef<{ key: string; buffer: ArrayBuffer } | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+
+  useEffect(() => () => {
+    bufferCacheRef.current = undefined;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(undefined);
     onSlideCountChange(0);
+    const cacheKey = `${fileUrl}\0${workspace ?? ""}\0${relativePath}`;
     void (async () => {
       try {
-        const buffer = await loadOfficeFileBuffer(fileUrl, workspace, relativePath);
-        if (cancelled) return;
+        let buffer = bufferCacheRef.current?.key === cacheKey ? bufferCacheRef.current.buffer : undefined;
+        if (!buffer) {
+          buffer = await loadOfficeFileBuffer(fileUrl, workspace, relativePath);
+          if (cancelled) return;
+          bufferCacheRef.current = { key: cacheKey, buffer };
+        }
         const { init } = await import("pptx-preview");
         if (cancelled || !hostRef.current) return;
         previewerRef.current?.destroy();
@@ -249,7 +259,11 @@ function PptxLightViewer({
   );
 }
 
-/** Excel / CSV / TSV 纯前端表格渲染器（多 Sheet、只读公式栏、冻结首行、搜索过滤、合并单元格）。 */
+const SHEET_ESTIMATED_ROW_HEIGHT = 28;
+const SHEET_VIRTUAL_THRESHOLD = 80;
+const SHEET_VIRTUAL_OVERSCAN = 16;
+
+/** Excel / CSV / TSV 纯前端表格渲染器（多 Sheet、只读公式栏、冻结首行、行虚拟化、防抖搜索、合并单元格）。 */
 function SpreadsheetViewer({
   fileUrl,
   format,
@@ -271,6 +285,10 @@ function SpreadsheetViewer({
   const [copied, setCopied] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | undefined>(undefined);
+  const [scrollState, setScrollState] = useState<{ top: number; height: number }>({ top: 0, height: 600 });
+  const deferredSearch = useDeferredValue(searchQuery);
 
   useEffect(() => {
     let cancelled = false;
@@ -297,7 +315,7 @@ function SpreadsheetViewer({
   }, [fileUrl, workspace, relativePath, format]);
 
   const sheet = workbook?.sheets[activeSheet] ?? workbook?.sheets[0];
-  const needle = searchQuery.trim().toLowerCase();
+  const needle = deferredSearch.trim().toLowerCase();
   const visibleRowIndices = useMemo(() => {
     if (!sheet) return [];
     if (!needle) return sheet.rows.map((_, idx) => idx);
@@ -315,6 +333,68 @@ function SpreadsheetViewer({
     return matched;
   }, [sheet, needle, freezeHeader]);
 
+  // 预计算每行受纵向合并单元格覆盖时的最顶起始行，确保虚拟窗口不会截断跨行合并起点。
+  const mergeTopByRow = useMemo(() => {
+    if (!sheet || sheet.merges.size === 0) return undefined;
+    const tops = new Int32Array(sheet.rows.length);
+    for (let r = 0; r < tops.length; r += 1) tops[r] = r;
+    for (const [key, span] of sheet.merges) {
+      if (span.rowSpan <= 1) continue;
+      const startRow = Number.parseInt(key.slice(0, key.indexOf(":")), 10);
+      if (!Number.isFinite(startRow)) continue;
+      const endRow = Math.min(sheet.rows.length - 1, startRow + span.rowSpan - 1);
+      for (let r = startRow + 1; r <= endRow; r += 1) {
+        if (startRow < tops[r]!) tops[r] = startRow;
+      }
+    }
+    return tops;
+  }, [sheet]);
+
+  useEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const updateSize = (): void => {
+      const nextHeight = node.clientHeight || 600;
+      setScrollState((current) => (current.height === nextHeight ? current : { ...current, height: nextHeight }));
+    };
+    updateSize();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [sheet]);
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setScrollState((current) => (current.top === 0 ? current : { ...current, top: 0 }));
+  }, [activeSheet, needle]);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== undefined) window.cancelAnimationFrame(scrollRafRef.current);
+  }, []);
+
+  const handleScroll = useCallback((): void => {
+    if (scrollRafRef.current !== undefined) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = undefined;
+      const node = scrollRef.current;
+      if (!node) return;
+      const top = node.scrollTop;
+      const height = node.clientHeight || 600;
+      setScrollState((current) => (current.top === top && current.height === height ? current : { top, height }));
+    });
+  }, []);
+
+  // 事件委托：单 handler 替代最多 20 万个单元格的独立 onClick 闭包。
+  const handleBodyClick = useCallback((event: MouseEvent<HTMLTableSectionElement>): void => {
+    const cell = (event.target as HTMLElement | null)?.closest<HTMLTableCellElement>("td[data-row][data-col]");
+    if (!cell) return;
+    const row = Number(cell.dataset.row);
+    const col = Number(cell.dataset.col);
+    if (!Number.isFinite(row) || !Number.isFinite(col)) return;
+    setSelected((current) => (current.row === row && current.col === col ? current : { row, col }));
+  }, []);
+
   const selectedCell = sheet?.rows[selected.row]?.[selected.col];
   const formulaBarValue = selectedCell?.formula ?? selectedCell?.text ?? "";
 
@@ -325,6 +405,39 @@ function SpreadsheetViewer({
       window.setTimeout(() => setCopied(false), 1200);
     });
   }, [formulaBarValue]);
+
+  const virtualPlan = useMemo(() => {
+    const hasPinnedFirstRow = freezeHeader && visibleRowIndices[0] === 0;
+    const bodyStart = hasPinnedFirstRow ? 1 : 0;
+    const bodyCount = visibleRowIndices.length - bodyStart;
+    if (bodyCount <= SHEET_VIRTUAL_THRESHOLD) {
+      return {
+        pinnedFirstRow: hasPinnedFirstRow ? 0 : undefined,
+        rows: visibleRowIndices.slice(bodyStart),
+        topSpacerHeight: 0,
+        bottomSpacerHeight: 0
+      };
+    }
+    const visibleCount = Math.ceil(scrollState.height / SHEET_ESTIMATED_ROW_HEIGHT);
+    const rawStart = Math.max(0, Math.floor(scrollState.top / SHEET_ESTIMATED_ROW_HEIGHT) - SHEET_VIRTUAL_OVERSCAN);
+    const rawEnd = Math.min(bodyCount, rawStart + visibleCount + SHEET_VIRTUAL_OVERSCAN * 2);
+    let start = rawStart;
+    if (mergeTopByRow && !needle) {
+      for (let i = rawStart; i < rawEnd; i += 1) {
+        const rowIdx = visibleRowIndices[bodyStart + i]!;
+        const topRow = mergeTopByRow[rowIdx] ?? rowIdx;
+        if (topRow < visibleRowIndices[bodyStart + start]!) {
+          start = Math.max(0, topRow - bodyStart);
+        }
+      }
+    }
+    return {
+      pinnedFirstRow: hasPinnedFirstRow ? 0 : undefined,
+      rows: visibleRowIndices.slice(bodyStart + start, bodyStart + rawEnd),
+      topSpacerHeight: start * SHEET_ESTIMATED_ROW_HEIGHT,
+      bottomSpacerHeight: Math.max(0, (bodyCount - rawEnd) * SHEET_ESTIMATED_ROW_HEIGHT)
+    };
+  }, [freezeHeader, visibleRowIndices, scrollState.top, scrollState.height, mergeTopByRow, needle]);
 
   if (loading) {
     return (
@@ -360,10 +473,10 @@ function SpreadsheetViewer({
       {sheet.truncated && (
         <div className="office-banner">
           <AlertCircle size={13} />
-          <span>工作表规模较大（共 {sheet.totalRows.toLocaleString("zh-CN")} 行 × {sheet.totalCols} 列），当前预览前 {sheet.rows.length.toLocaleString("zh-CN")} 行 × {sheet.colWidths.length} 列；完整内容请用系统表格软件打开。</span>
+          <span>工作表规模较大（{sheet.totalRows > sheet.rows.length ? `超过 ${sheet.rows.length.toLocaleString("zh-CN")} 行` : `共 ${sheet.totalRows.toLocaleString("zh-CN")} 行`} × {sheet.totalCols} 列），当前预览前 {sheet.rows.length.toLocaleString("zh-CN")} 行 × {sheet.colWidths.length} 列；完整内容请用系统表格软件打开。</span>
         </div>
       )}
-      <div className="office-sheet-scroll">
+      <div className="office-sheet-scroll" ref={scrollRef} onScroll={handleScroll}>
         {sheet.rows.length === 0 ? (
           <div className="preview-empty-state"><span>当前工作表为空</span></div>
         ) : (
@@ -380,12 +493,12 @@ function SpreadsheetViewer({
                 ))}
               </tr>
             </thead>
-            <tbody>
-              {visibleRowIndices.map((rowIdx) => {
+            <tbody onClick={handleBodyClick}>
+              {virtualPlan.pinnedFirstRow !== undefined && (() => {
+                const rowIdx = virtualPlan.pinnedFirstRow;
                 const row = sheet.rows[rowIdx]!;
-                const isFrozenHeader = freezeHeader && rowIdx === 0;
                 return (
-                  <tr key={rowIdx} className={isFrozenHeader ? "office-sheet-frozen-row" : undefined}>
+                  <tr key={rowIdx} className="office-sheet-frozen-row">
                     <th className={`office-sheet-rownum${selected.row === rowIdx ? " active" : ""}`}>{rowIdx + 1}</th>
                     {row.map((cell, colIdx) => {
                       const key = cellCoordKey(rowIdx, colIdx);
@@ -395,11 +508,44 @@ function SpreadsheetViewer({
                       return (
                         <td
                           key={colIdx}
+                          data-row={rowIdx}
+                          data-col={colIdx}
                           rowSpan={span?.rowSpan}
                           colSpan={span?.colSpan}
                           className={`${cell.numeric ? "num" : ""}${isSelected ? " selected" : ""}`}
                           title={cell.formula ? `${cell.text} (${cell.formula})` : cell.text}
-                          onClick={() => setSelected({ row: rowIdx, col: colIdx })}
+                        >
+                          {cell.text}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })()}
+              {virtualPlan.topSpacerHeight > 0 && (
+                <tr aria-hidden="true" className="office-sheet-spacer">
+                  <td colSpan={sheet.colWidths.length + 1} style={{ height: virtualPlan.topSpacerHeight, padding: 0, border: 0 }} />
+                </tr>
+              )}
+              {virtualPlan.rows.map((rowIdx) => {
+                const row = sheet.rows[rowIdx]!;
+                return (
+                  <tr key={rowIdx}>
+                    <th className={`office-sheet-rownum${selected.row === rowIdx ? " active" : ""}`}>{rowIdx + 1}</th>
+                    {row.map((cell, colIdx) => {
+                      const key = cellCoordKey(rowIdx, colIdx);
+                      if (sheet.hiddenCells.has(key)) return null;
+                      const span = sheet.merges.get(key);
+                      const isSelected = selected.row === rowIdx && selected.col === colIdx;
+                      return (
+                        <td
+                          key={colIdx}
+                          data-row={rowIdx}
+                          data-col={colIdx}
+                          rowSpan={span?.rowSpan}
+                          colSpan={span?.colSpan}
+                          className={`${cell.numeric ? "num" : ""}${isSelected ? " selected" : ""}`}
+                          title={cell.formula ? `${cell.text} (${cell.formula})` : cell.text}
                         >
                           {cell.text}
                         </td>
@@ -408,6 +554,11 @@ function SpreadsheetViewer({
                   </tr>
                 );
               })}
+              {virtualPlan.bottomSpacerHeight > 0 && (
+                <tr aria-hidden="true" className="office-sheet-spacer">
+                  <td colSpan={sheet.colWidths.length + 1} style={{ height: virtualPlan.bottomSpacerHeight, padding: 0, border: 0 }} />
+                </tr>
+              )}
             </tbody>
           </table>
         )}
