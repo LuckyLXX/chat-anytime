@@ -701,16 +701,14 @@ describe("buildComputerTools", () => {
       buildComputerScript("D:\\skill", OP_INSPECT, { window: "记事本" }),
       buildComputerScript("D:\\skill", OP_MOUSE, { window: "记事本", action: "scroll" })
     ];
-    const probe = spawnSync("python", ["-c", "pass"], { encoding: "utf8" });
-    if (probe.error) return; // 没有 Python 的机器上只跳过这一层（selfcheck 会跑真链路）
-    for (const script of scripts) {
-      const parsed = spawnSync("python", ["-c", "import ast,sys;ast.parse(sys.stdin.read())"], {
-        input: script,
-        encoding: "utf8",
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }
-      });
-      expect(parsed.status, parsed.stderr).toBe(0);
-    }
+    // 一次 Python 进程校验全部脚本：全量并发跑时逐个 spawn 8 次会吃满 5s 预算（本机与 CI 实测超时）。
+    const parsed = spawnSync("python", ["-c", "import ast,json,sys\nfor src in json.load(sys.stdin): ast.parse(src)"], {
+      input: JSON.stringify(scripts),
+      encoding: "utf8",
+      env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }
+    });
+    if (parsed.error) return; // 没有 Python 的机器上只跳过这一层（selfcheck 会跑真链路）
+    expect(parsed.status, parsed.stderr).toBe(0);
   });
 
   it("fails fast when the script dir is missing", async () => {

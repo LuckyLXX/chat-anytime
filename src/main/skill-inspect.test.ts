@@ -16,7 +16,12 @@ import { SKILL_CONTENT_MAX_CHARS, SKILL_FILE_PREVIEW_MAX_CHARS, SKILL_FILES_MAX,
 const temporaryDirectories: string[] = [];
 
 afterEach(async () => {
-  await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
+  // Windows 上递归删除偶发 ENOTEMPTY（异步删完目录项还没落地），重试几次再放弃。
+  await Promise.all(
+    temporaryDirectories
+      .splice(0)
+      .map((directory) => rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  );
 });
 
 async function makeDir(): Promise<string> {
@@ -69,9 +74,12 @@ describe("inspectSkill", () => {
     const skillDir = join(root, "many");
     const skillFile = join(skillDir, "SKILL.md");
     await write(skillFile, "body");
-    for (let index = 0; index < SKILL_FILES_MAX + 5; index += 1) {
-      await write(join(skillDir, "files", `f-${String(index).padStart(3, "0")}.txt`), "x");
-    }
+    // 并行写：200+ 个文件串行写在全量并发跑时会被拖过 5s 默认超时（本机实测）。
+    await Promise.all(
+      Array.from({ length: SKILL_FILES_MAX + 5 }, (_, index) =>
+        write(join(skillDir, "files", `f-${String(index).padStart(3, "0")}.txt`), "x")
+      )
+    );
 
     const detail = inspectSkill({ id: "skill:many", filePath: skillFile });
 
