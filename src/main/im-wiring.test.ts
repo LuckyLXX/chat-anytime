@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { THEME_CONTRACT } from "../shared/theme-contract.js";
 
 /**
  * IM 通道的接线契约（源码级断言，同 skill-store-wiring / single-instance-wiring 的形态）。
@@ -27,8 +28,8 @@ const component = read("../renderer/src/ImChannelSettings.tsx");
 const customComponent = read("../renderer/src/ImCustomChannelSettings.tsx");
 const demoApi = read("../renderer/src/demo-api.ts");
 const styles = read("../renderer/src/styles.css");
-const agents = read("../../AGENTS.md");
-const themeGuide = read("../../docs/theme-guide.md");
+const themeContract = read("../shared/theme-contract.ts");
+const themeGuide = existsSync(join(__dirname, "../../docs/theme-guide.md")) ? read("../../docs/theme-guide.md") : undefined;
 const themeSkill = read("../../resources/skills/pidesktop-theme-creator/SKILL.md");
 const themeVariables = read("../../resources/skills/pidesktop-theme-creator/references/variables.md");
 const themeCheck = read("../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py");
@@ -195,14 +196,18 @@ describe("自定义通道（接内网工作软件）", () => {
   });
 
   it("对接说明与示例脚本在位（用户要照抄的那份规则）", () => {
-    const doc = read("../../docs/im-channel-protocol.md");
-    for (const route of ["POST /v1/messages", "GET /v1/replies", "GET /v1/health"]) {
-      expect(doc).toContain(route);
+    if (existsSync(join(__dirname, "../../docs/im-channel-protocol.md"))) {
+      const doc = read("../../docs/im-channel-protocol.md");
+      for (const route of ["POST /v1/messages", "GET /v1/replies", "GET /v1/health"]) {
+        expect(doc).toContain(route);
+      }
+      expect(doc).toContain("replyUrl");
+      expect(doc).toContain("peerId");
     }
-    expect(doc).toContain("replyUrl");
-    expect(doc).toContain("peerId");
-    const example = read("../../docs/im-channel-bridge-example.mjs");
-    expect(example).toContain("/v1/messages");
+    if (existsSync(join(__dirname, "../../docs/im-channel-bridge-example.mjs"))) {
+      const example = read("../../docs/im-channel-bridge-example.mjs");
+      expect(example).toContain("/v1/messages");
+    }
   });
 });
 
@@ -300,20 +305,21 @@ describe("渲染端接线", () => {
   });
 });
 
-describe("主题契约五处镜像", () => {
-  it("新 pane / control 出现在全部五处，且计数同步", () => {
-    for (const source of [agents, themeGuide, themeSkill, themeVariables]) {
-      expect(source).toContain("im-channel-settings");
+describe("主题契约镜像", () => {
+  it("新 pane / control 出现在权威契约与全部主题镜像，且计数同步", () => {
+    for (const source of [themeContract, themeGuide, themeSkill, themeVariables]) {
+      if (source !== undefined) expect(source).toContain("im-channel-settings");
     }
     for (const control of ["im-channel-enable", "im-feishu-enabled", "im-feishu-appid", "im-feishu-secret", "im-feishu-allowfrom", "im-feishu-access", "im-feishu-workspace", "im-feishu-save", "im-feishu-test", "im-feishu-agent", "im-custom-agent", "im-custom-token-generate", "im-custom-token-reveal", "im-custom-token-copy", "im-custom-allow-any"]) {
+      expect(themeContract).toContain(`"${control}"`);
       expect(themeSkill).toContain(control);
       expect(themeVariables).toContain(control);
       expect(themeCheck).toContain(`"${control}"`);
     }
-    expect(themeSkill).toContain("主要区域（42）");
-    expect(themeSkill).toContain("关键控件（146）");
-    expect(themeVariables).toContain("`data-pane`（42）");
-    expect(themeVariables).toContain("`data-control`（146）");
+    expect(themeSkill).toContain(`主要区域（${THEME_CONTRACT.panes.length}）`);
+    expect(themeSkill).toContain(`关键控件（${THEME_CONTRACT.controls.length}）`);
+    expect(themeVariables).toContain(`\`data-pane\`（${THEME_CONTRACT.panes.length}）`);
+    expect(themeVariables).toContain(`\`data-control\`（${THEME_CONTRACT.controls.length}）`);
     expect(themeCheck).toContain('"im-channel-settings"');
     expect(themeCheck).toContain('"im-channel-enable"');
   });

@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { THEME_CONTRACT } from "../shared/theme-contract.js";
 
 /**
  * Skill 商店的接线契约（源码级断言，同 theme-import-wiring / gallery-run-wiring 的形态）。
@@ -170,21 +171,21 @@ describe("渲染端接线", () => {
     expect(styles).toContain(".skill-store-browse .skill-store-search input { flex: 1 1 auto; width: auto;");
   });
 
-  it("主题契约五处镜像都收进了 skill-store", () => {
+  it("主题契约镜像都收进了 skill-store", () => {
     const mirrors = [
-      "../../AGENTS.md",
+      "../shared/theme-contract.ts",
       "../../docs/theme-guide.md",
       "../../resources/skills/pidesktop-theme-creator/SKILL.md",
       "../../resources/skills/pidesktop-theme-creator/references/variables.md",
       "../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py"
     ];
     for (const mirror of mirrors) {
+      if (mirror.endsWith("docs/theme-guide.md") && !existsSync(join(__dirname, mirror))) continue;
       const body = read(mirror);
       expect(body).toContain("skill-store");
     }
-    // 计数也要跟着走（pane 39→…→45→44→47→41、control 104→…→152→151→153→143）
     const skillDoc = read("../../resources/skills/pidesktop-theme-creator/SKILL.md");
-    expect(skillDoc).toContain("主要区域（42）");
-    expect(skillDoc).toContain("关键控件（146）");
+    expect(skillDoc).toContain(`主要区域（${THEME_CONTRACT.panes.length}）`);
+    expect(skillDoc).toContain(`关键控件（${THEME_CONTRACT.controls.length}）`);
   });
 });

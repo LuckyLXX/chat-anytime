@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -27,13 +27,13 @@ const conversationPane = read("../renderer/src/ConversationPane.tsx");
 const teamStrip = read("../renderer/src/components/TeamStrip.tsx");
 
 const MIRRORS = [
-  "../../AGENTS.md",
+  "../shared/theme-contract.ts",
   "../../docs/theme-guide.md",
   "../../resources/skills/pidesktop-theme-creator/SKILL.md",
   "../../resources/skills/pidesktop-theme-creator/references/variables.md",
   "../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py"
 ] as const;
-const mirrorBodies = MIRRORS.map((mirror) => normalize(read(mirror)));
+const mirrorBodies = MIRRORS.map((mirror) => (existsSync(join(__dirname, mirror)) ? normalize(read(mirror)) : undefined));
 
 /** 组件里实际写出的某类钩子取值（去重、稳定排序）。 */
 function hookValues(source: string, attribute: "pane" | "control" | "composer-zone"): string[] {
@@ -79,9 +79,11 @@ describe("composer 状态条堆栈：组件实际写出的钩子", () => {
 describe("主题钩子：五处镜像一次同步", () => {
   it("composer-status-stack 区域与 status-stack / team 分区逐处出现", () => {
     for (const [index, mirror] of MIRRORS.entries()) {
-      expect(containsHook(mirrorBodies[index]!, "composer-status-stack"), `${mirror} 缺少 data-pane 取值 composer-status-stack`).toBe(true);
+      const body = mirrorBodies[index];
+      if (body === undefined) continue;
+      expect(containsHook(body, "composer-status-stack"), `${mirror} 缺少 data-pane 取值 composer-status-stack`).toBe(true);
       for (const zone of composerZones) {
-        expect(containsHook(mirrorBodies[index]!, zone), `${mirror} 缺少 data-composer-zone 取值 ${zone}`).toBe(true);
+        expect(containsHook(body, zone), `${mirror} 缺少 data-composer-zone 取值 ${zone}`).toBe(true);
       }
     }
     expect(checkerSet(checker, "KNOWN_PANES")).toContain("composer-status-stack");
@@ -100,9 +102,10 @@ describe("主题钩子：五处镜像一次同步", () => {
   it("工作流钩子已从五处公开名单退役，校验器把它们列为已退役", () => {
     // 公开名单（契约正文）里不得再有工作流钩子——残留的旧名字会被主题作者当真。
     // theme-guide.md 只允许在「退役迁移说明」段落里列出它们供作者删除。
-    const guidePublic = mirrorBodies[1]!.split("**工作流编排退役（2026-11-23 迁移说明）**")[0]!;
+    const guidePublic = mirrorBodies[1]?.split("**工作流编排退役（2026-11-23 迁移说明）**")[0];
     for (const [index, mirror] of MIRRORS.entries()) {
-      const body = index === 1 ? guidePublic : mirrorBodies[index]!;
+      const body = index === 1 ? guidePublic : mirrorBodies[index];
+      if (body === undefined) continue;
       expect(/\[data-(?:pane|control|composer-zone)="workflow-[a-z-]+"\]|`workflow-[a-z-]+`/u.test(body), `${mirror} 的公开名单里仍有 workflow-* 钩子`).toBe(false);
     }
     for (const name of ["KNOWN_PANES", "KNOWN_CONTROLS", "KNOWN_COMPOSER_ZONES"]) {

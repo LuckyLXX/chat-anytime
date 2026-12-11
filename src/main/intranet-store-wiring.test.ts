@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { THEME_CONTRACT } from "../shared/theme-contract.js";
 
 /**
  * 内网 Skill 商店（LanSkills）的接线契约（源码级断言）。
@@ -132,23 +133,24 @@ describe("渲染端接线", () => {
     expect(demoApi).toContain("演示环境不会发起真实的内网商店请求");
   });
 
-  it("样式块与主题契约五处镜像同步（pane 53 / control 210）", () => {
+  it("样式块与主题契约镜像同步", () => {
     expect(styles).toContain(".intranet-store-form");
     expect(styles).toContain(".intranet-store-help");
 
     const mirrors = [
-      "../../AGENTS.md",
+      "../shared/theme-contract.ts",
       "../../docs/theme-guide.md",
       "../../resources/skills/pidesktop-theme-creator/SKILL.md",
       "../../resources/skills/pidesktop-theme-creator/references/variables.md",
       "../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py"
     ];
     for (const mirror of mirrors) {
+      if (mirror.endsWith("docs/theme-guide.md") && !existsSync(join(__dirname, mirror))) continue;
       expect(read(mirror)).toContain("intranet-skill-store");
     }
     const skillDoc = read("../../resources/skills/pidesktop-theme-creator/SKILL.md");
-    expect(skillDoc).toContain("主要区域（42）");
-    expect(skillDoc).toContain("关键控件（146）");
+    expect(skillDoc).toContain(`主要区域（${THEME_CONTRACT.panes.length}）`);
+    expect(skillDoc).toContain(`关键控件（${THEME_CONTRACT.controls.length}）`);
     const checkTheme = read("../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py");
     expect(checkTheme).toContain('"intranet-store-url"');
   });

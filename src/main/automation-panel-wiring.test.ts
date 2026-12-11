@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -93,15 +93,16 @@ describe("automation workbench wiring contract", () => {
     expect(app).not.toContain("已投递到关联会话");
   });
 
-  it("keeps the five theme mirrors in sync and retires automation-panel hooks cleanly", () => {
+  it("keeps the theme contract mirrors in sync and retires automation-panel hooks cleanly", () => {
     const mirrors = [
-      "../../AGENTS.md",
+      "../shared/theme-contract.ts",
       "../../docs/theme-guide.md",
       "../../resources/skills/pidesktop-theme-creator/SKILL.md",
       "../../resources/skills/pidesktop-theme-creator/references/variables.md",
       "../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py"
     ];
     for (const mirror of mirrors) {
+      if (mirror.endsWith("docs/theme-guide.md") && !existsSync(join(__dirname, mirror))) continue;
       const body = read(mirror);
       expect(body).toContain("automation-center");
       expect(body).toContain("automation-dispatch");

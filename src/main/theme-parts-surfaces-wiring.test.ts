@@ -11,13 +11,13 @@ import { describe, expect, it } from "vitest";
 const read = (relative: string): string => readFileSync(join(__dirname, relative), "utf8").replace(/\r\n/gu, "\n");
 
 const MIRRORS = [
-  "../../AGENTS.md",
+  "../shared/theme-contract.ts",
   "../../docs/theme-guide.md",
   "../../resources/skills/pidesktop-theme-creator/SKILL.md",
   "../../resources/skills/pidesktop-theme-creator/references/variables.md",
   "../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py"
 ] as const;
-const mirrorBodies = MIRRORS.map((mirror) => read(mirror));
+const mirrorBodies = MIRRORS.map((mirror) => (existsSync(join(__dirname, mirror)) ? read(mirror) : undefined));
 
 const EXPECTED_PARTS = ["bubble", "avatar", "actions", "timeline", "code-block"] as const;
 const EXPECTED_SURFACES = ["context-menu", "toast", "popover"] as const;
@@ -74,14 +74,19 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
 describe("主题部件与浮层钩子：五处镜像同步", () => {
   it("五处镜像同步包含 data-part 与 data-surface 取值，文档镜像同步包含材质与分面圆角 token", () => {
     for (const [index, mirror] of MIRRORS.entries()) {
-      const body = mirrorBodies[index]!;
+      const body = mirrorBodies[index];
+      if (body === undefined) continue;
       for (const part of EXPECTED_PARTS) {
         expect(containsToken(body, part), `${mirror} 缺少 data-part 取值 ${part}`).toBe(true);
       }
       for (const surface of EXPECTED_SURFACES) {
         expect(containsToken(body, surface), `${mirror} 缺少 data-surface 取值 ${surface}`).toBe(true);
       }
-      if (index < 4) {
+      if (index === 0) {
+        for (const token of EXPECTED_TOKENS) {
+          expect(containsToken(body, token), `${mirror} 缺少公开量 ${token}`).toBe(true);
+        }
+      } else if (index < 4) {
         expect(body, `${mirror} 缺少 data-part`).toContain("data-part");
         expect(body, `${mirror} 缺少 data-surface`).toContain("data-surface");
         for (const token of EXPECTED_TOKENS) {

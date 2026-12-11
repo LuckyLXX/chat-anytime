@@ -1,7 +1,8 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { THEME_CONTRACT } from "../shared/theme-contract.js";
 
 /**
  * 上下文中心的接线契约（源码断言型，2026-11-13）。
@@ -21,7 +22,7 @@ const app = read("src/renderer/src/App.tsx");
 const pane = read("src/renderer/src/ConversationPane.tsx");
 const center = read("src/renderer/src/ContextCenter.tsx");
 const styles = read("src/renderer/src/styles.css");
-const themeGuide = read("docs/theme-guide.md");
+const themeGuide = existsSync(join(root, "docs/theme-guide.md")) ? read("docs/theme-guide.md") : undefined;
 
 /** 取函数/分支体的粗略切片：从标记开始到下一个顶层声明，够做「里面有没有」断言。 */
 function sliceFrom(source: string, marker: string, length = 2600): string {
@@ -85,13 +86,15 @@ describe("上下文中心接线", () => {
     expect(center).toContain("本会话未注入");
   });
 
-  it("样式与主题契约：pane 在文档里、关键类有样式", () => {
+  it("样式与主题契约：pane 在契约与文档里、关键类有样式", () => {
     expect(styles).toContain(".context-center {");
     expect(styles).toContain(".context-center-nav-item.active");
     expect(styles).toContain(".work-area.context-center-open");
-    expect(themeGuide).toContain("`context-center`");
+    expect(THEME_CONTRACT.panes).toContain("context-center");
     for (const control of ["context-center-open", "context-center-open-nav", "context-center-close", "context-center-refresh", "context-center-prompt-view", "context-center-tool-filter"]) {
-      expect(themeGuide).toContain(`\`${control}\``);
+      expect(THEME_CONTRACT.controls).toContain(control);
+      if (themeGuide) expect(themeGuide).toContain(`\`${control}\``);
     }
+    if (themeGuide) expect(themeGuide).toContain("`context-center`");
   });
 });

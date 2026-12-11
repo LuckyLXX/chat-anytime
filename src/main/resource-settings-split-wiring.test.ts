@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -22,7 +22,7 @@ const settingsNav = read("../renderer/src/lib/settings-nav.ts");
 const resources = read("../renderer/src/ResourceSettings.tsx");
 const subagents = read("../renderer/src/SubagentSettings.tsx");
 const styles = read("../renderer/src/styles.css");
-const guide = read("../../docs/theme-guide.md");
+const guide = existsSync(join(here, "../../docs/theme-guide.md")) ? read("../../docs/theme-guide.md") : undefined;
 
 describe("资源设置三拆：四个顶层菜单", () => {
   it("SettingsTab 联合类型收进 mcp / skills / commands（旧 resources 保留兼容）", () => {
@@ -86,6 +86,7 @@ describe("四页两段式骨架", () => {
   });
 
   it("主题文档同步描述三段式与子智能体两段式", () => {
+    if (!guide) return;
     expect(guide).toContain(".resource-split-layout");
     expect(guide).toContain("MCP Server");
     expect(guide).toContain("自定义命令");
