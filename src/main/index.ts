@@ -36,6 +36,8 @@ import { galleryThumbsDirFor, readGalleryThumb, realPathInsideWorkspace, resolve
 import { createShellLauncher, GalleryServiceRunner, killProcessTree } from "./gallery-service-runner.js";
 import { CodexProcessSupervisor } from "./codex-process.js";
 import { AntigravityProcessSupervisor } from "./antigravity-process.js";
+import { WebhookGateway } from "./webhook-gateway.js";
+import { webhookCredentialKey } from "../shared/webhook.js";
 import { galleryAbsolutePath, galleryEntryFromAbsolute, normalizeGalleryPanelOptions, type GalleryDataClearResult, type GalleryDataResult, type GalleryServiceRecord, type GalleryServiceStartRequest, type GalleryServiceStartResult } from "../shared/gallery.js";
 import { GALLERY_COVER_MIME } from "../shared/gallery-package.js";
 import { supportedThinkingLevels } from "../shared/thinking-levels.js";
@@ -128,6 +130,7 @@ let antigravitySupervisor: AntigravityProcessSupervisor | undefined;
  * 懒创建（bootstrap / 设置页测试连接也要用），`startImGateway()` 才真正建连。
  */
 let imGateway: ImGateway | undefined;
+let webhookGateway: WebhookGateway | undefined;
 let remoteBridge: RemoteBridge | undefined;
 const remoteWatchCoordinator = new RemoteWatchCoordinator();
 let latestSnapshot: RuntimeSnapshot | undefined;
@@ -995,6 +998,121 @@ function handleImCommand(command: RuntimeCommand): boolean {
     }
     case "im.status": {
       pushRuntimeMessage({ type: "im.status", status: imGatewayStatus() });
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+function webhookSecret(ruleId: string): string | undefined {
+  ensureCredentialsLoaded();
+  return credentialsCache[webhookCredentialKey(ruleId)];
+}
+
+function ensureWebhookGateway(): WebhookGateway {
+  if (!webhookGateway) {
+    webhookGateway = new WebhookGateway({
+      userDataDir: app.getPath("userData"),
+      getSecret: (ruleId) => webhookSecret(ruleId),
+      saveSecret: (ruleId, secret) => saveCredential(webhookCredentialKey(ruleId), secret),
+      deleteSecret: (ruleId) => deleteCredential(webhookCredentialKey(ruleId)),
+      onEvent: (rule, event) => {
+        if (!runtimeProcess) {
+          pushRuntimeMessage({ type: "log", level: "warn", message: `收到 Webhook「${rule.name}」，但 Pi 运行时尚未就绪` });
+          return;
+        }
+        runtimeProcess.postMessage({ type: "webhook.event", rule, event } satisfies RuntimeCommand);
+      },
+      onStatusChange: (status) => pushRuntimeMessage({ type: "webhook.status", status }),
+      onConfigChange: (config) => pushRuntimeMessage({ type: "webhook.config", config }),
+      onDeliveriesChange: (items) => pushRuntimeMessage({ type: "webhook.deliveries", items }),
+      onLog: (level, message) => pushRuntimeMessage({ type: "log", level, message })
+    });
+  }
+  return webhookGateway;
+}
+
+function startWebhookGateway(): void {
+  void ensureWebhookGateway().start();
+}
+
+function webhookGatewayConfig() {
+  return ensureWebhookGateway().config();
+}
+
+function webhookGatewayStatus() {
+  return ensureWebhookGateway().status();
+}
+
+function handleWebhookCommand(command: RuntimeCommand): boolean {
+  switch (command.type) {
+    case "webhook.gateway.save": {
+      const gw = ensureWebhookGateway();
+      void gw.saveGatewaySettings({ enabled: command.enabled, host: command.host, port: command.port }).then((res) => {
+        pushRuntimeMessage({
+          type: "webhook.op-result",
+          requestId: command.requestId,
+          ok: res.ok,
+          ...(res.ok ? { message: command.enabled ? "Webhook 网关已保存并启动" : "Webhook 网关已停用" } : {}),
+          ...(res.error ? { error: res.error } : {})
+        });
+      });
+      return true;
+    }
+    case "webhook.rule.save": {
+      const gw = ensureWebhookGateway();
+      const res = gw.saveRule(command.rule, command.secret);
+      pushRuntimeMessage({
+        type: "webhook.op-result",
+        requestId: command.requestId,
+        ok: res.ok,
+        ...(res.ok ? { message: `已保存规则「${res.rule?.name ?? command.rule.name}」` } : {}),
+        ...(res.error ? { error: res.error } : {})
+      });
+      return true;
+    }
+    case "webhook.rule.delete": {
+      ensureWebhookGateway().deleteRule(command.ruleId);
+      pushRuntimeMessage({
+        type: "webhook.op-result",
+        requestId: command.requestId,
+        ok: true,
+        message: "已删除 Webhook 规则"
+      });
+      return true;
+    }
+    case "webhook.status": {
+      const gw = ensureWebhookGateway();
+      pushRuntimeMessage({ type: "webhook.config", config: gw.config() });
+      pushRuntimeMessage({ type: "webhook.status", status: gw.status() });
+      pushRuntimeMessage({ type: "webhook.deliveries", items: gw.deliveries() });
+      return true;
+    }
+    case "webhook.deliveries": {
+      pushRuntimeMessage({ type: "webhook.deliveries", items: ensureWebhookGateway().deliveries(command.limit) });
+      return true;
+    }
+    case "webhook.redeliver": {
+      const res = ensureWebhookGateway().redeliver(command.deliveryId);
+      pushRuntimeMessage({
+        type: "webhook.op-result",
+        requestId: command.requestId,
+        ok: res.ok,
+        ...(res.message ? { message: res.message } : {}),
+        ...(res.error ? { error: res.error } : {})
+      });
+      return true;
+    }
+    case "webhook.simulate": {
+      const res = ensureWebhookGateway().simulate(command.ruleId, command.eventType);
+      pushRuntimeMessage({
+        type: "webhook.op-result",
+        requestId: command.requestId,
+        ok: res.ok,
+        ...(res.message ? { message: res.message } : {}),
+        ...(res.error ? { error: res.error } : {})
+      });
       return true;
     }
     default:
@@ -2160,7 +2278,7 @@ function registerIpc(): void {
     const settings: DesktopSettings = settingsForRenderer({ ...source, providers: source.providers.map((provider) => ({ ...provider, keyConfigured: Boolean(credentialsCache[provider.id]) })), jevKeyConfigured: Boolean(credentialsCache[JEV_CREDENTIAL_ID]) });
     // 后台服务在主进程里跑，渲染端重载不打断它们 —— 看板必须靠这一帧恢复，否则
     // 「刷新页面 = 服务从看板上消失，而进程还在」。
-    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), galleryServices: galleryServices?.list() ?? [] };
+    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), webhookConfig: webhookGatewayConfig(), webhookStatus: webhookGatewayStatus(), galleryServices: galleryServices?.list() ?? [] };
   });
   // 主题导入：对话框与全部文件工作都在主进程（渲染端不再用 webkitdirectory + FileReader
   // 读盘、不再把资产变成 base64 过 IPC）。渲染端只拿 CSS 文本与统计。
@@ -2551,6 +2669,8 @@ function registerIpc(): void {
   ipcMain.handle("runtime:send", (_event, command: RuntimeCommand): void => {
     // IM 通道设置（含 App Secret）只由主进程落盘/回推，不进流程队列，也不转发 utility。
     if (handleImCommand(command)) return;
+    // 入站 Webhook 网关设置（含规则密钥）只由主进程落盘/回推，不转发 utility。
+    if (handleWebhookCommand(command)) return;
     // 移动端远程桥接设置只由主进程落盘/回推，不转发 utility。
     if (handleRemoteCommand(command)) return;
     // 内网商店地址配置只由主进程落盘/回推，不进流程队列，也不转发 utility。
@@ -2587,6 +2707,7 @@ app.whenReady().then(() => {
   createWindow();
   // 通道在窗口建好之后再起：连接状态推送要有渲染端可收（bootstrap 也有同一份快照兜底）。
   startImGateway();
+  startWebhookGateway();
   startRemoteBridge();
   applyPaletteHotkey();
   // 启动期间（ready 之前）到达的「又点了一次图标」：窗口现在已经建好，补一次前置。
@@ -2603,6 +2724,7 @@ app.on("before-quit", (event) => {
   }
   settingsPersistence?.flush();
   imGateway?.dispose();
+  void webhookGateway?.dispose();
   remoteBridge?.dispose();
   browserAutomationController?.dispose();
   computerOverlayController?.dispose();

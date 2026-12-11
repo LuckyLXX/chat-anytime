@@ -1,0 +1,591 @@
+/* ============================================================
+   Webhook 触发器设置页（WebhookSettings.tsx）
+   全部规则带 .webhook-settings-page 前缀（优先级 (0,2,x)/(0,3,x)），
+   彻底压过 .settings-dialog input/select/label (0,1,1) 的全局 38px 拉伸规则，
+   并与 RemoteMobileSettings / AgentSettings / PersonalSettings 共享同一套原生视觉变量。
+   ============================================================ */
+
+.webhook-settings-page .webhook-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.webhook-settings-page .webhook-title-row .im-channel-badge {
+  flex: 0 0 auto;
+}
+
+/* 顶栏与表单内统一胶囊开关（与 RemoteMobileSettings / AgentSettings 完全同款） */
+.webhook-settings-page .webhook-head-switch {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.webhook-settings-page .webhook-head-switch:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-button-hover);
+}
+
+.webhook-settings-page input[type="checkbox"].webhook-switch {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 18px;
+  min-width: 32px;
+  min-height: 18px;
+  margin: 0;
+  padding: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--border-strong);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.webhook-settings-page input[type="checkbox"].webhook-switch::after {
+  content: "";
+  display: block;
+  width: 14px;
+  height: 14px;
+  margin: 2px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 0.15s ease;
+}
+
+.webhook-settings-page input[type="checkbox"].webhook-switch:checked {
+  background: var(--accent);
+}
+
+.webhook-settings-page input[type="checkbox"].webhook-switch:checked::after {
+  transform: translateX(14px);
+}
+
+.webhook-settings-page input[type="checkbox"].webhook-switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+html[data-ui-motion="off"] .webhook-settings-page input[type="checkbox"].webhook-switch,
+html[data-ui-motion="off"] .webhook-settings-page input[type="checkbox"].webhook-switch::after {
+  transition: none;
+}
+
+/* 页面主体与卡片间距 */
+.webhook-settings-page .webhook-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px 20px;
+}
+
+.webhook-settings-page .webhook-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--text);
+}
+
+.webhook-settings-page .webhook-banner.ok {
+  border-color: color-mix(in srgb, var(--success, #22c55e) 42%, var(--border));
+  background: color-mix(in srgb, var(--success, #22c55e) 10%, var(--surface));
+}
+
+.webhook-settings-page .webhook-banner.warn {
+  border-color: color-mix(in srgb, #f59e0b 45%, var(--border));
+  background: color-mix(in srgb, #f59e0b 10%, var(--surface));
+}
+
+.webhook-settings-page .webhook-banner.error {
+  border-color: var(--danger-border, color-mix(in srgb, #ef4444 45%, var(--border)));
+  background: var(--danger-soft, color-mix(in srgb, #ef4444 10%, var(--surface)));
+  color: var(--danger-text, var(--text));
+}
+
+/* 表单字段：严格覆盖 .settings-dialog label/input/select */
+.webhook-settings-page .webhook-grid-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.webhook-settings-page .webhook-form-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) 130px auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.webhook-settings-page .webhook-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+
+.webhook-settings-page .webhook-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.webhook-settings-page .webhook-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+}
+
+.webhook-settings-page .webhook-field input[type="text"],
+.webhook-settings-page .webhook-field input[type="number"],
+.webhook-settings-page .webhook-field select {
+  width: 100%;
+  height: 32px;
+  min-width: 0;
+  margin: 0;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  outline: 0;
+  color: var(--text);
+  background: var(--surface-input);
+  font-size: 12px;
+  font-weight: 400;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.webhook-settings-page .webhook-field select {
+  cursor: pointer;
+}
+
+.webhook-settings-page .webhook-field textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 70px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  outline: 0;
+  color: var(--text);
+  background: var(--surface-input);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.5;
+  resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.webhook-settings-page .webhook-field input:focus,
+.webhook-settings-page .webhook-field select:focus,
+.webhook-settings-page .webhook-field textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.webhook-settings-page .webhook-field input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.webhook-settings-page .webhook-field input::placeholder,
+.webhook-settings-page .webhook-field textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 0.78;
+}
+
+/* 按钮统一规范（不换行、对齐 32px 输入框、紧凑小按钮 26px） */
+.webhook-settings-page .webhook-btn-field {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  font-size: 11.5px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.webhook-settings-page .webhook-btn-sm {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+  gap: 5px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+.webhook-settings-page .webhook-btn-icon {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  flex: 0 0 auto;
+}
+
+/* 监听地址展示条 */
+.webhook-settings-page .webhook-endpoints-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.webhook-settings-page .webhook-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--success, #22c55e);
+  flex: 0 0 auto;
+}
+
+.webhook-settings-page .webhook-endpoints-box code {
+  font-family: var(--font-mono, monospace);
+  color: var(--text);
+  font-size: 11.5px;
+}
+
+.webhook-settings-page .webhook-copy-chip {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  gap: 4px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+
+/* 空状态 */
+.webhook-settings-page .webhook-empty {
+  padding: 16px 12px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.webhook-settings-page .webhook-empty p {
+  margin: 0;
+}
+
+/* 规则卡片与投递记录列表 */
+.webhook-settings-page .webhook-rule-list,
+.webhook-settings-page .webhook-delivery-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.webhook-settings-page .webhook-rule-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--surface-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.15s ease;
+}
+
+.webhook-settings-page .webhook-rule-item:hover {
+  border-color: var(--border-strong);
+}
+
+.webhook-settings-page .webhook-rule-item.disabled {
+  opacity: 0.64;
+}
+
+.webhook-settings-page .webhook-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.webhook-settings-page .webhook-rule-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.webhook-settings-page .webhook-rule-title strong {
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.webhook-settings-page .webhook-rule-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.webhook-settings-page .webhook-rule-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  align-items: center;
+}
+
+.webhook-settings-page .webhook-rule-meta code {
+  font-family: var(--font-mono, monospace);
+  color: var(--text);
+  background: var(--surface-raised);
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.webhook-settings-page .webhook-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  background: var(--surface-raised);
+  white-space: nowrap;
+}
+
+.webhook-settings-page .webhook-tag.ok {
+  color: var(--success, #16a34a);
+  border-color: color-mix(in srgb, var(--success, #22c55e) 38%, var(--border));
+  background: color-mix(in srgb, var(--success, #22c55e) 8%, var(--surface));
+}
+
+/* 规则编辑器 */
+.webhook-settings-page .webhook-editor {
+  margin-top: 12px;
+  padding: 14px;
+  border: 1px solid var(--accent-border, var(--border-strong));
+  border-radius: 8px;
+  background: var(--surface-raised);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.webhook-settings-page .webhook-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.webhook-settings-page .webhook-editor-head strong {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.webhook-settings-page .webhook-secret-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* 监听事件芯片式勾选组（彻底告别裸 checkbox 拉伸） */
+.webhook-settings-page .webhook-events-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.webhook-settings-page .webhook-events-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.webhook-settings-page .webhook-events-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.webhook-settings-page .webhook-event-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  padding: 5px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface-input);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.webhook-settings-page .webhook-event-chip:hover {
+  border-color: var(--accent-border, var(--accent));
+  color: var(--text);
+}
+
+.webhook-settings-page .webhook-event-chip.checked {
+  border-color: var(--accent-border, var(--accent));
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.webhook-settings-page .webhook-event-chip input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  min-height: 14px;
+  margin: 0;
+  padding: 0;
+  border-radius: 3px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* 独立整行开关卡片（用于 Worktree 自动拉取等重要开关） */
+.webhook-settings-page .webhook-switch-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-muted);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.webhook-settings-page .webhook-switch-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-button-hover);
+}
+
+.webhook-settings-page .webhook-switch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.webhook-settings-page .webhook-switch-copy strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.webhook-settings-page .webhook-switch-copy small {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.4;
+}
+
+.webhook-settings-page .webhook-editor-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+/* 投递记录条目 */
+.webhook-settings-page .webhook-delivery-item {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 12px;
+  background: var(--surface-muted);
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.webhook-settings-page .webhook-delivery-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.webhook-settings-page .webhook-delivery-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.webhook-settings-page .webhook-delivery-head strong {
+  color: var(--text);
+}
+
+.webhook-settings-page .webhook-delivery-time {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.webhook-settings-page .webhook-delivery-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  word-break: break-word;
+  line-height: 1.45;
+}
+
+@media (max-width: 720px) {
+  .webhook-settings-page .webhook-form-row,
+  .webhook-settings-page .webhook-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

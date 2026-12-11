@@ -43,6 +43,9 @@ import type {
   SkillStoreCategory,
   SkillUsageStats,
   SkillStoreDetail,
+  WebhookDeliveryRecord,
+  WebhookGatewayConfig,
+  WebhookGatewayStatus,
   SkillStoreFile,
   SkillStoreInstallSummary,
   SkillStoreIntranetSettings,
@@ -864,6 +867,11 @@ interface DesktopState {
   /** 移动端远程桥接状态与配对回执（主进程推送）。 */
   remoteStatus?: RemoteBridgeStatus;
   remoteSave?: { requestId: string; ok: boolean; message: string; at: number };
+  /** 入站 Webhook 网关配置、运行态、近期投递记录与操作回执（主进程独占）。 */
+  webhookConfig?: WebhookGatewayConfig;
+  webhookStatus?: WebhookGatewayStatus;
+  webhookDeliveries: WebhookDeliveryRecord[];
+  webhookOp?: { requestId: string; ok: boolean; message: string; at: number };
   /** 最近一次「停止成员」的受理回执（team.stop-result 推送）：带来源会话，按 pane 过滤。 */
   teamStopResult?: TeamStopResult & { at: number; sessionId?: string };
   /** IM「测试连接」的最近一次结果（im.test-result 推送）。 */
@@ -1150,6 +1158,10 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   imStatus: undefined,
   remoteStatus: undefined,
   remoteSave: undefined,
+  webhookConfig: undefined,
+  webhookStatus: undefined,
+  webhookDeliveries: [],
+  webhookOp: undefined,
   restoredBrowserTabs: [],
   usageStatsLoading: false,
   skillUsageLoading: false,
@@ -1202,6 +1214,8 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       galleryMarketSource: { saving: false, ...(bootstrap.settings.galleryMarket ? { config: bootstrap.settings.galleryMarket } : {}) },
       imStatus: bootstrap.imStatus ?? get().imStatus,
       remoteStatus: bootstrap.remoteStatus ?? get().remoteStatus,
+      webhookConfig: bootstrap.webhookConfig ?? get().webhookConfig,
+      webhookStatus: bootstrap.webhookStatus ?? get().webhookStatus,
       customModels: bootstrap.settings.providers.find((provider) => provider.id === "chatanytime-openai-compatible")?.models ?? []
     });
     permissionBootstrapPending = false;
@@ -1706,6 +1720,25 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "remote.status":
         set({ remoteStatus: message.status });
+        break;
+      case "webhook.config":
+        set({ webhookConfig: message.config });
+        break;
+      case "webhook.status":
+        set({ webhookStatus: message.status });
+        break;
+      case "webhook.deliveries":
+        set({ webhookDeliveries: message.items });
+        break;
+      case "webhook.op-result":
+        set({
+          webhookOp: {
+            requestId: message.requestId,
+            ok: message.ok,
+            message: message.ok ? (message.message ?? "操作成功") : (message.error ?? "操作失败"),
+            at: Date.now()
+          }
+        });
         break;
       case "remote.settings":
         set((state) => {

@@ -230,6 +230,17 @@ function normalizeState(raw: unknown): PersonalRuntimePersistedState {
       const accessMode = item.accessMode === "read-only" || item.accessMode === "ask" || item.accessMode === "workspace" || item.accessMode === "full"
         ? item.accessMode
         : "workspace";
+      const rawGit = item.gitTarget && typeof item.gitTarget === "object" ? (item.gitTarget as Record<string, unknown>) : undefined;
+      const gitTargetSha = typeof rawGit?.targetSha === "string" ? rawGit.targetSha.trim() : "";
+      const gitTarget = gitTargetSha
+        ? {
+            ...(typeof rawGit?.remote === "string" && rawGit.remote.trim() ? { remote: rawGit.remote.trim() } : {}),
+            ...(typeof rawGit?.ref === "string" && rawGit.ref.trim() ? { ref: rawGit.ref.trim() } : {}),
+            targetSha: gitTargetSha,
+            ...(typeof rawGit?.baseSha === "string" && rawGit.baseSha.trim() ? { baseSha: rawGit.baseSha.trim() } : {}),
+            ...(rawGit?.cleanupOnFinish === false ? { cleanupOnFinish: false } : { cleanupOnFinish: true })
+          }
+        : undefined;
       observeProposals.push({
         id: item.id,
         name: item.name,
@@ -239,8 +250,9 @@ function normalizeState(raw: unknown): PersonalRuntimePersistedState {
         ...(typeof item.agentName === "string" && item.agentName ? { agentName: item.agentName } : {}),
         accessMode,
         ...(typeof item.reason === "string" && item.reason ? { reason: item.reason } : {}),
-        source: item.source === "cron" ? "cron" : "proactive",
+        source: item.source === "cron" ? "cron" : item.source === "webhook" ? "webhook" : "proactive",
         ...(typeof item.sourceTaskId === "string" && item.sourceTaskId ? { sourceTaskId: item.sourceTaskId } : {}),
+        ...(gitTarget ? { gitTarget } : {}),
         createdAt: typeof item.createdAt === "number" && Number.isFinite(item.createdAt) ? item.createdAt : Date.now()
       });
       if (observeProposals.length >= MAX_OBSERVE_PROPOSALS) break;
@@ -530,6 +542,7 @@ export function createPersonalReliabilityStore(agentDir: string): PersonalReliab
         ...(input.reason ? { reason: input.reason } : {}),
         source: input.source,
         ...(input.sourceTaskId ? { sourceTaskId: input.sourceTaskId } : {}),
+        ...(input.gitTarget ? { gitTarget: input.gitTarget } : {}),
         createdAt: input.createdAt ?? Date.now()
       };
       const next = [proposal, ...state.observeProposals].slice(0, MAX_OBSERVE_PROPOSALS);

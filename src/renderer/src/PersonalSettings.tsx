@@ -58,6 +58,7 @@ interface PersonalSettingsProps {
   models: ModelOption[];
   providers: ProviderOption[];
   onOpenImSettings(): void;
+  onOpenWebhookSettings?(): void;
 }
 
 interface PersonalRouteDraft {
@@ -213,7 +214,8 @@ export function PersonalSettings({
   settings,
   models,
   providers,
-  onOpenImSettings
+  onOpenImSettings,
+  onOpenWebhookSettings
 }: PersonalSettingsProps): ReactNode {
   const imStatus = useDesktopStore((state) => state.imStatus);
   const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
@@ -787,6 +789,11 @@ export function PersonalSettings({
             <strong>对外单一 Bot 入口</strong>
             <small>进入个人总控模式后，对外只保留这一个 IM Bot，其余通道自动挂起且不丢失配置（也可整体关闭，仅桌面端运行）</small>
             <span className="agent-card-actions">
+              {onOpenWebhookSettings && (
+                <button type="button" className="secondary-button compact-button" onClick={onOpenWebhookSettings}>
+                  <span>配置 Webhook 触发器</span>
+                </button>
+              )}
               <button type="button" className="secondary-button compact-button" onClick={onOpenImSettings}>
                 <Radio size={13} />
                 <span>管理消息通道</span>

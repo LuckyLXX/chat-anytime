@@ -3,11 +3,18 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { preparePersonalWorktree } from "./personal-worktree.js";
+import { readFileSync } from "node:fs";
+import { cleanupPersonalWorktree, preparePersonalWorktree } from "./personal-worktree.js";
 
 const dirs: string[] = [];
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch {
+      /* ignore Windows handle race */
+    }
+  }
 });
 
 function makeDir(prefix: string): string {
@@ -58,5 +65,56 @@ describe("personal-worktree", () => {
     } catch {
       /* ignore */
     }
+  });
+
+  it("fetches remote commit into detached read-only worktree without touching dirty main workspace, and cleans up", { timeout: 20_000 }, async () => {
+    const agentDir = makeDir("pidesktop-wt-agent-");
+    const bareDir = makeDir("pidesktop-wt-bare-");
+    const devADir = makeDir("pidesktop-wt-deva-");
+    const devBDir = makeDir("pidesktop-wt-devb-");
+
+    execFileSync("git", ["init", "--bare"], { cwd: bareDir, stdio: "ignore" });
+
+    // devA 初始化并推送 v1
+    execFileSync("git", ["init"], { cwd: devADir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "a@example.com"], { cwd: devADir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "DevA"], { cwd: devADir, stdio: "ignore" });
+    writeFileSync(join(devADir, "app.ts"), "export const v = 1;\n", "utf8");
+    execFileSync("git", ["add", "app.ts"], { cwd: devADir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "v1"], { cwd: devADir, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", bareDir], { cwd: devADir, stdio: "ignore" });
+    const defaultBranch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { cwd: devADir, encoding: "utf8" }).trim();
+    execFileSync("git", ["push", "-u", "origin", defaultBranch], { cwd: devADir, stdio: "ignore" });
+
+    // devB（模拟本机工作区）克隆 v1，并在本地留有未提交脏修改
+    execFileSync("git", ["clone", bareDir, devBDir], { stdio: "ignore" });
+    writeFileSync(join(devBDir, "app.ts"), "export const v = 999; // local dirty\n", "utf8");
+
+    // devA 推送新提交 v2（devB 本地尚未 fetch）
+    writeFileSync(join(devADir, "app.ts"), "export const v = 2;\n", "utf8");
+    execFileSync("git", ["add", "app.ts"], { cwd: devADir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "v2"], { cwd: devADir, stdio: "ignore" });
+    execFileSync("git", ["push", "origin", defaultBranch], { cwd: devADir, stdio: "ignore" });
+    const v2Sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: devADir, encoding: "utf8" }).trim();
+
+    // 在 devB 上准备远端快照 worktree
+    const prepared = await preparePersonalWorktree({
+      agentDir,
+      workspace: devBDir,
+      taskId: "webhook-review-1",
+      gitTarget: { remote: "origin", ref: `refs/heads/${defaultBranch}`, targetSha: v2Sha, cleanupOnFinish: true }
+    });
+
+    expect(prepared.worktreePath).toBeDefined();
+    expect(prepared.detached).toBe(true);
+    expect(prepared.fetchedTargetSha).toBe(v2Sha);
+    // 独立快照里看到的是远端最新的 v2
+    expect(readFileSync(join(prepared.worktreePath!, "app.ts"), "utf8")).toContain("v = 2");
+    // 主工作区的未提交脏修改丝毫未动
+    expect(readFileSync(join(devBDir, "app.ts"), "utf8")).toContain("local dirty");
+
+    // 结算清理
+    expect(await cleanupPersonalWorktree(devBDir, prepared.worktreePath!)).toBe(true);
+    expect(existsSync(prepared.worktreePath!)).toBe(false);
   });
 });

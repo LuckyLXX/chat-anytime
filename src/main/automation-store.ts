@@ -130,6 +130,23 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
       : undefined;
   const reportToPersonal = task.reportToPersonal === true ? true : undefined;
   const worktreeIsolation = task.worktreeIsolation === true ? true : undefined;
+  let gitTarget: AutomationTask["gitTarget"];
+  if (task.gitTarget && typeof task.gitTarget === "object") {
+    const rawGit = task.gitTarget as Record<string, unknown>;
+    const targetSha = typeof rawGit.targetSha === "string" ? rawGit.targetSha.trim() : "";
+    if (targetSha) {
+      const remote = typeof rawGit.remote === "string" && rawGit.remote.trim() ? rawGit.remote.trim() : undefined;
+      const ref = typeof rawGit.ref === "string" && rawGit.ref.trim() ? rawGit.ref.trim() : undefined;
+      const baseSha = typeof rawGit.baseSha === "string" && rawGit.baseSha.trim() ? rawGit.baseSha.trim() : undefined;
+      gitTarget = {
+        ...(remote ? { remote } : {}),
+        ...(ref ? { ref } : {}),
+        targetSha,
+        ...(baseSha ? { baseSha } : {}),
+        ...(rawGit.cleanupOnFinish === false ? { cleanupOnFinish: false } : { cleanupOnFinish: true })
+      };
+    }
+  }
   let replyTo: AutomationReplyTarget | undefined;
   if (task.replyTo && typeof task.replyTo === "object") {
     const rawReply = task.replyTo as Record<string, unknown>;
@@ -178,6 +195,7 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
     ...(reportToPersonal ? { reportToPersonal } : {}),
     ...(replyTo ? { replyTo } : {}),
     ...(worktreeIsolation ? { worktreeIsolation } : {}),
+    ...(gitTarget ? { gitTarget } : {}),
     enabled,
     createdAt,
     ...(task.lastRun && typeof task.lastRun === "object"

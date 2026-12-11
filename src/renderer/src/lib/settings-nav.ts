@@ -15,6 +15,7 @@ export type SettingsTab =
   | "skill-store"
   | "intranet-store"
   | "im"
+  | "webhooks"
   | "remote"
   | "hooks"
   | "usage"
@@ -189,6 +190,15 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
         description: "接入飞书长连接或自定义内网消息桥接通道",
         keywords: [
           "消息通道", "飞书", "feishu", "im", "机器人", "bot", "白名单", "自定义通道"
+        ]
+      },
+      {
+        tab: "webhooks",
+        groupId: "connections",
+        label: "Webhook 触发器",
+        description: "接收内网 Gitee / GitHub / GitLab 等 Webhook 通知，交由个人总控分析并派发审查任务",
+        keywords: [
+          "webhook", "webhooks", "gitee", "gitlab", "github", "代码审查", "review", "推送", "触发器", "内网仓库", "总控"
         ]
       },
       {

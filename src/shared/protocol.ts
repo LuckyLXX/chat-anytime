@@ -634,8 +634,10 @@ export interface PersonalObserveProposal {
   agentName?: string;
   accessMode: AccessMode;
   reason?: string;
-  source: "cron" | "proactive";
+  source: "cron" | "proactive" | "webhook";
   sourceTaskId?: string;
+  /** 可选远端拉取目标（Webhook 触发的审查建议批准时一并带给 worktree 快照）。 */
+  gitTarget?: AutomationGitTarget;
   createdAt: number;
 }
 
@@ -2793,6 +2795,24 @@ export interface AutomationReplyTarget {
   batchId?: string;
 }
 
+/**
+ * 后台派发任务的远端 Git 目标快照配置（主要由代码仓库 Webhook 触发的 Review 任务使用）：
+ * 系统在启动后台助手前，先于源仓库静默执行 `git fetch` 并创建分离头 Worktree 指向 `targetSha`，
+ * 即使任务运行在 `read-only` 权限下也能读取最新提交 diff，且零副作用、绝不碰用户当前主工作区。
+ */
+export interface AutomationGitTarget {
+  /** Git remote 名称（缺省 `"origin"`）。 */
+  remote?: string;
+  /** 需要拉取的远端 ref（如 `"refs/heads/main"` 或分支名）。 */
+  ref?: string;
+  /** 目标 commit SHA（检出到分离头 Worktree）。 */
+  targetSha: string;
+  /** 可选基线 commit SHA（用于 diff 提示）。 */
+  baseSha?: string;
+  /** 任务结算后是否自动清理该临时只读 Worktree（缺省 true）。 */
+  cleanupOnFinish?: boolean;
+}
+
 /** 立即或延时派发一条一次性后台任务的载荷（工作台快速派发栏 / AI 派发工具共用）。 */
 export interface AutomationDispatchInput {
   name: string;
@@ -2816,6 +2836,8 @@ export interface AutomationDispatchInput {
   proactive?: boolean;
   /** 是否在独立 Git Worktree 中执行（由路由表决定，避免同仓库写锁串行）。 */
   worktreeIsolation?: boolean;
+  /** 可选远端 Git 快照目标（拉取远端最新提交到独立分离头 Worktree 后再执行）。 */
+  gitTarget?: AutomationGitTarget;
   /** 完成后回传与审批转发目标（Personal Agent 总控派发时自动绑定）。 */
   replyTo?: AutomationReplyTarget;
 }
@@ -2997,9 +3019,140 @@ export interface AutomationTask {
   replyTo?: AutomationReplyTarget;
   /** 是否启用 Git Worktree 并行隔离执行（继承命中项目路由配置）。 */
   worktreeIsolation?: boolean;
+  /** 可选远端 Git 快照目标（启动前自动 fetch + 分离头 Worktree，适用于 Webhook Code Review）。 */
+  gitTarget?: AutomationGitTarget;
   enabled: boolean;
   createdAt: number;
   lastRun?: AutomationRunInfo;
+}
+
+// —— 入站 Webhook 网关（主进程独立 HTTP 接入 → 总控分诊 / 直连派单）——
+
+export type WebhookProvider = "gitee" | "github" | "gitlab" | "generic";
+export type WebhookHost = "127.0.0.1" | "0.0.0.0";
+export type WebhookAuthMode = "gitee-sign" | "token" | "hmac-sha256" | "none";
+export type WebhookDeliveryMode = "personal-main" | "personal-silent" | "direct";
+export type WebhookEventType = "push" | "merge_request" | "tag" | "note" | "ping" | "generic";
+
+export interface WebhookRule {
+  /** 规则 ID（组成接入路径 `/webhooks/<id>`；仅限字母/数字/下划线/短横线）。 */
+  id: string;
+  /** 可读名称（如「订单服务 Gitee 审查」）。 */
+  name: string;
+  enabled: boolean;
+  provider: WebhookProvider;
+  authMode: WebhookAuthMode;
+  /** 仅标记密钥是否已写入 credentials.json（safeStorage）；明文永不落盘规则文件。 */
+  secretConfigured?: boolean;
+  /** 允许的标准化事件类型（空/缺省 = 全部非 ping 事件）。 */
+  events?: string[];
+  /** 分支过滤规则（支持 `*` 通配，如 `main`、`release/*`；空 = 全部分支）。 */
+  branches?: string[];
+  /** 忽略关键词（命中提交说明/PR 标题/评论时跳过；缺省内置 `[skip ai]` / `[skip review]`）。 */
+  ignorePatterns?: string[];
+  /** 可选仓库名/路径过滤（子串或通配符）。 */
+  repoFilter?: string;
+  /** 投递执行策略：personal-main=进总控主线；personal-silent=静默分诊后汇报；direct=直连后台助手。 */
+  deliveryMode: WebhookDeliveryMode;
+  /** 可选显式绑定的个人总控项目路由 id（PersonalDispatchRoute.id）。 */
+  routeId?: string;
+  /** 可选显式目标工作区绝对路径（缺省按路由反查）。 */
+  workspace?: string;
+  /** 可选默认推荐执行助手 id。 */
+  agentId?: string;
+  /** 规则级权限上限（缺省 `"read-only"`，面向安全 Code Review）。 */
+  accessMode: AccessMode;
+  /** 是否在后台执行前自动 git fetch 并创建独立只读 Worktree 快照（缺省 true）。 */
+  autoFetchWorktree: boolean;
+  /** 同仓库同分支连续推送防抖合并秒数（0–120，缺省 10）。 */
+  debounceSeconds: number;
+  /** 可选分诊/审查补充指令。 */
+  instruction?: string;
+}
+
+export interface WebhookGatewayConfig {
+  enabled: boolean;
+  host: WebhookHost;
+  port: number;
+  rules: WebhookRule[];
+}
+
+export interface WebhookCommitSummary {
+  sha: string;
+  message: string;
+  author?: string;
+  url?: string;
+  added?: string[];
+  modified?: string[];
+  removed?: string[];
+}
+
+export interface WebhookNormalizedEvent {
+  deliveryId: string;
+  ruleId: string;
+  ruleName: string;
+  provider: WebhookProvider;
+  eventType: WebhookEventType;
+  rawEvent: string;
+  action?: string;
+  repoName?: string;
+  repoFullName?: string;
+  repoUrl?: string;
+  ref?: string;
+  branch?: string;
+  targetBranch?: string;
+  beforeSha?: string;
+  afterSha?: string;
+  prNumber?: number;
+  prTitle?: string;
+  prBody?: string;
+  prUrl?: string;
+  commentBody?: string;
+  compareUrl?: string;
+  sender?: string;
+  commits?: WebhookCommitSummary[];
+  changedFiles?: string[];
+  receivedAt: number;
+  /** 原始 JSON 载荷落盘路径（避免大 JSON 塞进模型上下文）。 */
+  payloadPath?: string;
+  /** 防抖合并的原始事件条数（>1 时展示）。 */
+  coalescedCount?: number;
+}
+
+export type WebhookDeliveryStatus = "accepted" | "filtered" | "duplicate" | "rejected" | "ping" | "error";
+
+export interface WebhookDeliveryRecord {
+  id: string;
+  ruleId: string;
+  ruleName: string;
+  provider: WebhookProvider;
+  eventType: WebhookEventType;
+  rawEvent: string;
+  repoFullName?: string;
+  branch?: string;
+  sender?: string;
+  status: WebhookDeliveryStatus;
+  reason?: string;
+  httpStatus: number;
+  receivedAt: number;
+  payloadPath?: string;
+  summary?: string;
+  coalescedCount?: number;
+}
+
+export interface WebhookGatewayStatus {
+  enabled: boolean;
+  listening: boolean;
+  host: WebhookHost;
+  port: number;
+  endpoint?: string;
+  /** 本机非回环局域网地址列表（用于内网 Git 仓库填写 Webhook URL）。 */
+  lanEndpoints: string[];
+  error?: string;
+  updatedAt: number;
+  ruleCount: number;
+  activeRuleCount: number;
+  recentDeliveryCount: number;
 }
 
 export interface ResourceCatalog {
@@ -3882,6 +4035,16 @@ export type RuntimeCommand =
   | { type: "im.channel.test"; requestId: string; channelId: string; appId?: string; appSecret?: string; domain?: string }
   /** 请求当前通道状态（结果经 im.status 推送）。 */
   | { type: "im.status" }
+  /** 入站 Webhook 网关设置（主进程独占：配置落 pidesktop-webhooks.json、密钥落 credentials.json）。 */
+  | { type: "webhook.gateway.save"; requestId: string; enabled: boolean; host: WebhookHost; port: number }
+  | { type: "webhook.rule.save"; requestId: string; rule: WebhookRule; secret?: string }
+  | { type: "webhook.rule.delete"; requestId: string; ruleId: string }
+  | { type: "webhook.status" }
+  | { type: "webhook.deliveries"; limit?: number }
+  | { type: "webhook.redeliver"; requestId: string; deliveryId: string }
+  | { type: "webhook.simulate"; requestId: string; ruleId: string; eventType?: "push" | "merge_request" }
+  /** 主进程 Webhook 网关验签过滤后下发给 utility（总控分诊 / 直连派单）的标准事件。 */
+  | { type: "webhook.event"; rule: WebhookRule; event: WebhookNormalizedEvent }
   /** 移动端远程桥接设置（主进程独占：token/密钥落 credentials.json，配置落 settings.remote；不转发 utility）。 */
   | { type: "remote.settings.save"; requestId: string; remote: RemoteBridgeSettings; relayAccessKey?: string }
   | { type: "remote.token.rotate"; requestId: string }
@@ -4049,6 +4212,11 @@ export type RuntimeMessage =
   | { type: "im.delta"; sessionId: string; text: string }
   /** 后台任务完成后的主动推送事件（utility → main，由 im-gateway 消费，不转发渲染端）。 */
   | { type: "im.proactive"; sessionKey?: string; sessionId?: string; title: string; text: string; tone?: "answer" | "error" | "neutral" }
+  /** Webhook 网关配置与运行态权威快照（主进程推送）。 */
+  | { type: "webhook.config"; config: WebhookGatewayConfig }
+  | { type: "webhook.status"; status: WebhookGatewayStatus }
+  | { type: "webhook.deliveries"; items: WebhookDeliveryRecord[] }
+  | { type: "webhook.op-result"; requestId: string; ok: boolean; message?: string; error?: string }
   | { type: "permission"; request: PermissionRequest }
   | { type: "permission.dismiss"; id: string }
   | { type: "question"; request: QuestionRequest }
@@ -4173,6 +4341,9 @@ export interface DesktopBootstrap {
   imStatus?: ImStatus;
   /** 移动端远程桥接状态（主进程网关快照；缺省 = 未启用或未初始化）。 */
   remoteStatus?: RemoteBridgeStatus;
+  /** 入站 Webhook 网关配置与运行态快照（主进程独占）。 */
+  webhookConfig?: WebhookGatewayConfig;
+  webhookStatus?: WebhookGatewayStatus;
   /**
    * 正在跑的后台服务（渲染端重载后看板要能立即恢复：进程在主进程里，不随页面刷新）。
    * 缺省/空 = 没有服务在跑。

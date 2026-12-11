@@ -82,10 +82,13 @@ import type {
   TurnTiming,
   AutomationConfig,
   AutomationDispatchInput,
+  AutomationGitTarget,
   AutomationQueueState,
   AutomationTask,
   AutomationRunRecord,
-  UiThemeContext
+  UiThemeContext,
+  WebhookNormalizedEvent,
+  WebhookRule
 } from "../shared/protocol.js";
 import { DEFAULT_AUTOMATION_CONFIG, inferAutomationCompletionPolicy, plainTextAutomationPreview } from "../shared/automation.js";
 import { isDelegationProgress } from "../shared/protocol.js";
@@ -194,6 +197,7 @@ import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionS
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary, isPersonalSessionSummary } from "../shared/session-origin.js";
 import { IM_DEFAULT_APPROVAL_TIMEOUT_MS } from "../shared/im.js";
 import {
+  clampAccessModeToCeiling,
   effectivePersonalCallbackPolicy,
   effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
@@ -214,7 +218,13 @@ import {
   type PersistedDispatchBatch,
   type PersonalReliabilityStore
 } from "./personal-reliability.js";
-import { preparePersonalWorktree } from "./personal-worktree.js";
+import { cleanupPersonalWorktree, preparePersonalWorktree } from "./personal-worktree.js";
+import {
+  formatWebhookPromptForDirectTask,
+  formatWebhookPromptForPersonal,
+  matchPersonalRouteForWebhook,
+  summarizeWebhookEvent
+} from "../shared/webhook.js";
 import { planSessionOpen } from "./session-open-plan.js";
 import { SessionManagerCache } from "./session-manager-cache.js";
 import { SessionOpenCoordinator, sessionOpenPathKey, type SessionOpenIntentTicket } from "./session-open-coordinator.js";
@@ -2223,18 +2233,23 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   const rework = automationReworkContexts.get(task.id);
   const recordTaskId = rework?.originalTaskId ?? task.id;
   let runWorkspace = initialWorkspace;
-  let activeWorktree: { path: string; branch?: string } | undefined;
-  if (rework?.worktreePath || (task.worktreeIsolation && task.accessMode !== "read-only")) {
+  let activeWorktree: { path: string; branch?: string; detached?: boolean } | undefined;
+  if (rework?.worktreePath || task.gitTarget?.targetSha || (task.worktreeIsolation && task.accessMode !== "read-only")) {
     const prepared = await preparePersonalWorktree({
       agentDir: getAgentDir(),
       workspace: initialWorkspace,
       taskId: recordTaskId,
       ...(rework?.worktreePath ? { existingWorktreePath: rework.worktreePath } : {}),
-      ...(rework?.worktreeBranch ? { existingWorktreeBranch: rework.worktreeBranch } : {})
+      ...(rework?.worktreeBranch ? { existingWorktreeBranch: rework.worktreeBranch } : {}),
+      ...(task.gitTarget ? { gitTarget: task.gitTarget } : {})
     });
     runWorkspace = prepared.workspace;
     if (prepared.worktreePath) {
-      activeWorktree = { path: prepared.worktreePath, ...(prepared.worktreeBranch ? { branch: prepared.worktreeBranch } : {}) };
+      activeWorktree = {
+        path: prepared.worktreePath,
+        ...(prepared.worktreeBranch ? { branch: prepared.worktreeBranch } : {}),
+        ...(prepared.detached ? { detached: true } : {})
+      };
       automationActiveWorktrees.set(task.id, activeWorktree);
     } else if (prepared.fallbackReason) {
       void post({ type: "log", level: "warn", message: `任务「${task.name}」Worktree 隔离降级：${prepared.fallbackReason}` });
@@ -2486,6 +2501,9 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   automationReworkContexts.delete(task.id);
   personalReliability?.deleteReworkContext(task.id);
   const changedFiles = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
+  if (activeWorktree?.detached && task.gitTarget?.cleanupOnFinish !== false) {
+    void cleanupPersonalWorktree(initialWorkspace, activeWorktree.path);
+  }
   const runId = randomUUID();
   const recordedSessionId = finalSessionId || randomUUID();
   const effectivePolicy = inferAutomationCompletionPolicy({
@@ -2869,6 +2887,7 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
           agentName: resolvedAgent.name,
           accessMode: stubTask.accessMode,
           ...(routingNote ? { reason: routingNote } : {}),
+          ...(input.gitTarget ? { gitTarget: input.gitTarget } : {}),
           source: "proactive"
         });
         emitPersonalStatus();
@@ -2894,6 +2913,7 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
     ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
     ...(input.replyTo ? { replyTo: input.replyTo } : {}),
     ...(input.worktreeIsolation === true ? { worktreeIsolation: true } : {}),
+    ...(input.gitTarget ? { gitTarget: input.gitTarget } : {}),
     enabled: true,
     createdAt: now
   };
@@ -3158,6 +3178,13 @@ function automationToolContextFor(
       ? {
           defaultDispatchAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
           dispatchReplyTo: () => {
+            if (webhookTriageSessionIds.has(session.id)) {
+              const mainReply = resolveLivePersonalReplyTarget({ sessionId: "personal-main", source: "personal" });
+              return {
+                ...mainReply,
+                batchId: `wh-batch-${randomUUID().slice(0, 8)}`
+              };
+            }
             const ownerRecord = liveSessions.get(session.id);
             let batchId: string | undefined;
             if (ownerRecord?.personalMode) {
@@ -3924,6 +3951,178 @@ async function deliverPersonalTaskCallback(
     target!.status = "汇总失败";
     setTerminalRunStatus(target!, "failed");
     post({ type: "log", level: "warn", message: `Personal 主线汇总任务失败：${errorText(error)}` });
+    emitState();
+    emitPaneStateFor(target!);
+  });
+}
+
+const webhookTriageSessionIds = new Set<string>();
+let webhookTriageSessionId: string | undefined;
+
+async function ensurePersonalWebhookTriageSession(): Promise<SessionRuntimeRecord> {
+  if (!modelRuntime) throw new Error("模型运行时尚未初始化");
+  const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
+  if (webhookTriageSessionId) {
+    const existing = liveSessions.get(webhookTriageSessionId);
+    if (existing && existing.agent.id === personalAgent.id) return existing;
+    webhookTriageSessionId = undefined;
+  }
+  const home = personalHomeDir();
+  const sessionDir = agentWorkspaceSessionDir(getAgentDir(), personalAgent.id, home);
+  const manager = SessionManager.create(home, sessionDir);
+  const newSessionId = manager.getSessionId();
+  webhookTriageSessionIds.add(newSessionId);
+  await createSession(manager, {
+    skipActivate: true,
+    agentOverride: personalAgent,
+    workspaceOverride: home,
+    personalMode: true,
+    unattended: true,
+    noGenerationGuard: true,
+    sessionOrigin: { kind: "automation", taskId: "webhook-triage", taskName: "Webhook 静默分诊" }
+  });
+  const created = liveSessions.get(newSessionId);
+  if (!created) {
+    webhookTriageSessionIds.delete(newSessionId);
+    throw new Error("Webhook 静默分诊会话创建失败");
+  }
+  webhookTriageSessionId = newSessionId;
+  return created;
+}
+
+async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNormalizedEvent): Promise<void> {
+  const summary = summarizeWebhookEvent(event);
+  const matchedRoute = matchPersonalRouteForWebhook(rule, event, settings?.personal?.routes);
+  const resolvedWorkspace = rule.workspace?.trim() || matchedRoute?.workspace;
+  const resolvedAgentId = rule.agentId?.trim() || matchedRoute?.agentId;
+  const resolvedAgent = resolvedAgentId ? settings?.agents.find((agent) => agent.id === resolvedAgentId && !agent.archived) : undefined;
+  const globalCeiling = effectivePersonalWorkerAccessMode(settings?.personal);
+  const routeCeiling = matchedRoute?.accessMode ? clampAccessModeToCeiling(matchedRoute.accessMode, globalCeiling) : globalCeiling;
+  const effectiveAccessMode = clampAccessModeToCeiling(rule.accessMode, routeCeiling);
+  const zeroSha = /^0{40,}$/u;
+  const gitTarget: AutomationGitTarget | undefined = rule.autoFetchWorktree && event.afterSha && !zeroSha.test(event.afterSha)
+    ? {
+        ...(event.ref ? { ref: event.ref } : {}),
+        targetSha: event.afterSha,
+        ...(event.beforeSha && !zeroSha.test(event.beforeSha) ? { baseSha: event.beforeSha } : {}),
+        cleanupOnFinish: true
+      }
+    : undefined;
+
+  const personalEnabled = settings?.personal?.enabled === true;
+  const proactiveMode = effectivePersonalProactiveMode(settings?.personal);
+
+  // 模式 1：直连后台助手（跳过首轮总控 LLM 分诊，跑完仍按总控通道汇报）
+  if (rule.deliveryMode === "direct" && resolvedWorkspace) {
+    if (personalEnabled && proactiveMode === "off") {
+      post({ type: "log", level: "info", message: `Webhook「${rule.name}」已接收，但个人总控主动模式为 off，已跳过：${summary}` });
+      return;
+    }
+    const directPrompt = formatWebhookPromptForDirectTask({ rule, event });
+    const targetAgent = resolvedAgent ?? currentAgent ?? activeAgent();
+    const taskName = `Review · ${event.repoName || rule.name}${event.prNumber !== undefined ? ` !${event.prNumber}` : event.branch ? `@${event.branch}` : ""}`;
+    if (personalEnabled && proactiveMode === "observe" && personalReliability) {
+      personalReliability.addObserveProposal({
+        name: taskName,
+        prompt: directPrompt,
+        workspace: resolvedWorkspace,
+        agentId: targetAgent.id,
+        agentName: targetAgent.name,
+        accessMode: effectiveAccessMode,
+        reason: `Webhook（${rule.name}）：${summary}`,
+        source: "webhook",
+        ...(gitTarget ? { gitTarget } : {})
+      });
+      emitPersonalStatus();
+      post({ type: "log", level: "info", message: `Webhook「${rule.name}」已生成拟派单建议卡（观察模式）：${summary}` });
+      return;
+    }
+    const replyTo = personalEnabled
+      ? resolveLivePersonalReplyTarget({ sessionId: "personal-main", source: "personal" })
+      : undefined;
+    dispatchAutomationTask({
+      name: taskName,
+      prompt: directPrompt,
+      workspace: resolvedWorkspace,
+      agentId: targetAgent.id,
+      accessMode: effectiveAccessMode,
+      ...(matchedRoute?.worktreeIsolation ? { worktreeIsolation: true } : {}),
+      ...(gitTarget ? { gitTarget } : {}),
+      ...(replyTo ? { replyTo } : {})
+    }, targetAgent.id);
+    post({ type: "log", level: "info", message: `Webhook「${rule.name}」已直连派发给「${targetAgent.name}」：${summary}` });
+    return;
+  }
+
+  // 模式 2/3：交由个人总控分析与动态派单（personal-main / personal-silent）
+  if (!personalEnabled) {
+    post({
+      type: "log",
+      level: "warn",
+      message: `收到 Webhook「${rule.name}」（${summary}），但「个人总控模式」尚未开启；请在设置中开启个人总控，或将规则投递模式改为「直连后台助手」并指定工作区。`
+    });
+    return;
+  }
+  if (proactiveMode === "off") {
+    post({ type: "log", level: "info", message: `Webhook「${rule.name}」已接收，但个人总控主动模式为 off，已忽略：${summary}` });
+    return;
+  }
+
+  const silentTriage = rule.deliveryMode === "personal-silent";
+  let prompt = formatWebhookPromptForPersonal({
+    rule,
+    event,
+    matchedRoute,
+    resolvedWorkspace,
+    resolvedAgentId: resolvedAgent?.id ?? resolvedAgentId,
+    resolvedAgentName: resolvedAgent?.name,
+    effectiveAccessMode,
+    silentTriage
+  });
+  if (proactiveMode === "observe") {
+    prompt += "\n\n【观察模式要求】当前总控处于观察模式（observe），调用 `task_dispatch` 时请务必传 `proactive: true`，由系统生成拟派单建议卡等待用户一键确认。";
+  }
+
+  let target: SessionRuntimeRecord | undefined;
+  try {
+    target = silentTriage
+      ? await ensurePersonalWebhookTriageSession()
+      : await ensurePersonalMainSession({ activate: false });
+  } catch (error) {
+    post({ type: "log", level: "warn", message: `Webhook「${rule.name}」唤起总控会话失败：${errorText(error)}` });
+    return;
+  }
+  if (!target.session.model) {
+    post({ type: "log", level: "warn", message: `Webhook「${rule.name}」无法分析：个人总控尚未配置可用模型` });
+    return;
+  }
+
+  post({ type: "log", level: "info", message: `Webhook「${rule.name}」已送达总控${silentTriage ? "（静默分诊）" : ""}：${summary}` });
+
+  if (runActive(target)) {
+    await target.session.prompt(prompt, { streamingBehavior: "followUp" });
+    return;
+  }
+  if (!silentTriage && target.im) {
+    startImTurn(target, prompt);
+    return;
+  }
+
+  target.busy = true;
+  target.status = `分析 Webhook：${rule.name}`;
+  target.abortRequested = false;
+  target.runStatus = "running";
+  patchSessionRunStatus(target);
+  beginTurn(target);
+  if (target === activeRuntime) emitState();
+  emitPaneStateFor(target);
+  void target.session.prompt(prompt).catch((error) => {
+    if (!liveSessions.has(target!.session.sessionId)) return;
+    completeTurn(target!);
+    target!.busy = false;
+    target!.status = "Webhook 分析失败";
+    setTerminalRunStatus(target!, "failed");
+    post({ type: "log", level: "warn", message: `总控处理 Webhook「${rule.name}」失败：${errorText(error)}` });
     emitState();
     emitPaneStateFor(target!);
   });
@@ -11031,6 +11230,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           agentId: proposal.agentId,
           accessMode: proposal.accessMode,
           ...(route?.worktreeIsolation ? { worktreeIsolation: true } : {}),
+          ...(proposal.gitTarget ? { gitTarget: proposal.gitTarget } : {}),
           replyTo
         }, proposal.agentId);
       }
@@ -11059,6 +11259,12 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (targetRunId) {
         rejectAndReworkAutomationRun(targetRunId, `[用户拍板答复]\n${answer}`);
       }
+      break;
+    }
+    case "webhook.event": {
+      void handleIncomingWebhookEvent(command.rule, command.event).catch((error) => {
+        post({ type: "log", level: "warn", message: `处理 Webhook 事件异常：${errorText(error)}` });
+      });
       break;
     }
     case "im.prompt": {

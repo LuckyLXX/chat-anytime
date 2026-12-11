@@ -332,6 +332,19 @@ export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, 
     throw new Error("routing_note 过长（最多 160 字）：只写简短路由背景或显式约束，不要替后台助手写实现方案。");
   }
   const proactive = input.proactive === true ? true : undefined;
+  const rawGitTarget = input.gitTarget && typeof input.gitTarget === "object" && !Array.isArray(input.gitTarget)
+    ? (input.gitTarget as Record<string, unknown>)
+    : undefined;
+  const targetSha = trimmedString(rawGitTarget?.targetSha);
+  const gitTarget = targetSha
+    ? {
+        ...(trimmedString(rawGitTarget?.remote) ? { remote: trimmedString(rawGitTarget?.remote) } : {}),
+        ...(trimmedString(rawGitTarget?.ref) ? { ref: trimmedString(rawGitTarget?.ref) } : {}),
+        targetSha,
+        ...(trimmedString(rawGitTarget?.baseSha) ? { baseSha: trimmedString(rawGitTarget?.baseSha) } : {}),
+        ...(rawGitTarget?.cleanupOnFinish === false ? { cleanupOnFinish: false } : { cleanupOnFinish: true })
+      }
+    : undefined;
   return {
     name,
     prompt,
@@ -346,7 +359,8 @@ export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, 
     ...(maxRetries !== undefined ? { maxRetries } : {}),
     ...(delaySeconds && delaySeconds > 0 ? { delaySeconds } : {}),
     ...(rawRoutingNote ? { routingNote: rawRoutingNote } : {}),
-    ...(proactive ? { proactive } : {})
+    ...(proactive ? { proactive } : {}),
+    ...(gitTarget ? { gitTarget } : {})
   };
 }
 
@@ -552,7 +566,14 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         teamMode: Type.Optional(Type.Boolean({ description: "是否启用团队模式（默认 false）" })),
         timeoutMinutes: Type.Optional(Type.Number({ description: "超时分钟数（0=不限时）" })),
         maxRetries: Type.Optional(Type.Number({ description: "失败自动重试次数（0–3）" })),
-        delay_seconds: Type.Optional(Type.Number({ description: "延时派发秒数；缺省或 0 表示立刻入队执行" }))
+        delay_seconds: Type.Optional(Type.Number({ description: "延时派发秒数；缺省或 0 表示立刻入队执行" })),
+        gitTarget: Type.Optional(Type.Object({
+          remote: Type.Optional(Type.String()),
+          ref: Type.Optional(Type.String()),
+          targetSha: Type.String(),
+          baseSha: Type.Optional(Type.String()),
+          cleanupOnFinish: Type.Optional(Type.Boolean())
+        }, { description: "可选远端 Git 快照（自动 fetch 并建独立只读 Worktree，适用于代码 Review）" }))
       }),
       execute: async (_id, params) => {
         if (!ctx.dispatchTask) throw new Error("当前会话不支持派发后台任务");
