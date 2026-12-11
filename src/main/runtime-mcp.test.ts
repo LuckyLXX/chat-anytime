@@ -44,8 +44,14 @@ describe("mcpConfigPathsFor / mcpConfigEntry / normalizeMcpHeaders（迁移后�
     expect(noWorkspace.project).toBe(join("/agent", ".mcp.json"));
   });
 
-  it("stdio 草稿校验：缺命令报错；args/env 透传", () => {
+  it("stdio 草稿校验：缺命令报错；内嵌参数空格报错；带空格绝对路径与 args/env 透传", () => {
     expect(() => mcpConfigEntry({ name: "x", scope: "global", transport: "stdio" } as McpServerConfigDraft)).toThrow("启动命令");
+    expect(() => mcpConfigEntry({ name: "x", scope: "global", transport: "stdio", command: "npx -y @foo/bar" })).toThrow("args");
+    expect(() => mcpConfigEntry({ name: "x", scope: "global", transport: "stdio", command: "node ./server.js" })).toThrow("args");
+    const withPathSpace = mcpConfigEntry({ name: "x", scope: "global", transport: "stdio", command: "C:\\Program Files\\nodejs\\node.exe", args: ["server.js"] });
+    expect(withPathSpace).toEqual({ command: "C:\\Program Files\\nodejs\\node.exe", args: ["server.js"] });
+    const withUnixPathSpace = mcpConfigEntry({ name: "x", scope: "global", transport: "stdio", command: "/Applications/My App/bin/server" });
+    expect(withUnixPathSpace).toEqual({ command: "/Applications/My App/bin/server" });
     const entry = mcpConfigEntry({ name: "x", scope: "global", transport: "stdio", command: "npx", args: ["-y", "s"], env: { K: "V" } });
     expect(entry).toEqual({ command: "npx", args: ["-y", "s"], env: { K: "V" } });
   });

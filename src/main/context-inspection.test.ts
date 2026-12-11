@@ -124,6 +124,8 @@ describe("messageText / toolSourceOf / promptSectionOrigin", () => {
 
   it("分段来源说明覆盖常见名字并有兜底", () => {
     expect(promptSectionOrigin("cwd")).toContain("工作目录");
+    expect(promptSectionOrigin("model")).toContain("模型");
+    expect(promptSectionOrigin("codemode")).toContain("Codemode");
     expect(promptSectionOrigin("mcp_servers")).toContain("MCP");
     expect(promptSectionOrigin("whatever")).toContain("自定义分段");
   });

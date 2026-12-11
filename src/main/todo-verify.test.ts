@@ -111,6 +111,22 @@ describe("runVerifyCommand", () => {
     }
   );
 
+  it.runIf(process.platform === "win32")(
+    "handles long multi-line commands via env transport without truncation",
+    { timeout: 30_000 },
+    async () => {
+      const cwd = await makeDirectory();
+      // Pi 1.8+ 在 Windows Git Bash 下改走 PI_BASH_COMMAND 环境变量传输，修复 >8KB
+      // 与换行分隔无空格命令静默截断的问题；这里钉住 todo-verify 完整走通 env 路径。
+      const payload = "a".repeat(9_000);
+      const result = await runVerifyCommand(`X=${payload}\necho "len:\${#X}"`, { cwd });
+
+      expect(result.ok).toBe(true);
+      expect(result.exitCode).toBe(0);
+      expect(result.output).toContain("len:9000");
+    }
+  );
+
   it("fails cleanly for a missing or empty workspace", async () => {
     const missing = await runVerifyCommand("echo hi", { cwd: join(tmpdir(), "pi-desktop-missing-workspace") });
     expect(missing.ok).toBe(false);

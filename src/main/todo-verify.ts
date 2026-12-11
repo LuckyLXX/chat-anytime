@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { getShellConfig } from "@earendil-works/pi-coding-agent";
+import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "@earendil-works/pi-coding-agent";
 import { normalizeShellCommand } from "./runtime-shell-normalize.js";
 
 /**
@@ -55,10 +55,12 @@ export function truncateVerifyOutput(text: string, cap = VERIFY_OUTPUT_CAP): str
   return `…（输出已截断，仅保留最后 ${String(cap)} 字符）\n${text.slice(-cap)}`;
 }
 
+type ShellCommandTransport = "argv" | "stdin" | "env";
+
 interface ShellPlan {
   shell: string;
   args: string[];
-  commandFromStdin: boolean;
+  commandTransport: ShellCommandTransport;
 }
 
 /**
@@ -67,11 +69,15 @@ interface ShellPlan {
  */
 function resolveShellPlan(shellPath: string | undefined): ShellPlan | undefined {
   try {
-    const config = getShellConfig(shellPath) as { shell: string; args: string[]; commandTransport?: string };
+    const config = getShellConfig(shellPath);
+    const commandTransport: ShellCommandTransport =
+      config.commandTransport === "stdin" || config.commandTransport === "env"
+        ? config.commandTransport
+        : "argv";
     return {
       shell: config.shell,
       args: config.args,
-      commandFromStdin: config.commandTransport === "stdin"
+      commandTransport
     };
   } catch {
     return undefined;
@@ -146,12 +152,20 @@ export function runVerifyCommand(command: string, options: VerifyRunOptions): Pr
       return next.length > VERIFY_OUTPUT_CAP * 2 ? next.slice(-VERIFY_OUTPUT_CAP * 2) : next;
     };
 
+    const spawnArgs = plan
+      ? plan.commandTransport === "argv"
+        ? [...plan.args, effectiveCommand]
+        : plan.args
+      : [];
+    const spawnEnv = plan?.commandTransport === "env"
+      ? { ...process.env, [SHELL_COMMAND_ENV_VAR]: effectiveCommand }
+      : process.env;
     const child = plan
-      ? spawn(plan.shell, plan.commandFromStdin ? plan.args : [...plan.args, effectiveCommand], {
+      ? spawn(plan.shell, spawnArgs, {
           cwd,
           detached: process.platform !== "win32",
-          env: process.env,
-          stdio: [plan.commandFromStdin ? "pipe" : "ignore", "pipe", "pipe"],
+          env: spawnEnv,
+          stdio: [plan.commandTransport === "stdin" ? "pipe" : "ignore", "pipe", "pipe"],
           windowsHide: true
         })
       : spawn(effectiveCommand, {
@@ -163,7 +177,7 @@ export function runVerifyCommand(command: string, options: VerifyRunOptions): Pr
           windowsHide: true
         });
 
-    if (plan?.commandFromStdin) {
+    if (plan?.commandTransport === "stdin") {
       child.stdin?.on("error", () => undefined);
       child.stdin?.end(effectiveCommand, "utf8");
     }

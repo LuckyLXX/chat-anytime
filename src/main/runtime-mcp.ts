@@ -29,6 +29,13 @@ export function mcpConfigEntry(server: McpServerConfigDraft): McpServerConfigEnt
   if (server.transport === "stdio") {
     const command = server.command?.trim();
     if (!command) throw new Error("stdio MCP Server 需要填写启动命令");
+    // cross-spawn 7.1.2（Pi 1.8.0 起）在 Windows 下会对含空格的 command 整体加引号，
+    // 把 "npx -y @foo/bar" / "node ./server.js" 这类内嵌参数写法当作单个可执行文件导致启动失败；
+    // 以盘符、根路径、家目录或相对路径前缀开头的路径（如 C:\Program Files\nodejs\node.exe）合法放行。
+    const isPathCommand = /^(?:[A-Za-z]:[\\/]|[\\/]|~[\\/]|\.\.?[\\/])/u.test(command);
+    if (/\s/u.test(command) && !isPathCommand) {
+      throw new Error(`stdio 启动命令不能直接附带参数（${command}）：command 只填可执行程序名，参数请拆分到 args 数组`);
+    }
     return {
       command,
       ...(server.args && server.args.length > 0 ? { args: server.args } : {}),
@@ -283,7 +290,7 @@ export interface ParsedMcpServerState {
 const STATUS_LINE_PATTERN = /^([\w.-]+): (.+?)(?:, (\d+) tools)? \((direct|codemode|deferred|hidden)\)$/u;
 
 /**
- * 解析 `/mcp` 无参命令经 `uiContext.notify` 输出的状态板文本。格式来自 Pi 1.4.0
+ * 解析 `/mcp` 无参命令经 `uiContext.notify` 输出的状态板文本。格式来自 Pi 1.9.1
  * `extensions/mcp/index.js` 的 `formatStatus`：
  *   `name: state, N tools (exposure)` + 可选 `\n    error…` 缩进续行
  *   `name: needs sign-in, run /mcp login name (exposure)`

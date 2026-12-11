@@ -116,6 +116,10 @@ export function promptSectionOrigin(name: string): string {
   switch (name) {
     case "cwd":
       return "Pi 固定追加的工作目录";
+    case "model":
+      return "Pi 固定追加的当前模型标识";
+    case "codemode":
+      return "Codemode 扩展写入的可调用工具目录";
     case "mcp_servers":
       return "MCP 扩展写入的自定义分段";
     case "skills":
