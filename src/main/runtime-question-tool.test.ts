@@ -1,6 +1,30 @@
 import { describe, expect, it } from "vitest";
+import { Value } from "typebox/value";
+import type { TSchema } from "typebox";
 import type { QuestionRequest } from "../shared/protocol.js";
-import { QuestionBroker, buildQuestionTools, normalizeQuestionItem, type QuestionOutcome } from "./runtime-question-tool.js";
+import { QuestionBroker, buildQuestionTools, normalizeQuestionItem, recoverTaggedQuestions, type QuestionOutcome } from "./runtime-question-tool.js";
+
+/** 2026-12-11 真实 tool-audit 载荷：模型把每个问题的选项摊平成一串带 <options><item> 的字符串。 */
+const FLATTENED_QUESTIONS = [
+  "<options><item>内容逐字按新材料覆盖，格式沿用原文档（### 标题、- **目标**/- **举措**/- **交付物** 加粗、季度标注），去掉原文档里的通俗括号解释",
+  "内容按新材料覆盖，但保留原文档里的通俗括号解释（指南针指标、摘流、流量回放等术语说明）",
+  "内容与格式都按新材料原样（不加粗、不加解释），尽量少动",
+  "新材料比原文档精简（去掉了「指南针」指标、摘流、流量回放等括号术语解释，部分标题也改了）。覆盖到什么程度？",
+  "single",
+  "<options><item>保留在总体目标下（新材料仍用 xx%、【N】 占位）",
+  "按新材料严格覆盖，删掉这行说明",
+  "原文档总体目标下有一行「说明：xx%、【N】 为待填数值，待26年基数核实后统一下发」，新材料里没有这行。怎么处理？",
+  "single",
+  "<options><item>合并成一条，保留「运维处置链路不接入大模型做实时决策」（与第12项口径一致）",
+  "两条都照原文保留（我会在回复里标出重复）",
+  "合并成一条，保留「生产环境不接入大模型做实时决策」",
+  "第7项「引入AI辅助定位」里新材料有两条几乎重复的条目（其余文字完全相同）。怎么处理？",
+  "single",
+  "<options><item>照新材料覆盖，两处并存（我会在回复里提示差异）",
+  "照新材料覆盖，并在总体目标处加一句备注说明两者关系",
+  "新材料总体目标第三条是「同类故障重复次数不超过3个」，而第10项仍写「同类故障6个月内复发率控制在5%以内」，两处口径不同。",
+  "single"
+];
 
 function createBroker(): { broker: QuestionBroker; emitted: QuestionRequest[]; dismissed: string[] } {
   const emitted: QuestionRequest[] = [];
@@ -113,6 +137,35 @@ describe("normalizeQuestionItem", () => {
   });
 });
 
+describe("recoverTaggedQuestions", () => {
+  it("reassembles options + question text from a flattened tagged payload", () => {
+    const recovered = recoverTaggedQuestions(FLATTENED_QUESTIONS);
+    expect(recovered).toHaveLength(4);
+    expect(recovered.map((item) => item.text)).toEqual([
+      "新材料比原文档精简（去掉了「指南针」指标、摘流、流量回放等括号术语解释，部分标题也改了）。覆盖到什么程度？",
+      "原文档总体目标下有一行「说明：xx%、【N】 为待填数值，待26年基数核实后统一下发」，新材料里没有这行。怎么处理？",
+      "第7项「引入AI辅助定位」里新材料有两条几乎重复的条目（其余文字完全相同）。怎么处理？",
+      "新材料总体目标第三条是「同类故障重复次数不超过3个」，而第10项仍写「同类故障6个月内复发率控制在5%以内」，两处口径不同。"
+    ]);
+    expect(recovered.map((item) => item.type)).toEqual(["single", "single", "single", "single"]);
+    expect(recovered.map((item) => item.options.length)).toEqual([3, 2, 3, 2]);
+    expect(recovered[1]!.options).toEqual(["保留在总体目标下（新材料仍用 xx%、【N】 占位）", "按新材料严格覆盖，删掉这行说明"]);
+    expect(recovered[3]!.options).toEqual(["照新材料覆盖，两处并存（我会在回复里提示差异）", "照新材料覆盖，并在总体目标处加一句备注说明两者关系"]);
+  });
+
+  it("keeps a short flattened payload as one question instead of one question per option", () => {
+    // 小于 5 条的摊平载荷能过旧 schema，但会把选项当问题摆给用户。
+    const recovered = recoverTaggedQuestions(["<options><item>合并成一条", "两条都保留", "删掉其中一条", "第7项里有两条几乎重复的条目，怎么处理？"]);
+    expect(recovered).toEqual([{ text: "第7项里有两条几乎重复的条目，怎么处理？", type: "single", options: ["合并成一条", "两条都保留", "删掉其中一条"] }]);
+  });
+
+  it("drops leftover tag text and keeps a single-option group as a text question", () => {
+    expect(recoverTaggedQuestions(["<options><item>只有一项</item></options>", "用哪个分支？"])).toEqual([{ text: "用哪个分支？", type: "text", options: [] }]);
+    expect(recoverTaggedQuestions(["<options><item>甲", "乙", "选哪个？", "multiple"])[0]?.type).toBe("multiple");
+    expect(recoverTaggedQuestions(["没有标签的普通问题？"])).toEqual([]);
+  });
+});
+
 describe("ask_question tool", () => {
   interface ToolRunResult {
     content: { type: string; text: string }[];
@@ -199,6 +252,23 @@ describe("ask_question tool", () => {
   it("declares one ask_question tool with the expected shape", () => {
     const { tools } = toolWithBroker();
     expect(tools.map((tool) => tool.name)).toEqual(["ask_question"]);
+  });
+
+  it("accepts more than five raw items at the schema layer and recovers the flattened payload", async () => {
+    // 回归：真实报错 "questions: expected at most 5 items"——schema 层不再整体拒绝，
+    // 改为在 execute 里还原成 4 个带选项的问题并收敛到上限。
+    const { tools, broker, emitted } = toolWithBroker();
+    const parameters = (tools[0] as unknown as { parameters: TSchema }).parameters;
+    expect(Value.Check(parameters, { questions: FLATTENED_QUESTIONS })).toBe(true);
+
+    const execution = runTool(tools[0], "call-1", { questions: FLATTENED_QUESTIONS });
+    await Promise.resolve();
+    expect(emitted[0]!.questions).toHaveLength(4);
+    expect(emitted[0]!.questions.every((item) => item.options.length >= 2)).toBe(true);
+    expect(emitted[0]!.questions.map((item) => item.text)).toEqual(recoverTaggedQuestions(FLATTENED_QUESTIONS).map((item) => item.text));
+    broker.resolve(emitted[0]!.id, ["A", "B", "C", "D"]);
+    const result = await execution;
+    expect(result.details).toEqual({ status: "answered", count: 4 });
   });
 
   it("tells the model that options alone make a choice question", () => {
