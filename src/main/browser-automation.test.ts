@@ -2366,4 +2366,76 @@ describe("background browser automation mode", () => {
     expect(tabB).not.toBe("default");
     expect(tabB.startsWith("pi-browser-")).toBe(true);
   });
+
+  it("does not prune visible aria-hidden subtrees in interactive collector and falls back on aria-hidden root text", () => {
+    const snapshot = buildSnapshotScript(100, 1000);
+    expect(snapshot).not.toContain("el.getAttribute('aria-hidden') === 'true'");
+    expect(snapshot).toContain("if (el.hidden === true) return true;");
+    expect(snapshot).toContain("const primary = run(false);");
+    expect(snapshot).toContain("return primary || run(true);");
+  });
+
+  it("auto-binds session workspace download dir on user-opened tabs without requiring navigate", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "pidesktop-auto-ws-"));
+    try {
+      const preview = makeFakePreview(["default"]);
+      const controller = new BrowserAutomationController(preview);
+      controllers.push(controller);
+      // User manually opened the tab; AI directly calls saveImage with session workspace (no navigate).
+      const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const saved = await controller.handle(
+        "sess-user-tab",
+        { op: "saveImage", url: `data:image/png;base64,${png1x1}` },
+        { workspace }
+      );
+      expect(saved.ok).toBe(true);
+      if (saved.ok && saved.data.kind === "saveImage") {
+        expect(saved.data.mode).toBe("inline");
+        expect(saved.data.relativePath).toMatch(/^\.pidesktop\/downloads\/.+\.png$/);
+      }
+      expect(controller.downloadPolicy("default")).toEqual({ dir: join(workspace, ".pidesktop", "downloads") });
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it("falls back to offscreen canvas when blob fetch is blocked by CSP", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "pidesktop-blob-csp-"));
+    try {
+      const png1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+      const scripts: string[] = [];
+      const preview = makeFakePreview(["default"]) as FakePreview & BrowserPreviewController;
+      const contents = {
+        getURL: () => "https://gemini.google.com/app",
+        isDestroyed: () => false,
+        debugger: {
+          isAttached: () => false,
+          attach: () => undefined,
+          on: () => undefined,
+          sendCommand: async (method: string, params?: Record<string, unknown>) => {
+            if (method === "Runtime.evaluate") {
+              const expr = String(params?.expression ?? "");
+              scripts.push(expr);
+              return { result: { value: `data:image/png;base64,${png1x1}` } };
+            }
+            return {};
+          }
+        },
+        session: { fetch: async () => { throw new Error("blob must not go through session.fetch"); } },
+        downloadURL: () => undefined
+      };
+      (preview as unknown as { webContentsFor: (id: string) => unknown }).webContentsFor = () => contents;
+      const controller = new BrowserAutomationController(preview);
+      controllers.push(controller);
+      const res = await controller.handle(
+        "sess-blob",
+        { op: "saveImage", url: "blob:https://gemini.google.com/test-image" },
+        { workspace }
+      );
+      expect(res.ok).toBe(true);
+      expect(scripts.some((s) => s.includes("tryCanvasFallback") && s.includes("canvas.toDataURL('image/png')"))).toBe(true);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
 });

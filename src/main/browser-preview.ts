@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserWindow, shell, WebContentsView, type Rectangle, type Session } from "electron";
 import type { BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
@@ -214,6 +214,8 @@ export class BrowserPreviewController {
   private readonly downloadCounts = new Map<string, number>();
   /** 每个标签页「已定向落盘但 done 未到」的下载 id（操作返回前等它们收敛）。 */
   private readonly downloadStarts = new Map<string, Set<string>>();
+  /** 正在写入的落盘绝对路径（小写规范化），防止毫秒级连续同名下载互相覆盖。 */
+  private readonly activeDownloadPaths = new Set<string>();
   /** 等待用户决策的人工下载（id → 记录）；同一标签页可以排多个。 */
   private readonly pendingManual = new Map<string, PendingManualDownload>();
   /** 人工下载 id 序号（只用于拼 id，不参与任何业务判定）。 */
@@ -860,14 +862,22 @@ export class BrowserPreviewController {
       this.beginManualDownload(tabId, item, filename, url, policy.dir);
       return;
     }
-    const safeName = sanitizeDownloadName(filename);
-    const filePath = join(policy.dir, safeName);
+    let safeName = "";
+    let filePath = "";
+    let pathKey = "";
     try {
       mkdirSync(policy.dir, { recursive: true });
+      safeName = uniqueDownloadName(policy.dir, sanitizeDownloadName(filename), (candidate) =>
+        existsSync(candidate) || this.activeDownloadPaths.has(candidate.toLowerCase())
+      );
+      filePath = join(policy.dir, safeName);
+      pathKey = filePath.toLowerCase();
+      this.activeDownloadPaths.add(pathKey);
       item.setSavePath(filePath);
     } catch {
+      if (pathKey) this.activeDownloadPaths.delete(pathKey);
       item.cancel();
-      this.onDownload?.({ tabId, filename: safeName, url, status: "failed", reason: "prepare-failed" });
+      this.onDownload?.({ tabId, filename: safeName || sanitizeDownloadName(filename), url, status: "failed", reason: "prepare-failed" });
       return;
     }
     // 先把「已定向落盘、终态未到」报出去：done 事件要等字节收完（实测 100ms~秒级），
@@ -878,6 +888,7 @@ export class BrowserPreviewController {
     running.add(downloadId);
     this.downloadStarts.set(tabId, running);
     item.on("done", (_event, state) => {
+      this.activeDownloadPaths.delete(pathKey);
       const pending = this.downloadStarts.get(tabId);
       pending?.delete(downloadId);
       if (pending && pending.size === 0) this.downloadStarts.delete(tabId);

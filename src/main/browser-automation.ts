@@ -208,7 +208,9 @@ const COLLECT_CORE = `(() => {
    const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'HEAD']);
    let hasCrossOriginFrame = false;
    function isHiddenSubtree(el) {
-     if (el.hidden === true || el.getAttribute('aria-hidden') === 'true') return true;
+     // 不剪 aria-hidden="true"：Angular CDK/Material（Gemini 等）与 React 弹层会在整个应用根节点挂
+     // aria-hidden="true"（仅影响读屏器，视觉上完全可见可点击）；视觉隐藏由 hidden 与样式规则判定。
+     if (el.hidden === true) return true;
      const style = getComputedStyle(el);
      return style.display === 'none' || style.visibility === 'hidden' || (style.opacity !== '' && Number(style.opacity) === 0);
    }
@@ -482,27 +484,33 @@ const PAGE_TEXT_FN = `function collectPageText(max, rootNode) {
    const base = rootNode || document.body;
    if (!base || max <= 0) return '';
    const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG']);
-   let text = '';
-   function walk(node) {
-     if (text.length >= max || !node) return;
-     if (node.nodeType === 3) {
-       const chunk = (node.textContent || '').replace(/\\s+/g, ' ').trim();
-       if (!chunk) return;
-       text = text ? text + ' ' + chunk : chunk;
-       return;
+   function run(ignoreAriaHidden) {
+     let text = '';
+     function walk(node) {
+       if (text.length >= max || !node) return;
+       if (node.nodeType === 3) {
+         const chunk = (node.textContent || '').replace(/\\s+/g, ' ').trim();
+         if (!chunk) return;
+         text = text ? text + ' ' + chunk : chunk;
+         return;
+       }
+       if (node.nodeType !== 1) return;
+       if (SKIP.has(node.tagName)) return;
+       if (node.hidden === true || (!ignoreAriaHidden && node.getAttribute('aria-hidden') === 'true')) return;
+       const style = getComputedStyle(node);
+       if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity !== '' && Number(style.opacity) === 0)) return;
+       for (let child = node.firstChild; child; child = child.nextSibling) {
+         if (text.length >= max) return;
+         walk(child);
+       }
      }
-     if (node.nodeType !== 1) return;
-     if (SKIP.has(node.tagName)) return;
-     if (node.hidden === true || node.getAttribute('aria-hidden') === 'true') return;
-     const style = getComputedStyle(node);
-     if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity !== '' && Number(style.opacity) === 0)) return;
-     for (let child = node.firstChild; child; child = child.nextSibling) {
-       if (text.length >= max) return;
-       walk(child);
-     }
+     walk(base);
+     return text.slice(0, max);
    }
-   walk(base);
-   return text.slice(0, max);
+   // 先尊重 aria-hidden 过滤局部装饰/辅助隐藏文案；若整个 SPA 根节点挂了 aria-hidden="true"
+   // （如 Angular CDK/Gemini）导致首轮为空，再回退仅按真实视觉样式提取，避免整页读成（空）。
+   const primary = run(false);
+   return primary || run(true);
  }`;
 
 /** 探测页面当前真正负责滚动的容器（支持 SPA 内部 overflow-y:auto/scroll 壳）。 */
@@ -1661,7 +1669,7 @@ export class BrowserAutomationController {
     this.onBackgroundSessionsChanged(sessions);
   }
 
-  async handle(sessionKey: string, request: BrowserAutomationRequest, options?: { background?: boolean }): Promise<BrowserAutomationResult> {
+  async handle(sessionKey: string, request: BrowserAutomationRequest, options?: { background?: boolean; workspace?: string }): Promise<BrowserAutomationResult> {
     let resolvedTabId: string | undefined;
     if (options?.background === true) this.backgroundSessions.add(sessionKey);
     const isBackground = options?.background === true || this.backgroundSessions.has(sessionKey);
@@ -1670,6 +1678,11 @@ export class BrowserAutomationController {
         ? this.attachTab(sessionKey, isBackground)
         : this.tabFor(sessionKey, isBackground);
       resolvedTabId = tabId;
+      // 用户手动打开的标签页被会话接管后，未显式调用 browser_navigate 时也自动继承会话工作区，
+      // 避免 browser_save_image / 点击下载因缺少落盘目录而被迫刷新整个 SPA 页面。
+      if (options?.workspace && request.op !== "navigate" && !this.downloadDirs.has(tabId)) {
+        this.setDownloadDir(tabId, options.workspace);
+      }
       // navigate 是页面级变化，也是用户最想看到 AI 在干什么的时刻：面板被关掉或
       // 标签不在面板里（渲染端重载脱节）时借这次操作把面板找回来。when-hidden：
       // 面板开着且标签已在时不打扰正在看其他标签的用户（attach/switch/截图仍走 force）。
@@ -1684,7 +1697,7 @@ export class BrowserAutomationController {
         this.tabDownloadHints.delete(tabId);
         const trackPageChange = request.op === "click" || request.op === "press" || request.op === "select" || (request.op === "type" && request.submit === true);
         const beforeUrl = trackPageChange ? this.preview.snapshot(tabId).url : "";
-        const result = await withOpTimeout(this.execute(sessionKey, tabId, request));
+        const result = await withOpTimeout(this.execute(sessionKey, tabId, request, options?.workspace));
         this.assertNotCancelled(tabId);
         // 分级下载宽限 + 事件即时唤醒：普通非下载控件 0ms，普通按钮 120ms，显式下载元素 800ms；
         // 一旦 will-download 到达，handleDownload 立即唤醒，消除固定 800ms 空等与 25ms 轮询。
@@ -2264,7 +2277,7 @@ export class BrowserAutomationController {
       if (this.cancelRequests.has(tabId)) throw new Error("浏览器操作已被用户取消");
     }
 
-    private async execute(sessionKey: string, tabId: string, request: BrowserAutomationRequest): Promise<BrowserAutomationResult> {
+    private async execute(sessionKey: string, tabId: string, request: BrowserAutomationRequest, sessionWorkspace?: string): Promise<BrowserAutomationResult> {
     const contents = this.requireContents(tabId);
     // 要碰页面的操作先等预置空白文档落定：没有文档的 renderer 上文档类 CDP 命令永不
     // 回包（见 browser-preview.createTab）。tabs / attach / get url 刻意不过这一关
@@ -2347,7 +2360,7 @@ export class BrowserAutomationController {
       case "get":
         return this.get(tabId, contents, request.what, request.ref, request.selector);
       case "tabs":
-        return this.tabs(sessionKey, tabId, request.action, request.tabId);
+        return this.tabs(sessionKey, tabId, request.action, request.tabId, sessionWorkspace);
       case "jevObserve":
         return this.jevObserve(tabId, contents);
       case "jevAct":
@@ -2893,13 +2906,49 @@ export class BrowserAutomationController {
         sniffedMime = sniffImageMime(bytes) ?? (decoded.mime !== "application/octet-stream" ? decoded.mime : undefined);
       } else if (source === "blob") {
         // blob: 只能在该渲染进程里取（主进程的 session.fetch 没有这个 object URL）。
+        // 先走 fetch(blobUrl) 拿原字节；若站点 CSP connect-src 拦截 blob:（如 gemini.google.com），
+        // 自动回退到离屏 <canvas> 从已渲染的同源 <img> 导出无损 PNG（保留透明通道）。
         const encoded = await this.evaluate<string>(
           contents,
           `(async () => {
+            const targetUrl = ${JSON.stringify(candidateUrl)};
+            const maxBytes = ${MAX_SAVE_IMAGE_BYTES};
+            const tryCanvasFallback = () => {
+              const findImg = (root) => {
+                if (!root) return null;
+                let imgs = [];
+                try { imgs = root.querySelectorAll('img'); } catch { imgs = []; }
+                for (const img of imgs) {
+                  if ((img.currentSrc === targetUrl || img.src === targetUrl) && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+                    return img;
+                  }
+                }
+                let all = [];
+                try { all = root.querySelectorAll('*'); } catch { all = []; }
+                for (const el of all) {
+                  if (el.shadowRoot) {
+                    const hit = findImg(el.shadowRoot);
+                    if (hit) return hit;
+                  }
+                }
+                return null;
+              };
+              const img = findImg(document);
+              if (!img) return null;
+              const canvas = document.createElement('canvas');
+              canvas.width = img.naturalWidth;
+              canvas.height = img.naturalHeight;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) return null;
+              ctx.drawImage(img, 0, 0);
+              const dataUrl = canvas.toDataURL('image/png');
+              if (dataUrl.length > Math.ceil(maxBytes * 1.45) + 256) return 'oversize:' + Math.round(dataUrl.length * 0.75);
+              return dataUrl;
+            };
             try {
-              const response = await fetch(${JSON.stringify(candidateUrl)});
+              const response = await fetch(targetUrl);
               const blob = await response.blob();
-              if (blob.size > ${MAX_SAVE_IMAGE_BYTES}) {
+              if (blob.size > maxBytes) {
                 return 'oversize:' + blob.size;
               }
               const buffer = await blob.arrayBuffer();
@@ -2911,6 +2960,10 @@ export class BrowserAutomationController {
               }
               return 'data:;base64,' + btoa(binary);
             } catch (error) {
+              try {
+                const canvasData = tryCanvasFallback();
+                if (canvasData) return canvasData;
+              } catch { /* canvas tainted or unavailable */ }
               return 'error:' + String((error && error.message) || error);
             }
           })()`
@@ -3504,7 +3557,7 @@ export class BrowserAutomationController {
     }
   }
 
-  private async tabs(sessionKey: string, tabId: string, action: "list" | "new" | "switch" | "close", targetTabId?: string): Promise<BrowserAutomationResult> {
+  private async tabs(sessionKey: string, tabId: string, action: "list" | "new" | "switch" | "close", targetTabId?: string, sessionWorkspace?: string): Promise<BrowserAutomationResult> {
     switch (action) {
       case "list": {
         const tabs: BrowserTabSummary[] = this.preview.tabIds().map((id) => {
@@ -3528,6 +3581,9 @@ export class BrowserAutomationController {
         if (!targetTabId) throw new Error("请提供要切换到的 tabId（用 browser_tabs list 查看）");
         if (!this.preview.tabIds().includes(targetTabId)) throw new Error(`标签页不存在：${targetTabId}`);
         this.sessionTabs.set(sessionKey, targetTabId);
+        if (sessionWorkspace && !this.downloadDirs.has(targetTabId)) {
+          this.setDownloadDir(targetTabId, sessionWorkspace);
+        }
         if (this.backgroundSessions.has(sessionKey)) {
           this.emitBackgroundSessions();
         } else {
