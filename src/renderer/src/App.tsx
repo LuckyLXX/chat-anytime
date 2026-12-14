@@ -60,6 +60,7 @@ import type {
   AccessMode,
   AutomationActiveRun,
   AutomationQueuedRun,
+  AutomationRunRecord,
   BrowserBackgroundSessionInfo,
   BrowserElementPick,
   AgentProfile,
@@ -95,6 +96,7 @@ import { PersonalSettings } from "./PersonalSettings";
 import { WebhookSettings } from "./WebhookSettings";
 import {
   classifyPersonalDrawerState,
+  extractRunFinalReportMarkdown,
   PERSONAL_BUILTIN_AGENT_ID,
   personalChannelEnabled,
   resolvePersonalAvatar,
@@ -128,6 +130,7 @@ import type { PaletteAction } from "./lib/command-palette";
 import { APP_SHORTCUT_LABELS, matchAppShortcut } from "./lib/keyboard-shortcuts";
 import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFromKey } from "./lib/preview-split";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
+import { nextActivePreviewTabId } from "./lib/preview-tabs";
 import { isAutomationSessionSummary, isPersonalSessionSummary } from "../../shared/session-origin";
 import { groupSessionsByWorkspace, workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
 import { pickTopicAgentId } from "./lib/topic-agent";
@@ -203,6 +206,7 @@ function previewTargetKey(target: PreviewTarget): string {
     case "ssh-terminal": return target.terminalId;
     case "file": return target.file.relativePath;
     case "plan": return "plan";
+    case "report": return `report-${target.runId ?? target.title}`;
     case "delegation": return `delegation-${target.delegation.childSessionId}`;
     default: return `${target.type}-${target.path ?? target.title}`;
   }
@@ -774,6 +778,8 @@ export function App(): ReactNode {
     ? imStatus?.channels.find((item) => item.channelId === personalPrimaryChannel.id)
     : undefined;
   const personalStatus = useDesktopStore((state) => state.personalStatus);
+  const automationTranscripts = useDesktopStore((state) => state.automationTranscripts);
+  const automationTranscriptErrors = useDesktopStore((state) => state.automationTranscriptErrors);
   const personalDrawerModel = useMemo(
     () => classifyPersonalDrawerState({
       queue: automationQueue,
@@ -1698,9 +1704,9 @@ export function App(): ReactNode {
   }, [galleryServices]);
   /** 「登记新作品」对话框的开合（顶栏下拉 / 作品墙 / 空态三处入口共用）。 */
   const [galleryDraftOpen, setGalleryDraftOpen] = useState(false);
-  /** 登记对话框的预填（文件树/预览面板发起时带上入口路径与名称）。 */
-  const [galleryDraftInitial, setGalleryDraftInitial] = useState<{ path?: string; title?: string; kind?: GalleryKind } | undefined>(undefined);
-  const openGalleryDraft = useCallback((initial?: { path?: string; title?: string; kind?: GalleryKind }): void => {
+  /** 登记对话框的预填（文件树/预览面板发起时带上入口路径、名称与所属工作区）。 */
+  const [galleryDraftInitial, setGalleryDraftInitial] = useState<{ path?: string; title?: string; kind?: GalleryKind; workspace?: string } | undefined>(undefined);
+  const openGalleryDraft = useCallback((initial?: { path?: string; title?: string; kind?: GalleryKind; workspace?: string }): void => {
     setGalleryDraftInitial(initial);
     setGalleryDraftOpen(true);
   }, []);
@@ -2582,43 +2588,54 @@ export function App(): ReactNode {
     openPreviewTarget({ type: "browser", id: tabId }, tabId);
   }, [openPreviewTarget]);
 
-  function closePreviewTab(id: string): void {
+  /**
+   * 批量关闭预览标签（标签右键菜单 / 标签条末端的「标签操作」）。
+   * 生命周期口径与单标签关闭完全一致：浏览器标签销毁原生视图、终端标签杀 PTY、
+   * SSH 终端杀连接；归属活跃后台自动化会话的浏览器标签只摘除，让主进程把
+   * webContents 迁回后台宿主继续跑。一次 setState 收口，避免逐个关闭的中间态。
+   */
+  function closePreviewTabs(ids: string[]): void {
+    if (ids.length === 0) return;
+    const closing = new Set(ids);
+    const closingTabs = (previewRef.current?.tabs ?? []).filter((tab) => closing.has(tab.id));
+    if (closingTabs.length === 0) return;
     // Real removal of a browser tab must destroy its native view; mere tab
     // switching only hides it (see BrowserPreview unmount behavior). Terminal
     // tabs are the same: closing kills the PTY, switching keeps it alive.
-    // 例外：归属活跃后台自动化会话的浏览器标签关闭预览时「放回后台宿主」，不杀后台任务。
-    const closing = preview?.tabs.find((tab) => tab.id === id);
-    if (closing?.target.type === "browser") {
-      if (backgroundBrowserSessionsRef.current.some((entry) => entry.tabId === id)) {
-        sendBrowserTabToBackground(id);
-        return;
+    for (const tab of closingTabs) {
+      if (tab.target.type === "browser") {
+        if (backgroundBrowserSessionsRef.current.some((entry) => entry.tabId === tab.id)) continue;
+        void window.piDesktop.browserPreview({ type: "close", tabId: tab.id });
+      } else if (tab.target.type === "terminal") {
+        void window.piDesktop.terminal({ type: "kill", terminalId: tab.id });
+      } else if (tab.target.type === "ssh-terminal") {
+        void window.piDesktop.ssh({ type: "kill", terminalId: tab.target.terminalId });
       }
-      void window.piDesktop.browserPreview({ type: "close", tabId: id });
-    }
-    if (closing?.target.type === "terminal") {
-      void window.piDesktop.terminal({ type: "kill", terminalId: id });
-    }
-    if (closing?.target.type === "ssh-terminal") {
-      void window.piDesktop.ssh({ type: "kill", terminalId: closing.target.terminalId });
     }
     setPreview((current) => {
       if (!current) return undefined;
-      const index = current.tabs.findIndex((tab) => tab.id === id);
-      if (index < 0) return current;
-      const tabs = current.tabs.filter((tab) => tab.id !== id);
-      if (tabs.length === 0) return undefined;
-      const activeTabId = current.activeTabId === id ? tabs[Math.min(index, tabs.length - 1)]!.id : current.activeTabId;
-      return { tabs, activeTabId };
+      const remaining = current.tabs.filter((tab) => !closing.has(tab.id));
+      if (remaining.length === current.tabs.length) return current;
+      if (remaining.length === 0) return undefined;
+      return {
+        tabs: remaining,
+        // 关掉别的标签不能把用户从当前内容上踢走；当前标签本身被关掉时优先接右侧邻居。
+        activeTabId: nextActivePreviewTabId(current.tabs, remaining.map((tab) => tab.id), current.activeTabId) ?? remaining[0]!.id
+      };
     });
     // 编辑器快照与 AI 同步标记按 tab 生命周期回收：关掉的 tab 不应永久占着
     // 一份 markdown 全文 + 冲突状态（长会话里会不断累积）。
     setPreviewEditorStates((current) => {
-      if (!(id in current)) return current;
+      if (!ids.some((id) => id in current)) return current;
       const next = { ...current };
-      delete next[id];
+      for (const id of ids) delete next[id];
       return next;
     });
-    delete editorSyncedExecutionsRef.current[id];
+    for (const id of ids) delete editorSyncedExecutionsRef.current[id];
+  }
+
+  function closePreviewTab(id: string): void {
+    closePreviewTabs([id]);
   }
 
   const openArtifactPreview = useCallback((artifact: Artifact): void => {
@@ -2794,6 +2811,103 @@ export function App(): ReactNode {
     const path = execution.changedFile?.relativePath;
     openPreviewTarget({ type: "diff", title: path?.split("/").at(-1) ?? `${toolLabel(execution.name)}变更`, path, patch: execution.patch });
   }, []);
+
+  /** 跨工作区原地查看文件 Git Diff（供总控模式回执胶囊 / 抽屉 / 工作台审阅代码改动）。 */
+  const openRunFileDiff = useCallback(async (workspace: string, relativePath: string): Promise<void> => {
+    const id = `diff::${workspace}::${relativePath}`;
+    const title = relativePath.split(/[\\/]/u).at(-1) ?? relativePath;
+    setPreviewOpened(true);
+    if (previewRef.current?.tabs.some((tab) => tab.id === id)) {
+      setPreview((current) => (current ? { ...current, activeTabId: id } : current));
+      return;
+    }
+    openPreviewTarget({ type: "loading", title: `${title} · 变更`, path: relativePath }, id);
+    try {
+      const result = await window.piDesktop.readWorkspaceFileDiff?.(workspace, relativePath);
+      if (result?.patch?.trim()) {
+        updatePreviewTarget(id, { type: "diff", title: `${title} · 变更`, path: relativePath, patch: result.patch });
+      } else {
+        updatePreviewTarget(id, { type: "error", title: `${title} · 变更`, path: relativePath, message: "该文件暂无文本 Diff（可能是二进制文件或无变更差异），请点击文件名直接预览。" });
+      }
+    } catch (error) {
+      updatePreviewTarget(id, { type: "error", title: `${title} · 变更`, path: relativePath, message: error instanceof Error ? error.message : "读取文件变更失败" });
+    }
+  }, []);
+
+  /** 在内置浏览器标签页打开后台任务显式声明的预览链接。 */
+  const openDeliverableUrl = useCallback(async (url: string): Promise<void> => {
+    const clean = url.trim();
+    if (!/^https?:\/\//iu.test(clean)) return;
+    const tabId = `deliverable-url-${crypto.randomUUID()}`;
+    const title = clean.replace(/^https?:\/\//iu, "");
+    try {
+      await window.piDesktop.browserPreview({ type: "tab-meta", tabId, initialUrl: clean });
+    } catch {
+      // 演示环境或浏览器未初始化时降级直接打开空标签
+    }
+    openPreviewTarget({ type: "browser", id: tabId, title }, tabId);
+  }, []);
+
+  /** 待补齐转写正文的后台任务报告预览标签（key = runId）。 */
+  const pendingRunReportsRef = useRef<Map<string, AutomationRunRecord>>(new Map());
+
+  const openRunReportPreview = useCallback((run: AutomationRunRecord): void => {
+    const id = `report::${run.id}`;
+    const wsName = run.workspace ? (run.workspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? run.workspace) : undefined;
+    const subtitle = [run.agentName, wsName ? `工作区：${wsName}` : "", run.worktreeBranch ? `分支：${run.worktreeBranch}` : ""].filter(Boolean).join(" · ");
+    setPreviewOpened(true);
+    const cached = useDesktopStore.getState().automationTranscripts[run.id];
+    const cachedMarkdown = extractRunFinalReportMarkdown(cached?.messages);
+    if (cachedMarkdown) {
+      pendingRunReportsRef.current.delete(run.id);
+      openPreviewTarget({ type: "report", title: `${run.taskName} · 报告`, subtitle, content: cachedMarkdown, workspace: run.workspace, runId: run.id }, id);
+      return;
+    }
+    if (run.sessionId) {
+      pendingRunReportsRef.current.set(run.id, run);
+      if (run.preview?.trim()) {
+        openPreviewTarget({ type: "report", title: `${run.taskName} · 报告`, subtitle, content: `${run.preview.trim()}\n\n> 正在载入完整输出…`, workspace: run.workspace, runId: run.id }, id);
+      } else {
+        openPreviewTarget({ type: "loading", title: `${run.taskName} · 报告`, path: subtitle || run.taskName }, id);
+      }
+      void window.piDesktop.send({ type: "automation.run.transcript", runId: run.id }).catch(() => undefined);
+      return;
+    }
+    if (run.preview?.trim()) {
+      openPreviewTarget({ type: "report", title: `${run.taskName} · 报告`, subtitle, content: run.preview.trim(), workspace: run.workspace, runId: run.id }, id);
+    } else {
+      openPreviewTarget({ type: "error", title: `${run.taskName} · 报告`, path: run.taskName, message: "该任务暂无可展示的输出内容。" }, id);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (pendingRunReportsRef.current.size === 0) return;
+    for (const [runId, run] of [...pendingRunReportsRef.current.entries()]) {
+      const id = `report::${runId}`;
+      const wsName = run.workspace ? (run.workspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? run.workspace) : undefined;
+      const subtitle = [run.agentName, wsName ? `工作区：${wsName}` : "", run.worktreeBranch ? `分支：${run.worktreeBranch}` : ""].filter(Boolean).join(" · ");
+      const transcript = automationTranscripts[runId];
+      if (transcript) {
+        pendingRunReportsRef.current.delete(runId);
+        const markdown = extractRunFinalReportMarkdown(transcript.messages) ?? run.preview?.trim() ?? run.error?.trim();
+        if (markdown) {
+          updatePreviewTarget(id, { type: "report", title: `${run.taskName} · 报告`, subtitle, content: markdown, workspace: run.workspace, runId });
+        } else {
+          updatePreviewTarget(id, { type: "error", title: `${run.taskName} · 报告`, path: run.taskName, message: "该任务未产出文本报告内容。" });
+        }
+        continue;
+      }
+      const err = automationTranscriptErrors[runId];
+      if (err) {
+        pendingRunReportsRef.current.delete(runId);
+        if (run.preview?.trim()) {
+          updatePreviewTarget(id, { type: "report", title: `${run.taskName} · 报告`, subtitle, content: run.preview.trim(), workspace: run.workspace, runId });
+        } else {
+          updatePreviewTarget(id, { type: "error", title: `${run.taskName} · 报告`, path: run.taskName, message: err });
+        }
+      }
+    }
+  }, [automationTranscripts, automationTranscriptErrors]);
 
   const openLatestReview = useCallback((): void => {
     const executions = useDesktopStore.getState().snapshot.executions;
@@ -4162,6 +4276,9 @@ export function App(): ReactNode {
                   onOpenArtifact={openArtifactPreview}
                   onOpenFile={openFilePreview}
                   onOpenDiff={openDiffPreview}
+                  onOpenFileDiff={openRunFileDiff}
+                  onOpenRunReport={openRunReportPreview}
+                  onOpenDeliverableUrl={openDeliverableUrl}
                   onOpenPlanDetail={openPlanPreview}
                   onOpenMemoryTopic={openMemoryTopic}
                   onOpenMemoryCenter={openMemoryCenter}
@@ -4177,9 +4294,9 @@ export function App(): ReactNode {
                   <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />
                   <ExitWrap exiting={previewPresence.exiting}>
                     {preview && preview.tabs.length > 0 ? (
-                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name, fileWorkspace) => openGalleryDraft({ path: relativePath, title: name, kind: "file", ...(fileWorkspace ? { workspace: fileWorkspace } : {}) })} onBackToDrawer={() => { setPreviewOpened(false); setPersonalDrawerOpen(true); }} backToDrawerLabel="任务流" backToDrawerBadge={personalDrawerModel.needsMeCount > 0 ? personalDrawerModel.needsMeCount : automationQueue.active.length} />
                     ) : (
-                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
+                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
                     )}
                   </ExitWrap>
                 </>
@@ -4200,6 +4317,10 @@ export function App(): ReactNode {
                   onOpenQueuedTask={openPersonalQueueTask}
                   onOpenRun={openPersonalRunInPlace}
                   onOpenRunInWorkbench={openRunInWorkbench}
+                  onOpenFile={openFilePreview}
+                  onOpenFileDiff={openRunFileDiff}
+                  onOpenRunReport={openRunReportPreview}
+                  onOpenDeliverableUrl={openDeliverableUrl}
                   onClose={() => setPersonalDrawerOpen(false)}
                 />
               )}
@@ -4225,6 +4346,9 @@ export function App(): ReactNode {
               onOpenArtifact={openArtifactPreview}
               onOpenFile={openFilePreview}
               onOpenDiff={openDiffPreview}
+              onOpenFileDiff={openRunFileDiff}
+              onOpenRunReport={openRunReportPreview}
+              onOpenDeliverableUrl={openDeliverableUrl}
               onOpenPlanDetail={openPlanPreview}
               onOpenMemoryTopic={openMemoryTopic}
               onOpenAutomationWorkbench={openAutomationCenter}
@@ -4238,9 +4362,9 @@ export function App(): ReactNode {
           {previewVisible && preview && <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />}
 
           {previewVisible && <ExitWrap exiting={previewPresence.exiting}>{preview && preview.tabs.length > 0 ? (
-            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
           ) : (
-            <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
+            <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
           )}</ExitWrap>}
           </>)}
           {automationCenterPresence.rendered && (
@@ -4260,6 +4384,8 @@ export function App(): ReactNode {
                 onClose={closeAutomationCenter}
                 onOpenSession={closeAutomationCenter}
                 onOpenArtifact={(artifact) => { closeAutomationCenter(); openArtifactPreview(artifact); }}
+                onOpenFile={(relativePath, ws) => { closeAutomationCenter(); void openFilePreview(relativePath, ws); }}
+                onOpenFileDiff={(ws, relativePath) => { closeAutomationCenter(); void openRunFileDiff(ws, relativePath); }}
               />
             </ExitWrap>
           )}
@@ -4347,7 +4473,7 @@ export function App(): ReactNode {
       {galleryDraftOpen && (
         <GalleryPublishDialog
           initial={galleryDraftInitial}
-          workspace={activeWorkspace}
+          workspace={galleryDraftInitial?.workspace ?? activeWorkspace}
           models={models}
           onSubmit={(draft) => { void publishGalleryDraft(draft).catch((error) => setMessageActionError(error instanceof Error ? error.message : "发布失败")); }}
           onClose={() => { setGalleryDraftOpen(false); setGalleryDraftInitial(undefined); }}

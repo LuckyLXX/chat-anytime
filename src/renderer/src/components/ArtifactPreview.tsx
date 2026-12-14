@@ -1,5 +1,5 @@
-import { AlertCircle, Bot, Check, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, Layers, LayoutGrid, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, Terminal, X } from "lucide-react";
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type SyntheticEvent } from "react";
+import { AlertCircle, Bot, Check, ChevronDown, ChevronsLeft, ChevronsRight, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, Layers, LayoutGrid, ListChecks, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, SquareX, Terminal, X, XCircle } from "lucide-react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, DelegationProgress, WorkspaceFilePreview } from "../../../shared/protocol";
 import { IMAGE_PREVIEW_LIMIT_BYTES, workspaceFilePreviewUrl } from "../../../shared/protocol";
@@ -8,7 +8,8 @@ import { artifactSandbox, buildArtifactPreviewSource, DYNAMIC_PREVIEW_ACTIONS, i
 import { galleryAbsolutePath } from "../../../shared/gallery";
 import { extractMarkdownHeadings, type MarkdownHeading } from "../lib/content-pipeline";
 import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
-import { ContextMenu } from "./ContextMenu";
+import { previewTabCloseCounts, previewTabCloseIds, type PreviewTabCloseOperation } from "../lib/preview-tabs";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { MarkdownOutline } from "./MarkdownOutline";
 import type { PreviewSelection } from "../lib/preview-selection";
@@ -74,6 +75,8 @@ export type PreviewTarget =
   | { type: "file"; file: WorkspaceFilePreview; workspace?: string }
   | { type: "diff"; title: string; path?: string; patch: string }
   | { type: "plan"; title: string; content: string }
+  /** 后台任务完整交付报告（只读 Markdown + 内嵌 Mermaid/HTML 渲染，跨工作区解析资源）。 */
+  | { type: "report"; title: string; subtitle?: string; content: string; workspace?: string; runId?: string }
   | { type: "delegation"; delegation: DelegationProgress; title?: string; subtitle?: string; kind?: "subagent" | "team" }
   | { type: "loading"; title: string; path: string }
   | { type: "error"; title: string; path: string; message: string };
@@ -154,6 +157,7 @@ function targetMetadata(target: PreviewTarget): { title: string; path?: string; 
   if (target.type === "ssh-terminal") return { title: target.hostName, label: "SSH" };
   if (target.type === "file") return { title: target.file.name, path: target.file.relativePath, label: target.file.kind === "code" ? (target.file.language ?? "CODE").toUpperCase() : target.file.kind.toUpperCase() };
   if (target.type === "plan") return { title: target.title, label: "PLAN" };
+  if (target.type === "report") return { title: target.title, path: target.subtitle, label: "REPORT" };
   if (target.type === "delegation") {
     const actor = target.title ?? target.delegation.subagentName ?? delegationRoleLabels[target.delegation.role] ?? target.delegation.role;
     return { title: actor, label: "AGENT" };
@@ -169,6 +173,7 @@ function targetIcon(target: PreviewTarget): ReactNode {
   if (target.type === "ssh" || target.type === "ssh-terminal") return <Server size={15} />;
   if (target.type === "ssh-batch") return <Layers size={15} />;
   if (target.type === "plan") return <ClipboardList size={15} />;
+  if (target.type === "report") return <FileText size={15} />;
   if (target.type === "delegation") return <Bot size={15} />;
   if (target.type === "file") return <FileTypeIcon path={target.file.name} size={15} />;
   return <FileCode2 size={15} />;
@@ -276,7 +281,7 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
-export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onPublishFile }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（预览面板里的实体按钮）。 */ onPublishFile?(relativePath: string, name: string): void }): ReactNode {
+export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number }): ReactNode {
   const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   if (!active) {
     return (
@@ -326,6 +331,9 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   // 沙箱 iframe 的实测内容宽度（适应窗口按它放宽视口并整体缩小——设计导出的
   // 多画板并排页远宽于任何预设，只按预设宽缩放仍会内部溢出）。
   const [contentSizes, setContentSizes] = useState<Record<string, { width: number; height: number }>>({});
+  // 标签操作菜单（右键某个标签 / 标签条末端的 chevron）：source 决定 chevron 的
+  // aria-expanded，右键菜单不应把 chevron 点亮。
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; items: ContextMenuItem[]; source: "tab" | "actions" } | null>(null);
   const addMenuRef = useRef<HTMLDivElement>(null);
   const selectionRootRef = useRef<HTMLDivElement>(null);
   const handleBrowserTextSelection = useCallback(async (selection: BrowserTextSelection): Promise<void> => {
@@ -336,12 +344,100 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const fragmentTimersRef = useRef<number[]>([]);
   const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
+  const closeTabMenu = useCallback((): void => setTabMenu(null), []);
+  const tabIds = tabs.map((tab) => tab.id);
+
+  /** 批量关闭统一出口：有 onCloseTabs 就一次交给上层回收原生资源，否则逐项回落单标签关闭。 */
+  function closeManyTabs(ids: string[]): void {
+    if (ids.length === 0) return;
+    if (onCloseTabs) {
+      onCloseTabs(ids);
+      return;
+    }
+    for (const id of ids) onCloseTab(id);
+  }
+
+  /**
+   * 「关闭 / 关闭其他 / 关闭左侧 / 关闭右侧 / 全部关闭」菜单项。
+   * 数量同时用作置灰依据与右侧提示（「3 个」）——用户不必先点一次才发现没得关。
+   * includeSelf=false 用于标签条末端按钮（单标签关闭已有叉号，不重复给）。
+   */
+  function buildTabCloseItems(referenceId: string, options?: { includeSelf?: boolean }): ContextMenuItem[] {
+    const counts = previewTabCloseCounts(tabIds, referenceId);
+    const batchItem = (operation: Exclude<PreviewTabCloseOperation, "self" | "all">, label: string, icon: ReactNode, count: number): ContextMenuItem => ({
+      key: `tab-close-${operation}`,
+      label,
+      icon,
+      hint: count > 0 ? `${count} 个` : undefined,
+      disabled: count === 0,
+      onClick: () => closeManyTabs(previewTabCloseIds(tabIds, referenceId, operation))
+    });
+    const items: ContextMenuItem[] = [];
+    if (options?.includeSelf !== false) {
+      items.push({
+        key: "tab-close-self",
+        label: "关闭",
+        icon: <X size={14} />,
+        disabled: counts.self === 0,
+        onClick: () => closeManyTabs(previewTabCloseIds(tabIds, referenceId, "self"))
+      });
+    }
+    items.push(
+      batchItem("others", "关闭其他", <XCircle size={14} />, counts.others),
+      batchItem("left", "关闭左侧", <ChevronsLeft size={14} />, counts.left),
+      batchItem("right", "关闭右侧", <ChevronsRight size={14} />, counts.right),
+      { key: "tab-close-sep", divider: true },
+      {
+        key: "tab-close-all",
+        label: "全部关闭",
+        icon: <SquareX size={14} />,
+        hint: counts.all > 0 ? `${counts.all} 个` : undefined,
+        onClick: () => closeManyTabs(previewTabCloseIds(tabIds, referenceId, "all"))
+      }
+    );
+    return items;
+  }
+
+  /** 标签右键菜单：标准标签操作在前；文件类标签下面继续挂原有的文件操作菜单。 */
+  function openTabContextMenu(event: ReactMouseEvent<HTMLDivElement>, tab: PreviewTab): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const items = buildTabCloseItems(tab.id);
+    const tabFile = tab.target.type === "file" ? tab.target.file : undefined;
+    const tabRoot = tab.target.type === "file" ? (tab.target.file.workspace ?? tab.target.workspace ?? workspace) : undefined;
+    if (tabFile && tabRoot) {
+      // 文件菜单要探测系统关联应用（异步），标签操作作为 leadingItems 一次带下去，
+      // 菜单热更新时不会丢。
+      openFileMenu({
+        x: event.clientX,
+        y: event.clientY,
+        workspace: tabRoot,
+        relativePath: tabFile.relativePath,
+        leadingItems: [...items, { key: "tab-close-file-sep", divider: true }]
+      });
+      return;
+    }
+    setTabMenu({ x: event.clientX, y: event.clientY, items, source: "tab" });
+  }
+
+  /** 标签条末端的「标签操作」按钮：以当前激活标签为参考，只给批量操作。 */
+  function openTabActionsMenu(event: ReactMouseEvent<HTMLButtonElement>): void {
+    const rect = event.currentTarget.getBoundingClientRect();
+    setTabMenu({ x: rect.left, y: rect.bottom + 4, items: buildTabCloseItems(activeTabId, { includeSelf: false }), source: "actions" });
+  }
+
+  /** 中键关闭（标准标签操作）：只认中键，其它键交给原有交互。 */
+  function handleTabAuxClick(event: ReactMouseEvent<HTMLDivElement>, tab: PreviewTab): void {
+    if (event.button !== 1) return;
+    event.preventDefault();
+    closeManyTabs([tab.id]);
+  }
 
   const showSource = sourceModes[activeTabId] === true;
   const outlineOpen = outlineModes[activeTabId] === true;
-  // 大纲按钮只对 markdown 类预览有意义（文件预览 / 计划）。
-  const outlineable = !showSource && !artifact && (target.type === "plan" || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated));
-  const sourceable = Boolean(artifact) || (target.type === "file" && (target.file.kind === "markdown" || target.file.kind === "office" || target.file.kind === "drawio") && target.file.content !== undefined) || target.type === "plan";
+  // 大纲按钮只对 markdown 类预览有意义（文件预览 / 计划 / 报告）。
+  const outlineable = !showSource && !artifact && (target.type === "plan" || target.type === "report" || (target.type === "file" && target.file.kind === "markdown" && target.file.content !== undefined && !target.file.truncated));
+  const sourceable = Boolean(artifact) || (target.type === "file" && (target.file.kind === "markdown" || target.file.kind === "office" || target.file.kind === "drawio") && target.file.content !== undefined) || target.type === "plan" || target.type === "report";
   const activeFileRoot = target.type === "file" ? (target.file.workspace ?? target.workspace ?? workspace) : undefined;
   const activeFileExternalOpenable = target.type === "file" && target.file.kind !== "office" && Boolean(activeFileRoot);
   const device = deviceModes[activeTabId] ?? storedPreviewDevice();
@@ -359,7 +455,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   // 会全部 404。这里把文件所在目录映射成主进程的 loopback 静态服务地址，作为
   // <base href> 注入（见 lib/content 的 previewBaseHrefFromFileUrl）。
   const assetFile = !showSource && target.type === "file" && artifact && (target.file.kind === "html" || target.file.kind === "svg") && target.file.content !== undefined && !target.file.truncated ? target.file : undefined;
-  const assetRoot = assetFile ? assetFile.workspace ?? workspace : undefined;
+  const assetRoot = assetFile ? (assetFile.workspace ?? (target.type === "file" ? target.workspace : undefined) ?? workspace) : undefined;
   const assetKey = assetFile && assetRoot ? `${assetRoot}::${assetFile.relativePath}` : undefined;
   const [assetBases, setAssetBases] = useState<Record<string, string | null>>({});
   const assetBase = assetKey ? assetBases[assetKey] : null;
@@ -541,7 +637,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
 
   const selectionSupported = (target.type === "artifact" && showSource)
     || (target.type === "file" && (["markdown", "code", "text", "html", "svg"].includes(target.file.kind) || (target.file.kind === "drawio" && showSource)))
-    || target.type === "diff" || target.type === "plan";
+    || target.type === "diff" || target.type === "plan" || target.type === "report";
   const selectionSource = targetMetadata(target).path ?? targetMetadata(target).title;
 
   return (
@@ -549,24 +645,14 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
       <div className="preview-tabs" role="tablist" aria-label="预览标签">
         {tabs.map((tab) => {
           const tabMeta = targetMetadata(tab.target);
-          const tabFile = tab.target.type === "file" ? tab.target.file : undefined;
-          const tabRoot = tab.target.type === "file" ? (tab.target.file.workspace ?? tab.target.workspace ?? workspace) : undefined;
           return (
             <div
               className={`preview-tab${tab.id === activeTabId ? " active" : ""}`}
               key={tab.id}
               role="presentation"
-              onContextMenu={(event) => {
-                if (!tabFile || !tabRoot) return;
-                event.preventDefault();
-                event.stopPropagation();
-                openFileMenu({
-                  x: event.clientX,
-                  y: event.clientY,
-                  workspace: tabRoot,
-                  relativePath: tabFile.relativePath
-                });
-              }}
+              onContextMenu={(event) => openTabContextMenu(event, tab)}
+              onAuxClick={(event) => handleTabAuxClick(event, tab)}
+              onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
             >
               <button type="button" className="preview-tab-main" role="tab" aria-selected={tab.id === activeTabId} title={tabMeta.path ?? tabMeta.title} onClick={() => onSelectTab(tab.id)}>
                 {tab.target.type === "browser" && tab.target.loading ? <LoaderCircle className="spinning" size={15} /> : targetIcon(tab.target)}
@@ -587,6 +673,17 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddFile?.(); }}><File size={16} /><span>文件</span></button>
           </div>}
         </div>
+        {tabs.length > 1 && (
+          <button
+            type="button"
+            className="preview-tab-more"
+            aria-label="标签操作"
+            aria-haspopup="menu"
+            aria-expanded={tabMenu?.source === "actions"}
+            title="标签操作：关闭其他 / 关闭左侧 / 关闭右侧 / 全部关闭"
+            onClick={openTabActionsMenu}
+          ><ChevronDown size={14} /></button>
+        )}
         <div className="preview-tab-actions">
           {saveStatusVisible && activeEditorState?.saveStatus && activeEditorState.saveStatus !== "idle" && (
             <span
@@ -621,8 +718,20 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             </button>
           )}
           {deviceable && !showSource && <PreviewDeviceMenu device={device} fit={fit} scalePercent={(stageLayout?.scale ?? 1) * 100} onDeviceChange={changeDeviceMode} onFitChange={changeDeviceFit} />}
-          {publishable && <button className="icon-button" data-control="gallery-publish" type="button" title="发布为作品（登记到作品墙，可一键运行/继续开发）" aria-label="发布为作品" onClick={() => onPublishFile?.(publishablePath!, title)}><LayoutGrid size={15} /></button>}
+          {publishable && <button className="icon-button" data-control="gallery-publish" type="button" title="发布为作品（登记到作品墙，可一键运行/继续开发）" aria-label="发布为作品" onClick={() => onPublishFile?.(publishablePath!, title, activeFileRoot)}><LayoutGrid size={15} /></button>}
           {dynamic && <button className="icon-button" type="button" aria-label={paused ? "继续动态预览" : "暂停动态预览"} title={paused ? "继续" : "暂停"} onClick={() => { postPreviewAction(paused ? DYNAMIC_PREVIEW_ACTIONS.resume : DYNAMIC_PREVIEW_ACTIONS.pause); setPaused((current) => !current); }}>{paused ? <Play size={15} /> : <Pause size={15} />}</button>}
+          {onBackToDrawer && !fullscreen && (
+            <button
+              type="button"
+              className="preview-back-drawer-btn"
+              title="切回任务流与交付物抽屉（保留当前预览标签页）"
+              onClick={onBackToDrawer}
+            >
+              <ListChecks size={13} />
+              <span>{backToDrawerLabel ?? "任务流"}</span>
+              {backToDrawerBadge && backToDrawerBadge > 0 ? <em>{backToDrawerBadge}</em> : null}
+            </button>
+          )}
           <button className="icon-button" type="button" title={fullscreen ? "退出全屏（Esc）" : "全屏预览（预览面板覆盖整个窗口，Esc 退出）"} aria-label={fullscreen ? "退出全屏" : "全屏预览"} onClick={() => onFullscreenChange?.(!fullscreen)}>{fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}</button>
           <button className="icon-button" type="button" title="关闭预览" aria-label="关闭预览" onClick={() => onCloseTab(activeTabId)}><X size={16} /></button>
         </div>
@@ -631,6 +740,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         {showSource && artifact && <div className="preview-scroll preview-code"><CodeBlock language={artifact.language} code={artifact.content} /></div>}
         {showSource && !artifact && target.type === "file" && target.file.content !== undefined && <div className="preview-scroll preview-code"><CodeBlock language={target.file.kind === "markdown" ? "markdown" : target.file.language ?? "text"} code={target.file.content} /></div>}
         {showSource && target.type === "plan" && <div className="preview-scroll preview-code"><CodeBlock language="markdown" code={target.content} /></div>}
+        {showSource && target.type === "report" && <div className="preview-scroll preview-code"><CodeBlock language="markdown" code={target.content} /></div>}
         {!showSource && artifact && (
           <div className={`artifact-device-stage${deviceActive ? " device-mode" : ""}${deviceActive && !fit ? " device-overflow" : ""}`} ref={stageRef}>
             <div className="artifact-device-frame" style={frameStyle}>
@@ -662,6 +772,12 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         )}
         {target.type === "ssh-terminal" && <Suspense fallback={<PreviewPaneFallback label="正在载入终端…" />}><SshTerminalPanel terminalId={target.terminalId} hostId={target.hostId} hostName={target.hostName} workspace={workspace} initialPath={target.initialPath} /></Suspense>}
         {!showSource && target.type === "plan" && <MarkdownPreviewBlock content={target.content} identity={`plan-${activeTabId}`} outlineOpen={outlineOpen} artifactPrefix={`plan-${activeTabId}`} onOpenArtifact={onOpenArtifact} workspace={workspace} />}
+        {!showSource && target.type === "report" && (
+          <div className="preview-report-shell">
+            {target.subtitle && <div className="preview-report-meta">{target.subtitle}</div>}
+            <MarkdownPreviewBlock content={target.content} identity={`report-${activeTabId}`} outlineOpen={outlineOpen} artifactPrefix={`report-${activeTabId}`} onOpenArtifact={onOpenArtifact} workspace={target.workspace ?? workspace} />
+          </div>
+        )}
         {target.type === "delegation" && (
           <Suspense fallback={<PreviewPaneFallback label="正在载入子代理记录…" />}>
             <DelegationTranscriptPane
@@ -682,6 +798,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         {target.type === "error" && <div className="preview-empty preview-error"><AlertCircle size={26} /><strong>无法打开预览</strong><span>{target.message}</span></div>}
       </div>
       {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
+      {tabMenu && createPortal(<ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenu.items} onClose={closeTabMenu} />, document.body)}
     </aside>
   );
 }

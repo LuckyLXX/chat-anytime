@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
  * 终端标签生命周期契约（源码断言型测试，2026-10-07）。
  *
  * 语义（用户选定）：终端标签「关标签才销毁」——与浏览器/SSH 标签对齐，跨会话、
- * 跨工作区一律存活；kill 只发生在用户显式关标签（closePreviewTab）时。
+ * 跨工作区一律存活；kill 只发生在用户显式关标签（closePreviewTabs）时。
  *
  * 为什么是源码断言：行为横跨渲染端 effect、preview 状态与 IPC，渲染 App.tsx 需要
  * 一整套 store/IPC 假件（成本与价值不成比例）。同先例：gallery-run-wiring.test.ts、
@@ -30,10 +30,13 @@ describe("终端标签生命周期", () => {
     expect(app).not.toContain("retire them all");
   });
 
-  it("终端 kill 只有一个触发点：用户显式关标签（closePreviewTab）", () => {
+  it("终端 kill 只有一个触发点：用户显式关标签（closePreviewTabs）", () => {
     const kills = app.match(/window\.piDesktop\.terminal\(\{ type: "kill"/gu) ?? [];
     expect(kills.length).toBe(1);
-    expect(app).toContain('void window.piDesktop.terminal({ type: "kill", terminalId: id });');
+    // 2026-12-14：单标签关闭下沉为批量关闭的特例（标签右键菜单的「关闭其他/左侧/右侧/全部」
+    // 共用同一个出口），kill 仍然只在这条显式关闭路径里发生。
+    const closeBlock = app.slice(app.indexOf("function closePreviewTabs(ids: string[]): void {"), app.indexOf("function closePreviewTab(id: string): void {"));
+    expect(closeBlock).toContain('void window.piDesktop.terminal({ type: "kill", terminalId: tab.id });');
   });
 
   it("会话切换保留终端标签：只清会话级标签（artifact/diff）", () => {
