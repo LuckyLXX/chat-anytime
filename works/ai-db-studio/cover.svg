@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="55%" stop-color="#111c33"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="76%" cy="28%" r="46%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="800" fill="url(#bg)"/>
+  <rect width="1280" height="800" fill="url(#glow)"/>
+
+  <!-- 顶栏模拟 -->
+  <rect x="64" y="54" width="1152" height="692" rx="22" fill="#121826" stroke="#334155" stroke-width="2"/>
+  <rect x="64" y="54" width="1152" height="58" rx="22" fill="#182235"/>
+  <rect x="64" y="92" width="1152" height="20" fill="#182235"/>
+  <circle cx="102" cy="83" r="8" fill="#f87171"/>
+  <circle cx="128" cy="83" r="8" fill="#fbbf24"/>
+  <circle cx="154" cy="83" r="8" fill="#34d399"/>
+  <text x="192" y="89" fill="#f1f5f9" font-family="Segoe UI, PingFang SC, sans-serif" font-size="22" font-weight="700">AI DB Studio</text>
+  <rect x="358" y="69" width="146" height="28" rx="14" fill="#0ea5e9" fill-opacity="0.18"/>
+  <text x="380" y="88" fill="#38bdf8" font-family="Consolas, monospace" font-size="14" font-weight="600">Native Tools</text>
+
+  <!-- 左栏表列表 -->
+  <rect x="88" y="132" width="212" height="590" rx="14" fill="#0f1522" stroke="#1e293b"/>
+  <text x="110" y="168" fill="#94a3b8" font-family="Segoe UI, sans-serif" font-size="14" font-weight="700">TABLES (4)</text>
+  <rect x="102" y="188" width="184" height="40" rx="9" fill="#0ea5e9" fill-opacity="0.16" stroke="#38bdf8" stroke-opacity="0.45"/>
+  <text x="118" y="213" fill="#38bdf8" font-family="Consolas, monospace" font-size="16" font-weight="600">orders</text>
+  <text x="250" y="213" fill="#7dd3fc" font-family="Consolas, monospace" font-size="14">10</text>
+  <text x="118" y="256" fill="#cbd5e1" font-family="Consolas, monospace" font-size="16">customers</text>
+  <text x="118" y="294" fill="#cbd5e1" font-family="Consolas, monospace" font-size="16">products</text>
+  <text x="118" y="332" fill="#cbd5e1" font-family="Consolas, monospace" font-size="16">order_items</text>
+
+  <!-- 中间数据表格 -->
+  <rect x="320" y="132" width="510" height="590" rx="14" fill="#0f1522" stroke="#1e293b"/>
+  <rect x="340" y="152" width="470" height="44" rx="9" fill="#182235"/>
+  <text x="360" y="180" fill="#94a3b8" font-family="Consolas, monospace" font-size="14">order_no        customer     amount    status</text>
+  <line x1="340" y1="210" x2="810" y2="210" stroke="#1e293b"/>
+  <text x="360" y="242" fill="#e2e8f0" font-family="Consolas, monospace" font-size="15">ORD-2026-1001   林知夏       8498      paid</text>
+  <line x1="340" y1="258" x2="810" y2="258" stroke="#1e293b"/>
+  <text x="360" y="290" fill="#e2e8f0" font-family="Consolas, monospace" font-size="15">ORD-2026-1002   陈屿白       19996     shipped</text>
+  <line x1="340" y1="306" x2="810" y2="306" stroke="#1e293b"/>
+  <text x="360" y="338" fill="#fbbf24" font-family="Consolas, monospace" font-size="15">ORD-2026-1003   苏明远       1427      pending</text>
+  <line x1="340" y1="354" x2="810" y2="354" stroke="#1e293b"/>
+  <text x="360" y="386" fill="#e2e8f0" font-family="Consolas, monospace" font-size="15">ORD-2026-1004   周清浅       6299      paid</text>
+
+  <!-- 右侧 AI 副驾 -->
+  <rect x="850" y="132" width="342" height="590" rx="14" fill="#141c2e" stroke="#38bdf8" stroke-opacity="0.35"/>
+  <text x="876" y="172" fill="#38bdf8" font-family="Segoe UI, PingFang SC, sans-serif" font-size="18" font-weight="700">✦ AI 数据库副驾</text>
+  <rect x="872" y="196" width="298" height="72" rx="10" fill="#0ea5e9" fill-opacity="0.16"/>
+  <text x="888" y="224" fill="#e0f2fe" font-family="Segoe UI, PingFang SC, sans-serif" font-size="15">分析各城市成交额并帮我把</text>
+  <text x="888" y="248" fill="#e0f2fe" font-family="Segoe UI, PingFang SC, sans-serif" font-size="15">高库存商品统一打 9 折</text>
+
+  <rect x="872" y="286" width="298" height="92" rx="10" fill="#0b1120" stroke="#334155"/>
+  <text x="888" y="312" fill="#34d399" font-family="Consolas, monospace" font-size="13">✓ run_read_sql (3ms)</text>
+  <text x="888" y="338" fill="#94a3b8" font-family="Consolas, monospace" font-size="12">SELECT city, SUM(total_amount)</text>
+  <text x="888" y="358" fill="#94a3b8" font-family="Consolas, monospace" font-size="12">FROM orders JOIN customers ...</text>
+
+  <rect x="872" y="396" width="298" height="118" rx="10" fill="#fbbf24" fill-opacity="0.12" stroke="#fbbf24" stroke-opacity="0.5"/>
+  <text x="888" y="424" fill="#fbbf24" font-family="Segoe UI, PingFang SC, sans-serif" font-size="14" font-weight="700">⚠ 等待确认写操作</text>
+  <text x="888" y="450" fill="#e2e8f0" font-family="Consolas, monospace" font-size="12">UPDATE products SET price = ...</text>
+  <rect x="1062" y="472" width="92" height="28" rx="7" fill="url(#accent)"/>
+  <text x="1080" y="491" fill="#ffffff" font-family="Segoe UI, PingFang SC, sans-serif" font-size="13" font-weight="600">确认执行</text>
+</svg>

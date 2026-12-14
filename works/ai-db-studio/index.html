@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI DB Studio · 智能数据库工作台</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="studio-shell">
+    <!-- 顶栏 -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+            <path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"></path>
+            <path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"></path>
+          </svg>
+        </span>
+        <div class="brand-text">
+          <strong>AI DB Studio</strong>
+          <span id="conn-status-pill" class="status-pill is-connecting">连接中…</span>
+        </div>
+      </div>
+
+      <div class="topbar-center">
+        <select id="connection-select" class="select-control" title="切换数据库连接" aria-label="切换数据库连接"></select>
+        <button id="btn-new-conn" type="button" class="btn btn-subtle" title="连接新的 SQLite / MySQL / PostgreSQL 数据库">
+          + 连接数据库
+        </button>
+        <button id="btn-reset-demo" type="button" class="btn btn-ghost" title="将内置演示库恢复到初始数据">
+          重置演示库
+        </button>
+      </div>
+
+      <div class="topbar-right">
+        <select id="model-select" class="select-control select-model" title="选择 AI 副驾使用的模型（零 Key 复用本机已配模型）" aria-label="AI 模型">
+          <option value="">默认模型</option>
+        </select>
+        <button id="btn-toggle-theme" type="button" class="btn btn-icon" title="切换明暗主题" aria-label="切换明暗主题">◐</button>
+      </div>
+    </header>
+
+    <!-- 三栏工作区 -->
+    <div class="workspace">
+      <!-- 左侧：表结构侧边栏 -->
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <span class="section-label">数据表 <em id="table-count">0</em></span>
+          <button id="btn-refresh-schema" type="button" class="btn btn-xs btn-ghost" title="刷新表结构">↻</button>
+        </div>
+        <div class="sidebar-search">
+          <input id="table-search" type="search" placeholder="筛选表名…" autocomplete="off" />
+        </div>
+        <div id="table-list" class="table-list" role="listbox" aria-label="数据表列表"></div>
+        <div id="schema-inspector" class="schema-inspector">
+          <div class="inspector-head">
+            <span class="section-label">字段与索引</span>
+            <button id="btn-view-ddl" type="button" class="btn btn-xs btn-ghost" title="查看建表 DDL">DDL</button>
+          </div>
+          <div id="column-list" class="column-list"></div>
+        </div>
+      </aside>
+
+      <!-- 中间：数据浏览 CRUD + SQL 控制台 -->
+      <main class="main-pane">
+        <div class="main-tabs">
+          <div class="tab-group" role="tablist">
+            <button id="tab-data" type="button" class="tab-btn is-active" role="tab" aria-selected="true">数据浏览 / CRUD</button>
+            <button id="tab-sql" type="button" class="tab-btn" role="tab" aria-selected="false">SQL 控制台</button>
+          </div>
+          <div id="active-table-meta" class="table-meta">未选择数据表</div>
+        </div>
+
+        <!-- 视图 1：表格 CRUD -->
+        <section id="view-data" class="pane-view">
+          <div class="data-toolbar">
+            <div class="toolbar-left">
+              <input id="row-search" class="input-search" type="search" placeholder="搜索当前表全部字段…" autocomplete="off" />
+              <button id="btn-reload-rows" type="button" class="btn btn-subtle">刷新</button>
+            </div>
+            <div class="toolbar-right">
+              <button id="btn-add-row" type="button" class="btn btn-primary">+ 新增行</button>
+              <button id="btn-delete-selected" type="button" class="btn btn-danger" disabled>删除选中 (<span id="selected-count">0</span>)</button>
+              <button id="btn-export-csv" type="button" class="btn btn-ghost" title="导出当前页为 CSV">导出 CSV</button>
+            </div>
+          </div>
+
+          <div class="grid-wrap" id="data-grid-wrap">
+            <div class="empty-state">请选择左侧数据表开始浏览或编辑</div>
+          </div>
+
+          <div class="pagination-bar">
+            <span id="pagination-info" class="muted">共 0 条记录</span>
+            <div class="pagination-controls">
+              <button id="btn-prev-page" type="button" class="btn btn-xs btn-subtle" disabled>上一页</button>
+              <span id="page-indicator" class="page-indicator">1 / 1</span>
+              <button id="btn-next-page" type="button" class="btn btn-xs btn-subtle" disabled>下一页</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 视图 2：SQL 控制台 -->
+        <section id="view-sql" class="pane-view is-hidden">
+          <div class="sql-editor-box">
+            <div class="sql-editor-bar">
+              <span id="sql-risk-badge" class="risk-badge">等待输入 SQL</span>
+              <div class="sql-editor-actions">
+                <button id="btn-format-sample" type="button" class="btn btn-xs btn-ghost">插入示例查询</button>
+                <button id="btn-run-sql" type="button" class="btn btn-primary">▶ 执行 SQL (Ctrl+Enter)</button>
+              </div>
+            </div>
+            <textarea id="sql-input" class="sql-textarea" spellcheck="false" placeholder="输入任意 SQL（支持 SELECT / INSERT / UPDATE / DELETE / CREATE TABLE）…&#10;例如：SELECT c.city, COUNT(o.id) AS 订单数, SUM(o.total_amount) AS 总额 FROM customers c JOIN orders o ON c.id = o.customer_id GROUP BY c.city ORDER BY 总额 DESC;"></textarea>
+          </div>
+
+          <div class="sql-result-box">
+            <div class="sql-result-head">
+              <span id="sql-result-summary" class="muted">执行结果将显示在这里</span>
+              <button id="btn-clear-sql" type="button" class="btn btn-xs btn-ghost">清空</button>
+            </div>
+            <div id="sql-result-content" class="grid-wrap">
+              <div class="empty-state">按下 Ctrl + Enter 运行上方 SQL</div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- 右侧：AI 数据库副驾（原生 Tool Calling） -->
+      <aside class="ai-pane">
+        <div class="ai-head">
+          <div class="ai-title-wrap">
+            <span class="ai-spark">✦</span>
+            <strong>AI 数据库副驾</strong>
+            <span class="ai-tag">Native Tools</span>
+          </div>
+          <button id="btn-clear-chat" type="button" class="btn btn-xs btn-ghost" title="清空对话">清空</button>
+        </div>
+
+        <div class="ai-guard-bar">
+          <label class="guard-toggle" title="关闭时 AI 发起 INSERT/UPDATE/DELETE/DDL 前会弹出审批卡片等您确认">
+            <input id="chk-auto-write" type="checkbox" />
+            <span>允许 AI 直接执行写操作（跳过逐条确认）</span>
+          </label>
+        </div>
+
+        <div id="ai-sdk-banner" class="ai-sdk-banner is-hidden"></div>
+
+        <div class="ai-quick-prompts" id="ai-quick-prompts">
+          <button type="button" class="chip" data-prompt="分析当前数据库各城市的客户数、订单数和总成交额，给出 Top 城市与待支付订单风险提示。">📊 城市业绩分析</button>
+          <button type="button" class="chip" data-prompt="帮我找出所有 status = 'pending' 的订单及对应客户姓名与邮箱，按金额从高到低列出。">🔍 查待支付订单</button>
+          <button type="button" class="chip" data-prompt="把库存超过 100 且在售的商品价格统一打 9 折（保留两位小数），执行前先说明将影响哪些商品。">✏️ 批量改价演示</button>
+          <button type="button" class="chip" data-prompt="帮我新建一张 coupons 优惠券表（含 code、discount、min_amount、status），并插入 3 条双十二测试数据，建完后帮我切到这张表查看。">✨ 建表并灌数据</button>
+        </div>
+
+        <div id="ai-messages" class="ai-messages">
+          <div class="ai-welcome">
+            <p>我是你的 <strong>AI 数据库副驾</strong>，已通过面板原生 <code>Function Calling</code> 接入当前数据库：</p>
+            <ul>
+              <li>自动查看表结构、外键与样例数据</li>
+              <li>自动执行只读 SQL 分析并汇总结果</li>
+              <li>发起增删改/建表前默认展示 SQL 审批卡片，确认后直接落库并刷新视图</li>
+            </ul>
+          </div>
+        </div>
+
+        <form id="ai-form" class="ai-composer">
+          <textarea id="ai-input" rows="2" placeholder="用自然语言查库、分析、修改数据或建表…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="ai-composer-foot">
+            <span id="ai-status-text" class="muted">就绪</span>
+            <div class="ai-composer-btns">
+              <button id="btn-ai-stop" type="button" class="btn btn-xs btn-danger is-hidden">停止</button>
+              <button id="btn-ai-send" type="submit" class="btn btn-primary">发送</button>
+            </div>
+          </div>
+        </form>
+      </aside>
+    </div>
+  </div>
+
+  <!-- 模态框容器（新建连接 / 新增或编辑行 / DDL 预览） -->
+  <div id="modal-backdrop" class="modal-backdrop is-hidden" role="dialog" aria-modal="true">
+    <div id="modal-box" class="modal-box">
+      <div class="modal-head">
+        <strong id="modal-title">对话框</strong>
+        <button id="modal-close" type="button" class="btn btn-xs btn-ghost">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-foot" class="modal-foot"></div>
+    </div>
+  </div>
+
+  <!-- 轻提示 Toast -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
