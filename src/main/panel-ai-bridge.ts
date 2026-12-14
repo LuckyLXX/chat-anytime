@@ -426,6 +426,10 @@ export class PanelAiBridge {
               text: event.text,
               model: event.model,
               ...(event.thinkingLevel ? { thinkingLevel: event.thinkingLevel } : {}),
+              ...(event.stopReason ? { stopReason: event.stopReason } : {}),
+              ...(event.toolCalls && event.toolCalls.length > 0 ? { toolCalls: event.toolCalls } : {}),
+              ...(event.thinking ? { thinking: event.thinking } : {}),
+              ...(event.thinkingSignature ? { thinkingSignature: event.thinkingSignature } : {}),
               ...(event.usage ? { usage: event.usage } : {})
             }), {
               headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }

@@ -259,6 +259,55 @@ describe("PanelAiBridge", () => {
     });
     expect(await (await p2).json()).toEqual({ ok: true, text: "fast-ok", model: "anthropic/claude-haiku", thinkingLevel: "off" });
   });
+
+  it("原生 Tool Calling：非流式与流式均透传 tool_call、toolCalls、stopReason 与 thinkingSignature", async () => {
+    const { bridge, sent } = createBridge({ capabilities: { g1: ["ai.complete"] } });
+    const toolCall = { id: "call_1", name: "query_sql", arguments: { sql: "SELECT 1" }, thoughtSignature: "ts_1" };
+
+    // 非流式返回 toolCalls 与 stopReason
+    const pJson = bridge.handleAiRequest("g1", {
+      messages: [{ role: "user", content: "执行 SELECT 1" }],
+      tools: [{ name: "query_sql", description: "执行 SQL", parameters: { type: "object", properties: { sql: { type: "string" } } } }],
+      toolChoice: "auto"
+    });
+    bridge.handleEvent({ requestId: sent[0]!.requestId, event: { type: "tool_call", toolCall } });
+    bridge.handleEvent({
+      requestId: sent[0]!.requestId,
+      event: {
+        type: "done",
+        text: "",
+        model: "openai/gpt-5",
+        stopReason: "toolUse",
+        toolCalls: [toolCall],
+        thinking: "准备查库",
+        thinkingSignature: "sig_1"
+      }
+    });
+    expect(await (await pJson).json()).toEqual({
+      ok: true,
+      text: "",
+      model: "openai/gpt-5",
+      stopReason: "toolUse",
+      toolCalls: [toolCall],
+      thinking: "准备查库",
+      thinkingSignature: "sig_1"
+    });
+
+    // 流式输出包含 tool_call 与 done(toolCalls)
+    const streamRes = await bridge.handleAiRequest("g1", {
+      messages: [{ role: "user", content: "再查一次" }],
+      stream: true
+    });
+    bridge.handleEvent({ requestId: sent[1]!.requestId, event: { type: "tool_call", toolCall } });
+    bridge.handleEvent({
+      requestId: sent[1]!.requestId,
+      event: { type: "done", text: "", model: "openai/gpt-5", stopReason: "toolUse", toolCalls: [toolCall] }
+    });
+    const sse = await streamRes.text();
+    expect(sse).toContain('"type":"tool_call"');
+    expect(sse).toContain('"name":"query_sql"');
+    expect(sse).toContain('"stopReason":"toolUse"');
+  });
 });
 
 describe("PanelPushStore", () => {

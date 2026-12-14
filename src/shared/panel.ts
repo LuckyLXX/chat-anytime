@@ -52,9 +52,10 @@ export const PANEL_PUSH_ENDPOINT = "__pidesktop_push.json";
 /** 平台自带零依赖 ES Module SDK（GET，方便面板直接 import { pidesktop } from "./__pidesktop_sdk.js"）。 */
 export const PANEL_SDK_ENDPOINT = "__pidesktop_sdk.js";
 
-/** AI 推理请求体上限（256 KB）与最大消息条数。 */
-export const PANEL_AI_MAX_BYTES = 256 * 1024;
-export const PANEL_AI_MAX_MESSAGES = 40;
+/** AI 推理请求体上限（512 KB）、最大消息条数与工具定义上限。 */
+export const PANEL_AI_MAX_BYTES = 512 * 1024;
+export const PANEL_AI_MAX_MESSAGES = 60;
+export const PANEL_AI_MAX_TOOLS = 32;
 export const PANEL_AI_MAX_TOKENS_CAP = 16_384;
 
 /** 会话派发请求体上限（32 KB）。 */
@@ -112,14 +113,53 @@ export interface PanelPushSnapshot {
   channels: Record<string, PanelPushRecord>;
 }
 
-export interface PanelAiMessage {
-  role: "user" | "assistant";
-  content: string;
+/** 面板 AI 工具声明（标准 JSON Schema，跨供应商统一走 pi-ai Tool Calling）。 */
+export interface PanelAiTool {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
 }
+
+/** 模型发起的一次工具调用。 */
+export interface PanelAiToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  /** 思考模型（如 Gemini/Anthropic）的签名字段，多轮工具回传时原样透传即可。 */
+  thoughtSignature?: string;
+}
+
+export type PanelAiToolChoice = "auto" | "none";
+
+export type PanelAiStopReason = "stop" | "length" | "toolUse" | "error" | "aborted";
+
+export type PanelAiMessage =
+  | {
+    role: "user";
+    content: string;
+  }
+  | {
+    role: "assistant";
+    content?: string;
+    toolCalls?: PanelAiToolCall[];
+    thinking?: string;
+    thinkingSignature?: string;
+  }
+  | {
+    role: "tool";
+    toolCallId: string;
+    toolName: string;
+    content: string;
+    isError?: boolean;
+  };
 
 export interface PanelAiRequest {
   messages: PanelAiMessage[];
   systemPrompt?: string;
+  /** 可选：向模型声明可调用的工具列表（JSON Schema）。 */
+  tools?: PanelAiTool[];
+  /** 可选：工具选择策略（auto / none）。 */
+  toolChoice?: PanelAiToolChoice;
   /** 可选指定模型（"provider/modelId" 或 "modelId"）；省略则按「作品默认 → 当前主会话/助手默认」回落。 */
   model?: string;
   /** 可选思考等级（off / minimal / low / medium / high / xhigh / max）；按目标模型支持范围自动钳位。 */
@@ -153,7 +193,18 @@ export interface PanelAiModelsResponse {
 export type PanelAiStreamEvent =
   | { type: "delta"; text: string }
   | { type: "thinking"; text: string }
-  | { type: "done"; text: string; model: string; thinkingLevel?: ThinkingLevel; usage?: { input?: number; output?: number } }
+  | { type: "tool_call"; toolCall: PanelAiToolCall }
+  | {
+    type: "done";
+    text: string;
+    model: string;
+    thinkingLevel?: ThinkingLevel;
+    stopReason?: PanelAiStopReason;
+    toolCalls?: PanelAiToolCall[];
+    thinking?: string;
+    thinkingSignature?: string;
+    usage?: { input?: number; output?: number };
+  }
   | { type: "error"; message: string };
 
 export interface PanelSessionDispatchRequest {
@@ -253,6 +304,74 @@ export function isPanelSdkPath(rel: string): boolean {
   return matchesLastSegment(rel, PANEL_SDK_ENDPOINT);
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+const TOOL_NAME_RE = /^[a-zA-Z0-9_.:-]{1,64}$/u;
+
+function parsePanelAiToolCalls(raw: unknown): { ok: true; toolCalls: PanelAiToolCall[] } | { ok: false; message: string } {
+  if (!Array.isArray(raw)) return { ok: false, message: "assistant.toolCalls 必须是数组" };
+  if (raw.length > PANEL_AI_MAX_TOOLS) {
+    return { ok: false, message: `单条 assistant 消息的 toolCalls 不能超过 ${PANEL_AI_MAX_TOOLS} 个` };
+  }
+  const toolCalls: PanelAiToolCall[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) return { ok: false, message: "每条 toolCall 必须是对象" };
+    const id = typeof item.id === "string" ? item.id.trim() : "";
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!id) return { ok: false, message: "toolCall.id 必须是非空字符串" };
+    if (!TOOL_NAME_RE.test(name)) return { ok: false, message: `toolCall.name 非法：${name || "(空)"}` };
+    let args: Record<string, unknown>;
+    if (item.arguments === undefined) {
+      args = {};
+    } else if (isPlainRecord(item.arguments)) {
+      args = item.arguments;
+    } else if (typeof item.arguments === "string") {
+      try {
+        const parsed = JSON.parse(item.arguments) as unknown;
+        if (!isPlainRecord(parsed)) return { ok: false, message: `toolCall(${name}).arguments 必须是 JSON 对象` };
+        args = parsed;
+      } catch {
+        return { ok: false, message: `toolCall(${name}).arguments 不是合法的 JSON 对象` };
+      }
+    } else {
+      return { ok: false, message: `toolCall(${name}).arguments 必须是对象` };
+    }
+    const thoughtSignature = typeof item.thoughtSignature === "string" && item.thoughtSignature ? item.thoughtSignature : undefined;
+    toolCalls.push({ id, name, arguments: args, ...(thoughtSignature ? { thoughtSignature } : {}) });
+  }
+  return { ok: true, toolCalls };
+}
+
+function parsePanelAiTools(raw: unknown): { ok: true; tools: PanelAiTool[] } | { ok: false; message: string } {
+  if (!Array.isArray(raw)) return { ok: false, message: "tools 必须是数组" };
+  if (raw.length > PANEL_AI_MAX_TOOLS) {
+    return { ok: false, message: `tools 数量不能超过 ${PANEL_AI_MAX_TOOLS} 个` };
+  }
+  const seen = new Set<string>();
+  const tools: PanelAiTool[] = [];
+  for (const item of raw) {
+    if (!isPlainRecord(item)) return { ok: false, message: "每个 tool 必须是对象" };
+    const name = typeof item.name === "string" ? item.name.trim() : "";
+    if (!TOOL_NAME_RE.test(name)) {
+      return { ok: false, message: `tool.name 非法（仅允许字母/数字/_.-: 且 ≤64 字符）：${name || "(空)"}` };
+    }
+    if (seen.has(name)) return { ok: false, message: `tools 中存在重复的工具名：${name}` };
+    seen.add(name);
+    const description = typeof item.description === "string" ? item.description.trim() : "";
+    if (!description) return { ok: false, message: `tool(${name}).description 必须是非空字符串` };
+    const parameters = item.parameters === undefined
+      ? { type: "object", properties: {} }
+      : isPlainRecord(item.parameters)
+        ? item.parameters
+        : undefined;
+    if (!parameters) return { ok: false, message: `tool(${name}).parameters 必须是 JSON Schema 对象` };
+    tools.push({ name, description, parameters });
+  }
+  return { ok: true, tools };
+}
+
 /** 解析 AI 推理请求（纯函数；非法返回可读错误而不是静默猜测）。 */
 export function parsePanelAiRequest(body: unknown): { ok: true; request: PanelAiRequest } | { ok: false; message: string } {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
@@ -272,12 +391,56 @@ export function parsePanelAiRequest(body: unknown): { ok: true; request: PanelAi
         return { ok: false, message: "每条 message 必须是对象" };
       }
       const msg = item as Record<string, unknown>;
-      const role = msg.role === "user" || msg.role === "assistant" ? msg.role : undefined;
-      if (!role) return { ok: false, message: "message.role 必须是 user 或 assistant" };
-      if (typeof msg.content !== "string" || !msg.content.trim()) {
-        return { ok: false, message: "message.content 必须是非空字符串" };
+      const rawRole = typeof msg.role === "string" ? msg.role.trim() : "";
+      if (rawRole === "user") {
+        if (typeof msg.content !== "string" || !msg.content.trim()) {
+          return { ok: false, message: "user message.content 必须是非空字符串" };
+        }
+        messages.push({ role: "user", content: msg.content });
+        continue;
       }
-      messages.push({ role, content: msg.content });
+      if (rawRole === "assistant") {
+        const content = typeof msg.content === "string" ? msg.content : undefined;
+        let toolCalls: PanelAiToolCall[] | undefined;
+        if (msg.toolCalls !== undefined) {
+          const parsedCalls = parsePanelAiToolCalls(msg.toolCalls);
+          if (!parsedCalls.ok) return parsedCalls;
+          if (parsedCalls.toolCalls.length > 0) toolCalls = parsedCalls.toolCalls;
+        }
+        const thinking = typeof msg.thinking === "string" && msg.thinking ? msg.thinking : undefined;
+        const thinkingSignature = typeof msg.thinkingSignature === "string" && msg.thinkingSignature ? msg.thinkingSignature : undefined;
+        if ((!content || !content.trim()) && (!toolCalls || toolCalls.length === 0)) {
+          return { ok: false, message: "assistant 消息必须包含非空 content 或 toolCalls" };
+        }
+        messages.push({
+          role: "assistant",
+          ...(content && content.trim() ? { content } : {}),
+          ...(toolCalls ? { toolCalls } : {}),
+          ...(thinking ? { thinking } : {}),
+          ...(thinkingSignature ? { thinkingSignature } : {})
+        });
+        continue;
+      }
+      if (rawRole === "tool" || rawRole === "toolResult") {
+        const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId.trim() : "";
+        const toolName = typeof msg.toolName === "string" ? msg.toolName.trim() : "";
+        if (!toolCallId) return { ok: false, message: "tool 消息必须提供非空 toolCallId" };
+        if (!TOOL_NAME_RE.test(toolName)) return { ok: false, message: `tool 消息的 toolName 非法：${toolName || "(空)"}` };
+        const content = typeof msg.content === "string"
+          ? msg.content
+          : msg.content !== undefined
+            ? JSON.stringify(msg.content)
+            : "";
+        messages.push({
+          role: "tool",
+          toolCallId,
+          toolName,
+          content,
+          ...(msg.isError === true ? { isError: true } : {})
+        });
+        continue;
+      }
+      return { ok: false, message: "message.role 必须是 user、assistant 或 tool" };
     }
   } else {
     return { ok: false, message: "请提供 prompt（字符串）或 messages（非空数组）" };
@@ -285,6 +448,18 @@ export function parsePanelAiRequest(body: unknown): { ok: true; request: PanelAi
   const request: PanelAiRequest = { messages };
   if (typeof record.systemPrompt === "string" && record.systemPrompt.trim()) {
     request.systemPrompt = record.systemPrompt.trim();
+  }
+  if (record.tools !== undefined) {
+    const parsedTools = parsePanelAiTools(record.tools);
+    if (!parsedTools.ok) return parsedTools;
+    if (parsedTools.tools.length > 0) request.tools = parsedTools.tools;
+  }
+  if (record.toolChoice !== undefined && record.toolChoice !== null && record.toolChoice !== "") {
+    const choice = typeof record.toolChoice === "string" ? record.toolChoice.trim() : "";
+    if (choice !== "auto" && choice !== "none") {
+      return { ok: false, message: "toolChoice 必须是 auto 或 none" };
+    }
+    request.toolChoice = choice;
   }
   if (typeof record.model === "string" && record.model.trim()) {
     request.model = record.model.trim();
@@ -483,7 +658,7 @@ export const pidesktop = {
       return res.json();
     },
     async stream(input) {
-      const { signal, onDelta, onThinking, ...body } = input || {};
+      const { signal, onDelta, onThinking, onToolCall, ...body } = input || {};
       const res = await fetch("./${PANEL_AI_ENDPOINT}", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -509,12 +684,93 @@ export const pidesktop = {
           const payload = JSON.parse(dataLines.join("\\n"));
           if (payload.type === "delta" && onDelta) onDelta(payload.text || "");
           else if (payload.type === "thinking" && onThinking) onThinking(payload.text || "");
+          else if (payload.type === "tool_call" && onToolCall && payload.toolCall) onToolCall(payload.toolCall);
           else if (payload.type === "done") finalResult = payload;
           else if (payload.type === "error") throw new Error(payload.message || "AI 调用失败");
         }
       }
       if (!finalResult) throw new Error("AI 流式响应提前结束");
       return finalResult;
+    },
+    async runTools(input) {
+      const {
+        prompt,
+        messages: initialMessages,
+        tools = [],
+        handlers = {},
+        maxSteps = 8,
+        signal,
+        onDelta,
+        onThinking,
+        onToolCall,
+        onToolResult,
+        ...rest
+      } = input || {};
+      const history = Array.isArray(initialMessages)
+        ? initialMessages.map((item) => ({ ...item }))
+        : typeof prompt === "string" && prompt.trim()
+          ? [{ role: "user", content: prompt }]
+          : [];
+      if (history.length === 0) throw new Error("runTools 需要提供 prompt 或非空 messages");
+      const limit = Math.max(1, Math.min(20, Number(maxSteps) || 8));
+      let steps = 0;
+      let lastResult = null;
+      const allToolCalls = [];
+      while (steps < limit) {
+        steps += 1;
+        lastResult = await this.stream({
+          ...rest,
+          messages: history,
+          tools,
+          signal,
+          onDelta,
+          onThinking,
+          onToolCall
+        });
+        const calls = Array.isArray(lastResult.toolCalls) ? lastResult.toolCalls : [];
+        const assistantMsg = {
+          role: "assistant",
+          ...(lastResult.text ? { content: lastResult.text } : {}),
+          ...(calls.length > 0 ? { toolCalls: calls } : {}),
+          ...(lastResult.thinking ? { thinking: lastResult.thinking } : {}),
+          ...(lastResult.thinkingSignature ? { thinkingSignature: lastResult.thinkingSignature } : {})
+        };
+        if (assistantMsg.content || assistantMsg.toolCalls) history.push(assistantMsg);
+        if (calls.length === 0) break;
+        for (const call of calls) {
+          allToolCalls.push(call);
+          const fn = handlers[call.name];
+          let content = "";
+          let isError = false;
+          if (typeof fn !== "function") {
+            content = "未注册工具处理函数：" + call.name;
+            isError = true;
+          } else {
+            try {
+              const out = await fn(call.arguments || {}, call);
+              content = typeof out === "string" ? out : JSON.stringify(out ?? null);
+            } catch (err) {
+              content = err && err.message ? String(err.message) : String(err);
+              isError = true;
+            }
+          }
+          const toolMsg = {
+            role: "tool",
+            toolCallId: call.id,
+            toolName: call.name,
+            content,
+            ...(isError ? { isError: true } : {})
+          };
+          history.push(toolMsg);
+          if (onToolResult) onToolResult({ toolCall: call, content, isError });
+        }
+      }
+      return {
+        ...(lastResult || { text: "", model: "" }),
+        messages: history,
+        steps,
+        toolCalls: allToolCalls
+      };
     }
   },
   session: {
@@ -567,6 +823,6 @@ export function panelDevHint(): string {
     `窗口形态（panel.mode）：缺省 "window"（系统边框窗口）；"pet" 桌宠 = 透明无边框固定尺寸，页面须 body 背景透明自绘形状，页面自带关闭钮 POST close；"drawer" 贴边抽屉 = 停靠 edge（left/right/top/bottom，缺省 right），窗口在窄把手与完整面板两态切换，页面监听 resize 按窗口尺寸自适应渲染两态，点把手 POST toggle。`,
     `拖动可分两层：整窗拖动区用 CSS -webkit-app-region: drag（该区域**收不到鼠标事件**，右键菜单/点击必须放在 no-drag 元素上）；交互元素上标 no-drag，否则点不到。`,
     `面板里可以直接 fetch 外部 http(s) API（包括没有 CORS 的自建/中转模型服务）：跨域由平台在主进程统一处理，不要自己搭本地代理。`,
-    `平台底座能力（可直接 import { pidesktop } from "./${PANEL_SDK_ENDPOINT}"，或直接 fetch 虚拟端点）：① 实时状态与反向推送事件流 EventSource("./${PANEL_EVENTS_ENDPOINT}")（监听 "state" 拿 sessions/live/pendingPermissions/pendingQuestions；监听 "push" 实时接收主对话 AI 通过 gallery_panel_push 推来的结构化数据，也可用 GET "./${PANEL_PUSH_ENDPOINT}" 读最近推送快照）；② 零 Key AI 推理 GET/POST "./${PANEL_AI_ENDPOINT}"（需声明 capabilities:["ai.complete"]；GET/pidesktop.ai.models() 可查本机已配模型与支持的思考等级，POST 支持 model 与 thinkingLevel 参数）；③ 向主会话派发 POST "./${PANEL_SESSION_ENDPOINT}"（需声明 capabilities:["session.send"]）；④ 读写长期记忆 POST "./${PANEL_MEMORY_ENDPOINT}"（需声明 capabilities:["memory.read"] / ["memory.write"]，支持 search/get/save）。`
+    `平台底座能力（可直接 import { pidesktop } from "./${PANEL_SDK_ENDPOINT}"，或直接 fetch 虚拟端点）：① 实时状态与反向推送事件流 EventSource("./${PANEL_EVENTS_ENDPOINT}")（监听 "state" 拿 sessions/live/pendingPermissions/pendingQuestions；监听 "push" 实时接收主对话 AI 通过 gallery_panel_push 推来的结构化数据，也可用 GET "./${PANEL_PUSH_ENDPOINT}" 读最近推送快照）；② 零 Key AI 推理与原生工具调用 GET/POST "./${PANEL_AI_ENDPOINT}"（需声明 capabilities:["ai.complete"]；GET/pidesktop.ai.models() 可查本机已配模型与支持的思考等级，POST 支持 model / thinkingLevel / tools（JSON Schema）/ toolChoice 与 role:"tool" 回传，SDK 提供 pidesktop.ai.complete / stream / runTools）；③ 向主会话派发 POST "./${PANEL_SESSION_ENDPOINT}"（需声明 capabilities:["session.send"]）；④ 读写长期记忆 POST "./${PANEL_MEMORY_ENDPOINT}"（需声明 capabilities:["memory.read"] / ["memory.write"]，支持 search/get/save）。`
   ].join("\n");
 }

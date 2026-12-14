@@ -180,6 +180,130 @@ describe("Phase 2 面板底座端点解析（AI / 会话派发 / SSE / SDK）", 
     expect(parsePanelAiRequest({ messages: [{ role: "user", content: "   " }] }).ok).toBe(false);
   });
 
+  it("parsePanelAiRequest 支持原生 tools、toolChoice、assistant.toolCalls 与 role:tool 回传", () => {
+    const parsed = parsePanelAiRequest({
+      systemPrompt: "你是数据库助手",
+      tools: [
+        {
+          name: "query_sql",
+          description: "执行只读 SQL 查询",
+          parameters: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"] }
+        }
+      ],
+      toolChoice: "auto",
+      messages: [
+        { role: "user", content: "查前 5 条订单" },
+        {
+          role: "assistant",
+          thinking: "先查表",
+          thinkingSignature: "sig-1",
+          toolCalls: [{ id: "tc-1", name: "query_sql", arguments: { sql: "SELECT * FROM orders LIMIT 5" }, thoughtSignature: "ts-1" }]
+        },
+        {
+          role: "tool",
+          toolCallId: "tc-1",
+          toolName: "query_sql",
+          content: JSON.stringify([{ id: 1 }])
+        }
+      ]
+    });
+    expect(parsed).toEqual({
+      ok: true,
+      request: {
+        systemPrompt: "你是数据库助手",
+        tools: [
+          {
+            name: "query_sql",
+            description: "执行只读 SQL 查询",
+            parameters: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"] }
+          }
+        ],
+        toolChoice: "auto",
+        messages: [
+          { role: "user", content: "查前 5 条订单" },
+          {
+            role: "assistant",
+            thinking: "先查表",
+            thinkingSignature: "sig-1",
+            toolCalls: [{ id: "tc-1", name: "query_sql", arguments: { sql: "SELECT * FROM orders LIMIT 5" }, thoughtSignature: "ts-1" }]
+          },
+          {
+            role: "tool",
+            toolCallId: "tc-1",
+            toolName: "query_sql",
+            content: '[{"id":1}]'
+          }
+        ]
+      }
+    });
+    // 非法工具名、重复工具名、非法 toolChoice、空 assistant 均拒绝
+    expect(parsePanelAiRequest({ prompt: "hi", tools: [{ name: "bad name!", description: "x" }] }).ok).toBe(false);
+    expect(parsePanelAiRequest({ prompt: "hi", tools: [{ name: "dup", description: "a" }, { name: "dup", description: "b" }] }).ok).toBe(false);
+    expect(parsePanelAiRequest({ prompt: "hi", toolChoice: "required" }).ok).toBe(false);
+    expect(parsePanelAiRequest({ messages: [{ role: "assistant", content: "   " }] }).ok).toBe(false);
+    expect(parsePanelAiRequest({ messages: [{ role: "tool", toolCallId: "", toolName: "query_sql", content: "ok" }] }).ok).toBe(false);
+    expect(PANEL_SDK_SOURCE).toContain("async runTools(");
+    expect(PANEL_SDK_SOURCE).toContain('payload.type === "tool_call"');
+  });
+
+  it("PANEL_SDK_SOURCE 中 pidesktop.ai.runTools 能真实跑通多轮工具调用与错误回传", async () => {
+    const sdkModuleCode = `${PANEL_SDK_SOURCE.replace("export const pidesktop =", "const pidesktop =")}\nreturn pidesktop;`;
+    const calls: Array<Record<string, unknown>> = [];
+    let turn = 0;
+    const mockFetch = async (_url: string, init?: { body?: string }) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+      calls.push(body);
+      turn += 1;
+      const events = turn === 1
+        ? [
+            { type: "tool_call", toolCall: { id: "tc-1", name: "query_sql", arguments: { sql: "SELECT 42 AS n" } } },
+            { type: "done", text: "", model: "openai/gpt-5", stopReason: "toolUse", toolCalls: [{ id: "tc-1", name: "query_sql", arguments: { sql: "SELECT 42 AS n" } }] }
+          ]
+        : [
+            { type: "delta", text: "查询结果是 42。" },
+            { type: "done", text: "查询结果是 42。", model: "openai/gpt-5", stopReason: "stop" }
+          ];
+      const payload = events.map((ev) => `data: ${JSON.stringify(ev)}\n\n`).join("");
+      const bytes = new TextEncoder().encode(payload);
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        }
+      }), { status: 200, headers: { "Content-Type": "text/event-stream" } });
+    };
+    const pidesktop = new Function("fetch", sdkModuleCode)(mockFetch) as {
+      ai: {
+        runTools: (input: Record<string, unknown>) => Promise<{
+          text: string;
+          steps: number;
+          toolCalls: Array<{ id: string; name: string }>;
+          messages: Array<Record<string, unknown>>;
+        }>;
+      };
+    };
+    const seenToolResults: Array<{ content: string; isError: boolean }> = [];
+    const result = await pidesktop.ai.runTools({
+      prompt: "帮我查一下数字",
+      tools: [{ name: "query_sql", description: "执行 SQL", parameters: { type: "object", properties: { sql: { type: "string" } } } }],
+      handlers: {
+        query_sql: async (args: { sql: string }) => ({ rows: [{ n: 42 }], sql: args.sql })
+      },
+      onToolResult: (info: { content: string; isError: boolean }) => seenToolResults.push(info)
+    });
+    expect(result.text).toBe("查询结果是 42。");
+    expect(result.steps).toBe(2);
+    expect(result.toolCalls).toHaveLength(1);
+    expect(seenToolResults).toHaveLength(1);
+    expect(seenToolResults[0]!.isError).toBe(false);
+    expect(calls).toHaveLength(2);
+    expect((calls[1]!.messages as Array<Record<string, unknown>>).at(-1)).toMatchObject({
+      role: "tool",
+      toolCallId: "tc-1",
+      toolName: "query_sql"
+    });
+  });
+
   it("parsePanelSessionDispatchRequest 校验文本与模式缺省", () => {
     expect(parsePanelSessionDispatchRequest({ text: "帮我看 diff" })).toEqual({
       ok: true,
