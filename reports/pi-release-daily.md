@@ -596,3 +596,36 @@
 
 ---
 2026-12-11 | v1.9.1 | 2026-12-10T21:52:39Z
+
+---
+
+## 2026-12-15 · v1.10.0（较上次已报告版本 v1.9.1 的增量）
+
+**✨ 新功能**
+
+- GPT-6.3 Astra（`gpt-6.3-astra`）加入 `openai` 与 `openai-codex` provider；它拒绝 reasoning effort `none` 与 `minimal`，因此没有 thinking level `off`。
+- llama.cpp 的 `/thinking` 档位取自 chat template 报告的 effort levels（如 Qwen3.8 为 `low`、`medium`、`xhigh`），且选档即使服务器或预设设了 `reasoning = off` 也会开启思考。
+- 长 transcript 渲染提速：常规模式复用屏幕上方未变的行，50,000 行的一帧约 8 ms（原 57 ms），Cyrillic 等非 ASCII 文本的换行约快 8 倍，渲染器内存少约 40 MB。
+
+**⚠️ 破坏性变更**
+
+- `codemode` 工具的 `reachesTools` 不再返回任何工具：脚本会等待经 pending 命名空间仍在到来的工具，扩展在 `tool_call` 处理器里晚注册的工具不再知道脚本点名了哪些工具；此类工具改用 `pi.registerPendingNamespace()` 声明命名空间。
+
+**📝 变更与默认值**
+
+- 新增 `pi.registerPendingNamespace(namespace, ready)` 与 `pi.getPendingNamespaces()`：声明工具尚未注册的命名空间（工具名 `<namespace>__<tool>`），`ready` 在工具注册完 resolve、不会来时 reject 说明原因；连接期间 `codemode` 段显示 connecting，codemode 脚本可在工具注册前调用（显示为运行中、最多等一分钟，失败时说明命名空间失败 / 仍在连接 / 无此工具）；`api()` 等 lookup 同样等待，跨命名空间搜索立即返回并列出仍在连接的命名空间。
+- codemode 脚本不再在开始前预等它可能触及的 MCP 服务器：带 `codemode` 或 `deferred` 工具的服务器在未注册工具时（首次连接，以及失败后的重连或登录）作为 pending 命名空间，`codemode` 段显示 connecting 而非列在 `mcp_servers`，只有点名它的调用与查询才等待，慢服务器（例如要先启动应用的）只阻塞用到它的脚本。
+- 启动时不再播放一次性的 Pi → Radius 介绍。
+
+**🐛 修复**
+
+- system prompt 的 `model` 段在模型切换后仍写着上一个模型：扩展侧 `before_agent_start`（`event.systemPrompt`、`systemPromptOptions`、`ctx.getSystemPrompt()`）与 `ctx.getSystemPromptOptions()` 显示上次 reload 的模型，扩展据此拼出的 `systemPrompt` 会把旧模型带给新模型。
+- llama.cpp 思考档位：chat template 报告 reasoning effort levels 的模型（`chat_template_caps.reasoning_effort_levels`，如 Qwen3.8 的 `low`、`medium`、`xhigh`）现在只提供这些档位，并以 `reasoning_effort` 加 `chat_template_kwargs` 里的 `enable_thinking: true` 发送，即使服务器或预设设 `reasoning = off` 选档也能开启思考（此前只有 off 与 medium）；sleeping 模型保留其思考档位，未加载模型保留刷新时发现的档位。
+- cache warming 后，provider 返回的模型 ID 与配置不同（如 GitHub Copilot 的 `claude-opus-5.5` 实际返回 `claude-opus-5-5`）时，缓存未命中提示误报为模型切换。
+- 同一份 `AGENTS.md` 被加入 system prompt 两次（agent dir 与祖先目录经 symlink，或在 Windows 上大小写不同指向同一目录，如 `PI_CODING_AGENT_DIR=C:\Temp\demo` 对应 `C:\Temp\Demo`）；扩展发现也只加载一次 symlink 扩展文件；Windows 上不同大小写指向同一新文件的编辑共用一个队列。
+- Qwen Token Plan 带思考开关的模型（qwen3.8、DeepSeek V4、Kimi K3.1）把 thinking level `off` 变成 `low`；仅有开关的 qwen3.6/qwen3.7 模型以 `thinking_budget` 限制思考。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.10.0 ｜ 共 1 个新版本
+
+---
+2026-12-15 | v1.10.0 | 2026-12-11T22:48:19Z
