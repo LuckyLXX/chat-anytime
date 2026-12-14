@@ -33,4 +33,4 @@ works/ai-db-studio/
 3. **AI 原生 Tool Calling 副驾**：通过 `pidesktop.ai.runTools` 赋予 AI 5 个原生工具（`list_tables`、`describe_table`、`run_read_sql`、`execute_write_sql`、`focus_table`）：
    - 只读分析自动查库并汇总真实结果；
    - 写操作（`INSERT` / `UPDATE` / `DELETE` / `CREATE` / `ALTER` / `DROP`）默认弹出内联审批卡片，确认后落库并自动刷新数据表（也可按需勾选「允许 AI 直接执行写操作」）。
-4. **扩展连接 MySQL / PostgreSQL**：在作品目录安装可选驱动 `npm install mysql2` 或 `npm install pg` 后，点击顶栏「+ 连接数据库」即可直连 MySQL / PostgreSQL。
+4. **一键安装 MySQL / PostgreSQL 驱动**：在「+ 连接数据库」弹窗中切换到 MySQL 或 PostgreSQL，若本机尚未安装驱动，直接点击弹窗内的 **「一键安装 mysql2 / pg 驱动」** 按钮（默认支持国内 npmmirror 镜像源、实时日志与中途取消），安装完成自动热加载生效，无需手动开终端或重启服务。

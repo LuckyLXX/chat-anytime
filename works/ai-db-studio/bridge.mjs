@@ -10,10 +10,12 @@
  * - **同源降级 + CORS**：自带 `Access-Control-Allow-Origin: *`，同时托管前端静态文件方便开发调试。
  */
 
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 import { basename, dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -188,18 +190,217 @@ export function ensureDemoDatabase(dbPath = DEMO_DB_PATH, forceReset = false) {
   return dbPath;
 }
 
+/** 允许一键安装的数据库驱动白名单（杜绝任意包名注入）。 */
+export const DRIVER_CATALOG = {
+  mysql: { pkg: "mysql2", requireId: "mysql2/promise", label: "MySQL 驱动 (mysql2)" },
+  postgres: { pkg: "pg", requireId: "pg", label: "PostgreSQL 驱动 (pg)" }
+};
+
+const NPM_MIRROR_REGISTRY = "https://registry.npmmirror.com";
+const DRIVER_INSTALL_LOG_LIMIT = 12_000;
+const DRIVER_INSTALL_TIMEOUT_MS = 240_000;
+
+/** 驱动安装任务状态表（按 mysql / postgres 隔离）。 */
+const driverJobs = new Map();
+
+function canResolveDriver(driverKey) {
+  const spec = DRIVER_CATALOG[driverKey];
+  if (!spec) return false;
+  try {
+    const req = createRequire(join(HERE, "package.json"));
+    req.resolve(spec.requireId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 热加载已安装的驱动模块（优先 createRequire 规避 ESM 负缓存，装完即用无需重启服务）。 */
+async function loadDriverModule(driverKey) {
+  const spec = DRIVER_CATALOG[driverKey];
+  if (!spec) throw new Error(`不支持的驱动类型：${driverKey}`);
+  try {
+    const req = createRequire(join(HERE, "package.json"));
+    return req(spec.requireId);
+  } catch {
+    return await import(spec.requireId);
+  }
+}
+
+function killInstallTree(pid) {
+  if (!pid || pid <= 0) return;
+  if (process.platform === "win32") {
+    try {
+      const killer = spawn("taskkill", ["/F", "/T", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+      killer.on("error", () => undefined);
+      killer.unref?.();
+    } catch { /* ignore */ }
+    return;
+  }
+  try { process.kill(-pid, "SIGTERM"); } catch {
+    try { process.kill(pid, "SIGTERM"); } catch { /* ignore */ }
+  }
+}
+
+function getDriverStatuses() {
+  const out = {
+    sqlite: { installed: true, installing: false, status: "installed", label: "SQLite (Node 内置)" }
+  };
+  for (const [key, spec] of Object.entries(DRIVER_CATALOG)) {
+    const installed = canResolveDriver(key);
+    const job = driverJobs.get(key);
+    const installing = job?.status === "installing";
+    out[key] = {
+      installed,
+      installing,
+      pkg: spec.pkg,
+      label: spec.label,
+      status: installing ? "installing" : installed ? "installed" : job?.status || "missing",
+      logTail: job?.log || "",
+      error: !installing && !installed ? job?.error : undefined,
+      elapsedMs: job ? (job.endedAt ?? Date.now()) - job.startedAt : 0
+    };
+  }
+  return out;
+}
+
 /** 检测可选驱动可用性（mysql2 / pg）。 */
 async function probeOptionalDrivers() {
-  const drivers = { sqlite: true, mysql: false, postgres: false };
+  return {
+    sqlite: true,
+    mysql: canResolveDriver("mysql"),
+    postgres: canResolveDriver("postgres")
+  };
+}
+
+/** 在作品目录下自动执行白名单驱动安装（支持国内镜像源与中途取消）。 */
+function startDriverInstall(driverKey, { useMirror = false } = {}) {
+  const spec = DRIVER_CATALOG[driverKey];
+  if (!spec) throw new Error(`不支持安装该驱动：${String(driverKey)}`);
+  if (canResolveDriver(driverKey)) {
+    return { alreadyInstalled: true, driver: getDriverStatuses()[driverKey] };
+  }
+  const existing = driverJobs.get(driverKey);
+  if (existing && existing.status === "installing") {
+    return { alreadyInstalling: true, driver: getDriverStatuses()[driverKey] };
+  }
+
+  // 确保作品目录拥有独立的 package.json，避免 npm 向上查找到宿主仓库目录。
+  const localPkgPath = join(HERE, "package.json");
+  if (!existsSync(localPkgPath)) {
+    writeFileSync(
+      localPkgPath,
+      `${JSON.stringify({ name: "ai-db-studio", private: true, type: "module" }, null, 2)}\n`,
+      "utf8"
+    );
+  }
+
+  const npmArgs = ["install", "--no-audit", "--no-fund", spec.pkg];
+  if (useMirror === true) {
+    npmArgs.push(`--registry=${NPM_MIRROR_REGISTRY}`);
+  }
+
+  const job = {
+    driverKey,
+    status: "installing",
+    startedAt: Date.now(),
+    endedAt: undefined,
+    log: `$ npm ${npmArgs.join(" ")}\n`,
+    error: undefined,
+    cancelled: false,
+    child: undefined,
+    timer: undefined
+  };
+  driverJobs.set(driverKey, job);
+
+  const appendLog = (chunk) => {
+    const text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk ?? "");
+    if (!text) return;
+    job.log += text;
+    if (job.log.length > DRIVER_INSTALL_LOG_LIMIT) {
+      job.log = job.log.slice(job.log.length - DRIVER_INSTALL_LOG_LIMIT);
+    }
+  };
+
+  let child;
   try {
-    await import("mysql2/promise");
-    drivers.mysql = true;
-  } catch { /* optional */ }
-  try {
-    await import("pg");
-    drivers.postgres = true;
-  } catch { /* optional */ }
-  return drivers;
+    const isWin = process.platform === "win32";
+    child = spawn(isWin ? "npm.cmd" : "npm", npmArgs, {
+      cwd: HERE,
+      windowsHide: true,
+      shell: isWin,
+      detached: !isWin,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+  } catch (error) {
+    job.status = "failed";
+    job.endedAt = Date.now();
+    job.error = `无法启动 npm：${error instanceof Error ? error.message : String(error)}`;
+    appendLog(`[启动失败] ${job.error}\n`);
+    return { started: false, driver: getDriverStatuses()[driverKey] };
+  }
+
+  job.child = child;
+  job.timer = setTimeout(() => {
+    if (job.status !== "installing") return;
+    job.status = "failed";
+    job.endedAt = Date.now();
+    job.error = `安装超时（超过 ${Math.round(DRIVER_INSTALL_TIMEOUT_MS / 1000)} 秒），可尝试勾选「使用国内镜像源」重试`;
+    appendLog(`\n[超时] ${job.error}\n`);
+    killInstallTree(child.pid);
+    try { child.kill(); } catch { /* ignore */ }
+  }, DRIVER_INSTALL_TIMEOUT_MS);
+  job.timer.unref?.();
+
+  child.stdout?.on("data", appendLog);
+  child.stderr?.on("data", appendLog);
+  child.on("error", (error) => {
+    if (job.status !== "installing") return;
+    clearTimeout(job.timer);
+    job.status = "failed";
+    job.endedAt = Date.now();
+    job.error = /ENOENT/u.test(String(error.code))
+      ? "未在本机 PATH 中找到 npm，请先安装 Node.js"
+      : `npm 启动失败：${error.message}`;
+    appendLog(`[错误] ${job.error}\n`);
+  });
+  child.on("close", (code) => {
+    if (job.status !== "installing") return;
+    clearTimeout(job.timer);
+    job.endedAt = Date.now();
+    if (job.cancelled) {
+      job.status = "failed";
+      job.error = "已取消驱动安装";
+      return;
+    }
+    if (code === 0 && canResolveDriver(driverKey)) {
+      job.status = "installed";
+      job.error = undefined;
+      appendLog(`\n✓ ${spec.label} 安装成功，可立即连接！\n`);
+      return;
+    }
+    job.status = "failed";
+    job.error = code === 0
+      ? `npm 已结束但未能解析 ${spec.pkg}，请重试`
+      : `驱动安装失败（退出码 ${code ?? "未知"}），可尝试勾选「使用国内镜像源」重试`;
+    appendLog(`\n[失败] ${job.error}\n`);
+  });
+
+  return { started: true, driver: getDriverStatuses()[driverKey] };
+}
+
+function cancelDriverInstall(driverKey) {
+  const job = driverJobs.get(driverKey);
+  if (!job || job.status !== "installing") return false;
+  job.cancelled = true;
+  clearTimeout(job.timer);
+  job.status = "failed";
+  job.endedAt = Date.now();
+  job.error = "用户已取消驱动安装";
+  job.log += "\n[已取消] 用户中止了驱动安装\n";
+  if (job.child?.pid) killInstallTree(job.child.pid);
+  try { job.child?.kill(); } catch { /* ignore */ }
+  return true;
 }
 
 // —— 数据库适配器抽象（SQLite / MySQL / PostgreSQL 统一接口）——
@@ -390,9 +591,9 @@ function createSqliteAdapter(config) {
 async function createMysqlAdapter(config) {
   let mysql;
   try {
-    mysql = await import("mysql2/promise");
+    mysql = await loadDriverModule("mysql");
   } catch {
-    throw new Error("当前环境尚未安装 mysql2 驱动。请在 works/ai-db-studio 目录执行 `npm install mysql2` 后重试，或先体验内置 SQLite 演示库。");
+    throw new Error("尚未安装 MySQL 驱动（mysql2），请在「连接数据库」弹窗中点击「一键安装 MySQL 驱动」按钮自动安装。");
   }
   const pool = mysql.createPool({
     host: config.host || "127.0.0.1",
@@ -400,10 +601,18 @@ async function createMysqlAdapter(config) {
     user: config.user || "root",
     password: config.password ?? "",
     database: config.database || undefined,
+    ...(config.ssl === true
+      ? { ssl: { rejectUnauthorized: false } }
+      : { allowPublicKeyRetrieval: config.allowPublicKeyRetrieval !== false }),
     connectionLimit: 4,
     multipleStatements: false
   });
-  await pool.query("SELECT 1");
+  try {
+    await pool.query("SELECT 1");
+  } catch (error) {
+    await pool.end().catch(() => undefined);
+    throw error;
+  }
   const dbName = config.database || "";
 
   const listTables = async () => {
@@ -558,9 +767,9 @@ async function createMysqlAdapter(config) {
 async function createPostgresAdapter(config) {
   let pg;
   try {
-    pg = await import("pg");
+    pg = await loadDriverModule("postgres");
   } catch {
-    throw new Error("当前环境尚未安装 pg 驱动。请在 works/ai-db-studio 目录执行 `npm install pg` 后重试，或先体验内置 SQLite 演示库。");
+    throw new Error("尚未安装 PostgreSQL 驱动（pg），请在「连接数据库」弹窗中点击「一键安装 PostgreSQL 驱动」按钮自动安装。");
   }
   const Pool = pg.Pool ?? pg.default?.Pool;
   const pool = new Pool({
@@ -569,9 +778,15 @@ async function createPostgresAdapter(config) {
     user: config.user || "postgres",
     password: config.password ?? "",
     database: config.database || "postgres",
+    ...(config.ssl === true ? { ssl: { rejectUnauthorized: false } } : {}),
     max: 4
   });
-  await pool.query("SELECT 1");
+  try {
+    await pool.query("SELECT 1");
+  } catch (error) {
+    await pool.end().catch(() => undefined);
+    throw error;
+  }
 
   const listTables = async () => {
     const res = await pool.query(
@@ -836,8 +1051,14 @@ export function createDbBridgeServer() {
           service: "ai-db-studio-bridge",
           demoPath: DEMO_DB_PATH,
           drivers,
+          driverStatuses: getDriverStatuses(),
           activeConnections: connections.size
         });
+        return;
+      }
+
+      if (url.pathname === "/api/drivers" && req.method === "GET") {
+        sendJson(res, { ok: true, drivers: getDriverStatuses() });
         return;
       }
 
@@ -847,6 +1068,20 @@ export function createDbBridgeServer() {
       }
 
       const body = await readJsonBody(req);
+
+      if (url.pathname === "/api/drivers/install") {
+        const driverKey = String(body.driver || "").toLowerCase();
+        const result = startDriverInstall(driverKey, { useMirror: body.useMirror === true });
+        sendJson(res, { ok: true, ...result, drivers: getDriverStatuses() });
+        return;
+      }
+
+      if (url.pathname === "/api/drivers/cancel") {
+        const driverKey = String(body.driver || "").toLowerCase();
+        const cancelled = cancelDriverInstall(driverKey);
+        sendJson(res, { ok: true, cancelled, drivers: getDriverStatuses() });
+        return;
+      }
 
       if (url.pathname === "/api/connect") {
         const dialect = String(body.dialect || "sqlite").toLowerCase();
@@ -940,6 +1175,9 @@ export function createDbBridgeServer() {
   });
 
   server.on("close", () => {
+    for (const key of [...driverJobs.keys()]) {
+      cancelDriverInstall(key);
+    }
     for (const entry of connections.values()) {
       void entry.close();
     }

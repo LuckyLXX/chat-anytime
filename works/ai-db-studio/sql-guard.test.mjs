@@ -138,5 +138,16 @@ describe("bridge.mjs：端到端数据库 CRUD 与只读护栏", () => {
 
     const disc = await post("/api/disconnect", { connectionId });
     expect(disc.ok).toBe(true);
+
+    // 7. 驱动状态查询与白名单拦截
+    const driversRes = await (await fetch(`${base}/api/drivers`)).json();
+    expect(driversRes.ok).toBe(true);
+    expect(driversRes.drivers.sqlite.installed).toBe(true);
+    expect(driversRes.drivers.mysql.pkg).toBe("mysql2");
+    expect(driversRes.drivers.postgres.pkg).toBe("pg");
+
+    const badInstall = await post("/api/drivers/install", { driver: "evil-pkg; whoami" });
+    expect(badInstall.ok).toBe(false);
+    expect(badInstall.error).toContain("不支持安装该驱动");
   });
 });

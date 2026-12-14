@@ -24,6 +24,12 @@ const DEMO_PROFILE = {
 
 const state = {
   drivers: { sqlite: true, mysql: false, postgres: false },
+  driverStatuses: {
+    sqlite: { installed: true, installing: false, status: "installed", label: "SQLite (内置)" },
+    mysql: { installed: false, installing: false, status: "missing", pkg: "mysql2", label: "MySQL 驱动 (mysql2)" },
+    postgres: { installed: false, installing: false, status: "missing", pkg: "pg", label: "PostgreSQL 驱动 (pg)" }
+  },
+  modalCleanup: null,
   savedConnections: [],
   activeSavedId: DEMO_PROFILE.id,
   connectionId: null,
@@ -104,6 +110,10 @@ function renderConnectionSelect() {
   select.innerHTML = state.savedConnections
     .map((item) => `<option value="${escapeHtml(item.id)}"${item.id === state.activeSavedId ? " selected" : ""}>${escapeHtml(item.name)}</option>`)
     .join("");
+  const delBtn = $("btn-delete-conn");
+  if (delBtn) {
+    delBtn.classList.toggle("is-hidden", state.activeSavedId === DEMO_PROFILE.id);
+  }
 }
 
 function setStatusPill(text, mode) {
@@ -140,9 +150,11 @@ async function connectProfile(profile) {
       renderColumnInspector();
       renderDataGrid();
     }
+    return { ok: true };
   } catch (error) {
     setStatusPill("连接失败", "offline");
     toast(`连接失败：${error.message}`, "err");
+    return { ok: false, error: error.message };
   }
 }
 
@@ -327,15 +339,24 @@ function renderDataGrid() {
 
 // —— 通用模态框 ——
 
-function openModal({ title, bodyHtml, footHtml, onMount }) {
+function openModal({ title, bodyHtml, footHtml, onMount, onClose }) {
+  if (state.modalCleanup) {
+    try { state.modalCleanup(); } catch { /* ignore */ }
+    state.modalCleanup = null;
+  }
   $("modal-title").textContent = title;
   $("modal-body").innerHTML = bodyHtml;
   $("modal-foot").innerHTML = footHtml;
   $("modal-backdrop").classList.remove("is-hidden");
+  state.modalCleanup = onClose || null;
   onMount?.($("modal-body"), $("modal-foot"));
 }
 
 function closeModal() {
+  if (state.modalCleanup) {
+    try { state.modalCleanup(); } catch { /* ignore */ }
+    state.modalCleanup = null;
+  }
   $("modal-backdrop").classList.add("is-hidden");
 }
 
@@ -417,17 +438,35 @@ function openRowEditorModal(existingRow = null) {
   });
 }
 
+function syncDriverStatuses(statuses) {
+  if (!statuses) return;
+  state.driverStatuses = statuses;
+  state.drivers = {
+    sqlite: true,
+    mysql: Boolean(statuses.mysql?.installed),
+    postgres: Boolean(statuses.postgres?.installed)
+  };
+}
+
 function openNewConnectionModal() {
-  const driverHint = `可用驱动：SQLite ✓ · MySQL ${state.drivers.mysql ? "✓" : "(需 npm install mysql2)"} · PostgreSQL ${state.drivers.postgres ? "✓" : "(需 npm install pg)"}`;
+  let pollTimer = null;
+  const stopPoll = () => {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  };
+
   openModal({
     title: "连接数据库",
+    onClose: stopPoll,
     bodyHtml: `
-      <div class="muted">${escapeHtml(driverHint)}</div>
+      <div id="driver-pills-row" class="driver-pills-row"></div>
       <div class="form-grid-2">
         <div class="form-field">
           <label>数据库类型</label>
           <select id="conn-dialect">
-            <option value="sqlite">SQLite（本地文件 · 零依赖）</option>
+            <option value="sqlite">SQLite（本地文件 · 内置零依赖）</option>
             <option value="mysql">MySQL</option>
             <option value="postgres">PostgreSQL</option>
           </select>
@@ -437,6 +476,7 @@ function openNewConnectionModal() {
           <input id="conn-name" type="text" placeholder="如：本地订单库" />
         </div>
       </div>
+      <div id="driver-install-card" class="driver-install-card is-hidden"></div>
       <div id="conn-sqlite-fields" class="form-field">
         <label>SQLite 文件绝对路径（文件不存在将自动创建）</label>
         <input id="conn-file" type="text" placeholder="例如：D:\\data\\app.sqlite" />
@@ -451,7 +491,18 @@ function openNewConnectionModal() {
           <div class="form-field"><label>密码</label><input id="conn-pass" type="password" placeholder="可选" /></div>
         </div>
         <div class="form-field"><label>数据库名 Database</label><input id="conn-db" type="text" placeholder="例如：app_prod" /></div>
+        <div style="display:flex;flex-direction:column;gap:5px;padding-top:2px;">
+          <label class="guard-toggle">
+            <input type="checkbox" id="conn-ssl" />
+            <span>启用 TLS/SSL 加密连接（云数据库常用）</span>
+          </label>
+          <label class="guard-toggle" id="conn-pub-key-wrap">
+            <input type="checkbox" id="conn-pub-key" checked />
+            <span>允许公钥拉取（MySQL 8 非 TLS 默认 <code>caching_sha2_password</code> 认证必需）</span>
+          </label>
+        </div>
       </div>
+      <div id="conn-modal-error" class="driver-card-err is-hidden"></div>
     `,
     footHtml: `
       <button type="button" class="btn btn-subtle" id="modal-cancel-btn">取消</button>
@@ -461,38 +512,180 @@ function openNewConnectionModal() {
       const dialectEl = body.querySelector("#conn-dialect");
       const sqliteBox = body.querySelector("#conn-sqlite-fields");
       const netBox = body.querySelector("#conn-net-fields");
+      const pillsRow = body.querySelector("#driver-pills-row");
+      const installCard = body.querySelector("#driver-install-card");
+      const connectBtn = foot.querySelector("#modal-connect-btn");
       const portEl = body.querySelector("#conn-port");
       const userEl = body.querySelector("#conn-user");
+      const sslEl = body.querySelector("#conn-ssl");
+      const pubKeyEl = body.querySelector("#conn-pub-key");
+      const pubKeyWrap = body.querySelector("#conn-pub-key-wrap");
+      const modalErrEl = body.querySelector("#conn-modal-error");
+      let useMirror = true;
+
+      const renderDriverUI = () => {
+        const ds = state.driverStatuses;
+        const pill = (name, info) => {
+          const cls = info?.installed ? "is-ok" : info?.installing ? "is-busy" : "is-missing";
+          const txt = info?.installed ? "已就绪" : info?.installing ? "安装中…" : "未安装";
+          return `<span class="driver-pill ${cls}">${escapeHtml(name)} · ${txt}</span>`;
+        };
+        pillsRow.innerHTML = pill("SQLite", ds.sqlite) + pill("MySQL", ds.mysql) + pill("PostgreSQL", ds.postgres);
+
+        const d = dialectEl.value;
+        if (d === "sqlite") {
+          installCard.classList.add("is-hidden");
+          connectBtn.disabled = false;
+          return;
+        }
+        const info = ds[d];
+        if (info?.installed) {
+          installCard.className = "driver-install-card is-ready";
+          installCard.innerHTML = `<div class="driver-card-head"><strong>✓ ${escapeHtml(info.label)} 已安装并热加载就绪</strong><span class="muted">可直接测试连接</span></div>`;
+          connectBtn.disabled = false;
+          return;
+        }
+
+        connectBtn.disabled = true;
+        installCard.className = `driver-install-card${info?.error ? " is-error" : ""}`;
+        const elapsedSec = info?.elapsedMs ? Math.max(1, Math.round(info.elapsedMs / 1000)) : 0;
+        const pkgName = info?.pkg || (d === "mysql" ? "mysql2" : "pg");
+        installCard.innerHTML = `
+          <div class="driver-card-head">
+            <strong>${info?.installing ? `正在安装 ${escapeHtml(info.label)}…（${elapsedSec}s）` : `尚未安装 ${escapeHtml(info?.label || pkgName)}`}</strong>
+            <div class="driver-card-actions">
+              ${info?.installing
+                ? `<button type="button" class="btn btn-xs btn-danger" id="btn-cancel-driver">取消安装</button>`
+                : `<button type="button" class="btn btn-xs btn-primary" id="btn-install-driver">⬇ 一键安装 ${escapeHtml(pkgName)} 驱动</button>`}
+            </div>
+          </div>
+          ${!info?.installing ? `
+            <label class="guard-toggle">
+              <input type="checkbox" id="chk-driver-mirror" ${useMirror ? "checked" : ""} />
+              <span>使用国内镜像源（npmmirror，下载更快；安装完成自动生效无需重启）</span>
+            </label>
+          ` : ""}
+          ${info?.error ? `<div class="driver-card-err">✕ ${escapeHtml(info.error)}</div>` : ""}
+          ${info?.logTail ? `<pre class="driver-install-log" id="driver-install-log">${escapeHtml(info.logTail)}</pre>` : ""}
+        `;
+        const logEl = installCard.querySelector("#driver-install-log");
+        if (logEl) logEl.scrollTop = logEl.scrollHeight;
+
+        const mirrorChk = installCard.querySelector("#chk-driver-mirror");
+        if (mirrorChk) {
+          mirrorChk.onchange = () => { useMirror = mirrorChk.checked; };
+        }
+        const installBtn = installCard.querySelector("#btn-install-driver");
+        if (installBtn) {
+          installBtn.onclick = async () => {
+            try {
+              const res = await api("/api/drivers/install", { driver: d, useMirror });
+              syncDriverStatuses(res.drivers);
+              renderDriverUI();
+              ensurePolling();
+            } catch (error) {
+              toast(`启动驱动安装失败：${error.message}`, "err");
+            }
+          };
+        }
+        const cancelBtn = installCard.querySelector("#btn-cancel-driver");
+        if (cancelBtn) {
+          cancelBtn.onclick = async () => {
+            try {
+              const res = await api("/api/drivers/cancel", { driver: d });
+              syncDriverStatuses(res.drivers);
+              renderDriverUI();
+            } catch (error) {
+              toast(`取消失败：${error.message}`, "err");
+            }
+          };
+        }
+      };
+
+      const pollOnce = async () => {
+        try {
+          const prevMy = state.driverStatuses.mysql?.installed;
+          const prevPg = state.driverStatuses.postgres?.installed;
+          const res = await api("/api/drivers");
+          syncDriverStatuses(res.drivers);
+          renderDriverUI();
+          if (!prevMy && state.driverStatuses.mysql?.installed) toast("MySQL 驱动（mysql2）安装成功！", "ok");
+          if (!prevPg && state.driverStatuses.postgres?.installed) toast("PostgreSQL 驱动（pg）安装成功！", "ok");
+          const anyBusy = Object.values(state.driverStatuses).some((item) => item?.installing);
+          if (!anyBusy) stopPoll();
+        } catch {
+          stopPoll();
+        }
+      };
+
+      const ensurePolling = () => {
+        if (pollTimer) return;
+        pollTimer = setInterval(() => { void pollOnce(); }, 600);
+      };
+
       dialectEl.onchange = () => {
         const d = dialectEl.value;
         sqliteBox.classList.toggle("is-hidden", d !== "sqlite");
         netBox.classList.toggle("is-hidden", d === "sqlite");
+        pubKeyWrap.classList.toggle("is-hidden", d !== "mysql");
+        modalErrEl.classList.add("is-hidden");
         if (d === "mysql") { portEl.value = "3306"; userEl.value = "root"; }
         if (d === "postgres") { portEl.value = "5432"; userEl.value = "postgres"; }
+        renderDriverUI();
       };
+
+      renderDriverUI();
+      void pollOnce().then(() => {
+        if (Object.values(state.driverStatuses).some((item) => item?.installing)) ensurePolling();
+      });
+
       foot.querySelector("#modal-cancel-btn").onclick = closeModal;
-      foot.querySelector("#modal-connect-btn").onclick = async () => {
+      connectBtn.onclick = async () => {
+        modalErrEl.classList.add("is-hidden");
         const dialect = dialectEl.value;
         const name = body.querySelector("#conn-name").value.trim();
         const profile = {
           id: `conn-${Date.now()}`,
           dialect,
-          name: name || (dialect === "sqlite" ? "本地 SQLite" : `${dialect.toUpperCase()} 连接`)
+          name: name || (dialect === "sqlite" ? "本地 SQLite" : `${dialect.toUpperCase()} · ${body.querySelector("#conn-db").value.trim() || body.querySelector("#conn-host").value.trim() || "127.0.0.1"}`)
         };
         if (dialect === "sqlite") {
           const filePath = body.querySelector("#conn-file").value.trim();
-          if (!filePath) { toast("请输入 SQLite 文件路径", "err"); return; }
+          if (!filePath) {
+            modalErrEl.textContent = "请输入 SQLite 文件路径";
+            modalErrEl.classList.remove("is-hidden");
+            return;
+          }
           profile.filePath = filePath;
         } else {
+          if (!state.driverStatuses[dialect]?.installed) {
+            modalErrEl.textContent = "请先点击上方按钮一键安装数据库驱动";
+            modalErrEl.classList.remove("is-hidden");
+            return;
+          }
           profile.host = body.querySelector("#conn-host").value.trim() || "127.0.0.1";
           profile.port = Number(portEl.value) || (dialect === "mysql" ? 3306 : 5432);
           profile.user = userEl.value.trim();
           profile.password = body.querySelector("#conn-pass").value;
           profile.database = body.querySelector("#conn-db").value.trim();
+          if (sslEl.checked) profile.ssl = true;
+          if (dialect === "mysql") profile.allowPublicKeyRetrieval = pubKeyEl.checked;
+        }
+        connectBtn.disabled = true;
+        connectBtn.textContent = "正在连接…";
+        const result = await connectProfile(profile);
+        connectBtn.disabled = false;
+        connectBtn.textContent = "测试并连接";
+        if (!result.ok) {
+          modalErrEl.textContent = `✕ ${result.error}`;
+          modalErrEl.classList.remove("is-hidden");
+          return;
         }
         state.savedConnections.push(profile);
+        persistSavedConnections();
+        renderConnectionSelect();
         closeModal();
-        await connectProfile(profile);
+        toast(`已连接到 ${profile.name}`, "ok");
       };
     }
   });
@@ -932,10 +1125,21 @@ function bindEvents() {
     localStorage.setItem(STORAGE_KEYS.THEME, next);
   };
 
-  // 连接切换与新建
+  // 连接切换、删除与新建
   $("connection-select").onchange = async (e) => {
     const profile = state.savedConnections.find((item) => item.id === e.target.value);
     if (profile) await connectProfile(profile);
+  };
+  $("btn-delete-conn").onclick = async () => {
+    if (state.activeSavedId === DEMO_PROFILE.id) return;
+    const current = state.savedConnections.find((item) => item.id === state.activeSavedId);
+    if (!current || !confirm(`确定删除已保存的连接「${current.name}」吗？`)) return;
+    state.savedConnections = state.savedConnections.filter((item) => item.id !== state.activeSavedId);
+    state.activeSavedId = DEMO_PROFILE.id;
+    persistSavedConnections();
+    renderConnectionSelect();
+    await connectProfile(DEMO_PROFILE);
+    toast(`已删除连接「${current.name}」`, "ok");
   };
   $("btn-new-conn").onclick = openNewConnectionModal;
   $("btn-reset-demo").onclick = async () => {
@@ -1159,6 +1363,7 @@ async function bootstrap() {
   try {
     const health = await api("/api/health");
     state.drivers = health.drivers || state.drivers;
+    if (health.driverStatuses) syncDriverStatuses(health.driverStatuses);
     const active = state.savedConnections.find((item) => item.id === state.activeSavedId) || DEMO_PROFILE;
     await connectProfile(active);
   } catch (error) {
