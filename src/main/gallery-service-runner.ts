@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import {
   expandGalleryServiceCommand
 } from "../shared/gallery-command.js";
@@ -79,6 +81,49 @@ export interface GalleryServiceRunnerDeps {
   logBufferChars?: number;
   /** 运行时平台（缺省 `process.platform`；用于展开 `${APP_DIR}` 路径分隔符，单测可注入）。 */
   platform?: NodeJS.Platform;
+}
+
+export interface GalleryVenvPaths {
+  venvDir: string;
+  binDir: string;
+  pythonExe: string;
+}
+
+/** 计算作品托管目录下的标准 Python 虚拟环境路径（不触碰磁盘）。 */
+export function resolveGalleryVenvPaths(
+  appDir: string,
+  platform: NodeJS.Platform = process.platform
+): GalleryVenvPaths {
+  const venvDir = resolve(appDir, ".venv");
+  const isWin = platform === "win32";
+  const binDir = join(venvDir, isWin ? "Scripts" : "bin");
+  const pythonExe = join(binDir, isWin ? "python.exe" : "python");
+  return { venvDir, binDir, pythonExe };
+}
+
+/**
+ * 若作品目录下存在 `.venv`，生成前置了 `.venv/Scripts`（Windows）或 `.venv/bin`（POSIX）
+ * 的环境变量补丁（同时处理 Windows 的 `Path` / `PATH` 键大小写，避免双键冲突）。
+ */
+export function buildGalleryVenvEnv(
+  appDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (path: string) => boolean = existsSync
+): Record<string, string> {
+  const paths = resolveGalleryVenvPaths(appDir, platform);
+  if (!exists(paths.binDir)) return {};
+  const pathKey = platform === "win32"
+    ? (Object.keys(baseEnv).find((key) => key.toLowerCase() === "path") ?? "PATH")
+    : "PATH";
+  const currentPath = baseEnv[pathKey] ?? "";
+  const sep = platform === "win32" ? ";" : ":";
+  const nextPath = currentPath ? `${paths.binDir}${sep}${currentPath}` : paths.binDir;
+  return {
+    [pathKey]: nextPath,
+    VIRTUAL_ENV: paths.venvDir,
+    PIDESKTOP_VENV_PYTHON: paths.pythonExe
+  };
 }
 
 /** 内部日志环形缓冲（比推给渲染端的尾部更长，启动早期输出不会一上来就被挤掉）。 */
@@ -903,7 +948,8 @@ export class GalleryServiceRunner {
 
     const serviceEnv: Record<string, string> = {
       PIDESKTOP_APP_DIR: appDir,
-      PIDESKTOP_SERVICE_CWD: cwd
+      PIDESKTOP_SERVICE_CWD: cwd,
+      ...buildGalleryVenvEnv(appDir, process.env, this.platform)
     };
 
     let handle: GalleryServiceProcessHandle;

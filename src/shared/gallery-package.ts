@@ -9,17 +9,33 @@
  */
 
 import {
+  GALLERY_SETUP_DEFAULT_TIMEOUT_SEC,
+  GALLERY_SETUP_MAX_TIMEOUT_SEC,
+  GALLERY_SETUP_MIN_TIMEOUT_SEC,
   galleryPanelServicePairError,
   isManagedGalleryApp,
   normalizeGalleryCapabilities,
   normalizeGalleryEntry,
   normalizeGalleryPanelOptions,
+  normalizeGalleryWorkSetup,
   type GalleryApp,
   type GalleryCapability,
   type GalleryKind,
   type GalleryPanelOptions,
-  type GalleryRunMode
+  type GalleryRunMode,
+  type GallerySetupRuntime,
+  type GallerySetupStatus,
+  type GalleryWorkSetup
 } from "./gallery.js";
+export {
+  GALLERY_SETUP_DEFAULT_TIMEOUT_SEC,
+  GALLERY_SETUP_MAX_TIMEOUT_SEC,
+  GALLERY_SETUP_MIN_TIMEOUT_SEC,
+  normalizeGalleryWorkSetup,
+  type GallerySetupRuntime,
+  type GallerySetupStatus,
+  type GalleryWorkSetup
+};
 import { isPanelEntryFile } from "./panel.js";
 import type { GalleryCommandPathIssue, GalleryCommandSanitizeResult } from "./gallery-command.js";
 
@@ -86,6 +102,8 @@ export interface GalleryWorkManifestService {
   url?: string;
   runMode?: GalleryRunMode;
   runtimeHints?: string[];
+  /** 安装期自动执行的依赖安装配置（如 npm install / pip install）。 */
+  setup?: GalleryWorkSetup;
 }
 
 export interface GalleryWorkManifest {
@@ -132,6 +150,8 @@ export interface GalleryExportOptions {
   rootMode?: GalleryExportRootMode;
   /** 可选：覆盖打包进清单的便携启动命令（缺省时自动剥离/转换本机路径）。 */
   command?: string;
+  /** 可选：安装期自动执行的依赖安装配置（传 null 明确关闭）。 */
+  setup?: GalleryWorkSetup | null;
   /** 若命令仍含无法自动转换的外部绝对路径，默认阻止导出；显式为 true 才放行。 */
   allowLocalPaths?: boolean;
 }
@@ -151,6 +171,8 @@ export interface GalleryExportPreview {
   skippedDirs: string[];
   skippedSensitiveFiles: string[];
   runtimeHints: string[];
+  /** 自动探测到的推荐依赖安装配置（如存在含 dependencies 的 package.json 或 requirements.txt）。 */
+  detectedSetup?: GalleryWorkSetup;
   hasCover: boolean;
   hasReadme: boolean;
   hasCommand: boolean;
@@ -199,6 +221,8 @@ export interface GalleryImportInspectResult {
   commandIssues?: GalleryCommandPathIssue[];
   /** 针对旧包中硬编码本机路径的自动修复建议（按包内文件清单反推）。 */
   repairedCommand?: GalleryCommandSanitizeResult;
+  /** 依赖安装命令中检测到的本机绝对路径问题。 */
+  setupIssues?: GalleryCommandPathIssue[];
 }
 
 export type GalleryImportConflictMode = "upgrade" | "copy";
@@ -211,6 +235,12 @@ export interface GalleryImportCommitOptions {
   trustCommand?: boolean;
   /** 含启动命令的作品：用户在导入弹窗里修复/自定义的启动命令（仅对本机安装副本生效）。 */
   commandOverride?: string;
+  /** 含安装期依赖命令的作品必须显式为 true 才允许自动执行依赖安装。 */
+  trustSetup?: boolean;
+  /** 可选：覆盖安装期依赖命令（如附加国内镜像源参数）。 */
+  setupCommandOverride?: string;
+  /** 可选：跳过自动安装依赖，仅解压落盘（后续可在卡片上重试安装）。 */
+  skipSetup?: boolean;
   /** 同 slug 冲突时的落盘策略（默认 upgrade，保留原 appId 与面板本地存储）。 */
   conflictMode?: GalleryImportConflictMode;
   /** 覆盖升级的目标 appId（由 inspect 给出）。 */
@@ -225,6 +255,27 @@ export interface GalleryImportCommitResult {
   app: GalleryApp;
   upgraded: boolean;
   backupDir?: string;
+  setupStatus?: GallerySetupStatus;
+  setupLog?: string;
+  setupError?: string;
+}
+
+export type GalleryPackageProgressStage = "extracting" | "creating-venv" | "installing" | "done" | "failed";
+
+export interface GalleryPackageProgress {
+  requestId: string;
+  appId?: string;
+  stage: GalleryPackageProgressStage;
+  message: string;
+  logTail?: string;
+  elapsedMs?: number;
+}
+
+export interface GallerySetupRunResult {
+  app: GalleryApp;
+  setupStatus: GallerySetupStatus;
+  logTail?: string;
+  elapsedMs?: number;
 }
 
 export interface GalleryForkResult {
@@ -512,16 +563,18 @@ export function parseWorkManifest(raw: unknown): GalleryWorkManifest {
     const runtimeHints = Array.isArray(svc.runtimeHints)
       ? svc.runtimeHints.map((item) => trimmed(item)).filter((item): item is string => Boolean(item)).slice(0, 8)
       : undefined;
+    const setup = normalizeGalleryWorkSetup(svc.setup);
     if (kind === "panel") {
       const pairError = galleryPanelServicePairError(command, url);
       if (pairError) throw new Error(`面板作品服务配置非法：${pairError}`);
     }
-    if (command || url || runMode || (runtimeHints && runtimeHints.length > 0)) {
+    if (command || url || runMode || (runtimeHints && runtimeHints.length > 0) || setup) {
       manifest.service = {
         ...(command ? { command } : {}),
         ...(url ? { url } : {}),
         ...(runMode ? { runMode } : {}),
-        ...(runtimeHints && runtimeHints.length > 0 ? { runtimeHints } : {})
+        ...(runtimeHints && runtimeHints.length > 0 ? { runtimeHints } : {}),
+        ...(setup ? { setup } : {})
       };
     }
   }
@@ -569,7 +622,7 @@ export function parseWorkManifest(raw: unknown): GalleryWorkManifest {
 
 /** 判定作品包的安全风险等级。 */
 export function classifyPackageSecurity(manifest: Pick<GalleryWorkManifest, "kind" | "capabilities" | "service">): GalleryImportSecurityLevel {
-  if (manifest.service?.command?.trim()) return "command";
+  if (manifest.service?.command?.trim() || manifest.service?.setup?.command?.trim()) return "command";
   if (manifest.kind === "panel" && manifest.capabilities && manifest.capabilities.length > 0) return "capabilities";
   return "safe";
 }

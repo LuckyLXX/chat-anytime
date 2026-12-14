@@ -130,7 +130,7 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
     console.log("待审批权限：", state.pendingPermissions, "运行中会话：", state.live.length);
   });
 
-  // 2. 零 Key 流式 AI 推理（需发布时声明 capabilities: ["ai.complete"]）
+  // 2. 零 Key 流式 AI 推理与原生 Tool Calling（需发布时声明 capabilities: ["ai.complete"]）
   //    可先用 pidesktop.ai.models() 获取本机已配模型与各自支持的思考等级（零 Key 暴露）
   const catalog = await pidesktop.ai.models();
   const result = await pidesktop.ai.stream({
@@ -138,6 +138,28 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
     thinkingLevel: "medium",              // 可选：off / minimal / low / medium / high / xhigh / max（自动按模型钳位）
     systemPrompt: "你是精炼的中文润色助手",
     prompt: "帮我润色这段话...",
+    onDelta: (chunk) => { outputEl.textContent += chunk; }
+  });
+
+  // 2b. 原生工具调用（Function Calling）闭环：可手动传 tools + role:"tool"，或直接用 runTools 自动循环
+  const dbRes = await pidesktop.ai.runTools({
+    systemPrompt: "你是数据库助手，先查表结构再执行查询。",
+    prompt: "帮我查最近 5 条订单",
+    tools: [
+      {
+        name: "query_sql",
+        description: "执行只读 SQL 查询",
+        parameters: { type: "object", properties: { sql: { type: "string" } }, required: ["sql"] }
+      }
+    ],
+    handlers: {
+      query_sql: async ({ sql }) => fetch("http://127.0.0.1:8792/api/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sql })
+      }).then((r) => r.json())
+    },
+    onToolCall: (call) => console.log("模型调用工具：", call.name, call.arguments),
     onDelta: (chunk) => { outputEl.textContent += chunk; }
   });
 
@@ -158,7 +180,7 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
 
 能力授权与护栏口径：
 - **默认全关**：发布 `kind=panel` 时按需传 `capabilities: ["ai.complete", "session.send", "memory.read", "memory.write"]`（用户也能在作品墙卡片右上角「编辑」里随时开关）。
-- **`ai.complete`（`GET/POST ./__pidesktop_ai.json`）**：`GET`（`pidesktop.ai.models()`）返回本机已配可用模型、默认模型及各模型支持的思考等级；`POST` 支持 `model` 与 `thinkingLevel` 参数（自动按模型能力钳位，也可在作品墙「编辑」里为单个作品绑定默认模型与思考等级）。**API Key 始终留在平台进程内、绝不暴露给面板页面**；单作品内置并发上限（2 路）与频控（20 次/分钟），防止死循环烧额度。
+- **`ai.complete`（`GET/POST ./__pidesktop_ai.json`）**：`GET`（`pidesktop.ai.models()`）返回本机已配可用模型、默认模型及各模型支持的思考等级；`POST` 支持 `model`、`thinkingLevel`、原生 Function Calling（`tools` JSON Schema / `toolChoice` / `assistant.toolCalls` / `role: "tool"` 回传；SDK 内置 `pidesktop.ai.runTools` 自动循环），也可在作品墙「编辑」里为单个作品绑定默认模型与思考等级。**API Key 始终留在平台进程内、绝不暴露给面板页面**；单作品内置并发上限（2 路）与频控（20 次/分钟），防止死循环烧额度。
 - **`session.send`（`POST ./__pidesktop_session.json`）**：支持 `mode: "insert"`（缺省，安全写入输入框）或 `"send"`（直接提交），可选 `newSession: true` 在作品工作区新开干净话题。
 - **`memory.read` / `memory.write`（`POST ./__pidesktop_memory.json`）**：复用 PiDesktop 双库 SQLite FTS5 检索与三道写入门禁（`kind` + 必填 `evidence` + 正文 ≤800 字 + 自动查重）；支持 `search` / `get` / `save`。
 - **`./__pidesktop_events`（SSE）与 `gallery_panel_push`**：所有面板默认可读 `state`（实时会话/待审批/待提问）与 `push`（接收主对话 AI 调用 `gallery_panel_push` 推来的结构化数据，并可通过 `GET ./__pidesktop_push.json` 读最近快照）。
@@ -199,5 +221,5 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
 2. **服务所有权对**：panel / server 的回执要能分清三种状态——「已由平台启动并托管」/「地址已可达，复用外部服务，平台不接管」/「没有配置本地服务」。回执说外部复用而你本来指望平台托管：先看看那个地址是不是你自己之前起的服务（平台不会停它，也不会重复起）；如果它不应该占着这个端口，停掉它再运行，平台才会自己起。什么情况下都拿不到平台托管的记录，就是命令写成了启动器或提前退出了。
 3. **页面是新代码**：改完代码重新发布后点「运行」，panel 会 reload 到最新入口；画面还是旧的，先核对发布的是同一个最终入口 / 同一个作品 id。
 4. **封面不是占位**：回执里的封面来源应当是你给的图 / 入口图片 / 服务页截图。
-5. **命令能长期运行且便携可分发**：前台、非交互，没有 `start` / `pythonw` / `cmd /c start` 这类甩进程的启动器；**不要在启动命令或启动脚本中硬编码本机绝对路径**（平台已在作品目录执行，直接用相对路径，或使用跨平台占位符 `${APP_DIR}` / `${CWD}` 与运行时环境变量 `PIDESKTOP_APP_DIR` / `PIDESKTOP_SERVICE_CWD`），确保打包上架到作品市场后他人下载即可运行。
+5. **命令能长期运行且便携可分发**：前台、非交互，没有 `start` / `pythonw` / `cmd /c start` 这类甩进程的启动器；**不要在启动命令或启动脚本中硬编码本机绝对路径**（平台已在作品目录执行，直接用相对路径，或使用跨平台占位符 `${APP_DIR}` / `${CWD}` 与运行时环境变量 `PIDESKTOP_APP_DIR` / `PIDESKTOP_SERVICE_CWD`），确保打包上架到作品市场后他人下载即可运行。若项目依赖 `package.json`（`dependencies`）或 `requirements.txt` / `pyproject.toml`，导出 `.catapp` 时平台会自动探测并在导入阶段按用户授权执行依赖安装（Python 默认自动建独立 `.venv` 并在运行时自动注入 `PATH`）。
 6. **纯后台服务带了 `runMode: "background"`**，不会平白弹一个空白页面。

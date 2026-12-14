@@ -47,7 +47,10 @@ describe("跨进程接线契约", () => {
     expect(protocol).toContain('type: "gallery.export"');
     expect(protocol).toContain('type: "gallery.import.inspect"');
     expect(protocol).toContain('type: "gallery.import.commit"');
+    expect(protocol).toContain('type: "gallery.import.cancel"');
+    expect(protocol).toContain('type: "gallery.setup.run"');
     expect(protocol).toContain('type: "gallery.fork"');
+    expect(protocol).toContain('type: "gallery.package-progress"');
     expect(protocol).toContain('type: "gallery.package-result"');
     expect(protocol).toContain('type: "gallery-market-result"');
   });
@@ -72,6 +75,8 @@ describe("跨进程接线契约", () => {
     expect(runtime).toContain('case "gallery.export":');
     expect(runtime).toContain('case "gallery.import.inspect":');
     expect(runtime).toContain('case "gallery.import.commit":');
+    expect(runtime).toContain('case "gallery.setup.run":');
+    expect(runtime).toContain('event.data.type === "gallery.import.cancel"');
     expect(runtime).toContain('case "gallery.fork":');
     expect(runtime).toContain('case "gallery-market.source.test":');
     expect(runtime).toContain('case "gallery-market.list":');
@@ -85,6 +90,7 @@ describe("跨进程接线契约", () => {
   it("渲染端作品墙双 Tab、分享/导入弹窗与 demo 降级接线齐全", () => {
     expect(store).toContain("galleryMarket: GalleryMarketState");
     expect(store).toContain("galleryMarketSource: GalleryMarketSourceState");
+    expect(store).toContain('case "gallery.package-progress":');
     expect(store).toContain('case "gallery.package-result":');
     expect(store).toContain('case "gallery-market-result":');
     expect(galleryWall).toContain("作品市场");

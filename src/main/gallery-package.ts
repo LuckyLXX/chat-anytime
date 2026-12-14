@@ -42,6 +42,7 @@ import {
   inferPackageRootSpec,
   isSensitivePackageFile,
   matchesGitignore,
+  normalizeGalleryWorkSetup,
   normalizeWorkSlug,
   normalizeWorkVersion,
   PACKAGE_IGNORED_DIRS,
@@ -59,11 +60,27 @@ import {
   type GalleryImportCommitResult,
   type GalleryImportInspectResult,
   type GalleryScriptPathWarning,
+  type GallerySetupStatus,
   type GalleryWorkManifest,
-  type GalleryWorkManifestFile
+  type GalleryWorkManifestFile,
+  type GalleryWorkSetup
 } from "../shared/gallery-package.js";
 import { BUNDLED_GALLERY_THUMB_PREFIX, readBundledGalleryThumb } from "./bundled-gallery.js";
+import { detectPackageSetup, type GallerySetupRunOutcome } from "./gallery-setup-runner.js";
 import { galleryManagedAppDirFor, readGalleryThumb, writeGalleryThumb } from "./gallery-store.js";
+
+/** 安装期依赖安装失败错误（携带输出日志尾部，供导入弹窗直接展示失败详情）。 */
+export class GalleryPackageSetupError extends Error {
+  constructor(
+    message: string,
+    public readonly logTail?: string,
+    public readonly cancelled?: boolean,
+    public readonly timedOut?: boolean
+  ) {
+    super(message);
+    this.name = "GalleryPackageSetupError";
+  }
+}
 
 /** `.catapp` 压缩归档本身的读取上限（防极端畸形大文件撑爆内存）。 */
 const MAX_ARCHIVE_READ_BYTES = 64 * 1024 * 1024;
@@ -429,6 +446,9 @@ export function previewGalleryExport(input: {
     workspaceRoot: app.workspace
   });
   const runtimeHints = detectRuntimeHints(scan.packageRoot, commandCheck?.suggestedCommand ?? app.command);
+  const detectedSetup = (app.kind === "server" || app.kind === "panel")
+    ? (app.package?.setup ?? detectPackageSetup(scan.packageRoot))
+    : undefined;
   return {
     appId: app.id,
     defaultSlug: app.package?.slug ?? suggestWorkSlug(app.title, app.id),
@@ -444,6 +464,7 @@ export function previewGalleryExport(input: {
     skippedDirs: scan.skippedDirs,
     skippedSensitiveFiles: scan.skippedSensitiveFiles,
     runtimeHints,
+    ...(detectedSetup ? { detectedSetup } : {}),
     hasCover: Boolean(cover),
     hasReadme: Boolean(scan.readmePath),
     hasCommand: Boolean(app.command?.trim()),
@@ -540,6 +561,30 @@ export async function exportGalleryPackage(input: {
     }
   }
 
+  let exportedSetup: GalleryWorkSetup | undefined;
+  if (app.kind === "server" || app.kind === "panel") {
+    if (options.setup === null) {
+      exportedSetup = undefined;
+    } else if (options.setup !== undefined) {
+      exportedSetup = normalizeGalleryWorkSetup(options.setup);
+    } else if (app.package?.setup) {
+      exportedSetup = normalizeGalleryWorkSetup(app.package.setup);
+    }
+    if (exportedSetup && options.allowLocalPaths !== true) {
+      const setupIssues = detectHardcodedLocalPaths(exportedSetup.command, {
+        packageRoot: scan.packageRoot,
+        workspaceRoot: app.workspace,
+        ignoredDirs: PACKAGE_IGNORED_DIRS
+      });
+      if (setupIssues.length > 0) {
+        const previewPaths = setupIssues.slice(0, 3).map((item) => item.path).join("、");
+        throw new Error(
+          `依赖安装命令仍包含本机绝对路径或被排除目录（${previewPaths}），他人下载后将无法安装；请改用相对路径或 \${APP_DIR} 占位符后再打包`
+        );
+      }
+    }
+  }
+
   const runtimeHints = (options.runtimeHints ?? detectRuntimeHints(scan.packageRoot, exportedCommand)).map((item) => item.trim()).filter(Boolean).slice(0, 8);
 
   const manifest: GalleryWorkManifest = {
@@ -555,13 +600,14 @@ export async function exportGalleryPackage(input: {
     ...(coverName ? { cover: coverName } : {}),
     ...(app.kind === "panel" && app.panel ? { panel: app.panel } : {}),
     ...(app.kind === "panel" && app.capabilities && app.capabilities.length > 0 ? { capabilities: app.capabilities } : {}),
-    ...((app.kind === "server" || app.kind === "panel") && (exportedCommand || app.url || app.runMode || runtimeHints.length > 0)
+    ...((app.kind === "server" || app.kind === "panel") && (exportedCommand || app.url || app.runMode || runtimeHints.length > 0 || exportedSetup)
       ? {
           service: {
             ...(exportedCommand ? { command: exportedCommand } : {}),
             ...(app.url ? { url: app.url } : {}),
             ...(app.kind === "server" && app.runMode ? { runMode: app.runMode } : {}),
-            ...(runtimeHints.length > 0 ? { runtimeHints } : {})
+            ...(runtimeHints.length > 0 ? { runtimeHints } : {}),
+            ...(exportedSetup ? { setup: exportedSetup } : {})
           }
         }
       : {}),
@@ -767,6 +813,8 @@ export async function inspectGalleryPackage(input: {
   const repairedCommand = commandIssues.length > 0
     ? suggestRepairedImportCommand(rawCommand, verified.manifest.integrity.files.map((item) => item.path))
     : undefined;
+  const rawSetupCommand = verified.manifest.service?.setup?.command?.trim();
+  const setupIssues = rawSetupCommand ? detectHardcodedLocalPaths(rawSetupCommand, { ignoredDirs: PACKAGE_IGNORED_DIRS }) : [];
   return {
     packagePath: input.packagePath,
     packageSha256: verified.packageSha256,
@@ -779,7 +827,8 @@ export async function inspectGalleryPackage(input: {
     securityLevel,
     ...(conflict ? { conflict } : {}),
     ...(commandIssues.length > 0 ? { commandIssues } : {}),
-    ...(repairedCommand ? { repairedCommand } : {})
+    ...(repairedCommand ? { repairedCommand } : {}),
+    ...(setupIssues.length > 0 ? { setupIssues } : {})
   };
 }
 
@@ -790,8 +839,9 @@ export async function commitGalleryPackageImport(input: {
   appsDir: string;
   thumbsDir: string;
   now?: number;
+  runSetup?: (args: { appDir: string; setup: GalleryWorkSetup }) => Promise<GallerySetupRunOutcome>;
 }): Promise<GalleryImportCommitResult> {
-  const { options, existingApps, appsDir, thumbsDir } = input;
+  const { options, existingApps, appsDir, thumbsDir, runSetup } = input;
   const now = input.now ?? Date.now();
 
   // 始终从文件重新完整校验，不信任前端状态。
@@ -801,6 +851,19 @@ export async function commitGalleryPackageImport(input: {
   // 高危命令门禁：含 command 必须经用户显式确认。
   if (manifest.service?.command?.trim() && options.trustCommand !== true) {
     throw new Error("该作品包含本地启动命令，必须在导入确认弹窗中显式信任该命令后才能安装");
+  }
+
+  const declaredSetup = manifest.service?.setup;
+  const effectiveSetup: GalleryWorkSetup | undefined = declaredSetup
+    ? {
+        ...declaredSetup,
+        command: options.setupCommandOverride?.trim() || declaredSetup.command
+      }
+    : undefined;
+
+  // 依赖安装门禁：含 setup 且未选择跳过时，必须显式信任依赖安装命令。
+  if (effectiveSetup && options.skipSetup !== true && options.trustSetup !== true) {
+    throw new Error("该作品包含安装期依赖安装命令，必须在导入确认弹窗中显式信任该命令（或选择跳过依赖安装）后才能导入");
   }
 
   // 面板能力最小权限裁剪：只允许授予 manifest 已声明的能力子集。
@@ -838,6 +901,9 @@ export async function commitGalleryPackageImport(input: {
   mkdirSync(appsDir, { recursive: true });
   const tempDir = join(appsDir, `${appId}.tmp-${process.pid}-${now}`);
   let backupDir: string | undefined;
+  let movedToTarget = false;
+  let setupStatus: GallerySetupStatus | undefined;
+  let setupLog: string | undefined;
 
   try {
     mkdirSync(tempDir, { recursive: true });
@@ -851,14 +917,37 @@ export async function commitGalleryPackageImport(input: {
       writeFileSync(dest, data);
     }
 
-    // 覆盖旧安装前先备份旧目录，确保 rename 失败时可完整回滚。
+    // 覆盖旧安装前先备份旧目录，确保 rename 或后续依赖安装失败时可完整回滚。
     if (existsSync(targetDir)) {
       backupDir = join(appsDir, `${appId}.bak-${now}`);
       renameSync(targetDir, backupDir);
     }
     renameSync(tempDir, targetDir);
+    movedToTarget = true;
+
+    // 在最终托管目录执行依赖安装（Python .venv 路径绑定在最终目录，避免 rename 后路径失效）。
+    if (effectiveSetup) {
+      if (options.skipSetup === true) {
+        setupStatus = "skipped";
+      } else if (runSetup) {
+        const setupOutcome = await runSetup({ appDir: targetDir, setup: effectiveSetup });
+        setupLog = setupOutcome.logTail;
+        if (!setupOutcome.ok) {
+          throw new GalleryPackageSetupError(
+            setupOutcome.error || "依赖安装失败",
+            setupOutcome.logTail,
+            setupOutcome.cancelled,
+            setupOutcome.timedOut
+          );
+        }
+        setupStatus = "ok";
+      }
+    }
   } catch (error) {
     try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    if (movedToTarget) {
+      try { rmSync(targetDir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
     if (backupDir && existsSync(backupDir) && !existsSync(targetDir)) {
       try { renameSync(backupDir, targetDir); } catch { /* ignore */ }
     }
@@ -906,14 +995,18 @@ export async function commitGalleryPackageImport(input: {
       ...(manifest.author ? { author: manifest.author } : {}),
       ...(source === "market" && options.marketBaseUrl ? { marketBaseUrl: options.marketBaseUrl.replace(/\/+$/u, "") } : {}),
       sha256: verified.packageSha256,
-      installedAt: now
+      installedAt: now,
+      ...(effectiveSetup ? { setup: effectiveSetup } : {}),
+      ...(setupStatus ? { setupStatus } : {})
     }
   };
 
   return {
     app,
     upgraded: Boolean(existingTarget),
-    ...(backupDir ? { backupDir } : {})
+    ...(backupDir ? { backupDir } : {}),
+    ...(setupStatus ? { setupStatus } : {}),
+    ...(setupLog ? { setupLog } : {})
   };
 }
 

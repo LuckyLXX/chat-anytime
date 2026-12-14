@@ -16,6 +16,7 @@ import {
   commitGalleryPackageImport,
   exportGalleryPackage,
   forkGalleryAppToDir,
+  GalleryPackageSetupError,
   inspectGalleryPackage,
   previewGalleryExport
 } from "./gallery-package.js";
@@ -396,5 +397,106 @@ describe(".catapp 打包 → 预检 → 原子导入 → 升级 → 派生闭环
       thumbsDir: galleryThumbsDirFor(receiverAgent)
     });
     expect(committed.app.command).toBe('node "${APP_DIR}/server.mjs"');
+  });
+
+  it("支持依赖自动探测、manifest 携带 setup、安全门禁与安装失败自动回滚", async () => {
+    const ws = tempDir("ws-setup-");
+    writeFileSync(join(ws, "index.html"), "<!doctype html><h1>AI DB</h1>");
+    writeFileSync(join(ws, "server.mjs"), "console.log('ready');");
+    writeFileSync(join(ws, "package.json"), JSON.stringify({ name: "ai-db", dependencies: { mysql2: "^3.11.0" } }));
+    const agentDir = tempDir("agent-setup-");
+    const app: GalleryApp = {
+      id: "g-aidb",
+      title: "AI 数据库面板",
+      kind: "panel",
+      workspace: ws,
+      entry: "index.html",
+      command: "node server.mjs",
+      url: "http://127.0.0.1:8792/api/health",
+      capabilities: ["ai.complete"],
+      createdAt: 1000,
+      updatedAt: 1000
+    };
+
+    // 1. 导出预览自动检测到 npm install --omit=dev
+    const preview = previewGalleryExport({ app, thumbsDir: galleryThumbsDirFor(agentDir) });
+    expect(preview.detectedSetup).toMatchObject({ command: "npm install --omit=dev", runtime: "node" });
+
+    // 2. 导出并写入 manifest.service.setup
+    const pkgPath = join(tempDir("out-setup-"), "ai-db-1.0.0.catapp");
+    await exportGalleryPackage({
+      app,
+      options: {
+        appId: app.id,
+        slug: "ai-db",
+        version: "1.0.0",
+        title: "AI 数据库面板",
+        setup: preview.detectedSetup
+      },
+      outputPath: pkgPath,
+      thumbsDir: galleryThumbsDirFor(agentDir)
+    });
+
+    const inspect = await inspectGalleryPackage({ packagePath: pkgPath, existingApps: [] });
+    expect(inspect.securityLevel).toBe("command");
+    expect(inspect.manifest.service?.setup).toMatchObject({ command: "npm install --omit=dev", runtime: "node" });
+
+    // 3. 未勾选 trustSetup 时门禁拦截
+    const receiverAgent = tempDir("receiver-setup-");
+    await expect(commitGalleryPackageImport({
+      options: { packagePath: pkgPath, trustCommand: true },
+      existingApps: [],
+      appsDir: galleryAppsDirFor(receiverAgent),
+      thumbsDir: galleryThumbsDirFor(receiverAgent)
+    })).rejects.toThrow("依赖安装命令");
+
+    // 4. 首次安装成功，记录 setup 与 setupStatus=ok
+    let capturedDir = "";
+    const installed = await commitGalleryPackageImport({
+      options: { packagePath: pkgPath, trustCommand: true, trustSetup: true },
+      existingApps: [],
+      appsDir: galleryAppsDirFor(receiverAgent),
+      thumbsDir: galleryThumbsDirFor(receiverAgent),
+      runSetup: async ({ appDir, setup }) => {
+        capturedDir = appDir;
+        expect(setup.command).toBe("npm install --omit=dev");
+        writeFileSync(join(appDir, "installed-marker.txt"), "v1");
+        return { ok: true, logTail: "added 10 packages", exitCode: 0, elapsedMs: 120 };
+      }
+    });
+    expect(installed.setupStatus).toBe("ok");
+    expect(installed.app.package?.setup?.command).toBe("npm install --omit=dev");
+    expect(installed.app.package?.setupStatus).toBe("ok");
+    expect(existsSync(join(capturedDir, "installed-marker.txt"))).toBe(true);
+
+    // 5. 覆盖升级时如果依赖安装失败：抛 GalleryPackageSetupError 并完整回滚旧版本目录
+    let setupErr: unknown;
+    try {
+      await commitGalleryPackageImport({
+        options: {
+          packagePath: pkgPath,
+          trustCommand: true,
+          trustSetup: true,
+          conflictMode: "upgrade",
+          targetAppId: installed.app.id
+        },
+        existingApps: [installed.app],
+        appsDir: galleryAppsDirFor(receiverAgent),
+        thumbsDir: galleryThumbsDirFor(receiverAgent),
+        runSetup: async () => ({
+          ok: false,
+          error: "安装命令执行失败（退出码 1）",
+          logTail: "npm ERR! network timeout",
+          exitCode: 1,
+          elapsedMs: 500
+        })
+      });
+    } catch (error) {
+      setupErr = error;
+    }
+    expect(setupErr).toBeInstanceOf(GalleryPackageSetupError);
+    expect((setupErr as GalleryPackageSetupError).logTail).toContain("network timeout");
+    // 旧版本的标记文件完整保留（已自动回滚）
+    expect(readFileSync(join(capturedDir, "installed-marker.txt"), "utf8")).toBe("v1");
   });
 });

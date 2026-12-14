@@ -27,7 +27,8 @@ import {
   isManagedGalleryApp,
   panelMode,
   type GalleryApp,
-  type GalleryCapability
+  type GalleryCapability,
+  type GallerySetupRuntime
 } from "../../../shared/gallery";
 import { isStaticMarketUrl } from "../../../shared/gallery-market";
 import {
@@ -110,6 +111,11 @@ export function GalleryShareDialog({
   const hintsTouchedRef = useRef(false);
   const [exportCommand, setExportCommand] = useState(app.command ?? "");
   const commandTouchedRef = useRef(false);
+  const [enableSetup, setEnableSetup] = useState(() => Boolean(app.package?.setup?.command));
+  const [setupRuntime, setSetupRuntime] = useState<GallerySetupRuntime>(() => app.package?.setup?.runtime ?? "node");
+  const [setupCommand, setSetupCommand] = useState(() => app.package?.setup?.command ?? "");
+  const [setupUseVenv, setSetupUseVenv] = useState(() => app.package?.setup?.useVenv !== false);
+  const setupTouchedRef = useRef(false);
   const [allowLocalPaths, setAllowLocalPaths] = useState(false);
 
   const [exporting, setExporting] = useState(false);
@@ -161,6 +167,12 @@ export function GalleryShareDialog({
         if (!commandTouchedRef.current && packageEvent.preview.commandCheck) {
           setExportCommand(packageEvent.preview.commandCheck.suggestedCommand);
         }
+        if (!setupTouchedRef.current && packageEvent.preview.detectedSetup) {
+          setEnableSetup(true);
+          setSetupCommand(packageEvent.preview.detectedSetup.command);
+          setSetupRuntime(packageEvent.preview.detectedSetup.runtime ?? "custom");
+          setSetupUseVenv(packageEvent.preview.detectedSetup.useVenv !== false);
+        }
       } else {
         setPreview(undefined);
         setPreviewError(packageEvent.error);
@@ -208,8 +220,21 @@ export function GalleryShareDialog({
       : []),
     [hasAppCommand, exportCommand, preview?.packageRoot, app.workspace]
   );
-  const blockedByLocalPaths = liveCommandIssues.length > 0 && !allowLocalPaths;
-  const canExport = !previewLoading && !exporting && !publishingMarket && Boolean(preview) && !preview?.limitError && !panelMissingCommand && !blockedByLocalPaths && slugValid && versionValid && Boolean(title.trim());
+  const canConfigureSetup = app.kind === "server" || app.kind === "panel";
+  const activeSetupCommand = canConfigureSetup && enableSetup ? setupCommand.trim() : "";
+  const liveSetupIssues = useMemo(
+    () => (activeSetupCommand
+      ? detectHardcodedLocalPaths(activeSetupCommand, {
+          packageRoot: preview?.packageRoot,
+          workspaceRoot: app.workspace,
+          ignoredDirs: PACKAGE_IGNORED_DIRS
+        })
+      : []),
+    [activeSetupCommand, preview?.packageRoot, app.workspace]
+  );
+  const setupCommandEmpty = canConfigureSetup && enableSetup && !setupCommand.trim();
+  const blockedByLocalPaths = (liveCommandIssues.length > 0 || liveSetupIssues.length > 0) && !allowLocalPaths;
+  const canExport = !previewLoading && !exporting && !publishingMarket && Boolean(preview) && !preview?.limitError && !panelMissingCommand && !setupCommandEmpty && !blockedByLocalPaths && slugValid && versionValid && Boolean(title.trim());
 
   const handleAskAiFix = (rejectionError?: string): void => {
     if (!onAskAiFix || !canAskAiFix) return;
@@ -235,6 +260,17 @@ export function GalleryShareDialog({
     runtimeHints: parseListInput(runtimeHintsText),
     rootMode: preview!.rootMode,
     ...(hasAppCommand ? { command: exportCommand.trim() } : {}),
+    ...(canConfigureSetup
+      ? {
+          setup: enableSetup && setupCommand.trim()
+            ? {
+                command: setupCommand.trim(),
+                runtime: setupRuntime,
+                ...(setupRuntime === "python" ? { useVenv: setupUseVenv } : {})
+              }
+            : null
+        }
+      : {}),
     ...(allowLocalPaths ? { allowLocalPaths: true } : {})
   });
 
@@ -318,6 +354,7 @@ export function GalleryShareDialog({
                 )}
                 {preview?.hasCover && <span className="gallery-package-pill">已附带封面</span>}
                 {preview?.hasReadme && <span className="gallery-package-pill">已附带 README</span>}
+                {activeSetupCommand && <span className="gallery-package-pill is-warn"><Package size={11} />安装时自动装依赖</span>}
               </div>
 
               {previewLoading ? (
@@ -448,6 +485,88 @@ export function GalleryShareDialog({
                       </div>
                     </div>
                   </div>
+                )}
+              </div>
+            )}
+
+            {canConfigureSetup && (
+              <div className="gallery-package-summary gallery-command-box">
+                <div className="gallery-package-summary-row" style={{ justifyContent: "space-between" }}>
+                  <label className="gallery-cap-check" style={{ fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={enableSetup}
+                      onChange={(e) => {
+                        setupTouchedRef.current = true;
+                        setEnableSetup(e.target.checked);
+                        if (e.target.checked && !setupCommand.trim()) {
+                          setSetupCommand(preview?.detectedSetup?.command ?? (setupRuntime === "python" ? "pip install -r requirements.txt" : "npm install --omit=dev"));
+                        }
+                      }}
+                    />
+                    <span>安装时自动安装依赖（npm / pip 等）</span>
+                  </label>
+                  {preview?.detectedSetup && (
+                    <span className="gallery-package-pill">已自动检测到依赖文件</span>
+                  )}
+                </div>
+                {enableSetup && (
+                  <>
+                    <div className="gallery-package-grid">
+                      <div className="field">
+                        <label htmlFor="gallery-share-setup-runtime">依赖运行时</label>
+                        <select
+                          id="gallery-share-setup-runtime"
+                          value={setupRuntime}
+                          onChange={(e) => {
+                            const next = e.target.value as GallerySetupRuntime;
+                            setupTouchedRef.current = true;
+                            setSetupRuntime(next);
+                            if (!setupCommand.trim() || setupCommand === "npm install --omit=dev" || setupCommand === "pip install -r requirements.txt") {
+                              setSetupCommand(next === "python" ? "pip install -r requirements.txt" : next === "node" ? "npm install --omit=dev" : "");
+                            }
+                          }}
+                        >
+                          <option value="node">Node.js（npm / pnpm）</option>
+                          <option value="python">Python（pip / 自动独立 .venv）</option>
+                          <option value="custom">自定义命令</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label htmlFor="gallery-share-setup-cmd">依赖安装命令</label>
+                        <input
+                          id="gallery-share-setup-cmd"
+                          className="gallery-command-input"
+                          value={setupCommand}
+                          onChange={(e) => {
+                            setupTouchedRef.current = true;
+                            setSetupCommand(e.target.value);
+                          }}
+                          placeholder={setupRuntime === "python" ? "pip install -r requirements.txt" : "npm install --omit=dev"}
+                        />
+                        {setupCommandEmpty && <span className="field-error">已勾选自动安装依赖，请填写安装命令</span>}
+                      </div>
+                    </div>
+                    {setupRuntime === "python" && (
+                      <label className="gallery-cap-check">
+                        <input
+                          type="checkbox"
+                          checked={setupUseVenv}
+                          onChange={(e) => {
+                            setupTouchedRef.current = true;
+                            setSetupUseVenv(e.target.checked);
+                          }}
+                        />
+                        <span>自动在作品目录创建并使用独立 <code>.venv</code> 虚拟环境（推荐，运行时自动注入 <code>PATH</code>）</span>
+                      </label>
+                    )}
+                    {liveSetupIssues.length > 0 && (
+                      <div className="gallery-package-warn-inline">
+                        <AlertTriangle size={13} />
+                        <span>依赖安装命令包含本机绝对路径或排除目录：{liveSetupIssues.map((item) => item.path).join("、")}</span>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -622,6 +741,7 @@ export interface GalleryImportDialogProps {
  */
 export function GalleryImportDialog({ packagePath, initialInspect, source, marketBaseUrl, onImported, onClose }: GalleryImportDialogProps): ReactNode {
   const packageEvent = useDesktopStore((state) => state.galleryPackageEvent);
+  const packageProgress = useDesktopStore((state) => state.galleryPackageProgress);
   const [inspectLoading, setInspectLoading] = useState(!initialInspect);
   const [inspectError, setInspectError] = useState<string>();
   const [inspect, setInspect] = useState<GalleryImportInspectResult | undefined>(initialInspect);
@@ -630,11 +750,17 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
   const [approvedCaps, setApprovedCaps] = useState<GalleryCapability[]>(() => initialInspect?.manifest.capabilities ? [...initialInspect.manifest.capabilities] : []);
   const [trustCommand, setTrustCommand] = useState(false);
   const [commandOverride, setCommandOverride] = useState(() => initialInspect?.manifest.service?.command ?? "");
+  const [trustSetup, setTrustSetup] = useState(false);
+  const [skipSetup, setSkipSetup] = useState(false);
+  const [setupCommandOverride, setSetupCommandOverride] = useState(() => initialInspect?.manifest.service?.setup?.command ?? "");
   const [conflictMode, setConflictMode] = useState<GalleryImportConflictMode>("upgrade");
   const [showReadme, setShowReadme] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
   const [commitError, setCommitError] = useState<string>();
+  const [commitSetupLog, setCommitSetupLog] = useState<string>();
   const commitReqRef = useRef<string>("");
+  const logPreRef = useRef<HTMLPreElement | null>(null);
 
   useOverlayLayer(true);
 
@@ -644,6 +770,9 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
       setInspectLoading(false);
       setApprovedCaps(initialInspect.manifest.capabilities ? [...initialInspect.manifest.capabilities] : []);
       setCommandOverride(initialInspect.manifest.service?.command ?? "");
+      setSetupCommandOverride(initialInspect.manifest.service?.setup?.command ?? "");
+      setTrustSetup(false);
+      setSkipSetup(false);
       setConflictMode(initialInspect.conflict && initialInspect.conflict.existingKind !== initialInspect.manifest.kind ? "copy" : "upgrade");
       return;
     }
@@ -673,6 +802,9 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
         setInspectError(undefined);
         setApprovedCaps(packageEvent.inspect.manifest.capabilities ? [...packageEvent.inspect.manifest.capabilities] : []);
         setCommandOverride(packageEvent.inspect.manifest.service?.command ?? "");
+        setSetupCommandOverride(packageEvent.inspect.manifest.service?.setup?.command ?? "");
+        setTrustSetup(false);
+        setSkipSetup(false);
         setConflictMode(packageEvent.inspect.conflict && packageEvent.inspect.conflict.existingKind !== packageEvent.inspect.manifest.kind ? "copy" : "upgrade");
       } else {
         setInspect(undefined);
@@ -680,17 +812,31 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
       }
     } else if (packageEvent.kind === "import-commit" && packageEvent.requestId === commitReqRef.current) {
       setCommitting(false);
+      setCancelling(false);
       if (packageEvent.ok) {
         onImported?.(packageEvent.outcome.app);
         onClose();
       } else {
         setCommitError(packageEvent.error);
+        setCommitSetupLog(packageEvent.setupLog);
       }
     }
   }, [packageEvent, onClose, onImported]);
 
+  const activeProgress = committing && packageProgress && packageProgress.requestId === commitReqRef.current
+    ? packageProgress
+    : undefined;
+
+  useEffect(() => {
+    if (logPreRef.current) {
+      logPreRef.current.scrollTop = logPreRef.current.scrollHeight;
+    }
+  }, [activeProgress?.logTail, commitSetupLog]);
+
   const manifest = inspect?.manifest;
   const hasCommand = Boolean(manifest?.service?.command?.trim());
+  const declaredSetup = manifest?.service?.setup;
+  const hasSetup = Boolean(declaredSetup?.command?.trim());
   const liveImportCommandIssues = useMemo(
     () => (hasCommand ? detectHardcodedLocalPaths(commandOverride, { ignoredDirs: PACKAGE_IGNORED_DIRS }) : []),
     [hasCommand, commandOverride]
@@ -701,12 +847,22 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
   const canCommit = useMemo(() => {
     if (!inspect || !manifest || inspectLoading || committing) return false;
     if (hasCommand && (!trustCommand || !commandOverride.trim())) return false;
+    if (hasSetup && !skipSetup && (!trustSetup || !setupCommandOverride.trim())) return false;
     if (kindMismatchConflict && conflictMode === "upgrade") return false;
     return true;
-  }, [inspect, manifest, inspectLoading, committing, hasCommand, trustCommand, commandOverride, kindMismatchConflict, conflictMode]);
+  }, [inspect, manifest, inspectLoading, committing, hasCommand, trustCommand, commandOverride, hasSetup, skipSetup, trustSetup, setupCommandOverride, kindMismatchConflict, conflictMode]);
 
   const toggleCap = (cap: GalleryCapability): void => {
     setApprovedCaps((prev) => (prev.includes(cap) ? prev.filter((item) => item !== cap) : [...prev, cap]));
+  };
+
+  const handleCancelInstall = (): void => {
+    if (!committing || !commitReqRef.current) return;
+    setCancelling(true);
+    void window.piDesktop.send({
+      type: "gallery.import.cancel",
+      requestId: commitReqRef.current
+    }).catch(() => undefined);
   };
 
   const handleConfirm = (): void => {
@@ -714,7 +870,9 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
     const reqId = nextReqId("gallery-import-commit");
     commitReqRef.current = reqId;
     setCommitting(true);
+    setCancelling(false);
     setCommitError(undefined);
+    setCommitSetupLog(undefined);
     void window.piDesktop.send({
       type: "gallery.import.commit",
       requestId: reqId,
@@ -725,6 +883,16 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
         ...(hasCommand && commandOverride.trim() && commandOverride.trim() !== manifest?.service?.command?.trim()
           ? { commandOverride: commandOverride.trim() }
           : {}),
+        ...(hasSetup
+          ? skipSetup
+            ? { skipSetup: true }
+            : {
+                trustSetup,
+                ...(setupCommandOverride.trim() && setupCommandOverride.trim() !== declaredSetup?.command?.trim()
+                  ? { setupCommandOverride: setupCommandOverride.trim() }
+                  : {})
+              }
+          : {}),
         conflictMode,
         ...(conflictMode === "upgrade" && inspect.conflict ? { targetAppId: inspect.conflict.existingAppId } : {}),
         source,
@@ -733,19 +901,20 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
     }).catch((error) => {
       if (commitReqRef.current !== reqId) return;
       setCommitting(false);
+      setCancelling(false);
       setCommitError(error instanceof Error ? error.message : String(error));
     });
   };
 
   return (
-    <div className="modal-backdrop permission-backdrop" onClick={onClose}>
+    <div className="modal-backdrop permission-backdrop" onClick={() => { if (!committing) onClose(); }}>
       <div className="gallery-package-dialog" role="dialog" aria-modal="true" aria-label={source === "market" ? "安装市场作品" : "导入作品包"} onClick={(event) => event.stopPropagation()}>
         <header className="gallery-package-dialog-head">
           <div className="gallery-package-head-title">
             {source === "market" ? <Download size={17} /> : <Package size={17} />}
             <h2>{source === "market" ? "安装作品市场作品" : `导入作品包（${GALLERY_PACKAGE_EXT}）`}</h2>
           </div>
-          <button className="icon-button" type="button" title="关闭" aria-label="关闭导入弹窗" onClick={onClose}><X size={16} /></button>
+          <button className="icon-button" type="button" title="关闭" aria-label="关闭导入弹窗" disabled={committing} onClick={onClose}><X size={16} /></button>
         </header>
 
         <div className="gallery-package-body">
@@ -865,8 +1034,53 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
                       <div className="gallery-package-hint">运行环境要求：{manifest.service.runtimeHints.join("、")}</div>
                     )}
                     <label className="gallery-trust-check">
-                      <input type="checkbox" checked={trustCommand} onChange={(e) => setTrustCommand(e.target.checked)} />
+                      <input type="checkbox" checked={trustCommand} disabled={committing} onChange={(e) => setTrustCommand(e.target.checked)} />
                       <span>我已检查上述命令并信任该作品来源，确认允许导入</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {hasSetup && declaredSetup && (
+                <div className="gallery-security-box is-danger">
+                  <Package size={16} />
+                  <div className="gallery-security-content">
+                    <strong>安装期自动安装依赖{declaredSetup.runtime === "python" && declaredSetup.useVenv !== false ? "（自动隔离 .venv）" : ""}</strong>
+                    <p>
+                      导入解压后将自动在作品托管目录执行以下依赖安装命令（如安装失败将自动回滚并提示原因；可按需附加镜像源参数）：
+                    </p>
+                    <div className="field">
+                      <label htmlFor="gallery-import-setup-cmd">依赖安装命令</label>
+                      <input
+                        id="gallery-import-setup-cmd"
+                        className="gallery-command-input"
+                        disabled={committing || skipSetup}
+                        value={setupCommandOverride}
+                        onChange={(e) => setSetupCommandOverride(e.target.value)}
+                      />
+                    </div>
+                    {declaredSetup.runtime === "python" && declaredSetup.useVenv !== false && (
+                      <div className="gallery-package-hint">
+                        平台会先在作品托管目录自动创建独立 <code>.venv</code> 虚拟环境再执行安装，不污染全局 Python；运行作品时也会自动注入该虚拟环境。
+                      </div>
+                    )}
+                    <label className="gallery-trust-check">
+                      <input
+                        type="checkbox"
+                        checked={trustSetup}
+                        disabled={committing || skipSetup}
+                        onChange={(e) => setTrustSetup(e.target.checked)}
+                      />
+                      <span>我已检查上述依赖安装命令并信任该作品来源，确认安装时自动执行</span>
+                    </label>
+                    <label className="gallery-cap-check">
+                      <input
+                        type="checkbox"
+                        checked={skipSetup}
+                        disabled={committing}
+                        onChange={(e) => setSkipSetup(e.target.checked)}
+                      />
+                      <span>暂不自动安装依赖，仅导入文件（稍后可在作品卡片手动安装）</span>
                     </label>
                   </div>
                 </div>
@@ -911,19 +1125,213 @@ export function GalleryImportDialog({ packagePath, initialInspect, source, marke
                 </div>
               )}
 
-              {commitError && <div className="gallery-package-error"><AlertTriangle size={14} />{commitError}</div>}
+              {committing && (
+                <div className="gallery-setup-progress-box">
+                  <div className="gallery-setup-progress-head">
+                    <span>
+                      <Loader2 size={14} className="spinning" />
+                      <strong>{activeProgress?.message || (hasSetup && !skipSetup ? "正在解压并安装依赖…" : "正在导入作品…")}</strong>
+                    </span>
+                    {activeProgress?.elapsedMs !== undefined && (
+                      <span className="gallery-package-hint">{Math.max(1, Math.round(activeProgress.elapsedMs / 1000))}s</span>
+                    )}
+                  </div>
+                  {activeProgress?.logTail && (
+                    <pre ref={logPreRef} className="gallery-setup-log"><code>{activeProgress.logTail}</code></pre>
+                  )}
+                </div>
+              )}
+
+              {commitError && (
+                <div className="gallery-package-error" style={{ flexDirection: "column" }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                    <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                    <div>
+                      <strong>{hasSetup && !skipSetup ? "依赖安装失败（已自动回滚，未损坏现有作品）" : "导入失败"}</strong>
+                      <div>{commitError}</div>
+                    </div>
+                  </div>
+                  {commitSetupLog && (
+                    <pre ref={logPreRef} className="gallery-setup-log is-error"><code>{commitSetupLog}</code></pre>
+                  )}
+                </div>
+              )}
             </>
           ) : null}
         </div>
 
         <footer className="gallery-package-footer">
-          <button type="button" className="secondary-button" onClick={onClose}>取消</button>
+          {committing ? (
+            <button type="button" className="secondary-button" disabled={cancelling} onClick={handleCancelInstall}>
+              {cancelling ? "正在取消…" : "取消安装"}
+            </button>
+          ) : (
+            <button type="button" className="secondary-button" onClick={onClose}>取消</button>
+          )}
           <button type="button" className="primary-button" disabled={!canCommit} onClick={handleConfirm}>
             {committing
-              ? <><Loader2 size={13} className="spinning" />正在安装…</>
-              : inspect?.conflict && conflictMode === "upgrade"
-                ? <><Download size={13} />确认覆盖升级</>
-                : <><Download size={13} />确认导入到作品墙</>}
+              ? <><Loader2 size={13} className="spinning" />{hasSetup && !skipSetup ? "正在安装依赖…" : "正在安装…"}</>
+              : commitError && hasSetup && !skipSetup
+                ? <><Download size={13} />重试安装</>
+                : inspect?.conflict && conflictMode === "upgrade"
+                  ? <><Download size={13} />确认覆盖升级</>
+                  : <><Download size={13} />确认导入到作品墙</>}
+          </button>
+        </footer>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 托管作品的「安装 / 重装依赖」轻量弹窗：展示实时安装日志、支持换镜像源重试与中途取消。
+ */
+export function GallerySetupDialog({
+  app,
+  onClose
+}: {
+  app: GalleryApp;
+  onClose(): void;
+}): ReactNode {
+  const packageEvent = useDesktopStore((state) => state.galleryPackageEvent);
+  const packageProgress = useDesktopStore((state) => state.galleryPackageProgress);
+  const setup = app.package?.setup;
+  const [command, setCommand] = useState(() => setup?.command ?? "");
+  const [running, setRunning] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [error, setError] = useState<string>();
+  const [logTail, setLogTail] = useState<string>();
+  const [doneOk, setDoneOk] = useState(false);
+  const reqRef = useRef<string>("");
+  const logRef = useRef<HTMLPreElement | null>(null);
+
+  useOverlayLayer(true);
+
+  useEffect(() => {
+    if (!packageEvent || packageEvent.kind !== "setup-run" || packageEvent.requestId !== reqRef.current) return;
+    setRunning(false);
+    setCancelling(false);
+    if (packageEvent.ok) {
+      setDoneOk(true);
+      setError(undefined);
+      if (packageEvent.outcome.logTail) setLogTail(packageEvent.outcome.logTail);
+    } else {
+      setDoneOk(false);
+      setError(packageEvent.error);
+      if (packageEvent.setupLog) setLogTail(packageEvent.setupLog);
+    }
+  }, [packageEvent]);
+
+  const activeProgress = running && packageProgress && packageProgress.requestId === reqRef.current
+    ? packageProgress
+    : undefined;
+
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [activeProgress?.logTail, logTail]);
+
+  const handleStart = (): void => {
+    if (running || !command.trim()) return;
+    const reqId = nextReqId("gallery-setup-run");
+    reqRef.current = reqId;
+    setRunning(true);
+    setCancelling(false);
+    setDoneOk(false);
+    setError(undefined);
+    setLogTail(undefined);
+    void window.piDesktop.send({
+      type: "gallery.setup.run",
+      requestId: reqId,
+      appId: app.id,
+      ...(command.trim() !== setup?.command?.trim() ? { commandOverride: command.trim() } : {})
+    }).catch((err) => {
+      if (reqRef.current !== reqId) return;
+      setRunning(false);
+      setCancelling(false);
+      setError(err instanceof Error ? err.message : String(err));
+    });
+  };
+
+  const handleCancel = (): void => {
+    if (!running || !reqRef.current) return;
+    setCancelling(true);
+    void window.piDesktop.send({
+      type: "gallery.import.cancel",
+      requestId: reqRef.current
+    }).catch(() => undefined);
+  };
+
+  const displayLog = activeProgress?.logTail || logTail;
+
+  return (
+    <div className="modal-backdrop permission-backdrop" onClick={() => { if (!running) onClose(); }}>
+      <div className="gallery-package-dialog" role="dialog" aria-modal="true" aria-label={`为「${app.title}」安装依赖`} onClick={(event) => event.stopPropagation()}>
+        <header className="gallery-package-dialog-head">
+          <div className="gallery-package-head-title">
+            <Package size={17} />
+            <h2>安装作品依赖 · {app.title}</h2>
+          </div>
+          <button className="icon-button" type="button" title="关闭" aria-label="关闭依赖安装弹窗" disabled={running} onClick={onClose}><X size={16} /></button>
+        </header>
+
+        <div className="gallery-package-body">
+          <p className="gallery-package-hint">
+            执行目录：<code>{app.workspace}</code>
+            {setup?.runtime === "python" && setup.useVenv !== false && "（Python 独立 .venv 虚拟环境）"}
+          </p>
+          <div className="field">
+            <label htmlFor="gallery-setup-run-cmd">依赖安装命令（可临时修改，如附加国内镜像源）</label>
+            <input
+              id="gallery-setup-run-cmd"
+              className="gallery-command-input"
+              disabled={running}
+              value={command}
+              onChange={(e) => setCommand(e.target.value)}
+            />
+          </div>
+          {running && (
+            <div className="gallery-setup-progress-box">
+              <div className="gallery-setup-progress-head">
+                <span><Loader2 size={14} className="spinning" /><strong>{activeProgress?.message || "正在安装依赖…"}</strong></span>
+                {activeProgress?.elapsedMs !== undefined && (
+                  <span className="gallery-package-hint">{Math.max(1, Math.round(activeProgress.elapsedMs / 1000))}s</span>
+                )}
+              </div>
+              {displayLog && <pre ref={logRef} className="gallery-setup-log"><code>{displayLog}</code></pre>}
+            </div>
+          )}
+          {!running && doneOk && (
+            <div className="gallery-package-success" style={{ flexDirection: "column" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <CheckCircle2 size={15} /><strong>依赖安装成功，作品已就绪</strong>
+              </div>
+              {displayLog && <pre ref={logRef} className="gallery-setup-log"><code>{displayLog}</code></pre>}
+            </div>
+          )}
+          {!running && error && (
+            <div className="gallery-package-error" style={{ flexDirection: "column" }}>
+              <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <div>
+                  <strong>依赖安装失败</strong>
+                  <div>{error}</div>
+                </div>
+              </div>
+              {displayLog && <pre ref={logRef} className="gallery-setup-log is-error"><code>{displayLog}</code></pre>}
+            </div>
+          )}
+        </div>
+
+        <footer className="gallery-package-footer">
+          {running ? (
+            <button type="button" className="secondary-button" disabled={cancelling} onClick={handleCancel}>
+              {cancelling ? "正在取消…" : "取消安装"}
+            </button>
+          ) : (
+            <button type="button" className="secondary-button" onClick={onClose}>{doneOk ? "完成" : "关闭"}</button>
+          )}
+          <button type="button" className="primary-button" disabled={running || !command.trim()} onClick={handleStart}>
+            {running ? <><Loader2 size={13} className="spinning" />正在安装…</> : <><Download size={13} />{error || doneOk ? "重新安装依赖" : "开始安装依赖"}</>}
           </button>
         </footer>
       </div>

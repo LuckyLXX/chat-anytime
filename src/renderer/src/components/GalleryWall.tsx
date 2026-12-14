@@ -1,9 +1,10 @@
-import { AppWindow, Cat, Database, FolderOpen, FolderSearch, GitFork, Hammer, LayoutGrid, Loader2, PackagePlus, PanelRight, Pencil, Pin, Play, Plus, Search, Server, Share2, Sparkles, Store, Tag, Trash2, Upload, X } from "lucide-react";
+import { AppWindow, Cat, Database, FolderOpen, FolderSearch, GitFork, Hammer, LayoutGrid, Loader2, Package, PackagePlus, PanelRight, Pencil, Pin, Play, Plus, Search, Server, Share2, Sparkles, Store, Tag, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
 import { GALLERY_CAPABILITY_LABELS, GALLERY_KIND_LABELS, GALLERY_PANEL_MODE_LABELS, galleryPanelServiceRunError, galleryServiceLive, galleryServiceOwnership, isManagedGalleryApp, panelMode, workspaceLabel, type GalleryApp, type GalleryKind, type GalleryServiceRecord } from "../../../shared/gallery";
 import type { GalleryImportInspectResult } from "../../../shared/gallery-package";
 import { GalleryServiceBadge, GalleryServicesBoard } from "./GalleryServicesBoard";
 import { GalleryMarketPane } from "./GalleryMarketPane";
+import { GallerySetupDialog } from "./GalleryPackageDialogs";
 import { workspaceKey } from "../lib/session-groups";
 
 /**
@@ -151,12 +152,13 @@ function panelServiceTag(app: GalleryApp): { label: string; title: string } | un
   };
 }
 
-function GalleryCard({ app, workspace, runningServices, starting, activeTag, onSelectTag, onRun, onDevelop, onReveal, onRemove, onData, onEdit, onTogglePin, onShare, onFork }: {
+function GalleryCard({ app, workspace, runningServices, starting, activeTag, onSelectTag, onRun, onDevelop, onReveal, onRemove, onData, onEdit, onTogglePin, onShare, onFork, onSetup }: {
   app: GalleryApp;
   runningServices: number;
   starting: boolean;
   activeTag?: string;
   onSelectTag(tag: string): void;
+  onSetup?(app: GalleryApp): void;
 } & Omit<GalleryWallProps, "apps" | "onPublish" | "onImportPackage" | "onMarketPreparedInstall" | "initialTab" | "services" | "onOpenServicePage" | "onStopService" | "onRestartService" | "onStopAllServices" | "startingAppIds">): ReactNode {
   const thumb = useThumb(app);
   const isBuiltin = app.builtin === true;
@@ -274,6 +276,14 @@ function GalleryCard({ app, workspace, runningServices, starting, activeTag, onS
             <Sparkles size={10} />底座能力 · {app.capabilities.map((cap) => GALLERY_CAPABILITY_LABELS[cap]).join(" / ")}
           </span>
         )}
+        {isManaged && app.package?.setup?.command && (app.package.setupStatus === "failed" || app.package.setupStatus === "skipped") && (
+          <span
+            className={`gallery-card-setup-badge${app.package.setupStatus === "failed" ? " is-failed" : ""}`}
+            title={app.package.setupStatus === "failed" ? (app.package.setupError || "上次依赖安装失败，点击「依赖」可查看日志并重试") : "导入时已跳过依赖安装，点击「依赖」可手动安装"}
+          >
+            <Package size={10} />{app.package.setupStatus === "failed" ? "依赖安装失败" : "尚未安装依赖"}
+          </span>
+        )}
         <div className="gallery-card-actions">
           <button type="button" className="primary-button" data-control="gallery-run" title={runTitle} disabled={starting} onClick={() => onRun(app)}>
             {starting ? <><Loader2 size={13} className="spinning" />启动中…</> : <><Play size={13} />{app.kind === "panel" ? "运行 / 重新加载" : "运行"}</>}
@@ -283,6 +293,9 @@ function GalleryCard({ app, workspace, runningServices, starting, activeTag, onS
           )}
           {(isManaged || isBuiltin) && onFork && (
             <button type="button" title="复制到自定义工作目录转为本地作品，方便用 AI 二次开发" onClick={() => onFork(app)}><GitFork size={13} />派生</button>
+          )}
+          {isManaged && app.package?.setup?.command && onSetup && (
+            <button type="button" title={`安装或重装作品依赖（${app.package.setup.command}）`} onClick={() => onSetup(app)}><Package size={13} />依赖</button>
           )}
           {/* 数据入口只给面板：file / server 作品的存储不在作品自己的 origin 上（每次运行都是另一个端口）。 */}
           {!isBuiltin && app.kind === "panel" && (
@@ -306,6 +319,7 @@ export function GalleryWall({ apps, workspace, embedded = false, services, start
   const [currentWorkspaceOnly, setCurrentWorkspaceOnly] = useState(false);
   const [sortMode, setSortMode] = useState<GallerySortMode>("default");
   const [selectedTag, setSelectedTag] = useState<string>();
+  const [setupTarget, setSetupTarget] = useState<GalleryApp>();
 
   const liveCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -602,11 +616,18 @@ export function GalleryWall({ apps, workspace, embedded = false, services, start
                   onTogglePin={onTogglePin}
                   onShare={onShare}
                   onFork={onFork}
+                  onSetup={(target) => setSetupTarget(target)}
                 />
               ))}
             </div>
           )}
         </>
+      )}
+      {setupTarget && (
+        <GallerySetupDialog
+          app={apps.find((item) => item.id === setupTarget.id) ?? setupTarget}
+          onClose={() => setSetupTarget(undefined)}
+        />
       )}
     </div>
   );

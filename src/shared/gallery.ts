@@ -132,6 +132,50 @@ export type GalleryAppSource = "local" | "imported" | "market";
 
 export const GALLERY_APP_SOURCES: readonly GalleryAppSource[] = ["local", "imported", "market"];
 
+/** 依赖安装目标运行时类型：python 时平台默认自动创建隔离 `.venv`。 */
+export type GallerySetupRuntime = "node" | "python" | "custom";
+
+export const GALLERY_SETUP_RUNTIMES: readonly GallerySetupRuntime[] = ["node", "python", "custom"];
+
+export const GALLERY_SETUP_DEFAULT_TIMEOUT_SEC = 300;
+export const GALLERY_SETUP_MIN_TIMEOUT_SEC = 30;
+export const GALLERY_SETUP_MAX_TIMEOUT_SEC = 900;
+
+/** 作品包安装期依赖安装声明（如 npm install / pip install）。 */
+export interface GalleryWorkSetup {
+  /** 安装命令（在作品根目录执行，支持相对路径与 `${APP_DIR}`）。 */
+  command: string;
+  /** 运行时类型（缺省 custom；python 时默认启用隔离 `.venv`）。 */
+  runtime?: GallerySetupRuntime;
+  /** 仅 runtime="python" 生效：是否在作品目录创建并使用 `.venv`（缺省 true）。 */
+  useVenv?: boolean;
+  /** 单次安装超时秒数（缺省 300，范围 30..900）。 */
+  timeoutSec?: number;
+}
+
+export type GallerySetupStatus = "ok" | "failed" | "skipped";
+
+/** 归一化作品包依赖安装配置（无有效命令返回 undefined）。 */
+export function normalizeGalleryWorkSetup(value: unknown): GalleryWorkSetup | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const command = trimmed(raw.command);
+  if (!command) return undefined;
+  const out: GalleryWorkSetup = { command: command.slice(0, 600) };
+  const runtime = trimmed(raw.runtime);
+  if (runtime === "node" || runtime === "python" || runtime === "custom") {
+    out.runtime = runtime;
+  }
+  if (out.runtime === "python" && typeof raw.useVenv === "boolean") {
+    out.useVenv = raw.useVenv;
+  }
+  const timeoutSec = finite(raw.timeoutSec);
+  if (timeoutSec !== undefined) {
+    out.timeoutSec = Math.round(clamp(timeoutSec, GALLERY_SETUP_MIN_TIMEOUT_SEC, GALLERY_SETUP_MAX_TIMEOUT_SEC));
+  }
+  return out;
+}
+
 /** 托管/分发元数据（仅 imported / market 作品存在）。 */
 export interface GalleryPackageMeta {
   /** 作品包稳定标识（同作品覆盖升级与市场安装态匹配的键）。 */
@@ -146,6 +190,12 @@ export interface GalleryPackageMeta {
   sha256?: string;
   /** 安装或最后升级时间戳。 */
   installedAt: number;
+  /** 作品声明的安装期依赖安装配置（便于后续一键重装依赖）。 */
+  setup?: GalleryWorkSetup;
+  /** 最近一次依赖安装状态（ok / failed / skipped）。 */
+  setupStatus?: GallerySetupStatus;
+  /** 最近一次依赖安装失败摘要。 */
+  setupError?: string;
 }
 
 export function galleryAppSource(app: Pick<GalleryApp, "source" | "builtin">): GalleryAppSource {
@@ -571,6 +621,14 @@ function normalizeGalleryPackageMeta(value: unknown): GalleryPackageMeta | undef
   if (marketBaseUrl) meta.marketBaseUrl = marketBaseUrl;
   const sha256 = trimmed(raw.sha256);
   if (sha256 && /^[a-f0-9]{64}$/iu.test(sha256)) meta.sha256 = sha256.toLowerCase();
+  const setup = normalizeGalleryWorkSetup(raw.setup);
+  if (setup) meta.setup = setup;
+  const setupStatus = trimmed(raw.setupStatus);
+  if (setupStatus === "ok" || setupStatus === "failed" || setupStatus === "skipped") {
+    meta.setupStatus = setupStatus;
+  }
+  const setupError = trimmed(raw.setupError);
+  if (setupError) meta.setupError = setupError.slice(0, 600);
   return meta;
 }
 
