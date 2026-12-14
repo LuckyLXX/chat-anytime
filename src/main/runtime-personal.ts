@@ -1,17 +1,22 @@
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename } from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { peekProjectMemoryTitles } from "./memory-store.js";
+import {
+  probeWorkspaceProfile,
+  renderCompactWorkspaceProfile,
+  renderWorkspaceProfile
+} from "./personal-workspace-profile.js";
 import type {
   AccessMode,
   AgentProfile,
   AutomationRunRecord,
+  PersonalDispatchIntelAgent,
   PersonalDispatchRoute,
   PersonalModeSettings,
   PersonalWorkerOutcome
 } from "../shared/protocol.js";
 import {
+  normalizePersonalWorkspaceKey,
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE
@@ -144,12 +149,20 @@ export interface PersonalRosterWorkspace {
   name: string;
   path: string;
   exists: boolean;
-  /** 轻量项目简介（自动提取 package.json / .pidesktop/memory / AGENTS.md，带轻量缓存）。 */
+  /** 轻量项目画像完整文本（技术栈 + 一句话 + 约束 + 项目记忆，≤ 200 字）。 */
   summary?: string;
-  /** 最近在此工作区活跃过的专业助手 id。 */
-  recentAgentId?: string;
-  /** 最近在此工作区活跃过的专业助手名称。 */
-  recentAgentName?: string;
+  /** 精简项目画像文本（仅技术栈 + 一句话，供精简视图单行使用）。 */
+  compactSummary?: string;
+  /** 该工作区常用助手 Top 3（带时间衰减使用次数、成功率与退单熔断标记）。 */
+  topAgents?: PersonalDispatchIntelAgent[];
+  /** 近 14 天高频改动目录 Top 3。 */
+  hotDirs?: string[];
+  /** 近期成功完成任务名（最多 3 条）。 */
+  recentTasks?: string[];
+  /** 近 30 天退单/权限拦截避坑提示（最多 2 条）。 */
+  notes?: string[];
+  /** 衰减后总活跃度（uses 之和），用于工作区排序。 */
+  activity?: number;
 }
 
 /** 从角色的工具与扩展开关推导精简能力标签，供总控按需匹配任务类型。 */
@@ -166,98 +179,87 @@ export function summarizeAgentCapabilities(agent: Pick<AgentProfile, "tools" | "
   return caps;
 }
 
-const WORKSPACE_SUMMARY_TTL_MS = 60_000;
-const workspaceSummaryCache = new Map<string, { value: string | undefined; expiresAt: number }>();
-
-function readPrefixUtf8(filePath: string, maxBytes: number): string | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(filePath, "r");
-    const buffer = Buffer.alloc(maxBytes);
-    const bytesRead = readSync(fd, buffer, 0, maxBytes, 0);
-    return bytesRead > 0 ? buffer.toString("utf8", 0, bytesRead) : undefined;
-  } catch {
-    return undefined;
-  } finally {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-}
-
 function clipText(text: string, maxLen: number): string {
   const collapsed = text.replace(/\s+/gu, " ").trim();
   if (!collapsed) return "";
   return collapsed.length > maxLen ? `${collapsed.slice(0, maxLen - 1)}…` : collapsed;
 }
 
-function readPackageSummary(workspacePath: string): string | undefined {
-  try {
-    const raw = readFileSync(join(workspacePath, "package.json"), "utf8");
-    const parsed = JSON.parse(raw) as { name?: unknown; description?: unknown };
-    const pkgName = typeof parsed.name === "string" ? parsed.name.trim() : "";
-    const desc = typeof parsed.description === "string" ? parsed.description.trim() : "";
-    if (pkgName && desc) return clipText(`${pkgName} — ${desc}`, 90);
-    if (desc) return clipText(desc, 90);
-    if (pkgName) return clipText(`pkg:${pkgName}`, 50);
-    return undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function readProjectMemoryTitles(workspacePath: string): string[] {
-  return peekProjectMemoryTitles(workspacePath, 4).map((title) => clipText(title, 26));
-}
-
-function readAgentsMdLead(workspacePath: string): string | undefined {
-  const head = readPrefixUtf8(join(workspacePath, "AGENTS.md"), 1500);
-  if (!head) return undefined;
-  const lines = head.split(/\r?\n/u);
-  for (const rawLine of lines) {
-    const line = rawLine.replace(/^>\s*/u, "").trim();
-    if (!line || line.startsWith("#") || line.startsWith("---") || line.startsWith("<!--")) continue;
-    const cleaned = line.replace(/\*\*/gu, "").replace(/`/gu, "").trim();
-    if (cleaned.length >= 6) return clipText(cleaned, 85);
-  }
-  return undefined;
-}
-
 /**
- * 轻量提取工作区项目画像（package.json 名称/描述 + .pidesktop/memory 主题标题 + AGENTS.md 首句），
- * 带 60s 内存缓存，避免高频 `roster_list` 重复扫盘。
+ * 轻量提取工作区项目画像（L1 多语言清单 + AGENTS.md/README 一句话与硬约束 + .pidesktop/memory），
+ * 带指纹 + TTL 内存缓存，避免高频 `roster_list` 重复扫盘。
  */
 export function inspectWorkspaceSummary(
   workspacePath: string,
   options: { now?: number; ttlMs?: number; bypassCache?: boolean } = {}
 ): string | undefined {
-  const resolved = resolve(workspacePath);
-  const key = resolved.toLowerCase();
-  const now = options.now ?? Date.now();
-  const ttlMs = options.ttlMs ?? WORKSPACE_SUMMARY_TTL_MS;
-  if (!options.bypassCache) {
-    const cached = workspaceSummaryCache.get(key);
-    if (cached && cached.expiresAt > now) return cached.value;
-  }
+  return renderWorkspaceProfile(probeWorkspaceProfile(workspacePath, options));
+}
 
+/** 提取精简工作区画像（技术栈 + 一句话），复用同一份 L1 指纹缓存。 */
+export function inspectWorkspaceCompactSummary(
+  workspacePath: string,
+  options: { now?: number; ttlMs?: number; bypassCache?: boolean } = {}
+): string | undefined {
+  return renderCompactWorkspaceProfile(probeWorkspaceProfile(workspacePath, options));
+}
+
+function formatCompactTopAgents(agents?: readonly PersonalDispatchIntelAgent[]): string {
+  if (!agents || agents.length === 0) return "";
+  const items = agents.slice(0, 2).map((agent) => {
+    const bits = [`${Math.max(1, Math.round(agent.uses))}次`];
+    if (agent.rate !== undefined) bits.push(`${Math.round(agent.rate * 100)}%`);
+    if (agent.warn === "handback") bits.push("⚠");
+    return `${agent.id}(${bits.join("·")})`;
+  });
+  return `常用:${items.join("/")}`;
+}
+
+function formatCompactWorkspaceLine(ws: PersonalRosterWorkspace): string {
+  const prefix = `- ${ws.name}：${ws.path}${ws.exists ? "" : "（目录不存在）"}`;
+  const agentsPart = formatCompactTopAgents(ws.topAgents);
+  const rawProfile = ws.compactSummary ?? ws.summary ?? "";
+  const maxBracketChars = Math.max(28, 90 - prefix.length - 3);
   const parts: string[] = [];
-  const pkg = readPackageSummary(resolved);
-  if (pkg) parts.push(pkg);
-  const memTitles = readProjectMemoryTitles(resolved);
-  if (memTitles.length > 0) parts.push(`记忆:${memTitles.join("/")}`);
-  if (!pkg) {
-    const agentsLead = readAgentsMdLead(resolved);
-    if (agentsLead) parts.push(agentsLead);
+  if (rawProfile) {
+    const profileBudget = agentsPart
+      ? Math.max(12, maxBracketChars - agentsPart.length - 3)
+      : maxBracketChars;
+    const clippedProfile = clipText(rawProfile, profileBudget);
+    if (clippedProfile) parts.push(clippedProfile);
   }
-  const value = parts.length > 0 ? clipText(parts.join("；"), 160) : undefined;
-  if (!options.bypassCache) {
-    if (workspaceSummaryCache.size >= 128) {
-      const oldestKey = workspaceSummaryCache.keys().next().value;
-      if (oldestKey !== undefined) workspaceSummaryCache.delete(oldestKey);
-    }
-    workspaceSummaryCache.set(key, { value, expiresAt: now + ttlMs });
+  if (agentsPart) parts.push(agentsPart);
+  if (parts.length === 0) return prefix;
+  const bracket = clipText(parts.join(" · "), Math.max(maxBracketChars, agentsPart.length + 15));
+  return `${prefix} [${bracket}]`;
+}
+
+function formatExpandedWorkspaceBlock(ws: PersonalRosterWorkspace): string[] {
+  const block: string[] = [];
+  block.push(`[${ws.name}] ${ws.path}${ws.exists ? "" : "（目录不存在）"}`);
+  if (ws.summary) block.push(`画像：${clipText(ws.summary, 140)}`);
+  if (ws.hotDirs && ws.hotDirs.length > 0) block.push(`近期热区：${ws.hotDirs.slice(0, 3).join(" · ")}`);
+  if (ws.recentTasks && ws.recentTasks.length > 0) block.push(`近期任务：${ws.recentTasks.slice(0, 3).join(" / ")}`);
+  if (ws.topAgents && ws.topAgents.length > 0) {
+    block.push("常用助手：");
+    ws.topAgents.slice(0, 3).forEach((agent, index) => {
+      const stats: string[] = [`${Math.max(1, Math.round(agent.uses))}次`];
+      if (agent.warn === "handback") {
+        stats.push("⚠近期退单");
+      } else if (agent.rate !== undefined) {
+        stats.push(`成功${Math.round(agent.rate * 100)}%`);
+      } else {
+        stats.push(agent.hint === "workbench" ? "工作台常用" : "样本少");
+      }
+      block.push(`  ${index + 1}. ${agent.id}（${agent.name}）${stats.join(" · ")}`);
+    });
   }
-  return value;
+  if (ws.notes && ws.notes.length > 0) {
+    block.push(`避坑：${clipText(ws.notes.slice(0, 2).join("；"), 105)}`);
+  }
+  const joined = block.join("\n");
+  if (joined.length <= 350) return block;
+  return [`${joined.slice(0, 349)}…`];
 }
 
 export type PersonalFollowupMode = "followUp" | "steer";
@@ -344,9 +346,32 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         const agents = keyword
           ? allAgents.filter((a) => `${a.id} ${a.name} ${a.description} ${a.boundWorkspace ?? ""} ${(a.capabilities ?? []).join(" ")} ${(a.skills ?? []).join(" ")} ${(a.recentTasks ?? []).join(" ")}`.toLowerCase().includes(keyword))
           : allAgents;
-        const workspaces = keyword
-          ? allWorkspaces.filter((w) => `${w.name} ${w.path} ${w.summary ?? ""} ${w.recentAgentName ?? ""} ${w.recentAgentId ?? ""}`.toLowerCase().includes(keyword))
+        const workspacesMatched = keyword
+          ? allWorkspaces.filter((w) => [
+              w.name,
+              w.path,
+              w.summary ?? "",
+              w.compactSummary ?? "",
+              ...(w.topAgents ?? []).map((a) => `${a.id} ${a.name}`),
+              ...(w.hotDirs ?? []),
+              ...(w.recentTasks ?? []),
+              ...(w.notes ?? [])
+            ].join(" ").toLowerCase().includes(keyword))
           : allWorkspaces;
+        const routeOrder = new Map<string, number>();
+        allRoutes.forEach((route, idx) => {
+          const k = normalizePersonalWorkspaceKey(route.workspace);
+          if (!routeOrder.has(k)) routeOrder.set(k, idx);
+        });
+        const workspaces = workspacesMatched.slice().sort((a, b) => {
+          const aRoute = routeOrder.get(normalizePersonalWorkspaceKey(a.path));
+          const bRoute = routeOrder.get(normalizePersonalWorkspaceKey(b.path));
+          if (aRoute !== undefined && bRoute !== undefined) return aRoute - bRoute;
+          if (aRoute !== undefined) return -1;
+          if (bRoute !== undefined) return 1;
+          return (b.activity ?? 0) - (a.activity ?? 0);
+        });
+        const expandedWorkspaceView = Boolean(keyword) && workspaces.length > 0 && workspaces.length <= 3;
         const lines: string[] = [];
         if (routes.length > 0) {
           lines.push(`项目路由表（最高优先级，命中别名/关键词直接按此派单，共 ${routes.length} 条）：`);
@@ -388,17 +413,19 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         lines.push(`已知工作区（${workspaces.length}）：`);
         if (workspaces.length === 0) {
           lines.push("- 无匹配工作区");
+        } else if (expandedWorkspaceView) {
+          workspaces.forEach((ws, idx) => {
+            if (idx > 0) lines.push("");
+            lines.push(...formatExpandedWorkspaceBlock(ws));
+          });
         } else {
           for (const ws of workspaces) {
-            const extras = [
-              ws.summary ? `简介:${ws.summary}` : "",
-              ws.recentAgentName ? `最近负责:${ws.recentAgentName}${ws.recentAgentId ? ` (${ws.recentAgentId})` : ""}` : ""
-            ].filter(Boolean);
-            lines.push(`- ${ws.name}：${ws.path}${ws.exists ? "" : "（目录不存在）"}${extras.length ? ` [${extras.join(" · ")}]` : ""}`);
+            lines.push(formatCompactWorkspaceLine(ws));
           }
         }
         lines.push("");
         lines.push(`后台派发默认权限上限：${ctx.workerAccessMode()}（只可降权不可提权；高风险命令走审批回传）。`);
+        lines.push("常用=派单+工作台使用按时间衰减；成功率=验收通过/(通过+打回+退单)。");
         return {
           content: [{ type: "text", text: lines.join("\n") }],
           details: { routeCount: routes.length, agentCount: agents.length, workspaceCount: workspaces.length }
@@ -568,6 +595,8 @@ export interface PersonalWorkerReportPayload {
   humanQuestion?: string;
   questionOptions?: string[];
   handbackReason?: string;
+  /** 显式声明的核心交付物相对路径或预览链接（最多 8 项，UI 置顶高亮）。 */
+  deliverables?: string[];
 }
 
 /**
@@ -594,7 +623,8 @@ export function buildPersonalWorkerReportTool(
       summary: Type.String({ description: "简明事实摘要（结论、已验证证据或剩余阻塞）" }),
       human_question: Type.Optional(Type.String({ description: "需用户拍板的单一具体问题（会直接推送到抽屉与 IM）" })),
       question_options: Type.Optional(Type.Array(Type.String(), { description: "可选 2–4 个快捷选项" })),
-      handback_reason: Type.Optional(Type.String({ description: "state=handback 时必填：说明为何不属当前工作区/助手范围" }))
+      handback_reason: Type.Optional(Type.String({ description: "state=handback 时必填：说明为何不属当前工作区/助手范围" })),
+      deliverables: Type.Optional(Type.Array(Type.String(), { description: "可选核心交付物相对路径或预览链接（最多 8 项，总控界面置顶高亮）" }))
     }),
     execute: async (_id, params) => {
       const raw = params as {
@@ -603,6 +633,7 @@ export function buildPersonalWorkerReportTool(
         human_question?: unknown;
         question_options?: unknown;
         handback_reason?: unknown;
+        deliverables?: unknown;
       };
       const state = raw.state;
       if (state !== "ready" && state !== "partial" && state !== "blocked" && state !== "dropped" && state !== "handback") {
@@ -621,12 +652,20 @@ export function buildPersonalWorkerReportTool(
       if (state === "handback" && !handbackReason) {
         throw new Error("state=handback 时必须提供 handback_reason");
       }
+      const deliverables = Array.isArray(raw.deliverables)
+        ? [...new Set(
+            raw.deliverables
+              .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+              .map((item) => item.trim().slice(0, 300))
+          )].slice(0, 8)
+        : undefined;
       const payload: PersonalWorkerReportPayload = {
         state,
         summary: summary.slice(0, 1200),
         ...(humanQuestion ? { humanQuestion: humanQuestion.slice(0, 500) } : {}),
         ...(questionOptions && questionOptions.length > 0 ? { questionOptions } : {}),
-        ...(handbackReason ? { handbackReason: handbackReason.slice(0, 300) } : {})
+        ...(handbackReason ? { handbackReason: handbackReason.slice(0, 300) } : {}),
+        ...(deliverables && deliverables.length > 0 ? { deliverables } : {})
       };
       await onReport(payload);
       const replyText = payload.humanQuestion

@@ -286,6 +286,9 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(protocol).toContain("personal?: PersonalModeSettings;");
     expect(protocol).toContain('type: "personal.save"');
     expect(protocol).toContain('type: "personal.settings"');
+    expect(protocol).toContain('type: "personal.intel.get"');
+    expect(protocol).toContain('type: "personal.intel.reset"');
+    expect(protocol).toContain('type: "personal.intel"');
     expect(protocol).toContain('type: "im.proactive"');
     expect(settings).toContain("personal: normalizePersonalSettings(source.personal)");
     expect(rollback).toContain("restored.personal = structuredClone(live.personal)");
@@ -315,6 +318,9 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain('case "automation.run.retry":');
     expect(runtime).toContain("buildPersonalWorkerReportTool");
     expect(runtime).toContain("createPersonalReliabilityStore");
+    expect(runtime).toContain("createPersonalDispatchIntelStore");
+    expect(runtime).toContain('case "personal.intel.get":');
+    expect(runtime).toContain('case "personal.intel.reset":');
     expect(runtime).toContain("preparePersonalWorktree");
     expect(runtime).toContain("automationRunSessions.get(command.taskId)");
     expect(runtime).toContain("live.session.prompt(injectedText, { streamingBehavior: mode })");
@@ -329,11 +335,16 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("resolvePersonalReworkAccessMode(settings?.personal");
     expect(runtime).toContain("live.accessModeOverride = task.accessMode;");
     expect(runtime).toContain("options.alreadyDeliveredUrgent");
+    expect(runtime).toContain("mergeRunDeliverables(");
   });
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {
+    const drawer = readFileSync(join(process.cwd(), "src/renderer/src/components/PersonalModeDrawer.tsx"), "utf8");
+    const conversation = readFileSync(join(process.cwd(), "src/renderer/src/ConversationPane.tsx"), "utf8");
+    const artifactPreview = readFileSync(join(process.cwd(), "src/renderer/src/components/ArtifactPreview.tsx"), "utf8");
     expect(store).toContain('case "personal.settings":');
     expect(store).toContain('case "personal.status":');
+    expect(store).toContain('case "personal.intel":');
     expect(store).toContain("request.principal.dispatch?.replySessionId === sessionId");
     expect(app).toContain("<PersonalModeDrawer");
     expect(app).toContain("<PersonalSettings");
@@ -348,5 +359,13 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(app).toContain('type: "personal.callbacks.flush"');
     expect(app).toContain('data-pane="personal-batch-banner"');
     expect(app).toContain('type: "automation.session.open"');
+    // 总控原地交付物预览闭环：回执交付条 + 任务卡内联交付芯片 + 报告/Diff 预览 + 返回任务流切换
+    expect(app).toContain("openRunFileDiff");
+    expect(app).toContain("openRunReportPreview");
+    expect(app).toContain("openDeliverableUrl");
+    expect(drawer).toContain("personal-run-deliverables");
+    expect(conversation).toContain("task-callback-deliverables-strip");
+    expect(artifactPreview).toContain('type: "report"');
+    expect(artifactPreview).toContain("onBackToDrawer");
   });
 });

@@ -4,10 +4,12 @@ import type {
   AgentProfile,
   AutomationQueueState,
   AutomationRunRecord,
+  ChatMessage,
   DivBubbleMode,
   ImChannelConfig,
   ImSettings,
   ImStatus,
+  MessageBlock,
   PermissionRequest,
   PersonalCallbackPolicy,
   PersonalDispatchRoute,
@@ -877,4 +879,18 @@ export function classifyPersonalDrawerState(input: {
     needsMeCount,
     healthIssues
   };
+}
+
+/** 从后台运行转写记录提取最后一条非空 assistant 正文 Markdown，供总控原地渲染完整报告。 */
+export function extractRunFinalReportMarkdown(messages: readonly ChatMessage[] | undefined): string | undefined {
+  if (!messages || messages.length === 0) return undefined;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i]!;
+    if (msg.role !== "assistant") continue;
+    const texts = msg.blocks
+      .filter((block): block is Extract<MessageBlock, { type: "text" }> => block.type === "text" && block.text.trim().length > 0)
+      .map((block) => block.text.trim());
+    if (texts.length > 0) return texts.join("\n\n");
+  }
+  return undefined;
 }

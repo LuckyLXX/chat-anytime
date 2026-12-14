@@ -123,8 +123,22 @@ describe("runtime-personal", () => {
         { id: "researcher", name: "研究助手", description: "负责调研与文档", capabilities: ["只读检索", "浏览器"] }
       ],
       listWorkspaces: () => [
-        { name: "pay-svc", path: "D:/Projects/pay-svc", exists: true, summary: "pay-svc — 支付微服务", recentAgentId: "coder", recentAgentName: "代码助手" },
-        { name: "docs", path: "D:/Projects/docs", exists: true }
+        {
+          name: "pay-svc",
+          path: "D:/Projects/pay-svc",
+          exists: true,
+          summary: "Node｜支付微服务｜约束:改动前跑 npm test",
+          compactSummary: "Node｜支付微服务",
+          topAgents: [
+            { id: "coder", name: "代码助手", uses: 12, rate: 0.92 },
+            { id: "qa", name: "测试助手", uses: 2, warn: "handback" }
+          ],
+          hotDirs: ["src/auth", "src/ledger"],
+          recentTasks: ["修复登录单测", "优化对账脚本"],
+          notes: ["「前端页面不在此仓」"],
+          activity: 14
+        },
+        { name: "docs", path: "D:/Projects/docs", exists: true, summary: "文档库｜技术方案归档", compactSummary: "文档库｜技术方案归档", activity: 3 }
       ],
       workerAccessMode: () => "workspace",
       findRun: ({ runId, taskId }) => (runId === "run-1" || taskId === "task-1" || (!runId && !taskId)) ? SAMPLE_RUN : undefined,
@@ -149,11 +163,22 @@ describe("runtime-personal", () => {
     expect(rosterText).toContain("能力:代码读写/终端");
     expect(rosterText).toContain("技能:code-review/git-workflow");
     expect(rosterText).toContain("近期任务:修复登录单测");
-    expect(rosterText).toContain("D:/Projects/pay-svc");
-    expect(rosterText).toContain("简介:pay-svc — 支付微服务");
-    expect(rosterText).toContain("最近负责:代码助手 (coder)");
+    expect(rosterText).toContain("[pay-svc] D:/Projects/pay-svc");
+    expect(rosterText).toContain("画像：Node｜支付微服务");
+    expect(rosterText).toContain("近期热区：src/auth · src/ledger");
+    expect(rosterText).toContain("1. coder（代码助手）12次 · 成功92%");
+    expect(rosterText).toContain("2. qa（测试助手）2次 · ⚠近期退单");
+    expect(rosterText).toContain("避坑：「前端页面不在此仓」");
+    expect(rosterText).toContain("常用=派单+工作台使用按时间衰减");
     expect(rosterText).not.toContain("研究助手");
     expect(rosterText).toContain("workspace");
+
+    // 无 filter 时切精简单行视图
+    const compactRoster = await call("roster_list", {});
+    const compactText = compactRoster.content[0]!.text;
+    expect(compactText).toContain("- pay-svc：D:/Projects/pay-svc [");
+    expect(compactText).toContain("常用:coder(12次·92%)/qa(2次·⚠)");
+    expect(compactText).not.toContain("近期热区：");
 
     const result = await call("task_result", { runId: "run-1" });
     expect(result.content[0]!.text).toContain("修复登录单测");
@@ -244,7 +269,7 @@ describe("runtime-personal", () => {
       memStore.close();
 
       const summary = inspectWorkspaceSummary(appDir, { bypassCache: true });
-      expect(summary).toContain("order-svc — 订单聚合服务");
+      expect(summary).toContain("Node｜订单聚合服务");
       expect(summary).toContain("订单状态机设计");
 
       const docDir = join(dir, "doc-only");
@@ -399,5 +424,54 @@ describe("runtime-personal", () => {
     expect(notice.text).toContain("修登录");
     expect(notice.text).toContain("跑集成测试");
     expect(notice.tone).toBe("neutral");
+  });
+
+  it("keeps 30-workspace unfiltered roster_list under 3.5k chars and sorts routed & active workspaces first", async () => {
+    const workspaces = Array.from({ length: 30 }, (_, i) => ({
+      name: `repo-${String(i + 1).padStart(2, "0")}`,
+      path: `D:/Work/repo-${String(i + 1).padStart(2, "0")}`,
+      exists: true,
+      summary: `Electron+React｜第 ${i + 1} 号核心业务系统与多端服务平台｜约束:必须运行单测`,
+      compactSummary: `Electron+React｜第 ${i + 1} 号核心业务系统与多端服务平台`,
+      topAgents: [
+        { id: "coder", name: "代码助手", uses: 10 + i, rate: 0.9 },
+        { id: "ui", name: "界面助手", uses: 4, rate: 0.75 }
+      ],
+      activity: i === 25 ? 99 : i
+    }));
+    const tools = buildPersonalTools({
+      listRoutes: () => [
+        { id: "r1", name: "置顶项目", aliases: ["top"], workspace: "D:/Work/repo-02", agentId: "coder" }
+      ],
+      listAgents: () => [{ id: "coder", name: "代码助手", description: "负责后端代码" }],
+      listWorkspaces: () => workspaces,
+      workerAccessMode: () => "workspace",
+      findRun: () => undefined,
+      followupTask: async () => ({ delivery: "queued", taskId: "t", taskName: "t" }),
+      cancelTask: () => ({ stopped: false, message: "" })
+    });
+    const rosterTool = tools.find((t) => t.name === "roster_list")!;
+    const out = await (rosterTool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>)("c1", {});
+    const text = out.content[0]!.text;
+    expect(text.length).toBeLessThanOrEqual(3_500);
+    // 路由命中（repo-02）排第一，其次按 activity 降序（repo-26 活跃度 99 排在 repo-01 前）
+    expect(text.indexOf("- repo-02：")).toBeLessThan(text.indexOf("- repo-26："));
+    expect(text.indexOf("- repo-26：")).toBeLessThan(text.indexOf("- repo-01："));
+  });
+
+  it("worker_report validates and passes through optional deliverables", async () => {
+    const reported: unknown[] = [];
+    const tool = buildPersonalWorkerReportTool((payload) => { reported.push(payload); });
+    const exec = tool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ details: unknown }>;
+    await exec("c1", {
+      state: "ready",
+      summary: "报告已生成",
+      deliverables: ["outputs/report.md", "http://localhost:5173", "outputs/report.md", "  "]
+    });
+    expect(reported).toEqual([{
+      state: "ready",
+      summary: "报告已生成",
+      deliverables: ["outputs/report.md", "http://localhost:5173"]
+    }]);
   });
 });

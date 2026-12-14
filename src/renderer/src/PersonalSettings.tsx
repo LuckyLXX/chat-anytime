@@ -2,13 +2,17 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode 
 import {
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   FolderOpen,
   ImagePlus,
   Layers,
   MessageSquarePlus,
+  Pin,
   Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   Route,
   Save,
@@ -24,6 +28,8 @@ import type {
   ImChannelConfig,
   ModelOption,
   PersonalCallbackPolicy,
+  PersonalDispatchIntelAgent,
+  PersonalDispatchIntelWorkspace,
   PersonalDispatchRoute,
   PersonalModeSettings,
   PersonalProactiveMode,
@@ -219,6 +225,7 @@ export function PersonalSettings({
 }: PersonalSettingsProps): ReactNode {
   const imStatus = useDesktopStore((state) => state.imStatus);
   const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
+  const personalIntel = useDesktopStore((state) => state.personalIntel);
   const personal = settings.personal;
   const personalEnabled = personal?.enabled === true;
 
@@ -226,8 +233,13 @@ export function PersonalSettings({
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [resettingThread, setResettingThread] = useState(false);
+  const [intelExpanded, setIntelExpanded] = useState(false);
+  const [intelLoading, setIntelLoading] = useState(false);
+  const [intelResetting, setIntelResetting] = useState(false);
+  const [pinnedNotice, setPinnedNotice] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | undefined>(undefined);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const routesSectionRef = useRef<HTMLDivElement>(null);
 
   async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>): Promise<void> {
     const file = event.target.files?.[0];
@@ -325,7 +337,7 @@ export function PersonalSettings({
     ? imChannels.filter((channel) => channel.id !== previewPrimaryChannel.id && channel.enabled)
     : [];
 
-  function addRoute(preset?: { name: string; workspace: string }): void {
+  function addRoute(preset?: { name: string; workspace: string; agentId?: string }): void {
     const id = `route-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setDraft((cur) => ({
       ...cur,
@@ -336,13 +348,65 @@ export function PersonalSettings({
           name: preset?.name ?? "",
           aliasesText: "",
           workspace: preset?.workspace ?? "",
-          agentId: "",
+          agentId: preset?.agentId ?? "",
           note: "",
           accessMode: "",
           worktreeIsolation: false
         }
       ]
     }));
+  }
+
+  async function requestIntel(): Promise<void> {
+    setIntelLoading(true);
+    try {
+      await window.piDesktop.send({ type: "personal.intel.get" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "读取派单偏好失败");
+    } finally {
+      setIntelLoading(false);
+    }
+  }
+
+  function toggleIntelSection(): void {
+    const next = !intelExpanded;
+    setIntelExpanded(next);
+    if (next) void requestIntel();
+  }
+
+  async function resetIntel(): Promise<void> {
+    setError(undefined);
+    setIntelResetting(true);
+    try {
+      await window.piDesktop.send({ type: "personal.intel.reset" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "重置学习数据失败");
+    } finally {
+      setIntelResetting(false);
+    }
+  }
+
+  function pinIntelWorkspaceAsRoute(item: PersonalDispatchIntelWorkspace): void {
+    const wsKey = normalizePersonalWorkspaceKey(item.workspace);
+    if (routedWorkspaceKeys.has(wsKey)) return;
+    const topAgent = item.topAgents[0];
+    const validAgentId = topAgent && selectableAgents.some((agent) => agent.id === topAgent.id)
+      ? topAgent.id
+      : undefined;
+    addRoute({
+      name: item.name,
+      workspace: item.workspace,
+      ...(validAgentId ? { agentId: validAgentId } : {})
+    });
+    setPinnedNotice(`已将「${item.name}」预填到上方项目路由表，请确认后点击右上角「保存配置」。`);
+    routesSectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+  }
+
+  function formatIntelAgentBadge(agent: PersonalDispatchIntelAgent): string {
+    const usesText = `${Math.max(1, Math.round(agent.uses))}次`;
+    if (agent.warn === "handback") return `${agent.name} · ${usesText} · ⚠近期退单`;
+    if (agent.rate !== undefined) return `${agent.name} · ${usesText} · 成功${Math.round(agent.rate * 100)}%`;
+    return `${agent.name} · ${usesText} · ${agent.hint === "workbench" ? "工作台常用" : "样本少"}`;
   }
 
   function updateRoute(routeId: string, patch: Partial<PersonalRouteDraft>): void {
@@ -603,7 +667,7 @@ export function PersonalSettings({
             </div>
 
             {/* 显式项目路由表 */}
-            <div className="personal-routes-block">
+            <div className="personal-routes-block" ref={routesSectionRef}>
               <div className="personal-scope-head">
                 <span className="personal-scope-title">
                   <Route size={13} />
@@ -998,6 +1062,109 @@ export function PersonalSettings({
               </button>
             </div>
           </div>
+        </section>
+
+        <section className="agent-card personal-intel-card" aria-label="已学习的派单偏好">
+          <div className="agent-card-head personal-intel-head">
+            <button
+              type="button"
+              className="personal-intel-toggle"
+              aria-expanded={intelExpanded}
+              onClick={toggleIntelSection}
+            >
+              {intelExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span className="personal-intel-toggle-copy">
+                <strong>已学习的派单偏好</strong>
+                <small>仅用于 roster_list 辅助排序，不自动改写项目路由表或权限；可随时重置</small>
+              </span>
+            </button>
+            {intelExpanded && (
+              <span className="agent-card-actions">
+                <button
+                  type="button"
+                  className="secondary-button compact-button"
+                  disabled={intelLoading}
+                  onClick={() => void requestIntel()}
+                >
+                  <RefreshCw size={12} />
+                  <span>刷新</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button compact-button personal-intel-reset-btn"
+                  disabled={intelResetting}
+                  onClick={() => void resetIntel()}
+                >
+                  <RotateCcw size={12} />
+                  <span>{intelResetting ? "重置中…" : "重置学习数据"}</span>
+                </button>
+              </span>
+            )}
+          </div>
+          {intelExpanded && (
+            <div className="agent-card-body personal-intel-body">
+              {pinnedNotice && (
+                <p className="personal-intel-notice" role="status">
+                  {pinnedNotice}
+                </p>
+              )}
+              {personalIntel === undefined ? (
+                <div className="personal-intel-empty">正在读取派单偏好…</div>
+              ) : personalIntel.length === 0 ? (
+                <div className="personal-intel-empty">
+                  暂无学习记录。随着日常工作台对话与后台派单验收累积，系统会自动按时间衰减整理各工作区的常用助手与避坑提示。
+                </div>
+              ) : (
+                <div className="personal-intel-list">
+                  {personalIntel.map((item) => {
+                    const alreadyRouted = routedWorkspaceKeys.has(normalizePersonalWorkspaceKey(item.workspace));
+                    return (
+                      <div key={item.workspace} className="personal-intel-item">
+                        <div className="personal-intel-item-head">
+                          <div className="personal-intel-item-title">
+                            <strong>{item.name}</strong>
+                            <code title={item.workspace}>{item.workspace}</code>
+                          </div>
+                          <button
+                            type="button"
+                            className="secondary-button compact-button personal-intel-pin-btn"
+                            disabled={alreadyRouted}
+                            title={alreadyRouted ? "该工作区已在上方项目路由表中" : "预填项目名称、路径与常用 Top1 助手到路由表（保存后生效）"}
+                            onClick={() => pinIntelWorkspaceAsRoute(item)}
+                          >
+                            <Pin size={12} />
+                            <span>{alreadyRouted ? "已在路由表" : "固定为项目路由"}</span>
+                          </button>
+                        </div>
+                        {item.summary && (
+                          <p className="personal-intel-summary">{item.summary}</p>
+                        )}
+                        {item.topAgents.length > 0 && (
+                          <div className="personal-intel-agents">
+                            <span className="personal-intel-label">常用助手：</span>
+                            {item.topAgents.map((agent) => (
+                              <span
+                                key={agent.id}
+                                className={`personal-intel-agent-pill${agent.warn === "handback" ? " is-warn" : ""}`}
+                              >
+                                {formatIntelAgentBadge(agent)}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        {item.notes && item.notes.length > 0 && (
+                          <p className="personal-intel-notes">
+                            <span className="personal-intel-label">避坑：</span>
+                            {item.notes.join("；")}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
         </section>
       </div>
     </div>

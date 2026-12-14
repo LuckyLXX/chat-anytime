@@ -4,7 +4,7 @@ import { readFile, readdir, realpath, rm, stat, unlink, writeFile } from "node:f
 import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from "node:path";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { Api, AssistantMessage, UserMessage, ImageContent, Model, Context, ModelsSimpleStreamOptions } from "@earendil-works/pi-ai";
+import type { Api, AssistantMessage, UserMessage, ImageContent, Model, Context, ModelsSimpleStreamOptions, Tool, ToolCall, ToolResultMessage, ThinkingContent, TextContent, JsonObject } from "@earendil-works/pi-ai";
 import {
   createAgentSession,
   createCodemodeExtension,
@@ -58,6 +58,7 @@ import type {
   MemoryOverviewLibrary,
   ModelOption,
   PermissionDecision,
+  PersonalDispatchIntelWorkspace,
   PersonalRuntimeStatus,
   PromptAttachment,
   ProviderModelSettings,
@@ -129,9 +130,11 @@ import {
   commitGalleryPackageImport,
   exportGalleryPackage,
   forkGalleryAppToDir,
+  GalleryPackageSetupError,
   inspectGalleryPackage,
   previewGalleryExport
 } from "./gallery-package.js";
+import { GallerySetupRunner } from "./gallery-setup-runner.js";
 import * as galleryMarketClient from "./gallery-market-client.js";
 import { isManagedGalleryApp } from "../shared/gallery.js";
 import {
@@ -183,7 +186,7 @@ import { COMMAND_NAME_PATTERN, type DiscoveredCommand } from "./command-catalog.
 import { createTodoStore, migrateLegacyTodoFile, type TodoStore } from "./todo-store.js";
 import { automationPathFor, deleteAutomation, normalizeAutomation, readAllAutomations, readAutomationConfig, recordAutomationRun, resolveAutomationAgent, toggleAutomation, upsertAutomation, writeAutomationConfig } from "./automation-store.js";
 import { appendAutomationRun, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
-import { diffWorkspaceDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
+import { diffWorkspaceDeliverables, mergeRunDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
 import { createAutomationScheduler, type AutomationScheduler, type AutomationTrigger } from "./automation-scheduler.js";
 import { buildAutomationTools, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
 import { buildAutomationReminderText } from "./automation-delivery.js";
@@ -218,6 +221,12 @@ import {
   type PersistedDispatchBatch,
   type PersonalReliabilityStore
 } from "./personal-reliability.js";
+import {
+  computeDispatchIntelSnapshot,
+  createPersonalDispatchIntelStore,
+  type PersonalDispatchIntelStore,
+  type WorkspaceDispatchIntel
+} from "./personal-dispatch-intel.js";
 import { cleanupPersonalWorktree, preparePersonalWorktree } from "./personal-worktree.js";
 import {
   formatWebhookPromptForDirectTask,
@@ -382,6 +391,19 @@ const automationWorkerReports = new Map<string, runtimePersonal.PersonalWorkerRe
 const automationActiveWorktrees = new Map<string, { path: string; branch?: string }>();
 /** Personal 运行态持久化可靠性存储（暂停态 / 活跃中断登记 / rework 持久化 / 回报 Outbox / 观察建议 / 批次汇聚）。 */
 let personalReliability: PersonalReliabilityStore | undefined;
+/** Personal 派单智能持久聚合存储（`<agentDir>/pidesktop-personal/dispatch-stats.json`）。 */
+let personalDispatchIntel: PersonalDispatchIntelStore | undefined;
+let dispatchIntelSnapshotCache:
+  | {
+      runs: AutomationRunRecord[];
+      sessions: SessionSummary[];
+      agents: AgentProfile[];
+      allowKey: string;
+      revision: number;
+      nowBucket: number;
+      map: Map<string, WorkspaceDispatchIntel>;
+    }
+  | undefined;
 let callbackOutboxTimer: ReturnType<typeof setInterval> | undefined;
 let urgentCallbackDebounceTimer: ReturnType<typeof setTimeout> | undefined;
 let callbackOutboxPumping = false;
@@ -918,7 +940,18 @@ let browserRequestSequence = 0;
 const BROWSER_RPC_TIMEOUT_MS = 120_000;
 const pendingBrowserRequests = new Map<string, { resolve: (result: BrowserAutomationResult) => void; timer: ReturnType<typeof setTimeout> }>();
 
-function requestBrowserAutomation(sessionKey: string, request: BrowserAutomationRequest, background = false): Promise<BrowserAutomationResult> {
+function workspaceForBrowserSession(sessionKey: string): string | undefined {
+  if (!sessionKey) return workspace || undefined;
+  const baseKey = sessionKey.split(":")[0] ?? sessionKey;
+  for (const record of liveSessions.values()) {
+    if (record.session.sessionId === sessionKey || record.session.sessionId === baseKey) {
+      return record.workspace || undefined;
+    }
+  }
+  return workspace || undefined;
+}
+
+function requestBrowserAutomation(sessionKey: string, request: BrowserAutomationRequest, background = false, explicitWorkspace?: string): Promise<BrowserAutomationResult> {
   return new Promise((resolve, reject) => {
     const requestId = `browser-rpc-${++browserRequestSequence}`;
     const timer = setTimeout(() => {
@@ -926,7 +959,15 @@ function requestBrowserAutomation(sessionKey: string, request: BrowserAutomation
       reject(new Error("浏览器操作超时（120 秒无响应），请重试"));
     }, BROWSER_RPC_TIMEOUT_MS);
     pendingBrowserRequests.set(requestId, { resolve, timer });
-    post({ type: "browser-automation.request", requestId, sessionKey, request, ...(background ? { background: true } : {}) });
+    const resolvedWorkspace = explicitWorkspace || workspaceForBrowserSession(sessionKey);
+    post({
+      type: "browser-automation.request",
+      requestId,
+      sessionKey,
+      request,
+      ...(background ? { background: true } : {}),
+      ...(resolvedWorkspace ? { workspace: resolvedWorkspace } : {})
+    });
   });
 }
 
@@ -1754,8 +1795,9 @@ function emitAutomation(): void {
   post({ type: "automation", tasks: automationTasks });
 }
 
-/** 广播自动化运行历史（全角色聚合，全量替换语义）。 */
+/** 广播自动化运行历史（全角色聚合，全量替换语义），并顺手触发派单智能终态增量摄入。 */
 function emitAutomationRuns(): void {
+  personalDispatchIntel?.ingestFinal(automationRuns, Date.now());
   post({ type: "automation-runs", runs: automationRuns });
 }
 
@@ -2500,7 +2542,29 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   automationRunAttempts.delete(task.id);
   automationReworkContexts.delete(task.id);
   personalReliability?.deleteReworkContext(task.id);
-  const changedFiles = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
+  const liveRunRecord = finalSessionId ? liveSessions.get(finalSessionId) : undefined;
+  const executionPaths: string[] = [];
+  if (liveRunRecord) {
+    for (const execution of liveRunRecord.executions.values()) {
+      if (execution.status !== "completed") continue;
+      if (execution.startedAt + 1_000 < startedAt) continue;
+      if (execution.changedFile?.relativePath) executionPaths.push(execution.changedFile.relativePath);
+      if (execution.changedFiles) {
+        for (const item of execution.changedFiles) executionPaths.push(item.relativePath);
+      }
+      if (isArtifactProducingTool(execution.name)) {
+        const produced = await collectProducedArtifacts(runWorkspace, execution.name, execution.args, execution.output, execution.startedAt);
+        for (const item of produced) executionPaths.push(item.relativePath);
+      }
+    }
+  }
+  const gitDeliverables = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
+  const { files: changedFiles, urls: declaredDeliverableUrls } = await mergeRunDeliverables({
+    workspace: runWorkspace,
+    gitDeliverables,
+    executionPaths,
+    declaredDeliverables: workerReport?.deliverables
+  });
   if (activeWorktree?.detached && task.gitTarget?.cleanupOnFinish !== false) {
     void cleanupPersonalWorktree(initialWorkspace, activeWorktree.path);
   }
@@ -2559,6 +2623,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     ...(effectiveReplyTo ? { reportedToPersonal: true } : {}),
     ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
     ...(changedFiles.length > 0 ? { changedFiles } : {}),
+    ...(declaredDeliverableUrls.length > 0 ? { deliverables: declaredDeliverableUrls } : {}),
     ...(workerReport?.state ? { workerOutcome: workerReport.state } : {}),
     ...(workerReport?.humanQuestion ? { humanQuestion: workerReport.humanQuestion } : {}),
     ...(workerReport?.questionOptions?.length ? { questionOptions: workerReport.questionOptions } : {}),
@@ -3226,6 +3291,92 @@ function personalHomeDir(): string {
   return dir;
 }
 
+/** 获取带引用级记忆化的派单智能工作区快照，避免高频 roster_list 重复聚合。 */
+function getPersonalDispatchIntelSnapshot(now = Date.now()): Map<string, WorkspaceDispatchIntel> {
+  const agents = settings?.agents ?? [];
+  const allowList = settings?.personal?.allowedAgentIds;
+  const allowKey = allowList && allowList.length > 0 ? allowList.join(",") : "";
+  const revision = personalDispatchIntel?.revision() ?? 0;
+  const nowBucket = Math.floor(now / 60_000);
+  if (
+    dispatchIntelSnapshotCache
+    && dispatchIntelSnapshotCache.runs === automationRuns
+    && dispatchIntelSnapshotCache.sessions === currentSessions
+    && dispatchIntelSnapshotCache.agents === agents
+    && dispatchIntelSnapshotCache.allowKey === allowKey
+    && dispatchIntelSnapshotCache.revision === revision
+    && dispatchIntelSnapshotCache.nowBucket === nowBucket
+  ) {
+    return dispatchIntelSnapshotCache.map;
+  }
+  const input = {
+    runs: automationRuns,
+    sessions: currentSessions,
+    agents,
+    ...(allowList ? { allowList } : {}),
+    now
+  };
+  const map = personalDispatchIntel
+    ? personalDispatchIntel.snapshot(input)
+    : computeDispatchIntelSnapshot(input);
+  dispatchIntelSnapshotCache = {
+    runs: automationRuns,
+    sessions: currentSessions,
+    agents,
+    allowKey,
+    revision,
+    nowBucket,
+    map
+  };
+  return map;
+}
+
+/** 构造设置页「已学习的派单偏好」只读快照（只展示有学习记录或工作台先验的工作区）。 */
+function buildPersonalIntelWorkspaces(now = Date.now()): PersonalDispatchIntelWorkspace[] {
+  const homeKey = normalizePersonalWorkspaceKey(personalHomeDir());
+  const intelSnap = getPersonalDispatchIntelSnapshot(now);
+  const pathByKey = new Map<string, string>();
+  const registerPath = (rawPath?: string): void => {
+    if (!rawPath?.trim()) return;
+    const resolved = resolve(rawPath.trim());
+    const key = normalizePersonalWorkspaceKey(resolved);
+    if (key === homeKey || pathByKey.has(key)) return;
+    pathByKey.set(key, resolved);
+  };
+  for (const route of settings?.personal?.routes ?? []) registerPath(route.workspace);
+  for (const item of recentWorkspaces) registerPath(item.path);
+  registerPath(resolveDefaultWorkspace(getAgentDir(), settings?.defaultWorkspace));
+  if (lastWorkbenchContext?.workspace) registerPath(lastWorkbenchContext.workspace);
+  for (const intel of intelSnap.values()) {
+    if (intel.workspace) registerPath(intel.workspace);
+  }
+
+  const list: PersonalDispatchIntelWorkspace[] = [];
+  for (const [key, intel] of intelSnap.entries()) {
+    if (key === homeKey) continue;
+    if (intel.topAgents.length === 0 && intel.hotDirs.length === 0 && intel.recentTasks.length === 0 && intel.notes.length === 0) {
+      continue;
+    }
+    const workspacePath = pathByKey.get(key) ?? (intel.workspace ? resolve(intel.workspace) : key);
+    let exists = false;
+    try { exists = statSync(workspacePath).isDirectory(); } catch { exists = false; }
+    const summary = exists ? runtimePersonal.inspectWorkspaceSummary(workspacePath) : undefined;
+    list.push({
+      workspace: workspacePath,
+      name: basename(workspacePath) || workspacePath,
+      exists,
+      ...(summary ? { summary } : {}),
+      topAgents: intel.topAgents,
+      ...(intel.hotDirs.length > 0 ? { hotDirs: intel.hotDirs } : {}),
+      ...(intel.recentTasks.length > 0 ? { recentTasks: intel.recentTasks } : {}),
+      ...(intel.notes.length > 0 ? { notes: intel.notes } : {}),
+      activity: intel.activity
+    });
+  }
+  list.sort((a, b) => b.activity - a.activity || a.name.localeCompare(b.name));
+  return list;
+}
+
 /** Personal Agent 专属编排工具上下文（实时读名录、读报告、原会话续跑、取消任务）。 */
 function personalToolContextFor(
   agentId: string,
@@ -3290,27 +3441,7 @@ function personalToolContextFor(
     listWorkspaces: () => {
       const seen = new Set<string>();
       const results: runtimePersonal.PersonalRosterWorkspace[] = [];
-      const agentNameById = new Map((settings?.agents ?? []).map((item) => [item.id, item.name]));
-      const recentAgentForWorkspace = (wsKey: string): { id: string; name: string } | undefined => {
-        const fromRun = automationRuns.find(
-          (run) => run.status !== "skipped"
-            && run.workspace
-            && run.agentId !== PERSONAL_BUILTIN_AGENT_ID
-            && normalizePersonalWorkspaceKey(run.workspace) === wsKey
-        );
-        if (fromRun) {
-          return { id: fromRun.agentId, name: agentNameById.get(fromRun.agentId) ?? fromRun.agentName };
-        }
-        const fromSession = currentSessions.find(
-          (item) => item.agentId
-            && item.agentId !== PERSONAL_BUILTIN_AGENT_ID
-            && normalizePersonalWorkspaceKey(item.workspace) === wsKey
-        );
-        if (fromSession?.agentId) {
-          return { id: fromSession.agentId, name: agentNameById.get(fromSession.agentId) ?? fromSession.agentId };
-        }
-        return undefined;
-      };
+      const intelSnap = getPersonalDispatchIntelSnapshot();
       const addCandidate = (rawPath?: string): void => {
         if (!rawPath?.trim()) return;
         const resolved = resolve(rawPath.trim());
@@ -3320,19 +3451,28 @@ function personalToolContextFor(
         let exists = false;
         try { exists = statSync(resolved).isDirectory(); } catch { exists = false; }
         const summary = exists ? runtimePersonal.inspectWorkspaceSummary(resolved) : undefined;
-        const recentAgent = recentAgentForWorkspace(key);
+        const compactSummary = exists ? runtimePersonal.inspectWorkspaceCompactSummary(resolved) : undefined;
+        const intel = intelSnap.get(key);
         results.push({
           name: basename(resolved) || resolved,
           path: resolved,
           exists,
           ...(summary ? { summary } : {}),
-          ...(recentAgent ? { recentAgentId: recentAgent.id, recentAgentName: recentAgent.name } : {})
+          ...(compactSummary ? { compactSummary } : {}),
+          ...(intel && intel.topAgents.length > 0 ? { topAgents: intel.topAgents } : {}),
+          ...(intel && intel.hotDirs.length > 0 ? { hotDirs: intel.hotDirs } : {}),
+          ...(intel && intel.recentTasks.length > 0 ? { recentTasks: intel.recentTasks } : {}),
+          ...(intel && intel.notes.length > 0 ? { notes: intel.notes } : {}),
+          ...(intel && intel.activity > 0 ? { activity: intel.activity } : {})
         });
       };
       for (const route of settings?.personal?.routes ?? []) addCandidate(route.workspace);
       for (const item of recentWorkspaces) addCandidate(item.path);
       addCandidate(resolveDefaultWorkspace(getAgentDir(), settings?.defaultWorkspace));
       if (lastWorkbenchContext?.workspace) addCandidate(lastWorkbenchContext.workspace);
+      for (const intel of intelSnap.values()) {
+        if (intel.workspace) addCandidate(intel.workspace);
+      }
       return results;
     },
     workerAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
@@ -8113,6 +8253,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   automationRuns = readAutomationRuns(getAgentDir());
   automationTasks = readAllAutomations(getAgentDir());
   personalReliability = createPersonalReliabilityStore(getAgentDir());
+  personalDispatchIntel = createPersonalDispatchIntelStore(getAgentDir(), automationRuns);
   // 启动中断恢复：把上次进程意外退出时仍在执行的后台派发任务显式记为「中断待恢复」，
   // 同时停用其一次性派单触发器防 `scheduler.start()` 盲目重跑重复副作用；用户可在抽屉一键重试恢复原会话。
   const interruptedDispatches = personalReliability.drainInterruptedDispatches();
@@ -11261,6 +11402,16 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       }
       break;
     }
+    case "personal.intel.get": {
+      post({ type: "personal.intel", workspaces: buildPersonalIntelWorkspaces() });
+      break;
+    }
+    case "personal.intel.reset": {
+      personalDispatchIntel?.reset(automationRuns, Date.now());
+      dispatchIntelSnapshotCache = undefined;
+      post({ type: "personal.intel", workspaces: buildPersonalIntelWorkspaces() });
+      break;
+    }
     case "webhook.event": {
       void handleIncomingWebhookEvent(command.rule, command.event).catch((error) => {
         post({ type: "log", level: "warn", message: `处理 Webhook 事件异常：${errorText(error)}` });
@@ -11446,11 +11597,27 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "gallery.import.commit": {
       try {
         const previousThumbById = new Map(galleryApps.map((item) => [item.id, item.thumb]));
+        post({
+          type: "gallery.package-progress",
+          progress: { requestId: command.requestId, stage: "extracting", message: "正在校验并解压作品包…", elapsedMs: 0 }
+        });
         const outcome = await commitGalleryPackageImport({
           options: command.options,
           existingApps: galleryApps,
           appsDir: galleryAppsPath(),
-          thumbsDir: galleryThumbsPath()
+          thumbsDir: galleryThumbsPath(),
+          runSetup: ({ appDir, setup }) =>
+            gallerySetupRunner.run({
+              requestId: command.requestId,
+              appDir,
+              setup,
+              onProgress: (update) => {
+                post({
+                  type: "gallery.package-progress",
+                  progress: { requestId: command.requestId, ...update }
+                });
+              }
+            })
         });
         const prevThumb = previousThumbById.get(outcome.app.id);
         const replaced = galleryApps.some((item) => item.id === outcome.app.id)
@@ -11467,9 +11634,99 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         emitGallery();
         post({ type: "gallery.package-result", result: { kind: "import-commit", requestId: command.requestId, ok: true, outcome } });
         const actionWord = outcome.upgraded ? "已更新作品" : command.options.source === "market" ? "已从市场安装作品" : "已导入作品";
-        post({ type: "gallery.notice", kind: "ok", message: `${actionWord}「${outcome.app.title}」（v${outcome.app.package?.version ?? "1.0.0"}）` });
+        const setupSuffix = outcome.setupStatus === "ok" ? "（依赖已安装）" : outcome.setupStatus === "skipped" ? "（已跳过依赖安装）" : "";
+        post({ type: "gallery.notice", kind: "ok", message: `${actionWord}「${outcome.app.title}」（v${outcome.app.package?.version ?? "1.0.0"}）${setupSuffix}` });
       } catch (error) {
-        post({ type: "gallery.package-result", result: { kind: "import-commit", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+        if (error instanceof GalleryPackageSetupError) {
+          post({
+            type: "gallery.package-result",
+            result: {
+              kind: "import-commit",
+              requestId: command.requestId,
+              ok: false,
+              error: error.message,
+              ...(error.logTail ? { setupLog: error.logTail } : {}),
+              ...(error.cancelled ? { cancelled: true } : {})
+            }
+          });
+        } else {
+          post({ type: "gallery.package-result", result: { kind: "import-commit", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+        }
+      }
+      break;
+    }
+    case "gallery.setup.run": {
+      const targetApp = galleryApps.find((candidate) => candidate.id === command.appId && isManagedGalleryApp(candidate));
+      if (!targetApp) {
+        post({ type: "gallery.package-result", result: { kind: "setup-run", requestId: command.requestId, ok: false, error: "找不到可安装依赖的托管作品", appId: command.appId } });
+        break;
+      }
+      const declaredSetup = targetApp.package?.setup;
+      const effectiveCommand = command.commandOverride?.trim() || declaredSetup?.command?.trim();
+      if (!effectiveCommand) {
+        post({ type: "gallery.package-result", result: { kind: "setup-run", requestId: command.requestId, ok: false, error: "该作品未配置依赖安装命令", appId: targetApp.id } });
+        break;
+      }
+      const effectiveSetup = {
+        ...(declaredSetup ?? { command: effectiveCommand }),
+        command: effectiveCommand
+      };
+      const outcome = await gallerySetupRunner.run({
+        requestId: command.requestId,
+        appDir: targetApp.workspace,
+        setup: effectiveSetup,
+        onProgress: (update) => {
+          post({
+            type: "gallery.package-progress",
+            progress: { requestId: command.requestId, appId: targetApp.id, ...update }
+          });
+        }
+      });
+      const updatedApp = {
+        ...targetApp,
+        updatedAt: Date.now(),
+        package: {
+          ...targetApp.package!,
+          setup: effectiveSetup,
+          setupStatus: (outcome.ok ? "ok" : "failed") as "ok" | "failed",
+          ...(outcome.ok ? {} : outcome.error ? { setupError: outcome.error.slice(0, 600) } : {})
+        }
+      };
+      if (outcome.ok) {
+        delete updatedApp.package.setupError;
+      }
+      galleryApps = persistGallery(
+        galleryFilePath(),
+        sortGalleryApps(galleryApps.map((item) => (item.id === updatedApp.id ? updatedApp : item))),
+        galleryThumbsPath(),
+        galleryAppsPath()
+      );
+      emitGallery();
+      if (outcome.ok) {
+        post({
+          type: "gallery.package-result",
+          result: {
+            kind: "setup-run",
+            requestId: command.requestId,
+            ok: true,
+            outcome: { app: updatedApp, setupStatus: "ok", logTail: outcome.logTail, elapsedMs: outcome.elapsedMs }
+          }
+        });
+        post({ type: "gallery.notice", kind: "ok", message: `已为「${updatedApp.title}」完成依赖安装` });
+      } else {
+        post({
+          type: "gallery.package-result",
+          result: {
+            kind: "setup-run",
+            requestId: command.requestId,
+            ok: false,
+            error: outcome.error || "依赖安装失败",
+            appId: updatedApp.id,
+            ...(outcome.logTail ? { setupLog: outcome.logTail } : {}),
+            ...(outcome.cancelled ? { cancelled: true } : {})
+          }
+        });
+        post({ type: "gallery.notice", kind: "warn", message: `「${updatedApp.title}」依赖安装失败：${outcome.error || "请查看错误日志"}` });
       }
       break;
     }
@@ -11629,6 +11886,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
 
 // —— 面板作品零 Key AI 推理桥（独立于会话串行队列，不阻塞主聊天）——
 const panelAiControllers = new Map<string, AbortController>();
+// —— 作品包安装期依赖执行器（npm / pip / .venv，独立于串行队列，支持实时进度与取消）——
+const gallerySetupRunner = new GallerySetupRunner();
 
 async function resolvePanelAiModel(requested?: string): Promise<Model<Api> | undefined> {
   if (!modelRuntime) return undefined;
@@ -11682,33 +11941,82 @@ async function handlePanelAiRequest(requestId: string, request: PanelAiRequest):
     if (msg.role === "user") {
       return { role: "user", content: msg.content, timestamp: now + index } satisfies UserMessage;
     }
+    if (msg.role === "tool") {
+      return {
+        role: "toolResult",
+        toolCallId: msg.toolCallId,
+        toolName: msg.toolName,
+        content: [{ type: "text", text: msg.content }],
+        isError: msg.isError === true,
+        timestamp: now + index
+      } satisfies ToolResultMessage;
+    }
+    const parts: (TextContent | ThinkingContent | ToolCall)[] = [];
+    if (msg.thinking || msg.thinkingSignature) {
+      parts.push({
+        type: "thinking",
+        thinking: msg.thinking ?? "",
+        ...(msg.thinkingSignature ? { thinkingSignature: msg.thinkingSignature } : {})
+      });
+    }
+    if (msg.content) {
+      parts.push({ type: "text", text: msg.content });
+    }
+    if (msg.toolCalls && msg.toolCalls.length > 0) {
+      for (const call of msg.toolCalls) {
+        parts.push({
+          type: "toolCall",
+          id: call.id,
+          name: call.name,
+          arguments: call.arguments as JsonObject,
+          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {})
+        });
+      }
+    }
     return {
       role: "assistant",
-      content: [{ type: "text", text: msg.content }],
+      content: parts,
       api: model.api,
       provider: model.provider,
       model: model.id,
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      stopReason: "stop",
+      stopReason: msg.toolCalls && msg.toolCalls.length > 0 ? "toolUse" : "stop",
       timestamp: now + index
     } satisfies AssistantMessage;
   });
+  const piTools: Tool[] | undefined = request.tools && request.tools.length > 0
+    ? request.tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters
+      }))
+    : undefined;
   const context: Context = {
     ...(request.systemPrompt ? { systemPrompt: request.systemPrompt } : {}),
-    messages
+    messages,
+    ...(piTools ? { tools: piTools } : {})
   };
   const effectiveModel = applyModelOverrides(model) as Model<Api> & { thinkingLevelMap?: ThinkingLevelMap };
   const availableThinking = supportedThinkingLevels(effectiveModel.thinkingLevelMap, effectiveModel.reasoning);
   const requestedThinking = request.thinkingLevel ?? activeRuntime?.session.thinkingLevel ?? settings?.thinkingLevel ?? "medium";
   const effectiveThinking = clampThinkingLevel(availableThinking, requestedThinking);
+  const normalizePanelToolCall = (call: ToolCall): { id: string; name: string; arguments: Record<string, unknown>; thoughtSignature?: string } => ({
+    id: call.id,
+    name: call.name,
+    arguments: (call.arguments && typeof call.arguments === "object" && !Array.isArray(call.arguments) ? call.arguments : {}) as Record<string, unknown>,
+    ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {})
+  });
   try {
     const stream = modelRuntime.streamSimple(effectiveModel, context, {
       signal: controller.signal,
       ...(effectiveThinking !== "off" ? { reasoning: effectiveThinking } : {}),
+      ...(request.toolChoice ? { toolChoice: request.toolChoice } : {}),
       ...(request.temperature !== undefined ? { temperature: request.temperature } : {}),
       ...(request.maxTokens !== undefined ? { maxTokens: request.maxTokens } : {})
     });
     let accumulated = "";
+    let accumulatedThinking = "";
+    const streamedToolCalls: Array<{ id: string; name: string; arguments: Record<string, unknown>; thoughtSignature?: string }> = [];
     let emittedTerminal = false;
     for await (const event of stream) {
       if (controller.signal.aborted) break;
@@ -11716,14 +12024,41 @@ async function handlePanelAiRequest(requestId: string, request: PanelAiRequest):
         accumulated += event.delta;
         post({ type: "panel.ai.event", requestId, event: { type: "delta", text: event.delta } });
       } else if (event.type === "thinking_delta") {
+        accumulatedThinking += event.delta;
         post({ type: "panel.ai.event", requestId, event: { type: "thinking", text: event.delta } });
+      } else if (event.type === "toolcall_end") {
+        const toolCall = normalizePanelToolCall(event.toolCall);
+        streamedToolCalls.push(toolCall);
+        post({ type: "panel.ai.event", requestId, event: { type: "tool_call", toolCall } });
       } else if (event.type === "done") {
         const finalText = event.message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("") || accumulated;
+        const thinkingParts = event.message.content.filter((part): part is ThinkingContent => part.type === "thinking");
+        const finalThinking = thinkingParts.map((part) => part.thinking).join("") || accumulatedThinking || undefined;
+        const thinkingSignature = thinkingParts.find((part) => part.thinkingSignature)?.thinkingSignature;
+        const finalToolCalls = event.message.content
+          .filter((part): part is ToolCall => part.type === "toolCall")
+          .map(normalizePanelToolCall);
+        const resolvedToolCalls = finalToolCalls.length > 0 ? finalToolCalls : streamedToolCalls;
+        const stopReason = event.reason === "toolUse" || event.reason === "length" || event.reason === "stop"
+          ? event.reason
+          : resolvedToolCalls.length > 0
+            ? "toolUse"
+            : "stop";
         const usage = event.message.usage ? { input: event.message.usage.input, output: event.message.usage.output } : undefined;
         post({
           type: "panel.ai.event",
           requestId,
-          event: { type: "done", text: finalText, model: `${model.provider}/${model.id}`, thinkingLevel: effectiveThinking, ...(usage ? { usage } : {}) }
+          event: {
+            type: "done",
+            text: finalText,
+            model: `${model.provider}/${model.id}`,
+            thinkingLevel: effectiveThinking,
+            stopReason,
+            ...(resolvedToolCalls.length > 0 ? { toolCalls: resolvedToolCalls } : {}),
+            ...(finalThinking ? { thinking: finalThinking } : {}),
+            ...(thinkingSignature ? { thinkingSignature } : {}),
+            ...(usage ? { usage } : {})
+          }
         });
         emittedTerminal = true;
       } else if (event.type === "error") {
@@ -11739,7 +12074,15 @@ async function handlePanelAiRequest(requestId: string, request: PanelAiRequest):
       post({
         type: "panel.ai.event",
         requestId,
-        event: { type: "done", text: accumulated, model: `${model.provider}/${model.id}`, thinkingLevel: effectiveThinking }
+        event: {
+          type: "done",
+          text: accumulated,
+          model: `${model.provider}/${model.id}`,
+          thinkingLevel: effectiveThinking,
+          stopReason: streamedToolCalls.length > 0 ? "toolUse" : "stop",
+          ...(streamedToolCalls.length > 0 ? { toolCalls: streamedToolCalls } : {}),
+          ...(accumulatedThinking ? { thinking: accumulatedThinking } : {})
+        }
       });
     }
   } catch (error) {
@@ -11865,6 +12208,7 @@ let runtimeShuttingDown = false;
 function shutdownRuntime(): void {
   if (runtimeShuttingDown) return;
   runtimeShuttingDown = true;
+  gallerySetupRunner.dispose();
   if (pendingFlushTimer) {
     clearTimeout(pendingFlushTimer);
     pendingFlushTimer = undefined;
@@ -11917,6 +12261,11 @@ function shutdownRuntime(): void {
     // best-effort
   }
   try {
+    personalDispatchIntel?.flush();
+  } catch {
+    // best-effort
+  }
+  try {
     backgroundProcesses.dispose();
   } catch {
     // best-effort
@@ -11963,6 +12312,17 @@ parentPort.on("message", (event: { data: RuntimeCommand }) => {
   }
   if (event.data.type === "panel.memory.request") {
     handlePanelMemoryRequest(event.data.requestId, event.data.workspace, event.data.request);
+    return;
+  }
+  // 作品包导入/依赖安装可能持续数分钟（npm/pip），不能阻塞主会话串行队列；取消指令同步立即生效。
+  if (event.data.type === "gallery.import.cancel") {
+    gallerySetupRunner.cancel(event.data.requestId);
+    return;
+  }
+  if (event.data.type === "gallery.import.commit" || event.data.type === "gallery.setup.run") {
+    void dispatchWithQueueReceipt(event.data, handleCommand, post, errorText).catch((error) => {
+      post({ type: "error", message: errorText(error) });
+    });
     return;
   }
   // 外部 CLI 进程桥的内部消息（启动回执 / stdio 事件）：必须最先消费，不入串行命令队列。

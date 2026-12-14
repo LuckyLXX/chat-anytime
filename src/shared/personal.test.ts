@@ -8,6 +8,7 @@ import {
   effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
+  extractRunFinalReportMarkdown,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
   formatCallbackDurationSeconds,
@@ -386,5 +387,13 @@ describe("shared/personal", () => {
     expect(parsedProgress?.batchRunningCount).toBe(3);
     expect(parsedProgress?.batchQueuedCount).toBe(1);
     expect(parsedProgress?.batchItems).toHaveLength(1);
+  });
+
+  it("extractRunFinalReportMarkdown extracts the latest assistant text blocks cleanly", () => {
+    const md = extractRunFinalReportMarkdown([
+      { id: "m1", role: "user", timestamp: 1, blocks: [{ type: "text", text: "hi" }] },
+      { id: "m2", role: "assistant", timestamp: 2, blocks: [{ type: "thinking", text: "hmm" }, { type: "text", text: "## 结论\n通过" }] }
+    ]);
+    expect(md).toBe("## 结论\n通过");
   });
 });

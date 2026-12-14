@@ -65,4 +65,11 @@ describe("个人总控页复选框样式契约", () => {
     const label = ruleAround(".personal-settings .personal-channel-switch {");
     expect(label, "通道开关行也必须是带前缀的 flex 规则（否则勾选框掉到文字上方）").toContain("display: flex");
   });
+
+  it("已学习的派单偏好折叠区选择器均带 .personal-settings 页面前缀", () => {
+    const toggle = ruleAround(".personal-settings .personal-intel-toggle {");
+    expect(toggle).toContain("display: flex");
+    expect(css).toContain(".personal-settings .personal-intel-list {");
+    expect(css).toContain(".personal-settings .personal-intel-agent-pill.is-warn {");
+  });
 });

@@ -92,6 +92,7 @@ beforeEach(() => {
   };
   useDesktopStore.setState({
     imStatus: undefined,
+    personalIntel: undefined,
     snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: [] }
   });
 });
@@ -101,6 +102,7 @@ afterEach(() => {
   container.remove();
   useDesktopStore.setState({
     imStatus: undefined,
+    personalIntel: undefined,
     snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: [] }
   });
 });
@@ -209,5 +211,76 @@ describe("PersonalSettings · 对外通道关闭态", () => {
     });
     const immediateSave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
     expect(immediateSave.settings.callbackPolicy).toBe("immediate");
+  });
+
+  it("已学习的派单偏好：默认折叠，展开拉取并支持固定为项目路由与重置学习数据", async () => {
+    const settings = makeSettings({ enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace" });
+    settings.agents = [
+      {
+        id: "coder",
+        name: "代码助手",
+        description: "负责代码",
+        systemPrompt: "",
+        defaultThinkingLevel: "medium",
+        divMode: "off",
+        tools: { read: true, bash: true, powershell: false, edit: true, write: true, grep: true, find: true, ls: true }
+      }
+    ];
+    useDesktopStore.setState({
+      personalIntel: [
+        {
+          workspace: "D:/Projects/pay-svc",
+          name: "pay-svc",
+          exists: true,
+          summary: "Node｜支付微服务",
+          topAgents: [
+            { id: "coder", name: "代码助手", uses: 12, rate: 0.92 },
+            { id: "qa", name: "测试助手", uses: 2, warn: "handback" }
+          ],
+          notes: ["「前端页面不在此仓」"],
+          activity: 14
+        }
+      ]
+    });
+    render(settings);
+
+    // 默认折叠：未发送 personal.intel.get，也不渲染列表项
+    expect(sent.some((cmd) => cmd.type === "personal.intel.get")).toBe(false);
+    expect(container.querySelector(".personal-intel-list")).toBeNull();
+
+    // 点击展开 -> 发送 personal.intel.get 并展示只读列表
+    const toggleBtn = container.querySelector<HTMLButtonElement>(".personal-intel-toggle")!;
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      toggleBtn.click();
+    });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(sent).toContainEqual({ type: "personal.intel.get" });
+    expect(container.textContent).toContain("Node｜支付微服务");
+    expect(container.textContent).toContain("代码助手 · 12次 · 成功92%");
+    expect(container.textContent).toContain("测试助手 · 2次 · ⚠近期退单");
+    expect(container.textContent).toContain("「前端页面不在此仓」");
+
+    // 点击「固定为项目路由」-> 预填到项目路由表（含名称、路径与 Top1 助手），保存后走 personal.save
+    const pinBtn = buttonByText("固定为项目路由");
+    act(() => pinBtn.click());
+    expect(container.textContent).toContain("已将「pay-svc」预填到上方项目路由表");
+    await act(async () => {
+      saveButton().click();
+    });
+    const saved = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(saved.type).toBe("personal.save");
+    expect(saved.settings.routes).toHaveLength(1);
+    expect(saved.settings.routes![0]).toMatchObject({
+      name: "pay-svc",
+      workspace: "D:/Projects/pay-svc",
+      agentId: "coder"
+    });
+
+    // 点击「重置学习数据」-> 发送 personal.intel.reset
+    await act(async () => {
+      buttonByText("重置学习数据").click();
+    });
+    expect(sent).toContainEqual({ type: "personal.intel.reset" });
   });
 });
