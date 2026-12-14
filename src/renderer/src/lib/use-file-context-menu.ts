@@ -36,6 +36,9 @@ export interface BuildFileMenuOptions {
   onOpenWithApp(app: FileApplicationInfo): void;
   onRevealInExplorer(): void;
   onCopyText(text: string): void;
+  /** 插在最前面（如预览标签的「关闭其他 / 关闭左侧 / 关闭右侧」）：标签右键菜单
+   *  按标准习惯先给标签操作、再给文件操作。 */
+  leadingItems?: ContextMenuItem[];
   /** 插在「打开预览」之后、「外部打开」之前（如文件树的「添加到聊天」）。 */
   extraTopItems?: ContextMenuItem[];
   /** 插在最底部分隔线之后（如交付产物的「查看变更 / 回滚」，或文件树的重命名/删除）。 */
@@ -53,6 +56,7 @@ export function buildFileOpenMenuItems({
   onOpenWithApp,
   onRevealInExplorer,
   onCopyText,
+  leadingItems,
   extraTopItems,
   extraBottomItems
 }: BuildFileMenuOptions): ContextMenuItem[] {
@@ -79,6 +83,9 @@ export function buildFileOpenMenuItems({
       : [];
 
   const items: ContextMenuItem[] = [];
+  if (leadingItems && leadingItems.length > 0) {
+    items.push(...leadingItems);
+  }
   if (onOpenPreview) {
     items.push({ key: "preview", label: "打开预览", icon: createElement(Eye, { size: 14 }), onClick: onOpenPreview });
   }
@@ -138,6 +145,8 @@ export interface OpenFileMenuRequest {
   relativePath: string;
   onOpenPreview?(): void;
   onError?(message: string): void;
+  /** 插在整个菜单最前面（标签操作优先于文件操作）。 */
+  leadingItems?: ContextMenuItem[];
   extraTopItems?: ContextMenuItem[];
   extraBottomItems?: ContextMenuItem[];
 }
@@ -163,7 +172,7 @@ export function useFileContextMenu(): {
   const openFileMenu = useCallback((request: OpenFileMenuRequest): void => {
     const token = tokenRef.current + 1;
     tokenRef.current = token;
-    const { x, y, workspace, relativePath, onOpenPreview, onError, extraTopItems, extraBottomItems } = request;
+    const { x, y, workspace, relativePath, onOpenPreview, onError, leadingItems, extraTopItems, extraBottomItems } = request;
     const reportError = (error: unknown, fallback: string): void => {
       onError?.(error instanceof Error ? error.message : fallback);
     };
@@ -196,6 +205,7 @@ export function useFileContextMenu(): {
         onCopyText: (text) => {
           void navigator.clipboard?.writeText(text).catch((error) => reportError(error, "复制失败"));
         },
+        leadingItems,
         extraTopItems,
         extraBottomItems
       });
