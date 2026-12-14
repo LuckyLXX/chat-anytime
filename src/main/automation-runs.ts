@@ -34,11 +34,29 @@ function normalizeDeliverableFiles(raw: unknown): AutomationDeliverableFile[] | 
       path: entry.path.trim(),
       status,
       ...(added !== undefined ? { added } : {}),
-      ...(removed !== undefined ? { removed } : {})
+      ...(removed !== undefined ? { removed } : {}),
+      ...(entry.featured === true ? { featured: true } : {})
     });
     if (files.length >= 20) break;
   }
   return files.length > 0 ? files : undefined;
+}
+
+function normalizeDeclaredDeliverables(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const seen = new Set<string>();
+  const items: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(clean.slice(0, 300));
+    if (items.length >= 8) break;
+  }
+  return items.length > 0 ? items : undefined;
 }
 
 function normalizeReviewState(raw: unknown): AutomationReviewState | undefined {
@@ -85,6 +103,7 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
   const reviewState = normalizeReviewState(run.reviewState);
   const completionPolicy = normalizeCompletionPolicy(run.completionPolicy);
   const changedFiles = normalizeDeliverableFiles(run.changedFiles);
+  const deliverables = normalizeDeclaredDeliverables(run.deliverables);
   const workerOutcome = normalizeWorkerOutcome(run.workerOutcome);
   const questionOptions = normalizeQuestionOptions(run.questionOptions);
   return {
@@ -113,6 +132,7 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
     ...(typeof run.round === "number" && Number.isFinite(run.round) && run.round > 1 ? { round: Math.round(run.round) } : {}),
     ...(str(run.feedback) ? { feedback: run.feedback.trim() } : {}),
     ...(changedFiles ? { changedFiles } : {}),
+    ...(deliverables ? { deliverables } : {}),
     ...(workerOutcome ? { workerOutcome } : {}),
     ...(str(run.humanQuestion) ? { humanQuestion: run.humanQuestion.trim() } : {}),
     ...(questionOptions ? { questionOptions } : {}),

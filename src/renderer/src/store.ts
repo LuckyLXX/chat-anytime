@@ -28,6 +28,7 @@ import type {
   MemoryOverview,
   ModelOption,
   PermissionRequest,
+  PersonalDispatchIntelWorkspace,
   PersonalRuntimeStatus,
   ProviderOption,
   ProviderSettings,
@@ -785,6 +786,8 @@ interface DesktopState {
   automationQueue: AutomationQueueState;
   /** 个人总控运行态（暂停态 / 未送达回报数 / 观察模式待批准建议）。 */
   personalStatus: PersonalRuntimeStatus;
+  /** 个人总控已学习的派单偏好（响应 personal.intel.get / reset；undefined 表示尚未拉取）。 */
+  personalIntel?: PersonalDispatchIntelWorkspace[];
   /** 工作台内就地预览的运行转写缓存：key = runId 或 sessionId。 */
   automationTranscripts: Record<string, { messages: ChatMessage[]; live?: boolean }>;
   /** 运行转写读取错误：key = runId 或 sessionId。 */
@@ -862,6 +865,8 @@ interface DesktopState {
   galleryMarketSource: GalleryMarketSourceState;
   /** 最近一次作品包导出/导入/派生回执（弹窗按 requestId 认领）。 */
   galleryPackageEvent?: Extract<RuntimeMessage, { type: "gallery.package-result" }>["result"] & { at: number };
+  /** 正在进行的 `.catapp` 导入/依赖安装实时进度与日志尾部（按 requestId 认领）。 */
+  galleryPackageProgress?: Extract<RuntimeMessage, { type: "gallery.package-progress" }>["progress"] & { at: number };
   /** IM 通道当前状态（主进程网关快照；bootstrap 与 im.status 推送同源）。 */
   imStatus?: ImStatus;
   /** 移动端远程桥接状态与配对回执（主进程推送）。 */
@@ -1128,6 +1133,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   automationConfig: { ...DEFAULT_AUTOMATION_CONFIG },
   automationQueue: { active: [], queued: [] },
   personalStatus: { paused: false, failedCallbackCount: 0, observeProposals: [] },
+  personalIntel: undefined,
   automationTranscripts: {},
   automationTranscriptErrors: {},
   automationSeenAttentionAt: (() => {
@@ -1155,6 +1161,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   galleryMarket: { ...EMPTY_GALLERY_MARKET_STATE },
   galleryMarketSource: { saving: false },
   galleryPackageEvent: undefined,
+  galleryPackageProgress: undefined,
   imStatus: undefined,
   remoteStatus: undefined,
   remoteSave: undefined,
@@ -1706,6 +1713,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         // 全量替换（主进程侧已节流）；看板只做投影，不缓存任何进程状态。
         set({ galleryServices: message.services });
         break;
+      case "gallery.package-progress":
+        set({ galleryPackageProgress: { ...message.progress, at: Date.now() } });
+        break;
       case "gallery.package-result":
         set({ galleryPackageEvent: { ...message.result, at: Date.now() } });
         break;
@@ -1780,6 +1790,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "personal.status":
         set({ personalStatus: message.status });
+        break;
+      case "personal.intel":
+        set({ personalIntel: message.workspaces });
         break;
       case "im.save-result": {
         const channel = message.channel;

@@ -861,6 +861,18 @@ export function createDemoApi(): DesktopApi {
     async readWorkspaceFileBytes(_workspace: string, _relativePath: string): Promise<Uint8Array> {
       return new Uint8Array();
     },
+    async readWorkspaceFileDiff(_workspace: string, relativePath: string): Promise<{ patch: string } | undefined> {
+      return {
+        patch: [
+          `diff --git a/${relativePath} b/${relativePath}`,
+          "--- a/" + relativePath,
+          "+++ b/" + relativePath,
+          "@@ -1,2 +1,3 @@",
+          " // 演示模式变更预览",
+          "+// 新增交付物变更示例行"
+        ].join("\n")
+      };
+    },
     async openWorkspaceFileDefault(_workspace: string, _relativePath: string): Promise<void> {
       // 浏览器演示环境不拉起本机应用。
     },
@@ -1623,6 +1635,14 @@ export function createDemoApi(): DesktopApi {
             result: { kind: "import-commit", requestId: command.requestId, ok: false, error: "演示环境不支持导入 .catapp 作品包；请在桌面应用里使用。" }
           });
           break;
+        case "gallery.import.cancel":
+          break;
+        case "gallery.setup.run":
+          emit({
+            type: "gallery.package-result",
+            result: { kind: "setup-run", requestId: command.requestId, ok: false, error: "演示环境不支持自动安装作品依赖；请在桌面应用里使用。", appId: command.appId }
+          });
+          break;
         case "gallery.fork":
           emit({
             type: "gallery.package-result",
@@ -2002,6 +2022,10 @@ export function createDemoApi(): DesktopApi {
           break;
         case "personal.focusMain":
           emit({ type: "log", level: "info", message: "演示环境已切回 Personal Agent 主线会话。" });
+          break;
+        case "personal.intel.get":
+        case "personal.intel.reset":
+          emit({ type: "personal.intel", workspaces: [] });
           break;
         case "memory.overview": {
           emit({ type: "memory.overview", overview: { libraries: [], at: Date.now() } });

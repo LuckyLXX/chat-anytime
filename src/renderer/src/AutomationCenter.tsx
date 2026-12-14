@@ -130,6 +130,10 @@ export interface AutomationCenterProps {
   onOpenSession(): void;
   /** 转写预览里点击产物时由宿主打开预览面板。 */
   onOpenArtifact?(artifact: Artifact): void;
+  /** 点击交付物文件行时由宿主在右侧预览面板打开对应工作区文件。 */
+  onOpenFile?(relativePath: string, workspace?: string): void;
+  /** 点击交付物文件 Diff 按钮时由宿主打开变更对比。 */
+  onOpenFileDiff?(workspace: string, relativePath: string): void;
 }
 
 type TaskFilter = "all" | "active" | "paused" | "dispatch";
@@ -330,6 +334,8 @@ function ReviewCanvas({
   onReopenReview,
   onRejectRun,
   onOpenArtifact,
+  onOpenFile,
+  onOpenFileDiff,
   onOpenBackgroundBrowser,
   backgroundBrowser,
   onClose,
@@ -349,6 +355,8 @@ function ReviewCanvas({
   onReopenReview(runId: string): void;
   onRejectRun(runId: string, feedback: string): void;
   onOpenArtifact(artifact: Artifact): void;
+  onOpenFile?(relativePath: string, workspace?: string): void;
+  onOpenFileDiff?(workspace: string, relativePath: string): void;
   onOpenBackgroundBrowser?: (tabId: string) => void;
   backgroundBrowser?: BrowserBackgroundSessionInfo;
   onClose?: () => void;
@@ -498,18 +506,43 @@ function ReviewCanvas({
   function renderFileRows(files: readonly AutomationDeliverableFile[]): ReactNode {
     return (
       <ul className="workbench-file-list-email">
-        {files.map((file) => (
-          <li key={file.path} className="workbench-file-row-email">
-            <span className={`workbench-file-status ${file.status}`}>{FILE_STATUS_LABEL[file.status]}</span>
-            <code title={file.path}>{file.path}</code>
-            {(file.added !== undefined || file.removed !== undefined) && (
-              <span className="workbench-file-stat">
-                {file.added ? <b className="add">+{file.added}</b> : null}
-                {file.removed ? <b className="del">-{file.removed}</b> : null}
-              </span>
-            )}
-          </li>
-        ))}
+        {files.map((file) => {
+          const canOpen = Boolean(workspace && onOpenFile && file.status !== "deleted");
+          const canDiff = Boolean(workspace && onOpenFileDiff);
+          return (
+            <li key={file.path} className={`workbench-file-row-email${canOpen ? " is-clickable" : ""}`}>
+              <span className={`workbench-file-status ${file.status}`}>{FILE_STATUS_LABEL[file.status]}</span>
+              {canOpen ? (
+                <button
+                  type="button"
+                  className="workbench-file-open-btn"
+                  title={`预览 ${file.path}`}
+                  onClick={() => onOpenFile?.(file.path, workspace)}
+                >
+                  <code>{file.path}</code>
+                </button>
+              ) : (
+                <code title={file.path}>{file.path}</code>
+              )}
+              {(file.added !== undefined || file.removed !== undefined) && (
+                <span className="workbench-file-stat">
+                  {file.added ? <b className="add">+{file.added}</b> : null}
+                  {file.removed ? <b className="del">-{file.removed}</b> : null}
+                </span>
+              )}
+              {canDiff && workspace && (
+                <button
+                  type="button"
+                  className="workbench-file-diff-btn"
+                  title={`查看 ${file.path} 变更 Diff`}
+                  onClick={() => onOpenFileDiff?.(workspace, file.path)}
+                >
+                  Diff
+                </button>
+              )}
+            </li>
+          );
+        })}
       </ul>
     );
   }
@@ -1038,7 +1071,9 @@ export function AutomationCenter({
   highlight,
   onClose,
   onOpenSession,
-  onOpenArtifact
+  onOpenArtifact,
+  onOpenFile,
+  onOpenFileDiff
 }: AutomationCenterProps): ReactNode {
   const automation = useDesktopStore((state) => state.automation);
   const runs = useDesktopStore((state) => state.automationRuns);
@@ -1984,6 +2019,8 @@ export function AutomationCenter({
                   onReopenReview={handleReopenReview}
                   onRejectRun={handleRejectRun}
                   onOpenArtifact={handleOpenArtifact}
+                  onOpenFile={onOpenFile}
+                  onOpenFileDiff={onOpenFileDiff}
                 />
               ) : (
                 <div className="workbench-canvas-empty">
@@ -2217,6 +2254,8 @@ export function AutomationCenter({
                   onReopenReview={handleReopenReview}
                   onRejectRun={handleRejectRun}
                   onOpenArtifact={handleOpenArtifact}
+                  onOpenFile={onOpenFile}
+                  onOpenFileDiff={onOpenFileDiff}
                 />
               ) : (
                 <div className="workbench-canvas-empty">
@@ -2397,6 +2436,8 @@ export function AutomationCenter({
                         onReopenReview={(runId) => { handleReopenReview(runId); setTaskDetailPreviewRun((prev) => (prev && prev.id === runId ? { ...prev, reviewState: "pending" } : prev)); }}
                         onRejectRun={(runId, feedback) => { handleRejectRun(runId, feedback); setTaskDetailPreviewRun(undefined); setView("inbox"); }}
                         onOpenArtifact={handleOpenArtifact}
+                  onOpenFile={onOpenFile}
+                  onOpenFileDiff={onOpenFileDiff}
                         onClose={() => setTaskDetailPreviewRun(undefined)}
                       />
                     ) : (

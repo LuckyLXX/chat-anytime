@@ -198,9 +198,10 @@ describe("review state, deliverables, and updateAutomationRun", () => {
       round: 2,
       feedback: "补上单测与对比表",
       changedFiles: [
-        { path: "src/app.ts", status: "modified", added: 18, removed: 4 },
+        { path: "src/app.ts", status: "modified", added: 18, removed: 4, featured: true },
         { path: "src/new.ts", status: "added", added: 42, removed: 0 }
-      ]
+      ],
+      deliverables: ["http://localhost:5173/report"]
     });
     appendAutomationRun(dir, record);
     const loaded = readAutomationRuns(dir)[0];

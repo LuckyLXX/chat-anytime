@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { diffWorkspaceDeliverables, parseNumstat, parsePorcelainStatus, snapshotWorkspaceGitState } from "./automation-deliverables.js";
+import { diffWorkspaceDeliverables, mergeRunDeliverables, parseNumstat, parsePorcelainStatus, readWorkspaceFileGitDiff, snapshotWorkspaceGitState } from "./automation-deliverables.js";
 
 describe("parsePorcelainStatus & parseNumstat", () => {
   it("parses added, modified, deleted, renamed entries cleanly", () => {
@@ -48,7 +48,7 @@ describe("snapshotWorkspaceGitState & diffWorkspaceDeliverables", () => {
   });
 
   afterEach(() => {
-    rmSync(repoDir, { recursive: true, force: true });
+    rmSync(repoDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   });
 
   it("returns undefined / empty cleanly for non-git directories", async () => {
@@ -86,5 +86,43 @@ describe("snapshotWorkspaceGitState & diffWorkspaceDeliverables", () => {
     expect(deliverables.find((item) => item.path === "tracked.txt")).toMatchObject({ status: "modified", added: 2, removed: 1 });
     expect(deliverables.find((item) => item.path === "created.md")).toMatchObject({ status: "added" });
     expect(deliverables.find((item) => item.path === "中文报告.md")).toMatchObject({ status: "added" });
-  });
+
+    // 验证单文件 Git Diff（已修改文件 & 未跟踪新文件）
+    const modDiff = await readWorkspaceFileGitDiff(repoDir, "tracked.txt");
+    expect(modDiff).toContain("+line2-updated");
+    expect(modDiff).toContain("+line3");
+    const newDiff = await readWorkspaceFileGitDiff(repoDir, "created.md");
+    expect(newDiff).toContain("+++ b/created.md");
+    expect(newDiff).toContain("+# Report");
+  }, 15_000);
+
+  it("merges execution deliverables in non-git workspaces, prunes deleted temp files, and prioritizes featured deliverables", async () => {
+    const nonGitDir = mkdtempSync(join(tmpdir(), "pi-nongit-deliverables-"));
+    try {
+      mkdirSync(join(nonGitDir, "outputs"), { recursive: true });
+      writeFileSync(join(nonGitDir, "outputs", "report.md"), "# 调研结论\n- 要点 1\n", "utf8");
+      writeFileSync(join(nonGitDir, "outputs", "chart.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
+      writeFileSync(join(nonGitDir, "notes.txt"), "draft\n", "utf8");
+
+      const merged = await mergeRunDeliverables({
+        workspace: nonGitDir,
+        gitDeliverables: [],
+        executionPaths: ["notes.txt", "outputs/chart.png", "outputs/deleted-temp.tmp"],
+        declaredDeliverables: ["outputs/report.md", "http://localhost:5173/preview"]
+      });
+
+      expect(merged.urls).toEqual(["http://localhost:5173/preview"]);
+      expect(merged.files.map((item) => item.path)).toEqual(["outputs/report.md", "notes.txt", "outputs/chart.png"]);
+      expect(merged.files[0]).toMatchObject({ path: "outputs/report.md", featured: true, status: "added" });
+
+      // 非 Git 目录文本文件支持构造新增 Unified Diff，二进制 PNG 返回 undefined
+      const textDiff = await readWorkspaceFileGitDiff(nonGitDir, "outputs/report.md");
+      expect(textDiff).toContain("+++ b/outputs/report.md");
+      expect(textDiff).toContain("+# 调研结论");
+      const binDiff = await readWorkspaceFileGitDiff(nonGitDir, "outputs/chart.png");
+      expect(binDiff).toBeUndefined();
+    } finally {
+      rmSync(nonGitDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  }, 15_000);
 });

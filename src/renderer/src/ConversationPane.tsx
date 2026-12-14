@@ -18,6 +18,7 @@ import {
   ExternalLink,
   File,
   FileDiff,
+  FileText,
   Folder,
   FolderOpen,
   Globe2,
@@ -38,6 +39,7 @@ import {
   Share2,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   UserRound,
@@ -52,6 +54,8 @@ import { createPortal } from "react-dom";
 import type {
   AccessMode,
   AttachmentImportOutcome,
+  AutomationDeliverableFile,
+  AutomationRunRecord,
   ChatMessage,
   DelegationProgress,
   MemoryEntry,
@@ -325,21 +329,43 @@ function PendingResponse({ label, timing, assistantName, assistantAvatar }: { la
   );
 }
 
+const CALLBACK_DELIVERABLE_FOLD_LIMIT = 4;
+
 /**
  * 总控模式后台任务回报的轻量胶囊视图：
  * - 默认收起为单行胶囊（状态图标 + 后台回报标签 + 任务名 + 助手/耗时/文件数），
  *   不顶着「我」头像刷屏，也保留上下两轮总控发言的视觉边界；
- * - 点击胶囊可展开查看工作区、改动文件（兼容历史八进制转义解码）、失败原因或摘要；
- * - 若有 runId/taskId 与工作台回调，右侧支持一键直达运行详情。
+ * - 若本次回报包含交付物（文件 / 预览链接），直接在胶囊下方露出可点击交付物条，
+ *   单击在总控右侧原地预览、支持看 Diff 与右键系统打开，无需跳离总控主线；
+ * - 支持一键「报告」原地展开后台助手的完整 Markdown 最终输出。
  */
 function TaskCallbackCapsule({
   callback,
+  onOpenFile,
+  onOpenFileDiff,
+  onOpenRunReport,
+  onOpenDeliverableUrl,
   onOpenAutomationWorkbench
 }: {
   callback: ParsedPersonalTaskCallback;
+  onOpenFile?(relativePath: string, workspace?: string): void;
+  onOpenFileDiff?(workspace: string, relativePath: string): void;
+  onOpenRunReport?(run: AutomationRunRecord): void;
+  onOpenDeliverableUrl?(url: string): void;
   onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void;
 }): ReactNode {
   const [expanded, setExpanded] = useState(false);
+  const [filesExpanded, setFilesExpanded] = useState(false);
+  const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
+  const automationRuns = useDesktopStore((state) => state.automationRuns);
+
+  const runById = useMemo(() => {
+    const map = new Map<string, AutomationRunRecord>();
+    for (const run of automationRuns) map.set(run.id, run);
+    return map;
+  }, [automationRuns]);
+
+  const matchedRun = callback.runId ? runById.get(callback.runId) : undefined;
   const statusIcon = callback.status === "ok"
     ? <CheckCircle2 size={13} className="task-callback-status-icon is-ok" />
     : callback.status === "aborted"
@@ -347,6 +373,52 @@ function TaskCallbackCapsule({
       : <AlertCircle size={13} className="task-callback-status-icon is-error" />;
   const isBatch = Boolean(callback.batchKind);
   const batchItems = callback.batchItems ?? [];
+
+  // 聚合可直接预览的交付物列表（单任务直接取 run / callback；批量任务汇总各子 run 交付物）
+  const stripItems = useMemo(() => {
+    const entries: Array<
+      | { kind: "file"; key: string; file: AutomationDeliverableFile; workspace?: string; taskName?: string }
+      | { kind: "url"; key: string; url: string; taskName?: string }
+    > = [];
+    const seen = new Set<string>();
+    if (isBatch) {
+      for (const item of batchItems) {
+        const subRun = item.runId ? runById.get(item.runId) : undefined;
+        if (!subRun) continue;
+        for (const url of subRun.deliverables ?? []) {
+          const key = `url:${url.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          entries.push({ kind: "url", key, url, taskName: item.taskName });
+        }
+        for (const file of subRun.changedFiles ?? []) {
+          const key = `file:${(subRun.workspace ?? "").toLowerCase()}::${file.path.toLowerCase()}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          entries.push({ kind: "file", key, file, workspace: subRun.workspace, taskName: item.taskName });
+        }
+      }
+      return entries;
+    }
+    const effectiveWorkspace = matchedRun?.workspace ?? callback.workspacePath;
+    for (const url of matchedRun?.deliverables ?? []) {
+      const key = `url:${url.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ kind: "url", key, url });
+    }
+    const files: AutomationDeliverableFile[] = matchedRun?.changedFiles?.length
+      ? matchedRun.changedFiles
+      : (callback.changedFiles ?? []).map((path) => ({ path, status: "modified" as const }));
+    for (const file of files) {
+      const key = `file:${(effectiveWorkspace ?? "").toLowerCase()}::${file.path.toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      entries.push({ kind: "file", key, file, workspace: effectiveWorkspace });
+    }
+    return entries;
+  }, [isBatch, batchItems, runById, matchedRun, callback.workspacePath, callback.changedFiles]);
+
   const metaParts: string[] = [];
   if (isBatch) {
     if (batchItems.length > 0) metaParts.push(`${batchItems.length} 项明细`);
@@ -355,24 +427,56 @@ function TaskCallbackCapsule({
   } else {
     if (callback.agentName) metaParts.push(callback.agentName);
     if (callback.durationText) metaParts.push(callback.durationText);
-    if (callback.changedFileCount && callback.changedFileCount > 0) metaParts.push(`${callback.changedFileCount} 个文件`);
+    const count = matchedRun?.changedFiles?.length ?? callback.changedFileCount ?? 0;
+    if (count > 0) metaParts.push(`${count} 个文件`);
     if (callback.round && callback.round > 1) metaParts.push(`第 ${callback.round} 轮`);
   }
   const hasDetails = Boolean(
     batchItems.length > 0
     || callback.workspaceName
     || callback.workspacePath
-    || (callback.changedFiles && callback.changedFiles.length > 0)
     || callback.error
     || callback.preview
     || callback.runId
   );
+  const canOpenReport = Boolean(!isBatch && matchedRun && onOpenRunReport && (matchedRun.sessionId || matchedRun.preview));
   const canJumpWorkbench = Boolean(onOpenAutomationWorkbench && (callback.runId || callback.taskId || isBatch));
   const kindLabel = callback.batchKind === "progress"
     ? "阶段进度"
     : callback.batchKind === "final"
       ? "批量回报"
       : "后台回报";
+
+  const openDeliverableFile = (file: AutomationDeliverableFile, ws?: string): void => {
+    if (!ws || !onOpenFile || file.status === "deleted") return;
+    onOpenFile(file.path, ws);
+  };
+
+  const openDeliverableContextMenu = (x: number, y: number, file: AutomationDeliverableFile, ws?: string): void => {
+    if (!ws) return;
+    const isImage = artifactKindForPath(file.path) === "image";
+    const extraBottomItems: ContextMenuItem[] = [];
+    if (!isImage && onOpenFileDiff) {
+      extraBottomItems.push({
+        key: "diff",
+        label: "查看变更",
+        icon: <FileDiff size={14} />,
+        onClick: () => onOpenFileDiff(ws, file.path)
+      });
+    }
+    openFileMenu({
+      x,
+      y,
+      workspace: ws,
+      relativePath: file.path,
+      ...(file.status !== "deleted" && onOpenFile ? { onOpenPreview: () => onOpenFile(file.path, ws) } : {}),
+      extraBottomItems
+    });
+  };
+
+  const foldableStrip = stripItems.length > CALLBACK_DELIVERABLE_FOLD_LIMIT;
+  const visibleStripItems = foldableStrip && !filesExpanded ? stripItems.slice(0, CALLBACK_DELIVERABLE_FOLD_LIMIT) : stripItems;
+
   return (
     <div className={`task-callback-wrap${expanded ? " is-expanded" : ""}${isBatch ? " is-batch" : ""}`} data-status={callback.status}>
       <div className="task-callback-bar">
@@ -395,6 +499,18 @@ function TaskCallbackCapsule({
             </span>
           )}
         </button>
+        {canOpenReport && matchedRun && (
+          <button
+            type="button"
+            className="task-callback-report-btn"
+            title="在总控右侧原地查看后台助手完整报告"
+            aria-label={`查看「${callback.taskName}」完整报告`}
+            onClick={() => onOpenRunReport?.(matchedRun)}
+          >
+            <FileText size={12} />
+            <span>报告</span>
+          </button>
+        )}
         {canJumpWorkbench && (
           <button
             type="button"
@@ -412,42 +528,168 @@ function TaskCallbackCapsule({
           </button>
         )}
       </div>
+
+      {/* 交付物快捷预览条：折叠态也直接可见，单击原地预览、右键系统打开 */}
+      {stripItems.length > 0 && (
+        <div className="task-callback-deliverables-strip" aria-label="本次后台交付物">
+          <span className="task-callback-deliverables-label">
+            <PackageOpen size={12} />
+            <span>交付物</span>
+            <em>{stripItems.length}</em>
+          </span>
+          <div className="task-callback-deliverables-list">
+            {visibleStripItems.map((entry) => {
+              if (entry.kind === "url") {
+                const label = entry.url.replace(/^https?:\/\//iu, "");
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    className="task-callback-deliverable-chip is-url is-featured"
+                    title={`${entry.taskName ? `${entry.taskName} · ` : ""}${entry.url}`}
+                    onClick={() => onOpenDeliverableUrl?.(entry.url)}
+                  >
+                    <Globe2 size={12} />
+                    <span>{label}</span>
+                  </button>
+                );
+              }
+              const { file, workspace: fileWs, taskName } = entry;
+              const name = file.path.split(/[\\/]/u).at(-1) ?? file.path;
+              const isDeleted = file.status === "deleted";
+              const isImage = artifactKindForPath(file.path) === "image";
+              const canOpen = Boolean(fileWs && onOpenFile && !isDeleted);
+              const canDiff = Boolean(fileWs && onOpenFileDiff && !isImage);
+              return (
+                <span
+                  key={entry.key}
+                  className={`task-callback-deliverable-group${file.featured ? " is-featured" : ""}${isDeleted ? " is-deleted" : ""}`}
+                  onContextMenu={(event) => {
+                    if (!fileWs) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    openDeliverableContextMenu(event.clientX, event.clientY, file, fileWs);
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="task-callback-deliverable-chip"
+                    disabled={!canOpen && !canDiff}
+                    title={`${taskName ? `[${taskName}] ` : ""}${file.path}${canOpen ? "（点击预览，右键更多）" : ""}`}
+                    onClick={() => {
+                      if (canOpen) openDeliverableFile(file, fileWs);
+                      else if (canDiff && fileWs) onOpenFileDiff?.(fileWs, file.path);
+                    }}
+                  >
+                    {file.featured && <Sparkles size={11} className="deliverable-featured-icon" />}
+                    <FileTypeIcon path={file.path} size={13} />
+                    <span>{name}</span>
+                    {(file.added || file.removed) ? (
+                      <small className="deliverable-diff-stat">
+                        {file.added ? <b className="add">+{file.added}</b> : null}
+                        {file.removed ? <b className="del">-{file.removed}</b> : null}
+                      </small>
+                    ) : null}
+                  </button>
+                  {canDiff && fileWs && (
+                    <button
+                      type="button"
+                      className="task-callback-deliverable-diff"
+                      title={`查看 ${file.path} 变更 Diff`}
+                      aria-label={`查看 ${name} 变更`}
+                      onClick={() => onOpenFileDiff?.(fileWs, file.path)}
+                    >
+                      <FileDiff size={11} />
+                    </button>
+                  )}
+                </span>
+              );
+            })}
+            {foldableStrip && (
+              <button
+                type="button"
+                className="task-callback-deliverables-more"
+                onClick={() => setFilesExpanded((v) => !v)}
+              >
+                {filesExpanded ? "收起" : `+${stripItems.length - CALLBACK_DELIVERABLE_FOLD_LIMIT} 全部`}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {expanded && hasDetails && (
         <div className="task-callback-details">
           {batchItems.length > 0 && (
             <div className="task-callback-batch-list">
-              {batchItems.map((item, idx) => (
-                <div key={`${idx}:${item.runId ?? item.taskId ?? item.taskName}`} className={`task-callback-batch-item is-${item.status}`}>
-                  <div className="task-callback-batch-item-head">
-                    <span className={`task-callback-batch-dot is-${item.status}`} aria-hidden="true" />
-                    <strong className="task-callback-batch-item-name">{item.taskName}</strong>
-                    <span className={`task-callback-status is-${item.status}`}>{item.statusLabel}</span>
-                    <span className="task-callback-batch-item-meta">
-                      {[
-                        item.agentName,
-                        item.workspaceName,
-                        item.durationText,
-                        item.changedFileCount ? `${item.changedFileCount} 文件` : ""
-                      ].filter(Boolean).join(" · ")}
-                    </span>
-                    {onOpenAutomationWorkbench && (item.runId || item.taskId) && (
-                      <button
-                        type="button"
-                        className="task-callback-batch-jump"
-                        title={`查看「${item.taskName}」运行详情`}
-                        onClick={() => onOpenAutomationWorkbench({
-                          tab: "runs",
-                          ...(item.taskId ? { taskId: item.taskId } : {}),
-                          ...(item.runId ? { highlight: { runId: item.runId, at: Date.now() } } : {})
-                        })}
-                      >
-                        <ArrowUpRight size={11} />
-                      </button>
+              {batchItems.map((item, idx) => {
+                const subRun = item.runId ? runById.get(item.runId) : undefined;
+                const subFiles = subRun?.changedFiles ?? [];
+                return (
+                  <div key={`${idx}:${item.runId ?? item.taskId ?? item.taskName}`} className={`task-callback-batch-item is-${item.status}`}>
+                    <div className="task-callback-batch-item-head">
+                      <span className={`task-callback-batch-dot is-${item.status}`} aria-hidden="true" />
+                      <strong className="task-callback-batch-item-name">{item.taskName}</strong>
+                      <span className={`task-callback-status is-${item.status}`}>{item.statusLabel}</span>
+                      <span className="task-callback-batch-item-meta">
+                        {[
+                          item.agentName,
+                          item.workspaceName,
+                          item.durationText,
+                          (subFiles.length || item.changedFileCount) ? `${subFiles.length || item.changedFileCount} 文件` : ""
+                        ].filter(Boolean).join(" · ")}
+                      </span>
+                      {subRun && onOpenRunReport && (subRun.sessionId || subRun.preview) && (
+                        <button
+                          type="button"
+                          className="task-callback-batch-jump"
+                          title={`原地查看「${item.taskName}」完整报告`}
+                          onClick={() => onOpenRunReport(subRun)}
+                        >
+                          <FileText size={11} />
+                        </button>
+                      )}
+                      {onOpenAutomationWorkbench && (item.runId || item.taskId) && (
+                        <button
+                          type="button"
+                          className="task-callback-batch-jump"
+                          title={`查看「${item.taskName}」运行详情`}
+                          onClick={() => onOpenAutomationWorkbench({
+                            tab: "runs",
+                            ...(item.taskId ? { taskId: item.taskId } : {}),
+                            ...(item.runId ? { highlight: { runId: item.runId, at: Date.now() } } : {})
+                          })}
+                        >
+                          <ArrowUpRight size={11} />
+                        </button>
+                      )}
+                    </div>
+                    {item.summary && <p className="task-callback-batch-item-summary">{item.summary}</p>}
+                    {subFiles.length > 0 && subRun?.workspace && (
+                      <div className="task-callback-files">
+                        {subFiles.slice(0, 6).map((file) => (
+                          <button
+                            key={file.path}
+                            type="button"
+                            className="task-callback-file-chip is-interactive"
+                            title={`${file.path}（点击预览）`}
+                            onClick={() => openDeliverableFile(file, subRun.workspace)}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              openDeliverableContextMenu(event.clientX, event.clientY, file, subRun.workspace);
+                            }}
+                          >
+                            <FileTypeIcon path={file.path} size={11} />
+                            <span>{file.path}</span>
+                          </button>
+                        ))}
+                        {subFiles.length > 6 && <span className="task-callback-more">+{subFiles.length - 6}</span>}
+                      </div>
                     )}
                   </div>
-                  {item.summary && <p className="task-callback-batch-item-summary">{item.summary}</p>}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
           {(callback.workspaceName || callback.workspacePath) && (
@@ -465,17 +707,38 @@ function TaskCallbackCapsule({
               <span className="task-callback-detail-value">{callback.error}</span>
             </div>
           )}
-          {callback.changedFiles && callback.changedFiles.length > 0 && (
-            <div className="task-callback-detail-row">
-              <span className="task-callback-detail-label">改动文件{callback.changedFileCount ? ` (${callback.changedFileCount})` : ""}</span>
-              <div className="task-callback-files">
-                {callback.changedFiles.map((file, idx) => (
-                  <code key={`${idx}:${file}`} className="task-callback-file-chip" title={file}>{file}</code>
-                ))}
-                {callback.changedFilesTruncated && <span className="task-callback-more">…</span>}
+          {!isBatch && ((matchedRun?.changedFiles && matchedRun.changedFiles.length > 0) || (callback.changedFiles && callback.changedFiles.length > 0)) && (() => {
+            const detailWs = matchedRun?.workspace ?? callback.workspacePath;
+            const detailFiles: AutomationDeliverableFile[] = matchedRun?.changedFiles?.length
+              ? matchedRun.changedFiles
+              : (callback.changedFiles ?? []).map((path) => ({ path, status: "modified" as const }));
+            return (
+              <div className="task-callback-detail-row">
+                <span className="task-callback-detail-label">改动文件{matchedRun?.changedFiles?.length ?? callback.changedFileCount ? ` (${matchedRun?.changedFiles?.length ?? callback.changedFileCount})` : ""}</span>
+                <div className="task-callback-files">
+                  {detailFiles.map((file, idx) => (
+                    <button
+                      key={`${idx}:${file.path}`}
+                      type="button"
+                      className="task-callback-file-chip is-interactive"
+                      title={detailWs ? `点击预览 ${file.path}` : file.path}
+                      onClick={() => openDeliverableFile(file, detailWs)}
+                      onContextMenu={(event) => {
+                        if (!detailWs) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openDeliverableContextMenu(event.clientX, event.clientY, file, detailWs);
+                      }}
+                    >
+                      <FileTypeIcon path={file.path} size={11} />
+                      <span>{file.path}</span>
+                    </button>
+                  ))}
+                  {!matchedRun?.changedFiles?.length && callback.changedFilesTruncated && <span className="task-callback-more">…</span>}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
           {callback.preview && (
             <div className="task-callback-detail-row">
               <span className="task-callback-detail-label">输出摘要</span>
@@ -490,6 +753,7 @@ function TaskCallbackCapsule({
           )}
         </div>
       )}
+      {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
     </div>
   );
 }
@@ -1116,7 +1380,7 @@ function cleanUserDisplayText(message: ChatMessage): {
 // Memoized so an unchanged message bubble (stable ChatMessage reference from
 // the store's uuid-based reuse) is skipped during high-frequency streaming
 // updates that only mutate other bubbles.
-export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
+export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
   const text = messageText(message);
   const shareTargetRef = useRef<HTMLDivElement | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -1162,7 +1426,14 @@ export const MessageView = memo(function MessageView({ message, executions, work
     if (taskCallback) {
       return (
         <article ref={rootRef} className="message message-task-callback" data-role="user" data-task-callback="true" data-status={taskCallback.status} data-turn-key={turnKey} data-revealed={revealed || undefined}>
-          <TaskCallbackCapsule callback={taskCallback} onOpenAutomationWorkbench={onOpenAutomationWorkbench} />
+          <TaskCallbackCapsule
+            callback={taskCallback}
+            onOpenFile={onOpenFile}
+            onOpenFileDiff={onOpenFileDiff}
+            onOpenRunReport={onOpenRunReport}
+            onOpenDeliverableUrl={onOpenDeliverableUrl}
+            onOpenAutomationWorkbench={onOpenAutomationWorkbench}
+          />
         </article>
       );
     }
@@ -1396,6 +1667,9 @@ export interface ConversationPaneProps {
   onOpenArtifact(artifact: Artifact): void;
   onOpenFile(relativePath: string, workspace?: string): void;
   onOpenDiff(execution: ToolExecution): void;
+  onOpenFileDiff?(workspace: string, relativePath: string): void;
+  onOpenRunReport?(run: AutomationRunRecord): void;
+  onOpenDeliverableUrl?(url: string): void;
   onOpenPlanDetail(detail: string): void;
   /** 记忆面板点击主题：在右侧预览窗口打开该主题的 markdown 正文。 */
   onOpenMemoryTopic(entry: MemoryEntry): void;
@@ -1447,6 +1721,9 @@ export const ConversationPane = memo(function ConversationPane({
   onOpenArtifact,
   onOpenFile,
   onOpenDiff,
+  onOpenFileDiff,
+  onOpenRunReport,
+  onOpenDeliverableUrl,
   onOpenPlanDetail,
   onOpenMemoryTopic,
   onOpenMemoryCenter,
@@ -3149,6 +3426,9 @@ export const ConversationPane = memo(function ConversationPane({
               onOpenArtifact={onOpenArtifact}
               onOpenFile={onOpenFile}
               onOpenDiff={onOpenDiff}
+              onOpenFileDiff={onOpenFileDiff}
+              onOpenRunReport={onOpenRunReport}
+              onOpenDeliverableUrl={onOpenDeliverableUrl}
               onHtmlAction={handleHtmlAction}
               onCopy={copyMessage}
               onEdit={editMessage}

@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AutomationDeliverableFile } from "../shared/protocol.js";
+import { filterExistingWorkspacePaths, safeRelativePath } from "./workspace-preview.js";
 
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 4_000;
 const MAX_DELIVERABLE_FILES = 20;
+const MAX_SYNTHETIC_DIFF_BYTES = 256 * 1024;
 
 export interface WorkspaceGitSnapshot {
   /** 运行前 HEAD commit（若新产生了提交，也可识别本次提交里改动的文件）。 */
@@ -189,4 +191,152 @@ export async function diffWorkspaceDeliverables(
   }
 
   return [...deliverables.values()].slice(0, MAX_DELIVERABLE_FILES);
+}
+
+function isExternalDeliverableUrl(raw: string): boolean {
+  return /^https?:\/\/\S+$/iu.test(raw.trim());
+}
+
+function normalizeWorkspacePathCandidate(workspace: string, raw: string): string | undefined {
+  const clean = raw.trim().replace(/^["'`]+|["'`]+$/gu, "");
+  if (!clean || isExternalDeliverableUrl(clean)) return undefined;
+  return safeRelativePath(workspace, clean);
+}
+
+/**
+ * 双源融合本次后台运行的全部交付物：
+ * 1. Git 变更快照（保留新增/修改/删除状态与 +/- 行数统计）；
+ * 2. 工具执行落盘产物（write/edit/delegate_agent 与 bash/MCP 生成的图/PDF/HTML/报告，
+ *    覆盖非 Git 工作区与 .gitignore 忽略目录）；
+ * 3. worker_report 显式声明的核心交付物（文件项标记 featured 并置顶，URL 单独返回）。
+ * 同时复核磁盘存在性，剔除运行途中已删掉的临时文件（deleted 条目除外）。
+ */
+export async function mergeRunDeliverables(input: {
+  workspace: string;
+  gitDeliverables: readonly AutomationDeliverableFile[];
+  executionPaths: readonly string[];
+  declaredDeliverables?: readonly string[];
+}): Promise<{ files: AutomationDeliverableFile[]; urls: string[] }> {
+  const merged = new Map<string, AutomationDeliverableFile>();
+  const urls: string[] = [];
+  const seenUrls = new Set<string>();
+  const featuredKeys = new Set<string>();
+
+  for (const item of input.gitDeliverables) {
+    const normalized = safeRelativePath(input.workspace, item.path) ?? item.path.replace(/\\/gu, "/");
+    if (!normalized) continue;
+    merged.set(normalized.toLowerCase(), { ...item, path: normalized });
+  }
+
+  for (const rawPath of input.executionPaths) {
+    const rel = normalizeWorkspacePathCandidate(input.workspace, rawPath);
+    if (!rel) continue;
+    const key = rel.toLowerCase();
+    if (!merged.has(key)) {
+      merged.set(key, { path: rel, status: "added" });
+    }
+  }
+
+  for (const rawDeclared of input.declaredDeliverables ?? []) {
+    const clean = rawDeclared.trim();
+    if (!clean) continue;
+    if (isExternalDeliverableUrl(clean)) {
+      const key = clean.toLowerCase();
+      if (!seenUrls.has(key) && urls.length < 8) {
+        seenUrls.add(key);
+        urls.push(clean.slice(0, 300));
+      }
+      continue;
+    }
+    const rel = normalizeWorkspacePathCandidate(input.workspace, clean);
+    if (!rel) continue;
+    const key = rel.toLowerCase();
+    featuredKeys.add(key);
+    const existing = merged.get(key);
+    if (existing) {
+      merged.set(key, { ...existing, featured: true });
+    } else {
+      merged.set(key, { path: rel, status: "added", featured: true });
+    }
+  }
+
+  const nonDeletedPaths = [...merged.values()]
+    .filter((item) => item.status !== "deleted")
+    .map((item) => item.path);
+  const existingSet = nonDeletedPaths.length > 0
+    ? await filterExistingWorkspacePaths(input.workspace, nonDeletedPaths)
+    : new Set<string>();
+
+  const files: AutomationDeliverableFile[] = [];
+  for (const item of merged.values()) {
+    if (item.status !== "deleted" && existingSet && !existingSet.has(item.path.toLowerCase())) {
+      continue;
+    }
+    const isFeatured = item.featured === true || featuredKeys.has(item.path.toLowerCase());
+    files.push(isFeatured ? { ...item, featured: true } : item);
+  }
+
+  // 显式声明的核心交付物置顶，其余保持采集顺序。
+  files.sort((a, b) => Number(Boolean(b.featured)) - Number(Boolean(a.featured)));
+
+  return {
+    files: files.slice(0, MAX_DELIVERABLE_FILES),
+    urls
+  };
+}
+
+function buildAddedFileUnifiedDiff(relativePath: string, content: string): string {
+  const normalized = content.replace(/\r\n/gu, "\n");
+  const lines = normalized.length === 0 ? [] : normalized.split("\n");
+  // 若末尾带换行，split 会多出最后一个空元素，去掉它以免多算一行空 diff。
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const body = lines.map((line) => `+${line}`).join("\n");
+  return [
+    `diff --git a/${relativePath} b/${relativePath}`,
+    "new file mode 100644",
+    "--- /dev/null",
+    `+++ b/${relativePath}`,
+    `@@ -0,0 +1,${lines.length} @@`,
+    body
+  ].join("\n");
+}
+
+/**
+ * 读取工作区单个文件的 Unified Diff（供总控模式 / 工作台原地审阅代码改动）：
+ * 1) 优先 `git diff HEAD -- <file>`（含工作区 + 暂存区变更，含已删除文件）；
+ * 2) 若仓库尚无 HEAD，回退 `git diff -- <file>`；
+ * 3) 若工作树干净但该文件是未跟踪新文件或非 Git 目录新文件，构造标准新增文件 unified diff（≤256KB 纯文本）；
+ * 4) 若工作树干净且属于 Git 仓库已跟踪文件（任务期间已 commit），回退读取最近一次提交的 patch。
+ */
+export async function readWorkspaceFileGitDiff(workspace: string, requestedPath: string): Promise<string | undefined> {
+  const rel = safeRelativePath(workspace, requestedPath);
+  if (!rel) return undefined;
+
+  const headDiff = await runGit(workspace, ["diff", "HEAD", "--", rel]);
+  if (headDiff && headDiff.trim().length > 0) return headDiff;
+
+  // 仅当 git diff HEAD 可执行（说明是有效 Git 仓库且存在 HEAD）时再进一步探测未跟踪/已提交状态；
+  // 非 Git 目录直接跳过后续 git 子进程，避免在 Windows 上白跑多次进程启动开销。
+  if (headDiff !== undefined) {
+    const untracked = await runGit(workspace, ["ls-files", "--others", "--exclude-standard", "--", rel]);
+    const isUntracked = Boolean(untracked && untracked.trim().length > 0);
+    if (!isUntracked) {
+      const committedDiff = await runGit(workspace, ["log", "-n", "1", "--format=", "-p", "--", rel]);
+      if (committedDiff && committedDiff.trim().length > 0) return committedDiff;
+    }
+  }
+
+  try {
+    const absPath = join(workspace, rel);
+    const stat = statSync(absPath);
+    if (!stat.isFile() || stat.size > MAX_SYNTHETIC_DIFF_BYTES) return undefined;
+    const buf = readFileSync(absPath);
+    const probeLen = Math.min(buf.length, 8192);
+    for (let i = 0; i < probeLen; i += 1) {
+      if (buf[i] === 0) return undefined; // 二进制文件不生成文本 diff
+    }
+    return buildAddedFileUnifiedDiff(rel, buf.toString("utf8"));
+  } catch {
+    return undefined;
+  }
 }

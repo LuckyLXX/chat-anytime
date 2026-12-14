@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -7,6 +8,8 @@ import {
   CheckCircle2,
   CircleStop,
   ExternalLink,
+  FileDiff,
+  FileText,
   Folder,
   GitBranch,
   Globe2,
@@ -23,6 +26,7 @@ import {
 } from "lucide-react";
 import type {
   AutomationActiveRun,
+  AutomationDeliverableFile,
   AutomationQueuedRun,
   AutomationQueueState,
   AutomationRunRecord,
@@ -38,6 +42,10 @@ import { toolLabel } from "../../../shared/locale";
 import { plainTextAutomationPreview } from "../../../shared/automation";
 import { classifyPersonalDrawerState } from "../../../shared/personal";
 import { useDesktopStore } from "../store";
+import { artifactKindForPath } from "../lib/changed-files";
+import { useFileContextMenu } from "../lib/use-file-context-menu";
+import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { FileTypeIcon } from "./FileTypeIcon";
 
 interface PersonalModeDrawerProps {
   activeSessionId?: string;
@@ -55,8 +63,14 @@ interface PersonalModeDrawerProps {
   onOpenQueuedTask: (item: AutomationQueuedRun) => void;
   onOpenRun: (runId: string) => void;
   onOpenRunInWorkbench: (runId: string) => void;
+  onOpenFile?: (relativePath: string, workspace?: string) => void;
+  onOpenFileDiff?: (workspace: string, relativePath: string) => void;
+  onOpenRunReport?: (run: AutomationRunRecord) => void;
+  onOpenDeliverableUrl?: (url: string) => void;
   onClose: () => void;
 }
+
+const CARD_DELIVERABLE_FOLD_LIMIT = 3;
 
 function workspaceBasename(path?: string): string {
   if (!path) return "未绑定工作区";
@@ -96,12 +110,18 @@ export function PersonalModeDrawer({
   onOpenQueuedTask,
   onOpenRun,
   onOpenRunInWorkbench,
+  onOpenFile,
+  onOpenFileDiff,
+  onOpenRunReport,
+  onOpenDeliverableUrl,
   onClose
 }: PersonalModeDrawerProps): ReactNode {
+  const [expandedFileRuns, setExpandedFileRuns] = useState<Record<string, boolean>>({});
   const [reworkRunId, setReworkRunId] = useState<string | undefined>(undefined);
   const [reworkText, setReworkText] = useState("");
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [actionError, setActionError] = useState<string | undefined>(undefined);
+  const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
 
   const model = classifyPersonalDrawerState({
     queue,
@@ -114,6 +134,42 @@ export function PersonalModeDrawer({
   });
   const paused = personalStatus?.paused === true || queue.paused === true;
   const browserBySession = new Map(backgroundBrowsers.map((entry) => [entry.sessionKey, entry]));
+
+  function openDeliverableContextMenu(
+    x: number,
+    y: number,
+    file: Pick<AutomationDeliverableFile, "path" | "status">,
+    workspace: string | undefined,
+    runId?: string
+  ): void {
+    if (!workspace) return;
+    const isImage = artifactKindForPath(file.path) === "image";
+    const extraBottomItems: ContextMenuItem[] = [];
+    if (!isImage && onOpenFileDiff) {
+      extraBottomItems.push({
+        key: "diff",
+        label: "查看变更",
+        icon: <FileDiff size={14} />,
+        onClick: () => onOpenFileDiff(workspace, file.path)
+      });
+    }
+    if (runId) {
+      extraBottomItems.push({
+        key: "open-run",
+        label: "进入任务对话",
+        icon: <ArrowUpRight size={14} />,
+        onClick: () => onOpenRun(runId)
+      });
+    }
+    openFileMenu({
+      x,
+      y,
+      workspace,
+      relativePath: file.path,
+      ...(file.status !== "deleted" && onOpenFile ? { onOpenPreview: () => onOpenFile(file.path, workspace) } : {}),
+      extraBottomItems
+    });
+  }
 
   async function resolvePermission(requestId: string, decision: PermissionDecision): Promise<void> {
     setActionError(undefined);
@@ -266,7 +322,101 @@ export function PersonalModeDrawer({
           {run.round && run.round > 1 && <><span>·</span><span>第 {run.round} 轮</span></>}
         </div>
         {summary ? <p className="personal-run-preview">{summary}</p> : null}
+        {((run.changedFiles && run.changedFiles.length > 0) || (run.deliverables && run.deliverables.length > 0)) && (() => {
+          const files = run.changedFiles ?? [];
+          const urls = run.deliverables ?? [];
+          const expandedFiles = expandedFileRuns[run.id] === true;
+          const foldable = files.length > CARD_DELIVERABLE_FOLD_LIMIT;
+          const visibleFiles = foldable && !expandedFiles ? files.slice(0, CARD_DELIVERABLE_FOLD_LIMIT) : files;
+          return (
+            <div className="personal-run-deliverables" onClick={(event) => event.stopPropagation()}>
+              {urls.map((url) => (
+                <button
+                  key={url}
+                  type="button"
+                  className="personal-deliverable-chip is-url is-featured"
+                  title={`内置浏览器打开 ${url}`}
+                  onClick={() => onOpenDeliverableUrl?.(url)}
+                >
+                  <Globe2 size={11} />
+                  <span>{url.replace(/^https?:\/\//iu, "")}</span>
+                </button>
+              ))}
+              {visibleFiles.map((file) => {
+                const name = file.path.split(/[\\/]/u).at(-1) ?? file.path;
+                const isDeleted = file.status === "deleted";
+                const isImage = artifactKindForPath(file.path) === "image";
+                const canOpen = Boolean(run.workspace && onOpenFile && !isDeleted);
+                const canDiff = Boolean(run.workspace && onOpenFileDiff && !isImage);
+                return (
+                  <span
+                    key={file.path}
+                    className={`personal-deliverable-group${file.featured ? " is-featured" : ""}${isDeleted ? " is-deleted" : ""}`}
+                    onContextMenu={(event) => {
+                      if (!run.workspace) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      openDeliverableContextMenu(event.clientX, event.clientY, file, run.workspace, run.id);
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="personal-deliverable-chip"
+                      disabled={!canOpen && !canDiff}
+                      title={`${file.path}${canOpen ? "（点击原地预览，右键更多）" : ""}`}
+                      onClick={() => {
+                        if (canOpen && run.workspace) onOpenFile?.(file.path, run.workspace);
+                        else if (canDiff && run.workspace) onOpenFileDiff?.(run.workspace, file.path);
+                      }}
+                    >
+                      {file.featured && <Sparkles size={10} className="deliverable-featured-icon" />}
+                      <FileTypeIcon path={file.path} size={12} />
+                      <span>{name}</span>
+                      {(file.added || file.removed) ? (
+                        <small className="deliverable-diff-stat">
+                          {file.added ? <b className="add">+{file.added}</b> : null}
+                          {file.removed ? <b className="del">-{file.removed}</b> : null}
+                        </small>
+                      ) : null}
+                    </button>
+                    {canDiff && run.workspace && (
+                      <button
+                        type="button"
+                        className="personal-deliverable-diff"
+                        title={`查看 ${file.path} 变更 Diff`}
+                        aria-label={`查看 ${name} 变更`}
+                        onClick={() => onOpenFileDiff?.(run.workspace!, file.path)}
+                      >
+                        <FileDiff size={11} />
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
+              {foldable && (
+                <button
+                  type="button"
+                  className="personal-deliverable-more"
+                  onClick={() => setExpandedFileRuns((prev) => ({ ...prev, [run.id]: !expandedFiles }))}
+                >
+                  {expandedFiles ? "收起" : `+${files.length - CARD_DELIVERABLE_FOLD_LIMIT} 全部`}
+                </button>
+              )}
+            </div>
+          );
+        })()}
         <div className="personal-run-actions" onClick={(event) => event.stopPropagation()}>
+          {onOpenRunReport && (run.sessionId || run.preview) && (
+            <button
+              type="button"
+              className="text-action-button"
+              title="在总控右侧原地查看该任务的完整输出报告"
+              onClick={() => onOpenRunReport(run)}
+            >
+              <FileText size={12} />
+              <span>报告</span>
+            </button>
+          )}
           {mode === "failure" && (
             <button
               type="button"
@@ -647,6 +797,7 @@ export function PersonalModeDrawer({
           <span>通道设置</span>
         </button>
       </footer>
+      {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
     </aside>
   );
 }

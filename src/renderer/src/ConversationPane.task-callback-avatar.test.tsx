@@ -40,6 +40,7 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
       blocks: [{ type: "text", text: SAMPLE_CALLBACK }]
     };
     const onOpenWorkbench = vi.fn();
+    const onOpenFile = vi.fn();
     const root = createRoot(container);
     act(() => {
       root.render(
@@ -47,7 +48,7 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
           message={msg}
           executions={[]}
           onOpenArtifact={noop}
-          onOpenFile={noop}
+          onOpenFile={onOpenFile}
           onOpenDiff={noop}
           onHtmlAction={noop}
           onCopy={noop}
@@ -67,6 +68,13 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
     expect(article?.textContent).toContain("ChatAnyTime 未提交改动提交");
     expect(article?.textContent).toContain("16m05s");
     expect(article?.textContent).toContain("2 个文件");
+    // 折叠态即可直接看到交付物快捷条，且单击可直接原地预览对应工作区文件。
+    const strip = container.querySelector(".task-callback-deliverables-strip");
+    expect(strip).not.toBeNull();
+    const firstChip = strip?.querySelector(".task-callback-deliverable-chip") as HTMLButtonElement | null;
+    expect(firstChip).not.toBeNull();
+    act(() => { firstChip?.click(); });
+    expect(onOpenFile).toHaveBeenCalledWith("AGENTS.md", "D:\\Utools插件\\PiDesktop");
     // 默认收起时不显示详情区，也不暴露给模型看的指令尾巴。
     expect(container.querySelector(".task-callback-details")).toBeNull();
     expect(article?.textContent).not.toContain("请向用户简洁汇报");
