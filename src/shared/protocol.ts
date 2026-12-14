@@ -653,6 +653,32 @@ export interface PersonalRuntimeStatus {
   activeBatches?: PersonalDispatchBatchSummary[];
 }
 
+/** 单个工作区学习到的常用助手条目（用于 roster_list 与设置页只读展示，不进 settings.json）。 */
+export interface PersonalDispatchIntelAgent {
+  id: string;
+  name: string;
+  uses: number;
+  /** 0..1 原始成功率；仅在 succ + fail >= 2 时提供。 */
+  rate?: number;
+  /** rate 缺省时的友好提示标签。 */
+  hint?: "workbench" | "low-sample";
+  /** 24 小时内连续两次退单/秒取消触发的熔断警告标记。 */
+  warn?: "handback";
+}
+
+/** 设置页「已学习的派单偏好」只读工作区快照（响应 personal.intel.get / personal.intel.reset）。 */
+export interface PersonalDispatchIntelWorkspace {
+  workspace: string;
+  name: string;
+  exists: boolean;
+  summary?: string;
+  topAgents: PersonalDispatchIntelAgent[];
+  hotDirs?: string[];
+  recentTasks?: string[];
+  notes?: string[];
+  activity: number;
+}
+
 export interface PersonalModeSettings {
   /** 是否开启 Personal Agent 模式。 */
   enabled: boolean;
@@ -1864,11 +1890,11 @@ export interface ComputerSettings {
 // 运行一律走内置浏览器 + 本地静态服务（单文件/多文件/服务型统一心智）；
 // 数据模型与纯函数在 shared/gallery.ts，渲染端与主进程共用同一套判定。
 // 命名同 automation：**下划线工具名**（gallery_publish），命令用点号。
-import type { GalleryApp as GalleryAppModel, GalleryAppSource, GalleryCapability, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPackageMeta, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult } from "./gallery.js";
-import type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportInspectResult, GalleryWorkManifest } from "./gallery-package.js";
+import type { GalleryApp as GalleryAppModel, GalleryAppSource, GalleryCapability, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPackageMeta, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GallerySetupRuntime, GallerySetupStatus, GalleryWorkSetup } from "./gallery.js";
+import type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportInspectResult, GalleryPackageProgress, GalleryPackageProgressStage, GallerySetupRunResult, GalleryWorkManifest } from "./gallery-package.js";
 import type { GalleryMarketCommand, GalleryMarketPingInfo, GalleryMarketQuery, GalleryMarketResult, GalleryMarketSettings, GalleryMarketSort, GalleryMarketVersion, GalleryMarketWork, GalleryMarketWorkDetail } from "./gallery-market.js";
-export type { GalleryApp, GalleryAppSource, GalleryCapability, GalleryDraft, GalleryKind, GalleryPackageMeta, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus } from "./gallery.js";
-export type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportConflict, GalleryImportConflictMode, GalleryImportInspectResult, GalleryImportSecurityLevel, GalleryWorkManifest } from "./gallery-package.js";
+export type { GalleryApp, GalleryAppSource, GalleryCapability, GalleryDraft, GalleryKind, GalleryPackageMeta, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus, GallerySetupRuntime, GallerySetupStatus, GalleryWorkSetup } from "./gallery.js";
+export type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportConflict, GalleryImportConflictMode, GalleryImportInspectResult, GalleryImportSecurityLevel, GalleryPackageProgress, GalleryPackageProgressStage, GallerySetupRunResult, GalleryWorkManifest } from "./gallery-package.js";
 export type { GalleryMarketCommand, GalleryMarketPingInfo, GalleryMarketQuery, GalleryMarketResult, GalleryMarketSettings, GalleryMarketSort, GalleryMarketVersion, GalleryMarketWork, GalleryMarketWorkDetail } from "./gallery-market.js";
 import type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
 export type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
@@ -2869,12 +2895,14 @@ export interface AutomationRunInfo {
   error?: string;
 }
 
-/** 工作区交付物文件变更摘要（任务结束时对比运行前后 git 状态自动采集）。 */
+/** 工作区交付物文件变更摘要（任务结束时对比运行前后 git 状态 + 工具产物双源自动采集）。 */
 export interface AutomationDeliverableFile {
   path: string;
   status: "added" | "modified" | "deleted" | "renamed";
   added?: number;
   removed?: number;
+  /** 是否由后台助手在 worker_report 中显式声明为核心交付物（UI 置顶高亮）。 */
+  featured?: boolean;
 }
 
 /** 任务单验收状态：pending=待处理/待验收/未读；approved=已归档/已读；reworked=已打回续跑（由新一轮替代）。 */
@@ -2947,8 +2975,10 @@ export interface AutomationRunRecord {
   round?: number;
   /** 打回续跑时附带的修改意见摘要。 */
   feedback?: string;
-  /** 本次运行改动的文件摘要（最多 20 条）。 */
+  /** 本次运行改动的文件摘要（最多 20 条，含 Git 变更与工具落盘产物双源合并）。 */
   changedFiles?: AutomationDeliverableFile[];
+  /** 后台助手通过 worker_report 显式声明的非文件类核心交付物（如预览 URL / 在线链接，最多 8 条）。 */
+  deliverables?: string[];
   /** 后台助手通过 worker_report 声明的结构化结局（ready/partial/blocked/dropped/handback）。 */
   workerOutcome?: PersonalWorkerOutcome;
   /** 后台助手提出的具体待拍板问题（存在即进「需我处理」）。 */
@@ -4027,6 +4057,10 @@ export type RuntimeCommand =
   | { type: "personal.proposal.resolve"; id: string; action: "approve" | "dismiss" }
   /** 回答后台助手通过 worker_report 抛出的待拍板问题（运行中直接 steer 注入，已结束则高优先级原会话续跑）。 */
   | { type: "personal.question.answer"; taskId?: string; runId?: string; answer: string }
+  /** 查询个人总控已学习的派单偏好快照（不进 settings.json）。 */
+  | { type: "personal.intel.get" }
+  /** 重置个人总控已学习的派单偏好（清空 dispatch-stats.json，不改路由表与会话）。 */
+  | { type: "personal.intel.reset" }
   /** IM 通道设置（主进程独占：密钥落 credentials.json、配置落 settings.im；不转发 utility）。 */
   /** enabled = 总开关（设置页一次保存同时提交总闸与通道卡）；缺省保持现值。 */
   | { type: "im.channel.save"; requestId: string; channel: ImChannelConfig; appSecret?: string; enabled?: boolean }
@@ -4085,8 +4119,12 @@ export type RuntimeCommand =
   | { type: "gallery.export"; requestId: string; options: GalleryExportOptions; outputPath: string }
   /** `.catapp` 只读安全预检（不落盘，返回清单/封面/权限/冲突）。 */
   | { type: "gallery.import.inspect"; requestId: string; packagePath: string; marketBaseUrl?: string }
-  /** `.catapp` 原子导入落盘到托管目录 `<agentDir>/pidesktop-gallery/apps/<id>/`。 */
+  /** `.catapp` 原子导入落盘到托管目录 `<agentDir>/pidesktop-gallery/apps/<id>/`（含可选依赖自动安装）。 */
   | { type: "gallery.import.commit"; requestId: string; options: GalleryImportCommitOptions }
+  /** 中途取消正在执行的 `.catapp` 导入或依赖安装（不入串行队列，立即回收进程树）。 */
+  | { type: "gallery.import.cancel"; requestId: string }
+  /** 对已安装的托管作品重新执行安装期依赖安装（如 `npm install` / `pip install`）。 */
+  | { type: "gallery.setup.run"; requestId: string; appId: string; commandOverride?: string }
   /** 将托管作品或内置作品派生复制到指定目录，成为可自由二次开发的本地作品。 */
   | { type: "gallery.fork"; requestId: string; appId: string; targetParentDir: string }
   // —— 自定义作品市场（内网/外网通用，与内网 Skill 商店同构）——
@@ -4191,6 +4229,8 @@ export type RuntimeMessage =
   | { type: "personal.routeUpsert"; route: PersonalDispatchRoute }
   /** Personal 总控运行态广播（暂停态 / 未送达回报数 / 观察模式拟派单建议）。 */
   | { type: "personal.status"; status: PersonalRuntimeStatus }
+  /** Personal 总控已学习的派单偏好快照（响应 personal.intel.get / personal.intel.reset）。 */
+  | { type: "personal.intel"; workspaces: PersonalDispatchIntelWorkspace[] }
   /** IM 「测试连接」结果（响应 im.channel.test；requestId 原样带回）。 */
   | { type: "im.test-result"; requestId: string; ok: boolean; message: string; botName?: string; latencyMs?: number }
   /**
@@ -4248,7 +4288,7 @@ export type RuntimeMessage =
   /** utility 进程请求用系统文件管理器打开本地目录（如 Skill 所在目录）；main 进程 shell.openPath。 */
   | { type: "open-path"; path: string }
   /** utility 进程发起的浏览器自动化操作；main 完成后以 browser-automation.result 命令回传。 */
-  | { type: "browser-automation.request"; requestId: string; sessionKey: string; request: BrowserAutomationRequest; background?: boolean }
+  | { type: "browser-automation.request"; requestId: string; sessionKey: string; request: BrowserAutomationRequest; background?: boolean; workspace?: string }
   /** utility 进程发起的 SSH 操作（工具 execute 内 await）；main 完成后以 ssh-automation.result 回传，绕过串行命令队列。 */
   | { type: "ssh-automation.request"; requestId: string; sessionKey: string; request: SshAutomationRequest }
   /** utility 进程通知某 Pi 会话已销毁（LRU 驱逐/删除会话/移除工作区；同 id 重建不发）——main 侧释放并关闭其绑定的自动化标签页。 */
@@ -4286,6 +4326,8 @@ export type RuntimeMessage =
   | { type: "gallery.apps"; apps: GalleryAppModel[] }
   /** 发布结果提示（缩略图成功/降级、以及失败原因）；渲染端 toast。 */
   | { type: "gallery.notice"; kind: "ok" | "warn"; message: string }
+  /** `.catapp` 导入/依赖安装实时进度与日志尾部推送（按 requestId 对齐）。 */
+  | { type: "gallery.package-progress"; progress: GalleryPackageProgress }
   /** `.catapp` 导出/导入/派生异步结果回执（按 requestId 对齐）。 */
   | {
       type: "gallery.package-result";
@@ -4297,7 +4339,9 @@ export type RuntimeMessage =
         | { kind: "import-inspect"; requestId: string; ok: true; inspect: GalleryImportInspectResult }
         | { kind: "import-inspect"; requestId: string; ok: false; error: string }
         | { kind: "import-commit"; requestId: string; ok: true; outcome: GalleryImportCommitResult }
-        | { kind: "import-commit"; requestId: string; ok: false; error: string }
+        | { kind: "import-commit"; requestId: string; ok: false; error: string; setupLog?: string; cancelled?: boolean }
+        | { kind: "setup-run"; requestId: string; ok: true; outcome: GallerySetupRunResult }
+        | { kind: "setup-run"; requestId: string; ok: false; error: string; appId?: string; setupLog?: string; cancelled?: boolean }
         | { kind: "fork"; requestId: string; ok: true; outcome: GalleryForkResult }
         | { kind: "fork"; requestId: string; ok: false; error: string };
     }
@@ -4379,6 +4423,8 @@ export interface DesktopApi {
   revealInExplorer(workspace: string, relativePath?: string): Promise<void>;
   /** 按白名单 MIME 读取工作区预览文件原始字节（供 Office 轻预览在自定义协议 fetch 受限时兜底）。 */
   readWorkspaceFileBytes?(workspace: string, relativePath: string): Promise<Uint8Array>;
+  /** 读取工作区单个文件的 Unified Diff（支持已修改/未跟踪新文件/最近提交，供总控原地审阅代码改动）。 */
+  readWorkspaceFileDiff?(workspace: string, relativePath: string): Promise<{ patch: string } | undefined>;
   /** 用操作系统默认关联应用打开工作区文件（如 WPS / Office / 浏览器）。 */
   openWorkspaceFileDefault?(workspace: string, relativePath: string): Promise<void>;
   /** 查询操作系统为该文件扩展名注册的关联应用列表（带图标与默认标记，按扩展名缓存）。 */

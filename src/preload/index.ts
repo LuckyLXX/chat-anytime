@@ -30,6 +30,7 @@ const api: DesktopApi = {
   renameWorkspaceEntry: (workspace: string, relativePath: string, newName: string) => ipcRenderer.invoke("desktop:rename-workspace-entry", workspace, relativePath, newName),
   revealInExplorer: (workspace: string, relativePath?: string) => ipcRenderer.invoke("desktop:reveal-in-explorer", workspace, relativePath),
   readWorkspaceFileBytes: (workspace: string, relativePath: string) => ipcRenderer.invoke("desktop:read-workspace-file-bytes", workspace, relativePath),
+  readWorkspaceFileDiff: (workspace: string, relativePath: string) => ipcRenderer.invoke("desktop:read-workspace-file-diff", workspace, relativePath),
   openWorkspaceFileDefault: (workspace: string, relativePath: string) => ipcRenderer.invoke("desktop:open-workspace-file-default", workspace, relativePath),
   listFileApplications: (workspace: string, relativePath: string) => ipcRenderer.invoke("desktop:list-file-applications", workspace, relativePath),
   openWorkspaceFileWithApp: (workspace: string, relativePath: string, appId: string) => ipcRenderer.invoke("desktop:open-workspace-file-with-app", workspace, relativePath, appId),

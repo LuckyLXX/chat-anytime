@@ -27,6 +27,7 @@ import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
 import type { ThemeImportOutcome } from "../shared/theme-assets.js";
 import { serveThemeAsset, setBundledThemesDir, migrateInlineThemeAssets, reconcileThemeAssetDirs, themeAssetsDirFor, resolveThemeAgentDir, importThemeCssFile, importThemeDirectory, promoteThemeScope } from "./theme-assets.js";
 import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, listWorkspaceDirectory, previewFileMimeType, previewFileResponse, readWorkspaceFileBytes, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, safeRelativePath, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
+import { readWorkspaceFileGitDiff } from "./automation-deliverables.js";
 import { isProviderEnabled, pruneDisabledModelRefs } from "./model-catalog.js";
 import { BrowserPreviewController } from "./browser-preview.js";
 import { BrowserAutomationController } from "./browser-automation.js";
@@ -1569,7 +1570,10 @@ function startRuntime(): void {
     if (message.type === "browser-automation.request") {
       // AI 浏览器操作：后台会话在隐藏宿主内静默独占运行，前台会话驱动可见预览标签页。
       if (browserAutomationController) {
-        void browserAutomationController.handle(message.sessionKey, message.request, { background: message.background === true }).then((result) => {
+        void browserAutomationController.handle(message.sessionKey, message.request, {
+          background: message.background === true,
+          ...(message.workspace ? { workspace: message.workspace } : {})
+        }).then((result) => {
           runtimeProcess?.postMessage({ type: "browser-automation.result", requestId: message.requestId, result });
         });
       } else {
@@ -2429,6 +2433,12 @@ function registerIpc(): void {
   });
   ipcMain.handle("desktop:read-workspace-file-bytes", async (_event, workspace: string, relativePath: string): Promise<Uint8Array> => {
     return readWorkspaceFileBytes(workspace, relativePath);
+  });
+  ipcMain.handle("desktop:read-workspace-file-diff", async (_event, workspace: string, relativePath: string): Promise<{ patch: string } | undefined> => {
+    if (typeof workspace !== "string" || !workspace.trim()) return undefined;
+    if (typeof relativePath !== "string" || !relativePath.trim()) return undefined;
+    const patch = await readWorkspaceFileGitDiff(workspace, relativePath);
+    return patch ? { patch } : undefined;
   });
   ipcMain.handle("desktop:open-workspace-file-default", async (_event, workspace: string, relativePath: string): Promise<void> => {
     const location = await resolveWorkspaceEntry(workspace, relativePath);
