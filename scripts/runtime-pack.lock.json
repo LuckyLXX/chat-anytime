@@ -19,6 +19,6 @@
   "node": {
     "version": "22.21.0",
     "url": "https://nodejs.org/dist/v22.21.0/node-v22.21.0-win-x64.zip",
-    "sha256": "d2767e24741f915477002d6325dda40f7554ce9e5176c8d2e824dc127d273725"
+    "sha256": "84d31df6571c3c7156707265bf51e2a021656fa1584bf6f4486b792dcde54d7d"
   }
 }
