@@ -12,6 +12,8 @@ import {
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
   formatCallbackDurationSeconds,
+  isPersonalRunSupersededByTarget,
+  isPersonalRunSupersededFailure,
   normalizePersonalSettings,
   parsePersonalTaskCallbackText,
   personalChannelEnabled,
@@ -23,7 +25,8 @@ import {
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
   resolvePersonalReworkAccessMode,
-  resolvePersonalTagline
+  resolvePersonalTagline,
+  sanitizeArchivedRunError
 } from "./personal.js";
 import type { AgentProfile, ImChannelConfig, ImSettings } from "./protocol.js";
 
@@ -395,5 +398,128 @@ describe("shared/personal", () => {
       { id: "m2", role: "assistant", timestamp: 2, blocks: [{ type: "thinking", text: "hmm" }, { type: "text", text: "## 结论\n通过" }] }
     ]);
     expect(md).toBe("## 结论\n通过");
+  });
+
+  it("suppresses stale failures superseded by active/queued retries and hides reworked failures from recentArchived", () => {
+    const classified = classifyPersonalDrawerState({
+      queue: {
+        active: [{
+          taskId: "t-redispatch",
+          taskName: "发布 ChatAnyTime 3.3.0 版本",
+          agentId: "dev",
+          agentName: "黑鱼河（开发）",
+          workspace: "D:\\Utools插件\\PiDesktop",
+          trigger: "dispatch",
+          startedAt: 3000,
+          attempt: 1,
+          maxAttempts: 1,
+          round: 2
+        }],
+        queued: []
+      },
+      runs: [
+        {
+          id: "r-timeout",
+          taskId: "t-old",
+          taskName: "发布 ChatAnyTime 3.3.0 版本",
+          agentId: "dev",
+          agentName: "黑鱼河（开发）",
+          workspace: "d:/Utools插件/PiDesktop/",
+          sessionId: "s-timeout",
+          startedAt: 2000,
+          durationMs: 2_700_000,
+          status: "error",
+          timedOut: true,
+          trigger: "dispatch",
+          reviewState: "pending",
+          error: "执行超时（超过 45 分钟已自动中止）"
+        },
+        {
+          id: "r-reworked-interrupt",
+          taskId: "t-older",
+          taskName: "发布 ChatAnyTime 3.3.0 版本",
+          agentId: "dev",
+          agentName: "黑鱼河（开发）",
+          workspace: "D:/Utools插件/PiDesktop",
+          sessionId: "s-older",
+          startedAt: 1000,
+          durationMs: 60_000,
+          status: "error",
+          interrupted: true,
+          trigger: "dispatch",
+          reviewState: "reworked",
+          error: "应用重启导致后台任务中断，点击「重试」可在原会话核对现状后继续"
+        },
+        {
+          id: "r-other-fail",
+          taskId: "t-other",
+          taskName: "修另一个仓库的测试",
+          agentId: "dev",
+          agentName: "黑鱼河（开发）",
+          workspace: "D:/Projects/other",
+          sessionId: "s-other",
+          startedAt: 1500,
+          durationMs: 10_000,
+          status: "error",
+          trigger: "dispatch",
+          reviewState: "pending",
+          error: "测试失败"
+        },
+        {
+          id: "r-ignored-interrupt",
+          taskId: "t-ignored",
+          taskName: "旧巡检任务",
+          agentId: "dev",
+          agentName: "黑鱼河（开发）",
+          workspace: "D:/Projects/other",
+          sessionId: "s-ignored",
+          startedAt: 900,
+          durationMs: 5_000,
+          status: "error",
+          interrupted: true,
+          trigger: "dispatch",
+          reviewState: "approved",
+          error: "应用重启导致后台任务中断，点击「重试」可在原会话核对现状后继续"
+        }
+      ],
+      permissions: []
+    });
+
+    // 同工作区+同助手+同名的新单正在跑，旧超时失败不再报警，旧 reworked 重启中断也不再混进近期交付
+    expect(classified.failures.map((r) => r.id)).toEqual(["r-other-fail"]);
+    expect(classified.needsMeCount).toBe(1);
+    expect(classified.recentArchived.map((r) => r.id)).toEqual(["r-ignored-interrupt"]);
+    expect(isPersonalRunSupersededByTarget(
+      { taskId: "t-old", sessionId: "s-1", taskName: "发布  3.3.0", agentId: "dev", workspace: "D:\\repo\\" },
+      { taskId: "t-new", taskName: "发布 3.3.0", agentId: "dev", workspace: "d:/repo" }
+    )).toBe(true);
+    expect(isPersonalRunSupersededFailure({
+      id: "r1",
+      taskId: "t1",
+      taskName: "x",
+      agentId: "dev",
+      agentName: "开发",
+      startedAt: 1,
+      durationMs: 1,
+      status: "error",
+      trigger: "dispatch",
+      reviewState: "reworked"
+    })).toBe(true);
+    expect(sanitizeArchivedRunError("应用重启导致后台任务中断，点击「重试」可在原会话核对现状后继续")).toBe("应用重启导致后台任务中断");
+  });
+
+  it("parsePersonalTaskCallbackText strips trailing failure followup instruction from preview", () => {
+    const failedText = [
+      "[后台任务回报] 发布 3.3.0（执行失败）",
+      "runId: run-err | taskId: task-err | 助手: 黑鱼河 | 工作区: PiDesktop (D:\\PiDesktop) | 耗时: 2700s",
+      "失败原因：执行超时（超过 45 分钟已自动中止）",
+      "输出摘要：已更新版本号，等待打包阶段超时",
+      "",
+      "请向用户简洁说明失败/未完成原因与当前进展（外部 IM 限 1–2 句）；若需继续或重试该任务，请优先调用 task_followup(runId/taskId) 在原会话续跑，避免重复 task_dispatch。"
+    ].join("\n");
+    const parsed = parsePersonalTaskCallbackText(failedText);
+    expect(parsed?.status).toBe("error");
+    expect(parsed?.error).toBe("执行超时（超过 45 分钟已自动中止）");
+    expect(parsed?.preview).toBe("已更新版本号，等待打包阶段超时");
   });
 });

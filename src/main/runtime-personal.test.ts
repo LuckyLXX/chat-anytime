@@ -242,6 +242,19 @@ describe("runtime-personal", () => {
     expect(prompt).toContain("runId: run-1");
     expect(prompt).toContain("src/auth.ts");
 
+    const errPrompt = formatPersonalTaskCallbackPrompt({
+      runId: "run-err",
+      taskId: "task-err",
+      taskName: "发布 3.3.0",
+      agentName: "开发助手",
+      workspace: "D:/Projects/app",
+      status: "error",
+      durationMs: 2_700_000,
+      error: "执行超时（超过 45 分钟已自动中止）"
+    });
+    expect(errPrompt).toContain("优先调用 task_followup(runId/taskId)");
+    expect(errPrompt).toContain("避免重复 task_dispatch");
+
     const notice = formatPersonalProactiveNotice({
       runId: "run-2",
       taskId: "task-2",

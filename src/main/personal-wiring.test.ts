@@ -336,6 +336,8 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("live.accessModeOverride = task.accessMode;");
     expect(runtime).toContain("options.alreadyDeliveredUrgent");
     expect(runtime).toContain("mergeRunDeliverables(");
+    expect(runtime).toContain("function supersedePendingFailureRuns(");
+    expect(runtime).toContain("function restoreSupersededFailureRuns(");
   });
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {

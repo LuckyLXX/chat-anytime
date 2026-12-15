@@ -370,7 +370,12 @@ export const PERSONAL_BATCH_CALLBACK_PREFIX = "[后台任务批量回报]";
 /** 注入 Personal 主线会话的多任务阶段进度汇总前缀。 */
 export const PERSONAL_PROGRESS_CALLBACK_PREFIX = "[后台任务进度汇总]";
 
-const CALLBACK_TRAILING_INSTRUCTION = "请向用户简洁汇报这次后台任务的结论与关键产物";
+const CALLBACK_TRAILING_INSTRUCTIONS = [
+  "请向用户简洁汇报这次后台任务的结论与关键产物",
+  "请向用户原样转述这个待拍板问题",
+  "该任务被后台助手退单",
+  "请向用户简洁说明失败/未完成原因与当前进展"
+];
 const BATCH_CALLBACK_TRAILING_INSTRUCTIONS = [
   "请向用户做一份结构化的全局汇总",
   "请用 2–4 句极简告知用户当前整体进度",
@@ -591,7 +596,7 @@ export function parsePersonalTaskCallbackText(text: string): ParsedPersonalTaskC
   for (let i = 1; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
     const cleanLine = line.trim();
-    if (cleanLine.startsWith(CALLBACK_TRAILING_INSTRUCTION)) break;
+    if (CALLBACK_TRAILING_INSTRUCTIONS.some((prefix) => cleanLine.startsWith(prefix))) break;
 
     if (!inPreview && i === 1 && cleanLine.includes("runId:")) {
       for (const part of cleanLine.split("|")) {
@@ -746,6 +751,57 @@ export interface PersonalDrawerClassification {
   healthIssues: PersonalHealthIssue[];
 }
 
+export interface PersonalTaskSupersedeTarget {
+  taskId?: string;
+  sessionId?: string;
+  taskName?: string;
+  agentId?: string;
+  workspace?: string;
+}
+
+function normalizePersonalTaskTitle(name?: string): string {
+  return (name ?? "").trim().replace(/\s+/gu, " ").toLowerCase();
+}
+
+function isPersonalFailureLikeRun(run: AutomationRunRecord): boolean {
+  if (run.status === "error" || run.interrupted) return true;
+  const outcome: PersonalWorkerOutcome | undefined = run.workerOutcome;
+  return outcome === "blocked" || outcome === "partial" || outcome === "handback";
+}
+
+/**
+ * 判定一条历史运行记录是否被指定的新派单或运行/排队中任务接替：
+ * - 同会话 id 或同 taskId 直接命中；
+ * - 总控未走 `task_followup` 而重新 `task_dispatch` 时，按「同工作区 + 同助手 + 同规范化任务名」兜底匹配。
+ */
+export function isPersonalRunSupersededByTarget(
+  run: Pick<AutomationRunRecord, "taskId" | "sessionId" | "taskName" | "agentId" | "workspace">,
+  target: PersonalTaskSupersedeTarget
+): boolean {
+  if (target.sessionId && run.sessionId && target.sessionId === run.sessionId) return true;
+  if (target.taskId && run.taskId === target.taskId) return true;
+  if (!run.workspace?.trim() || !target.workspace?.trim()) return false;
+  if (!run.agentId || !target.agentId || run.agentId !== target.agentId) return false;
+  const runTitle = normalizePersonalTaskTitle(run.taskName);
+  const targetTitle = normalizePersonalTaskTitle(target.taskName);
+  if (!runTitle || runTitle !== targetTitle) return false;
+  return normalizePersonalWorkspaceKey(run.workspace) === normalizePersonalWorkspaceKey(target.workspace);
+}
+
+/** 判定一条运行记录是否属于「已被后续重试/续跑/重派接替的旧失败尝试」（不应再混入「近期交付」）。 */
+export function isPersonalRunSupersededFailure(run: AutomationRunRecord): boolean {
+  return run.reviewState === "reworked" && isPersonalFailureLikeRun(run);
+}
+
+const ARCHIVED_RETRY_HINT_SUFFIX_RE = /[，,]\s*点击「重试」可在原会话核对现状后继续\s*$/u;
+
+/** 清洗归档态运行记录摘要：剥离仅在「需我处理」卡片才存在「重试」按钮时的操作引导后缀。 */
+export function sanitizeArchivedRunError(error?: string): string {
+  const clean = error?.trim() ?? "";
+  if (!clean) return "";
+  return clean.replace(ARCHIVED_RETRY_HINT_SUFFIX_RE, "").trim();
+}
+
 export function isPersonalRunNeedingDecision(run: AutomationRunRecord): boolean {
   if (run.reviewState === "approved" || run.reviewState === "reworked") return false;
   return Boolean(run.humanQuestion?.trim());
@@ -755,9 +811,7 @@ export function isPersonalRunNeedingRecovery(run: AutomationRunRecord): boolean 
   if (run.reviewState === "approved" || run.reviewState === "reworked") return false;
   if (run.status === "skipped" || run.status === "delivered") return false;
   if (isPersonalRunNeedingDecision(run)) return false;
-  if (run.status === "error" || run.interrupted) return true;
-  const outcome: PersonalWorkerOutcome | undefined = run.workerOutcome;
-  return outcome === "blocked" || outcome === "partial" || outcome === "handback";
+  return isPersonalFailureLikeRun(run);
 }
 
 export function isPersonalRunNeedingReview(run: AutomationRunRecord): boolean {
@@ -797,6 +851,7 @@ export function classifyPersonalDrawerState(input: {
     });
   }
 
+  const liveTargets: PersonalTaskSupersedeTarget[] = [...input.queue.active, ...input.queue.queued];
   const failures: AutomationRunRecord[] = [];
   const reviews: AutomationRunRecord[] = [];
   const recentArchived: AutomationRunRecord[] = [];
@@ -820,9 +875,11 @@ export function classifyPersonalDrawerState(input: {
       continue;
     }
     if (isPersonalRunNeedingRecovery(run)) {
+      if (liveTargets.some((target) => isPersonalRunSupersededByTarget(run, target))) continue;
       failures.push(run);
       continue;
     }
+    if (isPersonalRunSupersededFailure(run)) continue;
     if (isPersonalRunNeedingReview(run)) {
       reviews.push(run);
       continue;

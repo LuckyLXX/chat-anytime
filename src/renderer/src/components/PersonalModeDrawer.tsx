@@ -40,7 +40,7 @@ import type {
 } from "../../../shared/protocol";
 import { toolLabel } from "../../../shared/locale";
 import { plainTextAutomationPreview } from "../../../shared/automation";
-import { classifyPersonalDrawerState } from "../../../shared/personal";
+import { classifyPersonalDrawerState, sanitizeArchivedRunError } from "../../../shared/personal";
 import { useDesktopStore } from "../store";
 import { artifactKindForPath } from "../lib/changed-files";
 import { useFileContextMenu } from "../lib/use-file-context-menu";
@@ -281,8 +281,9 @@ export function PersonalModeDrawer({
   function renderRunCard(run: AutomationRunRecord, mode: "failure" | "review" | "archived"): ReactNode {
     const isReworking = reworkRunId === run.id;
     const isCurrent = Boolean(run.sessionId && activeSessionId && run.sessionId === activeSessionId);
+    const errorSummary = mode === "archived" ? sanitizeArchivedRunError(run.error) : (run.error?.trim() ?? "");
     const summary = run.handbackReason?.trim()
-      || run.error?.trim()
+      || errorSummary
       || (run.preview ? plainTextAutomationPreview(run.preview, 140) : "");
     return (
       <div
@@ -320,6 +321,7 @@ export function PersonalModeDrawer({
           {run.worktreeBranch && <><span>·</span><span><GitBranch size={11} />{run.worktreeBranch}</span></>}
           {run.changedFiles && run.changedFiles.length > 0 && <><span>·</span><span>改动 {run.changedFiles.length} 文件</span></>}
           {run.round && run.round > 1 && <><span>·</span><span>第 {run.round} 轮</span></>}
+          {mode === "archived" && (run.status === "error" || run.interrupted) && run.reviewState === "approved" && <><span>·</span><span>已忽略</span></>}
         </div>
         {summary ? <p className="personal-run-preview">{summary}</p> : null}
         {((run.changedFiles && run.changedFiles.length > 0) || (run.deliverables && run.deliverables.length > 0)) && (() => {
@@ -705,6 +707,7 @@ export function PersonalModeDrawer({
                       <span><Folder size={11} />{workspaceBasename(item.workspace)}</span>
                       {item.readOnly && <><span>·</span><span>只读并发</span></>}
                       {item.worktreeBranch && <><span>·</span><span><GitBranch size={11} />{item.worktreeBranch}</span></>}
+                      {item.round && item.round > 1 && <><span>·</span><span className="personal-priority-chip">第 {item.round} 轮</span></>}
                       <span>·</span>
                       <span>{formatDuration(Date.now() - item.startedAt)}</span>
                     </div>
@@ -764,6 +767,7 @@ export function PersonalModeDrawer({
                     </div>
                     <div className="personal-task-meta">
                       <span>{item.agentName}</span>
+                      {item.round && item.round > 1 && <><span>·</span><span className="personal-priority-chip">第 {item.round} 轮</span></>}
                       <span>·</span>
                       <span>{item.waitingFor}</span>
                     </div>

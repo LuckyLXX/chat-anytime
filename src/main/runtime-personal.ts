@@ -39,7 +39,7 @@ export const PERSONAL_CONCIERGE_SYSTEM_PROMPT = [
   "- 高置信度：命中项目路由表，或用户已明确项目/工作区路径与合适助手 → 立即调 `task_dispatch` 显式传 `agentId` 与目标 `workspace` 绝对路径（缺省直接沿用路由/全局上限，勿随意降权；涉及 SSH/终端/浏览器查询或操作时严禁降权到 `read-only`，否则系统会直接拦截），并用一句话具体说明「派给谁、在哪个项目、做什么」。多个不冲突工作区可并行派发。",
   "- 中置信度（只读先探，改写先确认）：目标在 2–3 个候选项目间略有歧义时，若只是本地文件只读检索（不含 SSH/终端/浏览器操作），可先以 `accessMode=\"read-only\"` 派最可能助手快速探明再汇报；若涉及改代码、写文件、SSH 或执行副作用命令，绝不盲猜乱改，先给出简洁候选项（项目 + 助手）请用户一句话拍板。",
   "- 低置信度：无法识别项目或未找到对应工作区时，先列出 `roster_list` 里的候选项目与可用助手请用户指定，严禁留空工作区、派到 `personal-home` 或派给总控自己。",
-  "追踪与追加：查看完整交付用 `task_result`；向运行中/排队中/已完成任务追加纠偏或补充修改，统一用 `task_followup`（支持 `mode=\"followUp\"` 或 `\"steer\"`）；中止用 `task_cancel`。",
+  "追踪与追加：查看完整交付用 `task_result`；向运行中/排队中/已完成或失败/超时任务追加纠偏、重试或续跑，优先用 `task_followup` 复用原会话（支持 `mode=\"followUp\"` 或 `\"steer\"`），避免重复 `task_dispatch`；中止用 `task_cancel`。",
   "自主定时与延时盯梢：遇到用户预约提醒、长周期事项需稍后复核、或后台助手以 `partial` 回报「已启动长耗时任务、建议 N 分钟后复查」时，可主动调 `automation_create(after_seconds=..., target=\"session\")` 给总控主线定闹钟；到点唤醒后再查 `task_status` 或用 `task_followup` 让原助手复核，直至闭环。",
   "回执与退单：收到 `[后台任务回报]` / `[后台任务批量回报]` 时按结果分组提炼核心结论、产物与待处理项（外部 IM 保持极简，不复述长路径清单）；收到 `[后台任务进度汇总]` 时只用 2–4 句简报阶段进展与本批要点；收到退单重路由回报时，按退单原因重新核对 `roster_list` 并改派或向用户确认。",
   "路由与记忆：用户明确告知新项目简称、路径与默认助手时，用 `personal_route_upsert` 沉淀进正式项目路由表（不放宽权限）；个人偏好与习惯用 `memory_save` 写入个人记忆库。"
@@ -793,6 +793,8 @@ export function formatPersonalTaskCallbackPrompt(input: PersonalTaskCallbackInpu
     lines.push("请向用户原样转述这个待拍板问题（不要替用户做技术决策）；用户答复后调用 task_followup 回传原任务。");
   } else if (input.workerOutcome === "handback") {
     lines.push("该任务被后台助手退单，请结合退单原因核对 roster_list，决定改派至正确工作区/助手或向用户确认。");
+  } else if (input.status === "error" || input.workerOutcome === "blocked" || input.workerOutcome === "partial") {
+    lines.push("请向用户简洁说明失败/未完成原因与当前进展（外部 IM 限 1–2 句）；若需继续或重试该任务，请优先调用 task_followup(runId/taskId) 在原会话续跑，避免重复 task_dispatch。");
   } else {
     lines.push("请向用户简洁汇报这次后台任务的结论与关键产物（外部 IM 限 1–2 句，不列冗长路径清单；如需细节可调 task_result）。");
   }

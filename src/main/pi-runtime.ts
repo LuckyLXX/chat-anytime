@@ -208,11 +208,14 @@ import {
   effectivePersonalWorkerAccessMode,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
+  isPersonalRunNeedingRecovery,
+  isPersonalRunSupersededByTarget,
   normalizePersonalSettings,
   normalizePersonalWorkspaceKey,
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_HOME_DIR_NAME,
-  resolvePersonalReworkAccessMode
+  resolvePersonalReworkAccessMode,
+  type PersonalTaskSupersedeTarget
 } from "../shared/personal.js";
 import * as runtimePersonal from "./runtime-personal.js";
 import {
@@ -396,6 +399,8 @@ interface AutomationReworkContext {
   worktreeBranch?: string;
 }
 const automationReworkContexts = new Map<string, AutomationReworkContext>();
+/** 新派单自动接替旧失败记录时的上下文（键为新 task.id，用于透传续跑轮次及取消排队回滚）。 */
+const automationSupersededContexts = new Map<string, { sourceRunIds: string[]; round: number }>();
 /** 后台派发任务的最新结构化回报（键为 task.id，任务结算时消费并清理）。 */
 const automationWorkerReports = new Map<string, runtimePersonal.PersonalWorkerReportPayload>();
 /** 后台派发任务已创建的 Git Worktree 快照（键为 task.id）。 */
@@ -1826,6 +1831,8 @@ function buildAutomationQueueState(): AutomationQueueState {
     active: snap.active.map((entry) => {
       const attemptInfo = automationRunAttempts.get(entry.task.id);
       const rework = automationReworkContexts.get(entry.task.id);
+      const superseded = automationSupersededContexts.get(entry.task.id);
+      const effectiveRound = rework?.round ?? superseded?.round;
       const report = automationWorkerReports.get(entry.task.id);
       const wt = automationActiveWorktrees.get(entry.task.id);
       const sessionId = automationRunSessions.get(entry.task.id) ?? rework?.sessionId ?? entry.task.sessionId;
@@ -1840,7 +1847,8 @@ function buildAutomationQueueState(): AutomationQueueState {
         startedAt: entry.startedAt,
         attempt: attemptInfo?.attempt ?? 1,
         maxAttempts: attemptInfo?.maxAttempts ?? 1,
-        ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
+        ...(effectiveRound && effectiveRound > 1 ? { round: effectiveRound } : {}),
+        ...(rework?.feedback ? { feedback: rework.feedback } : {}),
         ...(entry.task.teamMode ? { teamMode: true } : {}),
         ...(entry.task.skillName ? { skillName: entry.task.skillName } : {}),
         ...(report?.humanQuestion ? { humanQuestion: report.humanQuestion } : {}),
@@ -1851,6 +1859,8 @@ function buildAutomationQueueState(): AutomationQueueState {
     }),
     queued: snap.queued.map((entry) => {
       const rework = automationReworkContexts.get(entry.task.id);
+      const superseded = automationSupersededContexts.get(entry.task.id);
+      const effectiveRound = rework?.round ?? superseded?.round;
       const sessionId = rework?.sessionId ?? entry.task.sessionId;
       return {
         taskId: entry.task.id,
@@ -1862,7 +1872,8 @@ function buildAutomationQueueState(): AutomationQueueState {
         trigger: entry.trigger,
         enqueuedAt: entry.enqueuedAt,
         waitingFor: entry.waitingFor,
-        ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
+        ...(effectiveRound && effectiveRound > 1 ? { round: effectiveRound } : {}),
+        ...(rework?.feedback ? { feedback: rework.feedback } : {}),
         ...(entry.priority === "high" ? { priority: "high" as const } : {})
       };
     }),
@@ -2284,6 +2295,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   }
 
   const rework = automationReworkContexts.get(task.id);
+  const effectiveRound = rework?.round ?? automationSupersededContexts.get(task.id)?.round;
   const recordTaskId = rework?.originalTaskId ?? task.id;
   let runWorkspace = initialWorkspace;
   let activeWorktree: { path: string; branch?: string; detached?: boolean } | undefined;
@@ -2362,7 +2374,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
             workspace: runWorkspace,
             status: "ok",
             durationMs: Date.now() - startedAt,
-            ...(rework ? { round: rework.round } : {}),
+            ...(effectiveRound && effectiveRound > 1 ? { round: effectiveRound } : {}),
             workerOutcome: payload.state,
             humanQuestion: payload.humanQuestion,
             ...(payload.questionOptions ? { questionOptions: payload.questionOptions } : {}),
@@ -2385,7 +2397,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       workspace: runWorkspace,
       ...(rework?.sessionId ? { sessionId: rework.sessionId } : {}),
       startedAt,
-      ...(rework ? { round: rework.round } : {}),
+      ...(effectiveRound && effectiveRound > 1 ? { round: effectiveRound } : {}),
       ...(activeWorktree?.path ? { worktreePath: activeWorktree.path } : {}),
       ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {})
     });
@@ -2552,6 +2564,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   personalReliability?.clearActiveDispatch(recordTaskId);
   automationRunAttempts.delete(task.id);
   automationReworkContexts.delete(task.id);
+  automationSupersededContexts.delete(task.id);
   personalReliability?.deleteReworkContext(task.id);
   const liveRunRecord = finalSessionId ? liveSessions.get(finalSessionId) : undefined;
   const executionPaths: string[] = [];
@@ -2632,7 +2645,8 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     reviewState: autoApproved ? "approved" : "pending",
     completionPolicy: effectivePolicy,
     ...(effectiveReplyTo ? { reportedToPersonal: true } : {}),
-    ...(rework ? { round: rework.round, feedback: rework.feedback } : {}),
+    ...(effectiveRound && effectiveRound > 1 ? { round: effectiveRound } : {}),
+    ...(rework?.feedback ? { feedback: rework.feedback } : {}),
     ...(changedFiles.length > 0 ? { changedFiles } : {}),
     ...(declaredDeliverableUrls.length > 0 ? { deliverables: declaredDeliverableUrls } : {}),
     ...(workerReport?.state ? { workerOutcome: workerReport.state } : {}),
@@ -2669,7 +2683,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       workspace: runWorkspace,
       status: finalOutcome,
       durationMs: Date.now() - startedAt,
-      ...(rework ? { round: rework.round } : {}),
+      ...(effectiveRound && effectiveRound > 1 ? { round: effectiveRound } : {}),
       ...(changedFiles.length > 0 ? { changedFiles: changedFiles.map((file) => file.path) } : {}),
       ...(workerReport?.state ? { workerOutcome: workerReport.state } : {}),
       ...(workerReport?.humanQuestion ? { humanQuestion: workerReport.humanQuestion } : {}),
@@ -2913,6 +2927,44 @@ async function handoffPlanToNewSession(input: {
 }
 
 /** 创建并立即或延时派发一条工作台一次性后台任务（工作台快速派发与 AI `task_dispatch` 共用）。 */
+/**
+ * 自动收口被新一轮派单或续跑接替的待恢复失败记录：
+ * 避免总控二次下发同名任务时，旧失败仍滞留在「需我处理」并与执行队列同时告警。
+ */
+function supersedePendingFailureRuns(
+  target: PersonalTaskSupersedeTarget,
+  now: number,
+  feedback: string,
+  excludeRunId?: string
+): { sourceRunIds: string[]; maxRound: number } {
+  const matched = automationRuns.filter((candidate) => (
+    candidate.id !== excludeRunId
+    && isPersonalRunNeedingRecovery(candidate)
+    && isPersonalRunSupersededByTarget(candidate, target)
+  ));
+  if (matched.length === 0) return { sourceRunIds: [], maxRound: 0 };
+  const sourceRunIds = matched.map((item) => item.id);
+  const maxRound = matched.reduce((max, item) => Math.max(max, item.round ?? 1), 1);
+  automationRuns = updateAutomationRunsBatch(getAgentDir(), sourceRunIds, {
+    reviewState: "reworked",
+    reviewedAt: now,
+    feedback
+  });
+  emitAutomationRuns();
+  return { sourceRunIds, maxRound };
+}
+
+/** 取消尚未启动的接替派单时，把此前自动收口的旧失败记录安全还原回 pending。 */
+function restoreSupersededFailureRuns(taskId: string): void {
+  const superseded = automationSupersededContexts.get(taskId);
+  if (!superseded) return;
+  automationSupersededContexts.delete(taskId);
+  const restorableIds = superseded.sourceRunIds.filter((id) => automationRuns.find((run) => run.id === id)?.reviewState === "reworked");
+  if (restorableIds.length === 0) return;
+  automationRuns = updateAutomationRunsBatch(getAgentDir(), restorableIds, { reviewState: "pending" });
+  emitAutomationRuns();
+}
+
 function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?: string): { task: AutomationTask; queue: AutomationQueueState; proposed?: { id: string; mode: "observe" | "off" } } {
   const name = input.name.trim();
   const basePrompt = input.prompt.trim();
@@ -3001,9 +3053,21 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
     personalReliability?.registerBatchTask(task.replyTo.batchId, task.id, task.replyTo, now);
     emitPersonalStatus();
   }
+  const superseded = supersedePendingFailureRuns(
+    { taskId: task.id, taskName: task.name, agentId: task.agentId, workspace: task.workspace },
+    now,
+    `已由新派单「${task.name}」接替重跑`
+  );
+  if (superseded.sourceRunIds.length > 0) {
+    automationSupersededContexts.set(task.id, {
+      sourceRunIds: superseded.sourceRunIds,
+      round: superseded.maxRound + 1
+    });
+  }
   if (delaySeconds === 0) {
     if (automationScheduler) {
-      automationScheduler.enqueue(task, "dispatch");
+      const enqueued = automationScheduler.enqueue(task, "dispatch");
+      if (!enqueued.accepted) restoreSupersededFailureRuns(task.id);
     } else {
       void runAutomationTask(task, "dispatch").catch((error: unknown) => {
         post({ type: "automation-run", id: task.id, status: "error", taskName: task.name, message: errorText(error) });
@@ -3071,6 +3135,18 @@ function rejectAndReworkAutomationRun(
     feedback: trimmed
   });
   emitAutomationRuns();
+  const extraSuperseded = supersedePendingFailureRuns(
+    { taskId: run.taskId, sessionId: run.sessionId, taskName: run.taskName, agentId: run.agentId, workspace: resolvedWorkspace },
+    now,
+    trimmed,
+    run.id
+  );
+  if (extraSuperseded.sourceRunIds.length > 0) {
+    automationSupersededContexts.set(reworkTaskId, {
+      sourceRunIds: extraSuperseded.sourceRunIds,
+      round: nextRound
+    });
+  }
 
   const ctxEntry: AutomationReworkContext = {
     sourceRunId: run.id,
@@ -3097,6 +3173,7 @@ function rejectAndReworkAutomationRun(
     const queued = automationScheduler.enqueue(reworkTask, "manual", { priority: "high" });
     if (!queued.accepted) {
       automationReworkContexts.delete(reworkTaskId);
+      restoreSupersededFailureRuns(reworkTaskId);
       personalReliability?.deleteReworkContext(reworkTaskId);
       automationRuns = updateAutomationRun(getAgentDir(), run.id, { reviewState: "pending" });
       emitAutomationRuns();
@@ -3566,6 +3643,7 @@ function personalToolContextFor(
       }
       if (cancelledQueued) {
         automationReworkContexts.delete(taskId);
+        restoreSupersededFailureRuns(taskId);
         personalReliability?.deleteReworkContext(taskId);
         markCancelledBatchTask(taskId);
         return { stopped: true, message: `已将排队中的后台任务 #${taskId} 移出队列。` };
@@ -9923,7 +10001,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     }
     case "automation.queue.cancel": {
       const cancelled = automationScheduler?.cancelQueued(command.taskId);
-      if (cancelled) markCancelledBatchTask(command.taskId);
+      if (cancelled) {
+        markCancelledBatchTask(command.taskId);
+        restoreSupersededFailureRuns(command.taskId);
+      }
       const rework = automationReworkContexts.get(command.taskId);
       if (cancelled && rework) {
         automationReworkContexts.delete(command.taskId);
