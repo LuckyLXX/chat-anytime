@@ -1,4 +1,4 @@
-import { Palette, RotateCcw } from "lucide-react";
+import { Check, Palette, RotateCcw } from "lucide-react";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type {
   AppearanceBlurMode,
@@ -15,6 +15,7 @@ import { BUILTIN_THEMES, bubbleOpacityCss, chatStyleOverrideCss, collectThemeLay
 import { customCssHasWallpaper, resolveEffectiveChatStyle } from "./lib/theme-runtime";
 import { STORE_BUILTIN_THEMES, buildThemeStoreItems, extractThemePalette, resolveActiveStoreTheme, resolveActiveThemeAssetScope } from "./lib/theme-store";
 import { useDesktopStore } from "./store";
+import { useSavedHint } from "./lib/saved-hint";
 
 /**
  * 外观页（设置页「外观」tab）。
@@ -29,7 +30,7 @@ import { useDesktopStore } from "./store";
 
 interface AppearanceSettingsProps {
   settings: DesktopSettings;
-  /** 「保存外观设置」提交后回调：父级刷新回滚基线并关闭弹窗。 */
+  /** 「保存外观设置」提交后回调：父级刷新回滚基线，弹窗保持打开（2026-12-15 起保存不自动关闭）。 */
   onSaved(nextSettings: DesktopSettings): void;
   /** 主题商店「应用」落盘后回调：推进已提交外观基线，但不关闭设置弹窗。 */
   onThemeApplied?(nextSettings: DesktopSettings): void;
@@ -47,6 +48,8 @@ export function AppearanceSettings({ settings, onSaved, onThemeApplied, onCancel
   const [themeStoreOpen, setThemeStoreOpen] = useState(false);
   const [appearanceSaveError, setAppearanceSaveError] = useState<string>();
   const [appearanceSaving, setAppearanceSaving] = useState(false);
+  // 底部「已保存」原地提示：保存不再关闭弹窗，这里负责给一句确认。
+  const { saved: appearanceSaved, markSaved: markAppearanceSaved, clearSaved: clearAppearanceSaved } = useSavedHint();
 
   const appearance = settings.appearance;
   const effectiveThemeMode: ThemeMode = appearance.theme === "light"
@@ -150,7 +153,9 @@ export function AppearanceSettings({ settings, onSaved, onThemeApplied, onCancel
       // 「保存成功、重启就没了」（2026-12-05 修）。
       await window.piDesktop.send({ type: "appearance.save", appearance: nextSettings.appearance });
       onSaved(nextSettings);
+      markAppearanceSaved();
     } catch (error) {
+      clearAppearanceSaved();
       setAppearanceSaveError(error instanceof Error ? error.message : "保存外观设置失败");
     } finally {
       setAppearanceSaving(false);
@@ -165,7 +170,7 @@ export function AppearanceSettings({ settings, onSaved, onThemeApplied, onCancel
     : "草稿";
 
   return (
-    <form className="appearance-page" data-pane="appearance-settings" onSubmit={onSubmit}>
+    <form className="appearance-page" data-pane="appearance-settings" onSubmit={onSubmit} onChange={clearAppearanceSaved}>
       <header className="appearance-page-head">
         <span className="appearance-page-title">
           <strong>外观与主题</strong>
@@ -391,6 +396,7 @@ export function AppearanceSettings({ settings, onSaved, onThemeApplied, onCancel
       </div>
 
       <footer className="appearance-page-footer">
+        {appearanceSaved && <span className="settings-saved-hint" data-role="saved-hint"><Check size={13} aria-hidden="true" />已保存</span>}
         <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
         <button className="primary-button" type="submit" data-control="appearance-save" disabled={appearanceSaving}>{appearanceSaving ? "保存中…" : "保存外观设置"}</button>
       </footer>

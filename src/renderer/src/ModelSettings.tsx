@@ -1,4 +1,4 @@
-import { Brain, Pencil, Plus, RefreshCw, Search, X } from "lucide-react";
+import { Brain, Check, Pencil, Plus, RefreshCw, Search, X } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { thinkingLevelLabels } from "../../shared/locale";
 import type {
@@ -15,6 +15,7 @@ import type {
 import { THINKING_LEVELS, thinkingLevelDraftFrom, thinkingLevelMapFromDraft } from "../../shared/thinking-levels";
 import { addManualProviderModel, buildBuiltinProviderEntry, filterProviderModels, formatTokenLimit, parseTokenLimit, providerFormBlocker, pruneDisabledModelRefs, setProviderModelsEnabled } from "./lib/model-list";
 import { useDesktopStore } from "./store";
+import { useSavedHint } from "./lib/saved-hint";
 
 /**
  * 模型服务页（设置页「模型服务」tab，2026-09-23 从 App.tsx 抽出并重排）。
@@ -50,7 +51,7 @@ interface ModelSettingsProps {
   settings: DesktopSettings;
   models: ModelOption[];
   providers: ProviderOption[];
-  /** 「保存设置」提交后回调：父级刷新回滚基线并关闭弹窗。 */
+  /** 「保存设置」提交后回调：父级刷新回滚基线，弹窗保持打开（2026-12-15 起保存不自动关闭）。 */
   onSaved(nextSettings: DesktopSettings): void;
   /** 组件内部自行落盘的动作（视觉识别 / 删除服务）完成后回调：父级只刷新基线，不关弹窗。 */
   onDraftCommitted(nextSettings: DesktopSettings): void;
@@ -90,6 +91,8 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string>();
+  // 底部「已保存」原地提示：保存不再关闭弹窗，这里负责给一句确认。
+  const { saved, markSaved, clearSaved } = useSavedHint();
   const hasSavedCustomKey = Boolean(selectedProvider?.keyConfigured) || (provider === CUSTOM_PROVIDER_ID && customProviderKeySaved);
   const providerModels: ProviderModelSettings[] = isCustomProvider
     ? (selectedProvider?.models ?? customModels)
@@ -375,8 +378,12 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
         if (apiKey.trim()) await window.piDesktop.send({ type: "auth.set", provider, apiKey: apiKey.trim() });
       }
       setApiKey("");
-      if (committed) onSaved(committed);
+      if (committed) {
+        onSaved(committed);
+        markSaved();
+      }
     } catch (error) {
+      clearSaved();
       setFormError(error instanceof Error ? error.message : "应用模型服务设置失败");
     } finally {
       setSaving(false);
@@ -441,7 +448,7 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
   const fetchDisabled = isCustomProvider ? (!customBaseUrl.trim() || (!apiKey.trim() && !customProviderKeySaved)) : false;
 
   return (
-    <form className="model-settings" data-pane="model-settings" onSubmit={(event) => void save(event)}>
+    <form className="model-settings" data-pane="model-settings" onSubmit={(event) => void save(event)} onChange={clearSaved}>
       <div className="model-settings-body">
         <aside className="model-rail" aria-label="服务商">
           <div className="model-rail-head">服务商</div>
@@ -579,7 +586,7 @@ export function ModelSettings({ settings, models, providers, onSaved, onDraftCom
           </div>
 
           <footer className="model-settings-footer">
-            <span className="model-footer-note">{formError ? <span className="model-footer-error">{formError}</span> : formBlocker ? formBlocker : ""}</span>
+            <span className="model-footer-note">{formError ? <span className="model-footer-error">{formError}</span> : formBlocker ? formBlocker : saved ? <span className="settings-saved-hint" data-role="saved-hint"><Check size={13} aria-hidden="true" />已保存</span> : ""}</span>
             <span className="model-footer-actions">
               <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
               <button className="primary-button" data-control="model-save" disabled={saving || Boolean(formBlocker)} type="submit">{saving ? "正在应用" : "保存设置"}</button>

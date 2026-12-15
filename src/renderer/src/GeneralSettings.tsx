@@ -1,4 +1,4 @@
-import { Bot, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AccessMode, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
@@ -8,6 +8,7 @@ import { APP_SHORTCUT_LABELS, type AppShortcutCommand } from "./lib/keyboard-sho
 import { ModelSelect } from "./components/ModelSelect";
 import { selectableCatalogModels } from "./lib/model-list";
 import { committedAppearance } from "./lib/appearance-commit";
+import { useSavedHint } from "./lib/saved-hint";
 import { useDesktopStore } from "./store";
 
 /**
@@ -80,7 +81,7 @@ interface GeneralSettingsProps {
   providers: ProviderOption[];
   /** TypeSafe 密钥是否已保存（来自主进程 bootstrap，明文不进渲染端）。 */
   jevKeyConfigured: boolean;
-  /** 「保存通用设置」提交后回调：父级刷新取消回滚基线并关闭弹窗。 */
+  /** 「保存通用设置」提交后回调：父级刷新取消回滚基线，弹窗保持打开（2026-12-15 起保存不自动关闭）。 */
   onSaved(nextSettings: DesktopSettings): void;
   /**
    * 组件内部自己落盘的动作（目前只有 Jev 保存）完成后回调：父级只刷新回滚基线，
@@ -134,6 +135,8 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
   const jevTestStatus = useDesktopStore((state) => state.jevTestStatus);
   const jevTestMessage = useDesktopStore((state) => state.jevTestMessage);
   const [jevSaved, setJevSaved] = useState(false);
+  // 底部「保存通用设置」的原地已保存提示：保存不再关闭弹窗，这里负责给一句确认。
+  const { saved: generalSaved, markSaved: markGeneralSaved, clearSaved: clearGeneralSaved } = useSavedHint();
   // 视觉识别（图片兜底）：全局项（原先挂在「模型服务」页每个服务商的滚动内容里，
   // 2026-09-23 用户指出它是公共选项 → 迁到本页）。与 Jev 一样走独立命令 + 独立保存，
   // 不进「保存通用设置」的 settings.save 载荷（那份 Pick 里没有 vision 键）。
@@ -293,8 +296,9 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
       nextSettings.appearance = { ...committed, showThinking: settings.appearance.showThinking, showGalleryWall: settings.appearance.showGalleryWall };
     }
     void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
-    // 通知父级「已保存」：父级负责 markSettingsSaved（刷新取消回滚基线）并关闭弹窗。
+    // 通知父级「已保存」：父级负责 markSettingsSaved（刷新取消回滚基线），弹窗不自动关闭（2026-12-15）。
     onSaved(nextSettings);
+    markGeneralSaved();
   }
 
   const jevStatus = !jevEnabled
@@ -315,7 +319,7 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
       : { label: "已启用 · 待选模型", tone: "warn" as const };
 
   return (
-    <form className="general-settings" data-pane="general-settings" onSubmit={onSubmit}>
+    <form className="general-settings" data-pane="general-settings" onSubmit={onSubmit} onChange={clearGeneralSaved}>
       <header className="general-page-head">
         <span className="general-page-title">
           <strong>通用设置</strong>
@@ -530,7 +534,7 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
       </div>
 
       <footer className="general-settings-footer">
-        <span className="general-footer-note">基础配置、界面与快捷键、能力总闸随此处统一保存</span>
+        <span className="general-footer-note">{generalSaved && <span className="settings-saved-hint" data-role="saved-hint"><Check size={13} aria-hidden="true" />已保存</span>}基础配置、界面与快捷键、能力总闸随此处统一保存</span>
         <div className="general-footer-actions">
           <button type="button" className="secondary-button" onClick={onCancel}>取消</button>
           <button className="primary-button" type="submit">保存通用设置</button>

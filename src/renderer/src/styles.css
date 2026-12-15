@@ -2427,6 +2427,10 @@ html[data-ui-motion="off"] .general-jev-toggle .chevron { transition: none; }
 .general-settings .general-jev-autopilot input { flex: 0 0 auto; }
 .general-jev-footer { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; margin-top: 2px; }
 .general-jev-footer .form-hint { margin-left: 4px; }
+/* 设置页保存后的「已保存」原地反馈（2026-12-15）：保存不再自动关闭弹窗，原地亮一句确认 */
+.settings-dialog .settings-saved-hint { display: inline-flex; align-items: center; gap: 4px; color: var(--success); font-size: 11px; font-weight: 600; line-height: 1.4; white-space: nowrap; }
+.settings-dialog .general-footer-note .settings-saved-hint { margin-right: 8px; }
+.settings-dialog .appearance-page-footer .settings-saved-hint { margin-right: auto; }
 /* 视觉识别卡（2026-09-23 从模型服务页迁入，2026-11-30 改为可折叠扩展卡）：头部右侧启用开关 + 卡片内独立保存行 */
 .general-settings .general-card-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .general-settings .general-vision-switch { flex: 0 0 auto; margin: 0 12px 0 0; color: var(--text); font-size: 11px; font-weight: 500; white-space: nowrap; }

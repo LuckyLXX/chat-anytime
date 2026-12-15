@@ -337,6 +337,29 @@ describe("保存与取消", () => {
     expect(handlers.saved).toHaveLength(1);
   });
 
+  it("保存后留在当前页并亮「已保存」提示，继续编辑立即清掉（2026-12-15）", async () => {
+    const handlers = render();
+    expect(container.querySelector("[data-role=\"saved-hint\"]")).toBeNull();
+    await act(async () => {
+      (container.querySelector(".general-settings-footer button[type=\"submit\"]") as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    // 弹窗不再由保存关闭：这里只要求 onSaved 被调到（父级负责刷新基线，不 onClose）。
+    expect(handlers.saved).toHaveLength(1);
+    expect(container.querySelector("[data-role=\"saved-hint\"]")?.textContent).toContain("已保存");
+
+    // 继续改字段 → 上一次的「已保存」立刻清掉，不让人误以为新改动也存了。
+    const select = [...container.querySelectorAll(".general-field")]
+      .find((field) => (field.textContent ?? "").includes("默认思考等级"))
+      ?.querySelector("select") as HTMLSelectElement;
+    expect(select).toBeDefined();
+    await act(async () => {
+      select.value = "high";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-role=\"saved-hint\"]")).toBeNull();
+  });
+
   it("全局快捷键开关写进 settings.shortcuts，并随「保存通用设置」提交", async () => {
     const handlers = render();
     const row = [...container.querySelectorAll(".general-switch-row")]
