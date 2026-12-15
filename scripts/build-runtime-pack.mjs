@@ -100,7 +100,12 @@ async function downloadCached(url, fileName, expectedSha256) {
       if (done) break;
       if (value) {
         if (!out.write(value)) {
-          await new Promise((r, j) => { out.once("drain", r); out.once("error", j); });
+          await new Promise((r, j) => {
+            const onDrain = () => { out.off("error", onErr); r(); };
+            const onErr = (e) => { out.off("drain", onDrain); j(e); };
+            out.once("drain", onDrain);
+            out.once("error", onErr);
+          });
         }
       }
     }
@@ -182,13 +187,56 @@ function fixPortablePywin32(pythonDir) {
   writeFileSync(siteCustomize, snippet, "utf8");
 }
 
-function runSmokeTests(stageDir) {
-  console.log("[smoke] 在剥离系统开发工具后的纯净 PATH 下验证 MinGit / Bash / Python / Node…");
+function pruneGitForRuntimePack(gitDir) {
+  // 裁剪 GUI / 文档 / Vim / Tcl-Tk 等非命令行重资产（约瘦身 70+ MB），保留完整 bin/bash.exe、cmd/git.exe、POSIX 核心工具与 SSL 证书。
+  const removableRelPaths = [
+    "git-bash.exe",
+    "git-cmd.exe",
+    "ReleaseNotes.html",
+    "mingw64/share/doc",
+    "mingw64/share/git-gui",
+    "mingw64/share/gitk",
+    "mingw64/share/gitweb",
+    "usr/share/doc",
+    "usr/share/man",
+    "usr/share/info",
+    "usr/share/vim",
+    "usr/bin/vim.exe",
+    "usr/bin/vimdiff",
+    "usr/bin/ex",
+    "usr/bin/rview",
+    "usr/bin/rvim",
+    "usr/bin/view"
+  ];
+  for (const rel of removableRelPaths) {
+    rmSync(join(gitDir, rel), { recursive: true, force: true });
+  }
+  // 裁剪 Tcl/Tk 运行库（仅 gitk/git-gui 用到）
+  for (const dirRel of ["mingw64/share", "mingw64/lib", "mingw64/bin"]) {
+    const absDir = join(gitDir, dirRel);
+    if (!existsSync(absDir)) continue;
+    for (const name of readdirSync(absDir)) {
+      if (/^(?:tcl|tk|wish)/iu.test(name)) {
+        rmSync(join(absDir, name), { recursive: true, force: true });
+      }
+    }
+  }
+}
+
+function resolveGitBashRelative(gitDir) {
+  for (const rel of ["git/bin/bash.exe", "git/usr/bin/bash.exe"]) {
+    const inner = rel.slice("git/".length);
+    if (existsSync(join(gitDir, inner))) return rel;
+  }
+  throw new Error(`解压 Git 后在 ${gitDir} 中找不到 bin/bash.exe 或 usr/bin/bash.exe`);
+}
+
+function runSmokeTests(stageDir, gitBashRel) {
+  console.log("[smoke] 在剥离系统开发工具后的纯净 PATH 下验证 Git Bash / Python / Node…");
   const sysRoot = process.env.SystemRoot || "C:\\Windows";
   const pathEntries = [
     join(stageDir, "git", "cmd"),
-    join(stageDir, "git", "mingw64", "bin"),
-    join(stageDir, "git", "usr", "bin"),
+    join(stageDir, "git", "bin"),
     join(stageDir, "python"),
     join(stageDir, "python", "Scripts"),
     join(stageDir, "node"),
@@ -202,18 +250,24 @@ function runSmokeTests(stageDir) {
     USERPROFILE: process.env.USERPROFILE || "",
     PATH: pathEntries.join(";")
   };
-  const bashExe = join(stageDir, "git", "usr", "bin", "bash.exe");
+  const bashExe = join(stageDir, gitBashRel);
   const pyExe = join(stageDir, "python", "python.exe");
   const nodeExe = join(stageDir, "node", "node.exe");
 
   runChecked(bashExe, ["-c", "ls >/dev/null && git --version && python --version && node -v && npm -v"], { env });
+  // 同步验证 Pi SDK 在 Windows Git Bash 上使用的环境变量命令通道（PI_BASH_COMMAND）
+  runChecked(
+    bashExe,
+    ["-c", ': "${PI_BASH_COMMAND?missing}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"'],
+    { env: { ...env, PI_BASH_COMMAND: "echo pi-bash-env-ok && git --version" } }
+  );
   runChecked(pyExe, ["-X", "utf8", "-c", "import win32gui, PIL, uiautomation, venv, ssl, sqlite3; print('cu-smoke-ok')"], { env });
   runChecked(nodeExe, ["-e", "console.log('node-smoke-ok', process.version)"], { env });
 }
 
 async function uploadToPkgStore(baseUrl, zipPath, meta) {
   const bytes = readFileSync(zipPath);
-  const note = `MinGit ${meta.components.git} + Python ${meta.components.python} (含 pywin32/Pillow/UIA) + Node ${meta.components.node}`;
+  const note = `Git Bash ${meta.components.git} + Python ${meta.components.python} (含 pywin32/Pillow/UIA) + Node ${meta.components.node}`;
   const res = await fetch(`${baseUrl}/api/upload`, {
     method: "POST",
     headers: {
@@ -251,8 +305,11 @@ async function main() {
   mkdirSync(join(stageDir, "git"), { recursive: true });
   mkdirSync(join(stageDir, "node-extract"), { recursive: true });
 
-  // 1. 解压 MinGit
-  runChecked(tar, ["-xf", gitZip, "-C", join(stageDir, "git")]);
+  // 1. 解压并裁剪 Git for Windows（保留完整 bin/bash.exe、cmd/git.exe、GNU POSIX 工具与 SSL 证书）
+  const gitDir = join(stageDir, "git");
+  runChecked(tar, ["-xf", gitZip, "-C", gitDir]);
+  pruneGitForRuntimePack(gitDir);
+  const gitBashRel = resolveGitBashRelative(gitDir);
 
   // 2. 解压 python-build-standalone（归档顶层自带 python/ 目录）
   runChecked(tar, ["-xf", pyTarGz, "-C", stageDir]);
@@ -288,8 +345,8 @@ async function main() {
     components: {
       git: {
         version: lock.git.version,
-        pathEntries: ["git/cmd", "git/mingw64/bin", "git/usr/bin"],
-        bash: "git/usr/bin/bash.exe"
+        pathEntries: ["git/cmd", "git/bin"],
+        bash: gitBashRel
       },
       python: {
         version: pyAsset.version,
@@ -308,7 +365,7 @@ async function main() {
 
   // 6. 纯净 PATH 实测冒烟验证
   if (!args.skipSmoke) {
-    runSmokeTests(stageDir);
+    runSmokeTests(stageDir, gitBashRel);
   }
 
   // 7. 打包为标准 ZIP

@@ -4,7 +4,8 @@
   "arch": "x64",
   "git": {
     "version": "2.49.0",
-    "url": "https://github.com/git-for-windows/git/releases/download/v2.49.0.windows.1/MinGit-2.49.0-64-bit.zip"
+    "url": "https://github.com/git-for-windows/git/releases/download/v2.49.0.windows.1/Git-2.49.0-64-bit.tar.bz2",
+    "sha256": "6c5d66e3dd6cd44e50ba7892e9e24ace57934f277a3424c9702a400b3fedc1eb"
   },
   "python": {
     "githubRepo": "astral-sh/python-build-standalone",

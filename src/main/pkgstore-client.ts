@@ -358,8 +358,10 @@ export async function downloadPkgStoreFile(options: {
         const okToContinue = fileStream.write(value);
         if (!okToContinue) {
           await new Promise<void>((resolveDrain, rejectDrain) => {
-            fileStream.once("drain", resolveDrain);
-            fileStream.once("error", rejectDrain);
+            const onDrain = (): void => { fileStream.off("error", onErr); resolveDrain(); };
+            const onErr = (err: Error): void => { fileStream.off("drain", onDrain); rejectDrain(err); };
+            fileStream.once("drain", onDrain);
+            fileStream.once("error", onErr);
           });
         }
         downloadedBytes += value.byteLength;
