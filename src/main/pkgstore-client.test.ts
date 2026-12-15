@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkPkgStoreHealth,
   computeFileSha256,
@@ -157,5 +158,155 @@ describe("pkgstore-client", () => {
         fetchImpl: goneFetch
       })
     ).rejects.toThrow(/物理文件丢失/u);
+  });
+
+  it("默认 node:http 通道兼容 HTTP/1.0 写完即断连服务端（支持 healthz / list / 全量下载 / 206 续传 / 暂停保留断点）", async () => {
+    const dir = makeTempDir();
+    // 构造 2 MB 负载以触发文件写入背压并覆盖多 chunk 传输
+    const payload = Buffer.alloc(2 * 1024 * 1024);
+    for (let i = 0; i < payload.length; i += 1024) {
+      payload[i] = (i / 1024) & 0xff;
+    }
+    const payloadHash = sha256Hex(payload);
+    let pauseDownloadMidway = false;
+    const openSockets = new Set<net.Socket>();
+
+    // 使用原始 TCP 模拟 Python 3.7 ThreadingHTTPServer（HTTP/1.0，写完即主动关闭连接）
+    const server = net.createServer((socket) => {
+      openSockets.add(socket);
+      socket.on("close", () => openSockets.delete(socket));
+      socket.on("error", () => {
+        // 客户端主动取消时会重置连接，属预期行为
+      });
+      let reqBuf = "";
+      socket.on("data", (chunk) => {
+        reqBuf += chunk.toString("latin1");
+        if (!reqBuf.includes("\r\n\r\n")) return;
+        const [requestLine = "", ...headerLines] = reqBuf.split("\r\n");
+        const [, reqPath = "/"] = requestLine.split(" ");
+        const rangeLine = headerLines.find((line) => line.toLowerCase().startsWith("range:"));
+        const rangeVal = rangeLine ? rangeLine.slice(rangeLine.indexOf(":") + 1).trim() : "";
+
+        if (reqPath === "/healthz") {
+          socket.end("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nok");
+          return;
+        }
+        if (reqPath === "/api/list") {
+          const body = JSON.stringify({
+            ok: true,
+            count: 1,
+            total_size: payload.byteLength,
+            categories: ["运行环境"],
+            items: [
+              {
+                id: "rt01",
+                name: "chatanytime-runtime-win-x64-1.0.1.zip",
+                size: payload.byteLength,
+                sha256: payloadHash,
+                category: "运行环境",
+                app: "ChatAnyTime-Runtime",
+                version: "1.0.1",
+                note: ""
+              }
+            ]
+          });
+          socket.end(
+            `HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`
+          );
+          return;
+        }
+        if (reqPath === "/api/download/rt01") {
+          const rangeMatch = /^bytes=(\d+)-$/u.exec(rangeVal);
+          const start = rangeMatch ? Number.parseInt(rangeMatch[1]!, 10) : 0;
+          const slice = payload.subarray(start);
+          if (rangeMatch) {
+            socket.write(
+              `HTTP/1.0 206 Partial Content\r\nContent-Range: bytes ${start}-${payload.byteLength - 1}/${payload.byteLength}\r\nContent-Length: ${slice.byteLength}\r\n\r\n`
+            );
+          } else {
+            socket.write(`HTTP/1.0 200 OK\r\nContent-Length: ${slice.byteLength}\r\n\r\n`);
+          }
+          if (pauseDownloadMidway) {
+            // 只发前 128 KB 后保持连接等待客户端主动取消
+            socket.write(slice.subarray(0, 128 * 1024));
+            return;
+          }
+          // 模拟 PkgStore 分块连续写入并立即 FIN 关连接
+          const chunkSize = 256 * 1024;
+          for (let off = 0; off < slice.byteLength; off += chunkSize) {
+            socket.write(slice.subarray(off, Math.min(off + chunkSize, slice.byteLength)));
+          }
+          socket.end();
+          return;
+        }
+        socket.end("HTTP/1.0 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+      });
+    });
+
+    await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", () => resolveListen()));
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      server.close();
+      throw new Error("failed to bind loopback test server");
+    }
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      const health = await checkPkgStoreHealth(baseUrl);
+      expect(health.ok).toBe(true);
+
+      const list = await fetchPkgStoreList(baseUrl);
+      expect(list.items).toHaveLength(1);
+      expect(list.items[0]?.id).toBe("rt01");
+
+      // 1) 全量流式下载（不传 fetchImpl，真实走 node:http + pipeline）
+      const dest1 = join(dir, "full.zip");
+      const fullRes = await downloadPkgStoreFile({
+        baseUrl,
+        item: { id: "rt01", name: "full.zip", size: payload.byteLength, sha256: payloadHash },
+        destPath: dest1
+      });
+      expect(fullRes.resumed).toBe(false);
+      expect(fullRes.sha256).toBe(payloadHash);
+      expect(readFileSync(dest1).equals(payload)).toBe(true);
+
+      // 2) 收到部分字节落盘后主动取消 -> 抛出 AbortError 且保留 .part 断点文件；随后从断点 206 续传完成
+      const dest2 = join(dir, "resumed.zip");
+      pauseDownloadMidway = true;
+      const resumeAbort = new AbortController();
+      const pausedDownload = downloadPkgStoreFile({
+        baseUrl,
+        item: { id: "rt01", name: "resumed.zip", size: payload.byteLength, sha256: payloadHash },
+        destPath: dest2,
+        signal: resumeAbort.signal
+      });
+      // 先捕获拒绝以避免 abort 前的短暂未处理 rejection 警告
+      const pausedResult = pausedDownload.then(
+        () => undefined,
+        (err: unknown) => err
+      );
+      await vi.waitFor(() => {
+        expect(existsSync(`${dest2}.part`) && statSync(`${dest2}.part`).size > 0).toBe(true);
+      });
+      resumeAbort.abort();
+      const abortErr = await pausedResult;
+      expect(abortErr).toBeInstanceOf(Error);
+      expect((abortErr as Error).name).toBe("AbortError");
+      expect(existsSync(`${dest2}.part`)).toBe(true);
+      expect(existsSync(`${dest2}.part.meta.json`)).toBe(true);
+
+      pauseDownloadMidway = false;
+      const resumed = await downloadPkgStoreFile({
+        baseUrl,
+        item: { id: "rt01", name: "resumed.zip", size: payload.byteLength, sha256: payloadHash },
+        destPath: dest2
+      });
+      expect(resumed.resumed).toBe(true);
+      expect(resumed.sha256).toBe(payloadHash);
+      expect(readFileSync(dest2).equals(payload)).toBe(true);
+    } finally {
+      for (const s of openSockets) s.destroy();
+      await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
+    }
   });
 });

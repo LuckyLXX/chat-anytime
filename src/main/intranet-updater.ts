@@ -125,7 +125,8 @@ export function buildNsisUpgradeArgs(silent: boolean): string[] {
 }
 
 function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === "AbortError";
+  if (!(error instanceof Error)) return false;
+  return error.name === "AbortError" || (error as { code?: string }).code === "ABORT_ERR";
 }
 
 function errorText(error: unknown): string {

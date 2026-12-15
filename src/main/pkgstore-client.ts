@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { dirname } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { normalizePkgStoreBaseUrl, type PkgStoreItem, type PkgStoreListResponse } from "../shared/intranet-update.js";
 
 /**
@@ -11,13 +15,21 @@ import { normalizePkgStoreBaseUrl, type PkgStoreItem, type PkgStoreListResponse 
  *  - `GET /api/list`          → 200 `{ ok, items[], count, total_size, categories[] }`
  *  - `GET /api/download/<id>` → 200 / 206（支持 Range 断点续传，1MB 分块）
  *
+ * 生产流量默认走 Node 原生 `node:http` / `node:https` + `stream/promises.pipeline`，
+ * 规避 Electron 内置 undici `fetch` 在 Python HTTP/1.0 服务端（`ThreadingHTTPServer`）
+ * 写完即断连且磁盘存在背压时触发 `Parser.finish assert(!this.paused)` 主进程崩溃的缺陷。
+ *
  * 所有下载均流式落盘到 `.part` 临时文件，完成后强制流式校验 SHA256 与文件大小，
  * 通过才原子 rename 到最终路径；校验失败立刻清理临时文件。
  */
 
 const HEALTH_TIMEOUT_MS = 8_000;
 const LIST_TIMEOUT_MS = 15_000;
+const DOWNLOAD_IDLE_TIMEOUT_MS = 60_000;
 const PROGRESS_THROTTLE_MS = 120;
+const MAX_REDIRECTS = 5;
+const MAX_HEALTH_BODY_BYTES = 64 * 1024;
+const MAX_LIST_BODY_BYTES = 16 * 1024 * 1024;
 
 export type FetchLike = typeof fetch;
 
@@ -56,12 +68,231 @@ export async function computeFileSha256(filePath: string): Promise<string> {
   });
 }
 
+function makeAbortError(message = "请求已取消"): Error {
+  const err = new Error(message);
+  err.name = "AbortError";
+  return err;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (error.name === "AbortError") return true;
+  return (error as { code?: string }).code === "ABORT_ERR";
+}
+
 function errorMessage(error: unknown): string {
+  if (isAbortError(error)) return "请求已取消或超时";
   if (error instanceof Error) {
-    if (error.name === "AbortError") return "请求已取消或超时";
     return error.message;
   }
   return String(error);
+}
+
+interface NodeHttpResponse {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  stream: http.IncomingMessage;
+  destroy(): void;
+}
+
+function getHeaderValue(headers: http.IncomingHttpHeaders, name: string): string | null {
+  const raw = headers[name.toLowerCase()];
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw) && raw.length > 0) return raw.join(", ");
+  return null;
+}
+
+function openNodeHttpResponseOnce(
+  urlStr: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    idleTimeoutMs?: number;
+  }
+): Promise<NodeHttpResponse> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    if (options.signal?.aborted) {
+      rejectPromise(makeAbortError("请求已取消"));
+      return;
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(urlStr);
+    } catch {
+      rejectPromise(new Error(`无效的请求地址：${urlStr}`));
+      return;
+    }
+    if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+      rejectPromise(new Error(`不支持的协议：${parsedUrl.protocol}`));
+      return;
+    }
+
+    const transport = parsedUrl.protocol === "https:" ? https : http;
+    let settled = false;
+    let activeRes: http.IncomingMessage | undefined;
+
+    const req = transport.request(parsedUrl, {
+      method: options.method ?? "GET",
+      agent: false,
+      headers: {
+        "Cache-Control": "no-store",
+        Connection: "close",
+        ...options.headers
+      }
+    });
+
+    const onAbort = (): void => {
+      if (settled) return;
+      const err = makeAbortError("请求已取消");
+      if (!req.destroyed) {
+        req.destroy(err);
+      }
+    };
+
+    const cleanupSignal = (): void => {
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+
+    if (options.idleTimeoutMs && options.idleTimeoutMs > 0) {
+      req.setTimeout(options.idleTimeoutMs, () => {
+        const timeoutErr = new Error("网络连接超时（长时间未收到数据）");
+        if (activeRes && !activeRes.destroyed) {
+          if (activeRes.listenerCount("error") > 0) {
+            activeRes.destroy(timeoutErr);
+          } else {
+            activeRes.destroy();
+          }
+        }
+        if (!req.destroyed) {
+          req.destroy(timeoutErr);
+        }
+      });
+    }
+
+    req.on("error", (err) => {
+      if (!settled) {
+        settled = true;
+        cleanupSignal();
+        rejectPromise(err);
+        return;
+      }
+      if (activeRes && !activeRes.destroyed && activeRes.listenerCount("error") > 0) {
+        activeRes.destroy(err);
+      }
+    });
+
+    req.on("response", (res) => {
+      if (settled) {
+        res.resume();
+        res.destroy();
+        return;
+      }
+      settled = true;
+      cleanupSignal();
+      activeRes = res;
+      resolvePromise({
+        status: res.statusCode ?? 0,
+        headers: res.headers,
+        stream: res,
+        destroy: () => {
+          if (!res.destroyed) res.destroy();
+          if (!req.destroyed) req.destroy();
+        }
+      });
+    });
+
+    req.end();
+  });
+}
+
+async function openNodeHttpResponse(
+  urlStr: string,
+  options: {
+    method?: string;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    idleTimeoutMs?: number;
+  } = {}
+): Promise<NodeHttpResponse> {
+  let currentUrl = urlStr;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    const res = await openNodeHttpResponseOnce(currentUrl, options);
+    const location = getHeaderValue(res.headers, "location");
+    if (
+      location &&
+      (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
+    ) {
+      res.destroy();
+      if (hop === MAX_REDIRECTS) {
+        throw new Error("HTTP 重定向次数过多");
+      }
+      let nextUrl: URL;
+      try {
+        nextUrl = new URL(location, currentUrl);
+      } catch {
+        throw new Error(`重定向地址无效：${location}`);
+      }
+      if (nextUrl.protocol !== "http:" && nextUrl.protocol !== "https:") {
+        throw new Error(`拒绝重定向到非 HTTP(S) 协议：${nextUrl.protocol}`);
+      }
+      currentUrl = nextUrl.toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error("HTTP 重定向次数过多");
+}
+
+function readNodeHttpText(res: NodeHttpResponse, maxBytes: number, signal?: AbortSignal): Promise<string> {
+  return new Promise((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    let done = false;
+    const onAbort = (): void => {
+      res.destroy();
+      finish(() => rejectPromise(makeAbortError("请求已取消")));
+    };
+    const finish = (fn: () => void): void => {
+      if (done) return;
+      done = true;
+      signal?.removeEventListener("abort", onAbort);
+      fn();
+    };
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    signal?.addEventListener("abort", onAbort, { once: true });
+    res.stream.on("data", (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      total += buf.byteLength;
+      if (total > maxBytes) {
+        res.destroy();
+        finish(() => rejectPromise(new Error(`服务端响应体超过上限（${maxBytes} 字节）`)));
+        return;
+      }
+      chunks.push(buf);
+    });
+    res.stream.on("error", (err) => {
+      finish(() => rejectPromise(err));
+    });
+    res.stream.on("end", () => {
+      if (!res.stream.complete) {
+        finish(() => rejectPromise(new Error("服务端响应意外中断")));
+        return;
+      }
+      finish(() => resolvePromise(Buffer.concat(chunks).toString("utf8")));
+    });
+    res.stream.on("close", () => {
+      if (!done) {
+        finish(() => rejectPromise(new Error("服务端连接提前关闭")));
+      }
+    });
+  });
 }
 
 function requireBaseUrl(raw: string): string {
@@ -112,17 +343,25 @@ export async function checkPkgStoreHealth(
   } catch (error) {
     return { ok: false, latencyMs: 0, error: errorMessage(error) };
   }
-  const fetchFn = options.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? HEALTH_TIMEOUT_MS);
   const onExternalAbort = (): void => controller.abort();
   options.signal?.addEventListener("abort", onExternalAbort, { once: true });
   try {
-    const res = await fetchFn(`${baseUrl}/healthz`, { method: "GET", signal: controller.signal, cache: "no-store" });
-    const text = (await res.text()).trim();
+    let status: number;
+    let text: string;
+    if (options.fetchImpl) {
+      const res = await options.fetchImpl(`${baseUrl}/healthz`, { method: "GET", signal: controller.signal, cache: "no-store" });
+      status = res.status;
+      text = (await res.text()).trim();
+    } else {
+      const res = await openNodeHttpResponse(`${baseUrl}/healthz`, { method: "GET", signal: controller.signal });
+      status = res.status;
+      text = (await readNodeHttpText(res, MAX_HEALTH_BODY_BYTES, controller.signal)).trim();
+    }
     const latencyMs = Date.now() - start;
-    if (!res.ok) {
-      return { ok: false, latencyMs, error: `服务返回 HTTP ${res.status}${text ? `：${text.slice(0, 120)}` : ""}` };
+    if (status < 200 || status >= 300) {
+      return { ok: false, latencyMs, error: `服务返回 HTTP ${status}${text ? `：${text.slice(0, 120)}` : ""}` };
     }
     if (text.toLowerCase() !== "ok") {
       return { ok: false, latencyMs, error: `健康检查响应异常（期望 "ok"，实际 "${text.slice(0, 60)}"）` };
@@ -142,31 +381,43 @@ export async function fetchPkgStoreList(
   options: { fetchImpl?: FetchLike; timeoutMs?: number; signal?: AbortSignal } = {}
 ): Promise<PkgStoreListResponse> {
   const baseUrl = requireBaseUrl(baseUrlRaw);
-  const fetchFn = options.fetchImpl ?? fetch;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? LIST_TIMEOUT_MS);
   const onExternalAbort = (): void => controller.abort();
   options.signal?.addEventListener("abort", onExternalAbort, { once: true });
   try {
-    const res = await fetchFn(`${baseUrl}/api/list`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-      signal: controller.signal,
-      cache: "no-store"
-    });
-    const rawText = await res.text();
+    let status: number;
+    let rawText: string;
+    if (options.fetchImpl) {
+      const res = await options.fetchImpl(`${baseUrl}/api/list`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal,
+        cache: "no-store"
+      });
+      status = res.status;
+      rawText = await res.text();
+    } else {
+      const res = await openNodeHttpResponse(`${baseUrl}/api/list`, {
+        method: "GET",
+        headers: { Accept: "application/json" },
+        signal: controller.signal
+      });
+      status = res.status;
+      rawText = await readNodeHttpText(res, MAX_LIST_BODY_BYTES, controller.signal);
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(rawText);
     } catch {
-      throw new Error(`PkgStore 返回非 JSON 响应（HTTP ${res.status}）`);
+      throw new Error(`PkgStore 返回非 JSON 响应（HTTP ${status}）`);
     }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("PkgStore /api/list 响应结构无效");
     }
     const obj = parsed as Record<string, unknown>;
-    if (!res.ok || obj.ok === false) {
-      const serverErr = typeof obj.error === "string" && obj.error.trim() ? obj.error.trim() : `HTTP ${res.status}`;
+    if (status < 200 || status >= 300 || obj.ok === false) {
+      const serverErr = typeof obj.error === "string" && obj.error.trim() ? obj.error.trim() : `HTTP ${status}`;
       throw new Error(`查询安装包列表失败：${serverErr}`);
     }
     const items = Array.isArray(obj.items)
@@ -220,8 +471,7 @@ export async function downloadPkgStoreFile(options: {
   fetchImpl?: FetchLike;
 }): Promise<PkgStoreDownloadResult> {
   const baseUrl = requireBaseUrl(options.baseUrl);
-  const fetchFn = options.fetchImpl ?? fetch;
-  const { item, destPath, signal, onProgress } = options;
+  const { item, destPath, signal, onProgress, fetchImpl } = options;
 
   mkdirSync(dirname(destPath), { recursive: true });
   const partPath = `${destPath}.part`;
@@ -270,122 +520,222 @@ export async function downloadPkgStoreFile(options: {
   }
 
   const downloadUrl = `${baseUrl}/api/download/${encodeURIComponent(item.id)}`;
-  const doRequest = async (offset: number): Promise<Response> => {
-    const headers: Record<string, string> = {};
-    if (offset > 0) headers.Range = `bytes=${offset}-`;
-    return fetchFn(downloadUrl, { method: "GET", headers, signal, cache: "no-store" });
-  };
-
-  let res = await doRequest(resumeOffset);
   let appendMode = false;
 
-  if (res.status === 416 && resumeOffset > 0) {
-    // 断点范围越界：清掉旧 .part，从 0 重下一次
-    rmSync(partPath, { force: true });
-    rmSync(metaPath, { force: true });
-    resumeOffset = 0;
-    res = await doRequest(0);
-  }
+  if (fetchImpl) {
+    const doRequest = async (offset: number): Promise<Response> => {
+      const headers: Record<string, string> = {};
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      return fetchImpl(downloadUrl, { method: "GET", headers, signal, cache: "no-store" });
+    };
 
-  if (res.status === 404) {
-    throw new Error(`服务端找不到安装包（id=${item.id}），可能已被移除`);
-  }
-  if (res.status === 410) {
-    throw new Error(`安装包索引存在但服务端物理文件丢失（id=${item.id}）`);
-  }
-  if (res.status === 206) {
-    const rangeStart = parseContentRangeStart(res.headers.get("content-range"));
-    if (rangeStart === resumeOffset && resumeOffset > 0) {
-      appendMode = true;
-    } else {
-      // 服务端返回了非预期偏移：稳妥起见从头重下
-      try {
-        await res.body?.cancel();
-      } catch {
-        // ignore
-      }
+    let res = await doRequest(resumeOffset);
+
+    if (res.status === 416 && resumeOffset > 0) {
       rmSync(partPath, { force: true });
       rmSync(metaPath, { force: true });
       resumeOffset = 0;
       res = await doRequest(0);
     }
-  }
 
-  if (!res.ok && res.status !== 206) {
-    throw new Error(`下载安装包失败（HTTP ${res.status}）`);
-  }
-  if (!res.body) {
-    throw new Error("下载响应体为空");
-  }
-
-  const contentLength = Number.parseInt(res.headers.get("content-length") ?? "", 10);
-  const totalBytes = item.size > 0
-    ? item.size
-    : Number.isFinite(contentLength) && contentLength > 0
-      ? (appendMode ? resumeOffset + contentLength : contentLength)
-      : 0;
-
-  writeFileSync(
-    metaPath,
-    JSON.stringify({ id: item.id, sha256: item.sha256.toLowerCase(), size: item.size } satisfies PartMeta),
-    "utf8"
-  );
-
-  let downloadedBytes = appendMode ? resumeOffset : 0;
-  let lastProgressAt = 0;
-  const emitProgress = (force = false): void => {
-    if (!onProgress) return;
-    const now = Date.now();
-    if (!force && now - lastProgressAt < PROGRESS_THROTTLE_MS) return;
-    lastProgressAt = now;
-    onProgress({ downloadedBytes, totalBytes });
-  };
-  emitProgress(true);
-
-  const fileStream = createWriteStream(partPath, { flags: appendMode ? "a" : "w" });
-  const reader = res.body.getReader();
-
-  try {
-    while (true) {
-      if (signal?.aborted) {
-        const abortErr = new Error("下载已取消");
-        abortErr.name = "AbortError";
-        throw abortErr;
-      }
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        const okToContinue = fileStream.write(value);
-        if (!okToContinue) {
-          await new Promise<void>((resolveDrain, rejectDrain) => {
-            const onDrain = (): void => { fileStream.off("error", onErr); resolveDrain(); };
-            const onErr = (err: Error): void => { fileStream.off("drain", onDrain); rejectDrain(err); };
-            fileStream.once("drain", onDrain);
-            fileStream.once("error", onErr);
-          });
+    if (res.status === 404) {
+      throw new Error(`服务端找不到安装包（id=${item.id}），可能已被移除`);
+    }
+    if (res.status === 410) {
+      throw new Error(`安装包索引存在但服务端物理文件丢失（id=${item.id}）`);
+    }
+    if (res.status === 206) {
+      const rangeStart = parseContentRangeStart(res.headers.get("content-range"));
+      if (rangeStart === resumeOffset && resumeOffset > 0) {
+        appendMode = true;
+      } else {
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
         }
-        downloadedBytes += value.byteLength;
-        emitProgress(false);
+        rmSync(partPath, { force: true });
+        rmSync(metaPath, { force: true });
+        resumeOffset = 0;
+        res = await doRequest(0);
       }
     }
-    await new Promise<void>((resolveEnd, rejectEnd) => {
-      fileStream.once("error", rejectEnd);
-      fileStream.end(() => resolveEnd());
-    });
-    emitProgress(true);
-  } catch (error) {
-    fileStream.destroy();
-    try {
-      await reader.cancel();
-    } catch {
-      // ignore
+
+    if (!res.ok && res.status !== 206) {
+      throw new Error(`下载安装包失败（HTTP ${res.status}）`);
     }
-    // 仅非取消类的损坏错误才删除断点文件；用户主动取消保留 .part 以便续传。
-    if (!(error instanceof Error && error.name === "AbortError")) {
+    if (!res.body) {
+      throw new Error("下载响应体为空");
+    }
+
+    const contentLength = Number.parseInt(res.headers.get("content-length") ?? "", 10);
+    const totalBytes = item.size > 0
+      ? item.size
+      : Number.isFinite(contentLength) && contentLength > 0
+        ? (appendMode ? resumeOffset + contentLength : contentLength)
+        : 0;
+
+    writeFileSync(
+      metaPath,
+      JSON.stringify({ id: item.id, sha256: item.sha256.toLowerCase(), size: item.size } satisfies PartMeta),
+      "utf8"
+    );
+
+    let downloadedBytes = appendMode ? resumeOffset : 0;
+    let lastProgressAt = 0;
+    const emitProgress = (force = false): void => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (!force && now - lastProgressAt < PROGRESS_THROTTLE_MS) return;
+      lastProgressAt = now;
+      onProgress({ downloadedBytes, totalBytes });
+    };
+    emitProgress(true);
+
+    const fileStream = createWriteStream(partPath, { flags: appendMode ? "a" : "w" });
+    const reader = res.body.getReader();
+
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw makeAbortError("下载已取消");
+        }
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          const okToContinue = fileStream.write(value);
+          if (!okToContinue) {
+            await new Promise<void>((resolveDrain, rejectDrain) => {
+              const onDrain = (): void => { fileStream.off("error", onErr); resolveDrain(); };
+              const onErr = (err: Error): void => { fileStream.off("drain", onDrain); rejectDrain(err); };
+              fileStream.once("drain", onDrain);
+              fileStream.once("error", onErr);
+            });
+          }
+          downloadedBytes += value.byteLength;
+          emitProgress(false);
+        }
+      }
+      await new Promise<void>((resolveEnd, rejectEnd) => {
+        fileStream.once("error", rejectEnd);
+        fileStream.end(() => resolveEnd());
+      });
+      emitProgress(true);
+    } catch (error) {
+      fileStream.destroy();
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore
+      }
+      if (!isAbortError(error)) {
+        try { rmSync(partPath, { force: true }); } catch { /* ignore */ }
+        try { rmSync(metaPath, { force: true }); } catch { /* ignore */ }
+      }
+      throw error;
+    }
+  } else {
+    const doNodeRequest = async (offset: number): Promise<NodeHttpResponse> => {
+      const headers: Record<string, string> = {};
+      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      return openNodeHttpResponse(downloadUrl, {
+        method: "GET",
+        headers,
+        signal,
+        idleTimeoutMs: DOWNLOAD_IDLE_TIMEOUT_MS
+      });
+    };
+
+    let res = await doNodeRequest(resumeOffset);
+
+    if (res.status === 416 && resumeOffset > 0) {
+      res.destroy();
       rmSync(partPath, { force: true });
       rmSync(metaPath, { force: true });
+      resumeOffset = 0;
+      res = await doNodeRequest(0);
     }
-    throw error;
+
+    if (res.status === 404) {
+      res.destroy();
+      throw new Error(`服务端找不到安装包（id=${item.id}），可能已被移除`);
+    }
+    if (res.status === 410) {
+      res.destroy();
+      throw new Error(`安装包索引存在但服务端物理文件丢失（id=${item.id}）`);
+    }
+    if (res.status === 206) {
+      const rangeStart = parseContentRangeStart(getHeaderValue(res.headers, "content-range"));
+      if (rangeStart === resumeOffset && resumeOffset > 0) {
+        appendMode = true;
+      } else {
+        res.destroy();
+        rmSync(partPath, { force: true });
+        rmSync(metaPath, { force: true });
+        resumeOffset = 0;
+        res = await doNodeRequest(0);
+      }
+    }
+
+    if (res.status < 200 || res.status >= 300) {
+      const status = res.status;
+      res.destroy();
+      throw new Error(`下载安装包失败（HTTP ${status}）`);
+    }
+
+    const contentLength = Number.parseInt(getHeaderValue(res.headers, "content-length") ?? "", 10);
+    const totalBytes = item.size > 0
+      ? item.size
+      : Number.isFinite(contentLength) && contentLength > 0
+        ? (appendMode ? resumeOffset + contentLength : contentLength)
+        : 0;
+
+    writeFileSync(
+      metaPath,
+      JSON.stringify({ id: item.id, sha256: item.sha256.toLowerCase(), size: item.size } satisfies PartMeta),
+      "utf8"
+    );
+
+    let downloadedBytes = appendMode ? resumeOffset : 0;
+    let lastProgressAt = 0;
+    const emitProgress = (force = false): void => {
+      if (!onProgress) return;
+      const now = Date.now();
+      if (!force && now - lastProgressAt < PROGRESS_THROTTLE_MS) return;
+      lastProgressAt = now;
+      onProgress({ downloadedBytes, totalBytes });
+    };
+    emitProgress(true);
+
+    const fileStream = createWriteStream(partPath, { flags: appendMode ? "a" : "w" });
+    const progressTap = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        downloadedBytes += chunk.byteLength;
+        emitProgress(false);
+        callback(null, chunk);
+      }
+    });
+
+    try {
+      if (signal?.aborted) {
+        throw makeAbortError("下载已取消");
+      }
+      await pipeline(res.stream, progressTap, fileStream, signal ? { signal } : {});
+      if (!res.stream.complete) {
+        throw new Error("下载连接意外中断，未接收完整数据");
+      }
+      emitProgress(true);
+    } catch (error) {
+      res.destroy();
+      fileStream.destroy();
+      const aborted = isAbortError(error) || signal?.aborted === true;
+      if (!aborted) {
+        try { rmSync(partPath, { force: true }); } catch { /* ignore */ }
+        try { rmSync(metaPath, { force: true }); } catch { /* ignore */ }
+        throw error;
+      }
+      throw makeAbortError("下载已取消");
+    }
   }
 
   // 完整性校验（大小 + SHA256）
