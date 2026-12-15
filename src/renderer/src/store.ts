@@ -23,6 +23,8 @@ import type {
   GalleryServiceRecord,
   HookEventName,
   ImStatus,
+  IntranetUpdateNotice,
+  IntranetUpdateState,
   MemoryEntry,
   MemoryHealth,
   MemoryOverview,
@@ -863,6 +865,9 @@ interface DesktopState {
   galleryMarket: GalleryMarketState;
   /** 自定义作品市场连接配置与测试状态。 */
   galleryMarketSource: GalleryMarketSourceState;
+  /** 内网自动更新（PkgStore）与运行环境扩展包快照（主进程推送）。 */
+  intranetUpdate?: IntranetUpdateState;
+  intranetUpdateNotice?: IntranetUpdateNotice & { at: number };
   /** 最近一次作品包导出/导入/派生回执（弹窗按 requestId 认领）。 */
   galleryPackageEvent?: Extract<RuntimeMessage, { type: "gallery.package-result" }>["result"] & { at: number };
   /** 正在进行的 `.catapp` 导入/依赖安装实时进度与日志尾部（按 requestId 认领）。 */
@@ -1219,6 +1224,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       jevKeyConfigured: Boolean(bootstrap.settings.jevKeyConfigured),
       intranetSource: { saving: false, ...(bootstrap.settings.intranetStore ? { config: bootstrap.settings.intranetStore } : {}) },
       galleryMarketSource: { saving: false, ...(bootstrap.settings.galleryMarket ? { config: bootstrap.settings.galleryMarket } : {}) },
+      ...(bootstrap.intranetUpdate ? { intranetUpdate: bootstrap.intranetUpdate } : {}),
       imStatus: bootstrap.imStatus ?? get().imStatus,
       remoteStatus: bootstrap.remoteStatus ?? get().remoteStatus,
       webhookConfig: bootstrap.webhookConfig ?? get().webhookConfig,
@@ -1721,6 +1727,16 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "gallery-market-result":
         set((state) => applyGalleryMarketMessage(state, message.result));
+        break;
+      case "intranet-update.state":
+        set((state) => ({
+          intranetUpdate: message.state,
+          settings: {
+            ...state.settings,
+            intranetUpdate: Object.keys(message.state.config).length > 0 ? message.state.config : undefined
+          },
+          ...(message.notice ? { intranetUpdateNotice: { ...message.notice, at: Date.now() } } : {})
+        }));
         break;
       case "skill-store-result":
         set((state) => applySkillStoreMessage(state, message.result));

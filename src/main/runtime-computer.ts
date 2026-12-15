@@ -115,15 +115,45 @@ interface PythonDetector {
 }
 
 let detectedPython: string[] | undefined;
+let bundledComputerPythonPath: string | undefined;
 
 export function resetComputerPythonDetector(): void {
   detectedPython = undefined;
 }
 
+/** 设置（或清空）运行时扩展包提供的 Python 路径；变更时自动重置探测缓存与常驻 Worker。 */
+export function setBundledComputerPython(executablePath: string | undefined): void {
+  const next = executablePath?.trim() || undefined;
+  if (bundledComputerPythonPath === next) return;
+  bundledComputerPythonPath = next;
+  detectedPython = undefined;
+  disposeComputerWorkers();
+}
+
 function createPythonDetector(spawn: PythonSpawn): PythonDetector {
   return async () => {
     if (detectedPython) return detectedPython;
-    for (const command of [["python"], ["py", "-3"]]) {
+    const bundled = bundledComputerPythonPath && existsSync(bundledComputerPythonPath) ? bundledComputerPythonPath : undefined;
+    const baseCommands: string[][] = [["python"], ["py", "-3"]];
+    const allCommands = bundled ? [...baseCommands, [bundled]] : baseCommands;
+
+    // 当存在运行时扩展包提供的 Python 时，优先挑选真正装了 pywin32 + Pillow 的解释器
+    // （避免命中本机一个「有 python 但没装依赖」的裸环境导致电脑控制报错）。
+    if (bundled) {
+      for (const command of allCommands) {
+        try {
+          const result = await spawn(command, "import win32gui, PIL; print('cu-ok')");
+          if (/cu-ok/.test(result.stdout) && !/__CU__/.test(result.stdout)) {
+            detectedPython = command;
+            return command;
+          }
+        } catch {
+          // try next launcher
+        }
+      }
+    }
+
+    for (const command of allCommands) {
       try {
         const result = await spawn(command, "print('cu-ok')");
         if (/cu-ok/.test(result.stdout) && !/__CU__/.test(result.stdout)) {

@@ -54,3 +54,7 @@ mascot-drafts/
 
 # 裁剪版离线 draw.io 前端资源（由 scripts/prepare-drawio-assets.mjs 生成，打包时自动准备）
 resources/drawio/
+
+# 独立运行时扩展包构建缓存与可选内置目录（不入库）
+.cache/
+resources/runtime/

@@ -24,6 +24,8 @@ import type { SshTriageCommand, SshTriageCommandResult } from "./ssh-triage.js";
 import type { SshBatchCommand, SshBatchCommandResult, SshBatchDetail, SshBatchSummary } from "./ssh-batch.js";
 import type { SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSource } from "./skill-store.js";
 export type { SkillStoreCategory, SkillStoreCommand, SkillStoreDetail, SkillStoreFile, SkillStoreInstallOutcome, SkillStoreInstallSummary, SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSkill, SkillStoreSort, SkillStoreSource, SkillStoreUninstallOutcome, SkillStoreVersion } from "./skill-store.js";
+import type { IntranetUpdateCommand, IntranetUpdateNotice, IntranetUpdateSettings, IntranetUpdateState, RuntimePackRuntimeBridge } from "./intranet-update.js";
+export type { AppUpdateStatus, IntranetUpdateCommand, IntranetUpdateNotice, IntranetUpdateSettings, IntranetUpdateState, PkgStoreItem, PkgStoreListResponse, RuntimeEnvironmentStatus, RuntimePackComponentSpec, RuntimePackManifest, RuntimePackRuntimeBridge, RuntimePackSourceKind, RuntimePackTransferStatus, RuntimeToolProbe, RuntimeToolSource } from "./intranet-update.js";
 export type {
   SshTriageBatchDetail,
   SshTriageBatchStatus,
@@ -760,6 +762,12 @@ export interface DesktopSettings {
    * `baseUrl` 由主进程在转发 `gallery-market.*` 时注入 utility。
    */
   galleryMarket?: GalleryMarketSettings;
+  /**
+   * 内网自动更新（PkgStore）与独立运行时扩展包配置：
+   * 由独立的 `intranet-update.config.save/clear` 与 `intranet-update.runtime.choose-dir` 维护
+   * （刻意不进 settings.save 的 Pick）；`normalizeIntranetUpdate` 是唯一读入口，`migrateSettings` 必须读回。
+   */
+  intranetUpdate?: IntranetUpdateSettings;
   /**
    * IM 通道（2026-11-12 飞书长连接 P1）：总开关 + 各通道配置。
    * 缺省不落这个字段（未配置 = 不建连接）；`normalizeIm`（src/main/settings.ts）
@@ -3748,7 +3756,7 @@ export type RuntimeCommand =
    * 由主进程解析（utility 进程无 Electron API）；缺省/不存在时该来源不参与扫描。
    * bundledToolsDir：内置 fd / rg 二进制目录（<安装目录>/tools），utility 侧同步到
    * <agentDir>/bin 供 Pi 的 find / grep 使用——内网机器下载不到它们。 */
-  | { type: "initialize"; settings: DesktopSettings; apiKeys: Record<string, string>; bundledSkillsDir?: string; bundledSubagentsDir?: string; bundledToolsDir?: string; bundledGalleryDir?: string }
+  | { type: "initialize"; settings: DesktopSettings; apiKeys: Record<string, string>; bundledSkillsDir?: string; bundledSubagentsDir?: string; bundledToolsDir?: string; bundledGalleryDir?: string; runtimeEnv?: RuntimePackRuntimeBridge }
   | { type: "workspace.open"; path: string }
   /** 仅从最近工作区列表移除，不碰任何会话；当前工作区被 forget 时回落到最近一个存在的工作区。 */
   | { type: "workspace.forget"; path: string }
@@ -4134,7 +4142,11 @@ export type RuntimeCommand =
   | { type: "panel.ai.cancel"; requestId: string }
   | { type: "panel.memory.request"; requestId: string; appId: string; workspace: string; request: PanelMemoryRequest }
   /** 应用退出时的优雅关停信号（main → utility，不入串行队列）：回收全部活跃会话、MCP 子进程、SQLite 与 Python Worker。 */
-  | { type: "runtime.shutdown" };
+  | { type: "runtime.shutdown" }
+  /** 运行时扩展包变更后的热同步（main → utility，不入串行队列）：原地刷新 PATH / bash 兜底 / Python 探测。 */
+  | { type: "runtime-pack.updated"; runtimeEnv: RuntimePackRuntimeBridge }
+  // —— 内网自动更新（PkgStore）与独立运行时扩展包（主进程独占）——
+  | IntranetUpdateCommand;
 
 export type RuntimeMessage =
   | { type: "catalog"; models: ModelOption[]; providers: ProviderOption[] }
@@ -4365,7 +4377,9 @@ export type RuntimeMessage =
   /** main → renderer：面板作品向主会话派发文本/任务（需授权 session.send）。 */
   | { type: "panel.session.dispatch"; appId: string; title: string; workspace: string; request: PanelSessionDispatchRequest }
   /** utility → main：优雅关停完成回执（仅主进程消费，不转发渲染端）。 */
-  | { type: "runtime.shutdown-ack" };
+  | { type: "runtime.shutdown-ack" }
+  /** main → renderer：内网更新（主程序 + 运行时扩展包）统一状态快照。 */
+  | { type: "intranet-update.state"; state: IntranetUpdateState; requestId?: string; notice?: IntranetUpdateNotice };
 
 export interface DesktopBootstrap {
   platform: string;
@@ -4393,6 +4407,8 @@ export interface DesktopBootstrap {
    * 缺省/空 = 没有服务在跑。
    */
   galleryServices?: GalleryServiceRecord[];
+  /** 内网更新与运行环境体检快照（主进程独占维护）。 */
+  intranetUpdate?: IntranetUpdateState;
 }
 
 export interface DesktopApi {

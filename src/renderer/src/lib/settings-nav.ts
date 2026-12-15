@@ -7,6 +7,7 @@
 
 export type SettingsTab =
   | "general"
+  | "updates"
   | "models"
   | "agents"
   | "subagents"
@@ -80,6 +81,16 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
         keywords: [
           "外观", "主题", "浅色", "深色", "暗黑", "壁纸", "透明度", "毛玻璃",
           "自定义 css", "圆角", "密度", "对话阅读", "气泡", "appearance", "theme", "css"
+        ]
+      },
+      {
+        tab: "updates",
+        groupId: "basics",
+        label: "更新与环境",
+        description: "内网自动更新（PkgStore）与离线运行环境扩展包（Git / Python / Node）",
+        keywords: [
+          "更新与环境", "自动更新", "检查更新", "升级", "版本", "运行环境", "扩展包",
+          "git", "bash", "python", "node", "pkgstore", "runtime", "update"
         ]
       }
     ]

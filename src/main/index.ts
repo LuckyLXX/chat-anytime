@@ -1,8 +1,9 @@
+import { spawn as spawnChild } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { readFile, realpath, stat } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
@@ -58,6 +59,7 @@ import { clampServiceWait, waitForService } from "./gallery-service.js";
 import { TerminalManager, type PtyProcess, type PtySpawnOptions } from "./terminal-pty.js";
 import { Client as Ssh2Client } from "ssh2";
 import { createSshHostStore, type SshHostCrypto } from "./ssh-host-store.js";
+import { IntranetUpdaterController, type PendingAppInstallerLaunch } from "./intranet-updater.js";
 import { createSshKnownHostsStore } from "./ssh-known-hosts.js";
 import { SshConnectionManager, type SshClientLike } from "./ssh-connections.js";
 import { createSshTriageManager, type SshTriageManager } from "./ssh-triage.js";
@@ -168,6 +170,8 @@ let panelWindows: PanelWindowController | undefined;
 let galleryServices: GalleryServiceRunner | undefined;
 let galleryServicesTimer: ReturnType<typeof setTimeout> | undefined;
 let trayController: TrayController | undefined;
+let intranetUpdater: IntranetUpdaterController | undefined;
+let pendingAppInstaller: PendingAppInstallerLaunch | undefined;
 /**
  * 「用户真的要退出」标志：关闭主窗口 = 隐藏到托盘（用户 2026-09-26 决策），
  * 没有这个短路，app.quit() 会先触发 close 事件被 preventDefault 拦下——
@@ -1283,6 +1287,64 @@ function pushRuntimeMessage(message: RuntimeMessage): void {
  * - 浏览类命令在转发前注入 `baseUrl`（见 enrichSkillStoreCommand）——utility 没有 Electron API，
  *   读不到 settings。先例：jev.test 由这里补 apiKey。
  */
+function ensureIntranetUpdater(): IntranetUpdaterController {
+  if (intranetUpdater) return intranetUpdater;
+  intranetUpdater = new IntranetUpdaterController({
+    appVersion: app.getVersion(),
+    userDataDir: app.getPath("userData"),
+    resourcesPath: app.isPackaged ? process.resourcesPath : join(app.getAppPath(), "resources"),
+    exeDir: app.isPackaged ? dirname(app.getPath("exe")) : undefined,
+    getConfig: () => loadSettings().intranetUpdate,
+    saveConfig: (next) => {
+      const settings = loadSettings();
+      const previous = { ...settings };
+      if (next) settings.intranetUpdate = next;
+      else delete settings.intranetUpdate;
+      persistSettings().schedule(diffSettings(previous, settings));
+    },
+    pushState: (state, requestId, notice) => {
+      pushRuntimeMessage({
+        type: "intranet-update.state",
+        state,
+        ...(requestId ? { requestId } : {}),
+        ...(notice ? { notice } : {})
+      });
+    },
+    onRuntimeBridgeChanged: (runtimeEnv) => {
+      if (runtimeProcess) {
+        sendToRuntime({ type: "runtime-pack.updated", runtimeEnv });
+      }
+    },
+    scheduleInstallOnQuit: (plan) => {
+      pendingAppInstaller = plan;
+      quitting = true;
+      app.quit();
+    },
+    chooseLocalZip: async () => {
+      const options: Electron.OpenDialogOptions = {
+        title: "选择 ChatAnyTime 运行时扩展包（.zip）",
+        properties: ["openFile"],
+        filters: [{ name: "运行时扩展包", extensions: ["zip"] }]
+      };
+      const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    chooseInstallDir: async (defaultPath) => {
+      const options: Electron.OpenDialogOptions = {
+        title: "选择运行时扩展包存放目录",
+        defaultPath: existsSync(defaultPath) ? defaultPath : undefined,
+        properties: ["openDirectory", "createDirectory"]
+      };
+      const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    openPath: async (targetPath) => {
+      await shell.openPath(targetPath);
+    }
+  });
+  return intranetUpdater;
+}
+
 function handleIntranetStoreCommand(command: RuntimeCommand): boolean {
   if (command.type !== "skill-store.source.save" && command.type !== "skill-store.source.clear") return false;
   const settings = loadSettings();
@@ -1740,7 +1802,7 @@ function startRuntime(): void {
   // 主题资产不过 IPC（2026-09-26）：资产已落成磁盘文件（<agentDir>/pidesktop-themes/），
   // 渲染端按作用域拼 pidesktop-file://theme URL 直接读盘，完全不消费 base64；
   // 只剩「超限/写盘失败」的迁移残留会被投影剥掉。utility 侧压根不读 appearance。
-  sendToRuntime({ type: "initialize", settings: settingsForRenderer(settings), apiKeys: runtimeApiKeys(), bundledSkillsDir, bundledSubagentsDir, bundledToolsDir, bundledGalleryDir });
+  sendToRuntime({ type: "initialize", settings: settingsForRenderer(settings), apiKeys: runtimeApiKeys(), bundledSkillsDir, bundledSubagentsDir, bundledToolsDir, bundledGalleryDir, runtimeEnv: intranetUpdater?.getBridge() });
 }
 function createWindow(): void {
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
@@ -2282,7 +2344,7 @@ function registerIpc(): void {
     const settings: DesktopSettings = settingsForRenderer({ ...source, providers: source.providers.map((provider) => ({ ...provider, keyConfigured: Boolean(credentialsCache[provider.id]) })), jevKeyConfigured: Boolean(credentialsCache[JEV_CREDENTIAL_ID]) });
     // 后台服务在主进程里跑，渲染端重载不打断它们 —— 看板必须靠这一帧恢复，否则
     // 「刷新页面 = 服务从看板上消失，而进程还在」。
-    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), webhookConfig: webhookGatewayConfig(), webhookStatus: webhookGatewayStatus(), galleryServices: galleryServices?.list() ?? [] };
+    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), webhookConfig: webhookGatewayConfig(), webhookStatus: webhookGatewayStatus(), galleryServices: galleryServices?.list() ?? [], intranetUpdate: ensureIntranetUpdater().getState() };
   });
   // 主题导入：对话框与全部文件工作都在主进程（渲染端不再用 webkitdirectory + FileReader
   // 读盘、不再把资产变成 base64 过 IPC）。渲染端只拿 CSS 文本与统计。
@@ -2687,6 +2749,8 @@ function registerIpc(): void {
     if (handleIntranetStoreCommand(command)) return;
     // 作品市场地址配置只由主进程落盘/回推，不转发 utility。
     if (handleGalleryMarketCommand(command)) return;
+    // 内网自动更新（PkgStore）与独立运行时扩展包命令只由主进程消费。
+    if (ensureIntranetUpdater().handleCommand(command)) return;
     // 删除作品前先关闭其活跃面板窗口并停掉关联后台服务（按 appId 覆盖非面板后台服务），避免 Windows 删除托管目录时遇到文件句柄占用。
     if (command.type === "gallery.remove") {
       panelWindows?.close(command.id);
@@ -2713,8 +2777,11 @@ app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
   registerPreviewFileProtocol();
   registerIpc();
+  // 在 fork utility 之前先挂载本地已安装的运行时扩展包（PATH 尾部追加），确保整条子进程链路自动继承。
+  ensureIntranetUpdater().activateOnStartup();
   startRuntime();
   createWindow();
+  ensureIntranetUpdater().scheduleBackgroundTasks();
   // 通道在窗口建好之后再起：连接状态推送要有渲染端可收（bootstrap 也有同一份快照兜底）。
   startImGateway();
   startWebhookGateway();
@@ -2755,6 +2822,7 @@ app.on("before-quit", (event) => {
   antigravitySupervisor?.shutdown();
   antigravitySupervisor = undefined;
   trayController?.dispose();
+  intranetUpdater?.dispose();
   terminalManager.disposeAll();
   sshConnectionManager?.disposeAll();
   // 排查记录先收尾：停掉在途采集并 flush 日志（遗留的 running 状态由下次启动归档为中断）。
@@ -2796,3 +2864,16 @@ app.on("before-quit", (event) => {
   }
 });
 app.on("will-quit", () => { globalShortcut.unregisterAll(); });
+app.on("will-quit", () => {
+  // 在所有子进程（utility / PTY / 电脑控制 Worker / 服务型作品）释放完毕后，再拉起 NSIS 静默升级，避免文件句柄冲突。
+  if (pendingAppInstaller) {
+    const plan = pendingAppInstaller;
+    pendingAppInstaller = undefined;
+    try {
+      const child = spawnChild(plan.filePath, plan.args, { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref();
+    } catch (error) {
+      console.error(`拉起更新安装程序失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+});

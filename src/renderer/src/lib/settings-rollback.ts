@@ -28,5 +28,7 @@ export function settingsAfterDialogClose(baseline: DesktopSettings, live: Deskto
   else delete restored.personal;
   if (live.remote) restored.remote = structuredClone(live.remote);
   else delete restored.remote;
+  if (live.intranetUpdate) restored.intranetUpdate = structuredClone(live.intranetUpdate);
+  else delete restored.intranetUpdate;
   return restored;
 }

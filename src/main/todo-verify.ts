@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { getShellConfig, SHELL_COMMAND_ENV_VAR } from "@earendil-works/pi-coding-agent";
+import { resolveEffectiveShellPath } from "./runtime-pack.js";
 import { normalizeShellCommand } from "./runtime-shell-normalize.js";
 
 /**
@@ -69,7 +70,7 @@ interface ShellPlan {
  */
 function resolveShellPlan(shellPath: string | undefined): ShellPlan | undefined {
   try {
-    const config = getShellConfig(shellPath);
+    const config = getShellConfig(resolveEffectiveShellPath(shellPath));
     const commandTransport: ShellCommandTransport =
       config.commandTransport === "stdin" || config.commandTransport === "env"
         ? config.commandTransport

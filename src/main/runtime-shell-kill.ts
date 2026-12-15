@@ -1,4 +1,5 @@
 import { createBashToolDefinition, createPowerShellToolDefinition, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { resolveEffectiveShellPath } from "./runtime-pack.js";
 
 /**
  * 可单独终止的 shell 工具（bash / powershell）。
@@ -545,7 +546,7 @@ export function buildKillableShellTools(options: {
   const pending = new Map<string, () => void>();
   const defaultTimeoutSec = options.defaultTimeoutSec ?? DEFAULT_SHELL_TIMEOUT_SEC;
   const platform = options.platform ?? process.platform;
-  const bash = createBashToolDefinition(options.cwd, { commandPrefix: options.commandPrefix, shellPath: options.shellPath });
+  const bash = createBashToolDefinition(options.cwd, { commandPrefix: options.commandPrefix, shellPath: resolveEffectiveShellPath(options.shellPath, { platform }) });
   const powershell = createPowerShellToolDefinition(options.cwd);
   return {
     tools: [

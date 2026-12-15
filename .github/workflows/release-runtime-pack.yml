@@ -1,0 +1,85 @@
+name: release-runtime-pack
+
+# 独立构建 ChatAnyTime 运行时扩展包（MinGit + Python 3.12 含电脑控制依赖 + Node 22 LTS）。
+# 与主程序 release.yml 解耦：日常发版无需重跑，仅在需要升级运行时版本时手动触发或推 runtime-v* tag。
+on:
+  push:
+    tags: ['runtime-v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '扩展包版本号（留空 = scripts/runtime-pack.lock.json 的 packVersion）'
+        required: false
+        default: ''
+      publish:
+        description: '构建完成后上传到 GitHub Release（tag = runtime-v<version>）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-runtime-pack-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-win-x64:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 解析扩展包版本
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          LOCK_VER=$(node -p "require('./scripts/runtime-pack.lock.json').packVersion")
+          INPUT_VER='${{ inputs.version }}'
+          if [ -n "$INPUT_VER" ]; then
+            VERSION="$INPUT_VER"
+          elif [[ "${GITHUB_REF}" == refs/tags/runtime-v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/runtime-v}"
+          else
+            VERSION="$LOCK_VER"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=runtime-v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "扩展包版本 = $VERSION"
+
+      - name: 构建并冒烟验证运行时扩展包
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: node scripts/build-runtime-pack.mjs --version=${{ steps.meta.outputs.version }}
+
+      - name: 上传构建产物（Artifact）
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-pack-win-x64-${{ steps.meta.outputs.version }}
+          path: |
+            dist/chatanytime-runtime-win-x64-*.zip
+            dist/runtime-pack-meta.json
+          retention-days: 30
+
+      - name: 上传到 GitHub Release
+        if: startsWith(github.ref, 'refs/tags/runtime-v') || github.event.inputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG='${{ steps.meta.outputs.tag }}'
+          VERSION='${{ steps.meta.outputs.version }}'
+          REPO="$GITHUB_REPOSITORY"
+          gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || \
+            gh release create "$TAG" --repo "$REPO" --title "运行环境扩展包 v$VERSION" --notes "MinGit + Python 3.12（含 pywin32 / Pillow / uiautomation）+ Node 22 LTS 离线运行时扩展包。"
+          gh release upload "$TAG" --repo "$REPO" --clobber \
+            "dist/chatanytime-runtime-win-x64-$VERSION.zip" \
+            "dist/runtime-pack-meta.json"

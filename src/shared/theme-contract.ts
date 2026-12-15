@@ -387,6 +387,7 @@ export const THEME_CONTRACT = {
       "personal-batch-banner",
       "remote-mobile-settings",
       "ssh-batch",
+      "updates-settings",
       "webhook-settings"
     ] as const,
     controls: [
@@ -424,6 +425,13 @@ export const THEME_CONTRACT = {
       "team-stop-all",
       "team-task",
       "team-toggle",
+      "updates-app-download",
+      "updates-app-install",
+      "updates-check",
+      "updates-runtime-download",
+      "updates-runtime-import",
+      "updates-save",
+      "updates-url",
       "webhook-add-rule",
       "webhook-gateway-enable",
       "webhook-rule-editor",

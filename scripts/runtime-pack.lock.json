@@ -1,0 +1,24 @@
+{
+  "packVersion": "1.0.0",
+  "platform": "win32",
+  "arch": "x64",
+  "git": {
+    "version": "2.49.0",
+    "url": "https://github.com/git-for-windows/git/releases/download/v2.49.0.windows.1/MinGit-2.49.0-64-bit.zip"
+  },
+  "python": {
+    "githubRepo": "astral-sh/python-build-standalone",
+    "tag": "latest",
+    "assetPattern": "^cpython-3\\.12\\.\\d+\\+\\d+-x86_64-pc-windows-msvc-install_only_stripped\\.tar\\.gz$",
+    "pipPackages": [
+      "pywin32>=308,<312",
+      "pillow>=11.0.0,<13.0.0",
+      "uiautomation>=2.0.20,<3.0.0"
+    ]
+  },
+  "node": {
+    "version": "22.21.0",
+    "url": "https://nodejs.org/dist/v22.21.0/node-v22.21.0-win-x64.zip",
+    "sha256": "d2767e24741f915477002d6325dda40f7554ce9e5176c8d2e824dc127d273725"
+  }
+}

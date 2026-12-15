@@ -21,6 +21,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { BackgroundProcessRegistry, bashCommandsFromMessages, isBackgroundCommand } from "./background-processes.js";
 import { syncBundledTools, TOOL_DEPLOY_MANIFEST } from "./bundled-tools.js";
+import { applyRuntimeBridgeToEnv, setRuntimeFallbackBashPath, type AppliedRuntimeEnvRecord } from "./runtime-pack.js";
 import { commandSessionId } from "./command-error.js";
 import { dispatchWithQueueReceipt } from "./queue-receipt.js";
 import { SessionNewClaims, sessionNewResolution } from "./session-new-claims.js";
@@ -361,6 +362,16 @@ let bundledSubagentsDir: string | undefined;
 /** 随安装包分发的内置查找工具目录（安装目录 tools，内含 fd / rg 二进制）：Pi 的 find / grep
  * 只认 `<agentDir>/bin` 与系统 PATH，所以启动时同步过去；内网机器下载不到这两个工具。 */
 let bundledToolsDir: string | undefined;
+let appliedRuntimeEnvRecord: AppliedRuntimeEnvRecord | undefined;
+
+/** 把主进程下发的运行时扩展包补丁热合入 utility 进程环境（PATH 尾部追加 + bash/Python 兜底）。 */
+function applyUtilityRuntimeEnv(runtimeEnv: import("../shared/protocol.js").RuntimePackRuntimeBridge | undefined): void {
+  const bridge = runtimeEnv ?? { pathEntries: [], extraEnv: {} };
+  appliedRuntimeEnvRecord = applyRuntimeBridgeToEnv(process.env, bridge, appliedRuntimeEnvRecord);
+  setRuntimeFallbackBashPath(bridge.fallbackBashPath);
+  runtimeComputer.setBundledComputerPython(bridge.bundledPythonPath);
+  runtimeComputer.resetComputerPythonDetector();
+}
 /** 随安装包分发的内置作品目录（安装目录 gallery，dev 下为仓库 resources/gallery）。 */
 let bundledGalleryDir: string | undefined;
 /** 全角色自动化定时任务与派发任务；随变更重读。 */
@@ -8177,6 +8188,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   bundledSubagentsDir = command.bundledSubagentsDir;
   bundledToolsDir = command.bundledToolsDir;
   bundledGalleryDir = command.bundledGalleryDir;
+  applyUtilityRuntimeEnv(command.runtimeEnv);
   // 内置 fd / rg 落到 <agentDir>/bin：随包分发、启动即落地，不依赖外网（内网安装时 Pi
   // 自己下载不到，只会每轮卡超时）。同步规则保守：不覆盖用户自己放的版本，详见 bundled-tools.ts。
   syncBundledToolsToAgentDir();
@@ -12295,6 +12307,10 @@ parentPort.on("message", (event: { data: RuntimeCommand }) => {
   if (event.data.type === "runtime.shutdown") {
     shutdownRuntime();
     post({ type: "runtime.shutdown-ack" });
+    return;
+  }
+  if (event.data.type === "runtime-pack.updated") {
+    applyUtilityRuntimeEnv(event.data.runtimeEnv);
     return;
   }
   // 面板作品 AI 底座请求：并发执行、不入会话串行队列，避免阻塞主聊天。

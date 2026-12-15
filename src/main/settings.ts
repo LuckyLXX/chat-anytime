@@ -15,6 +15,7 @@ import { normalizeRemoteSettings } from "../shared/remote.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeAvatarDataUrl } from "../shared/avatar.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
+import { normalizeIntranetUpdateSettings } from "../shared/intranet-update.js";
 import { normalizeArchivedSessionPaths, normalizePinnedSessionPaths } from "./session-scope.js";
 import type {
   AccessMode,
@@ -36,6 +37,7 @@ import type {
   ImSettings,
   SkillStoreIntranetSettings,
   GalleryMarketSettings,
+  IntranetUpdateSettings,
   SshSettings,
   ProviderModelSettings,
   ProviderSettings,
@@ -519,6 +521,14 @@ export function normalizeGalleryMarket(value: unknown): GalleryMarketSettings | 
   return { baseUrl, ...(name ? { name } : {}) };
 }
 
+/**
+ * 内网自动更新与运行时扩展包配置规范化（`settings.intranetUpdate`）：
+ * `migrateSettings` 必须读回，否则会被任意设置写入抹掉。
+ */
+export function normalizeIntranetUpdate(value: unknown): IntranetUpdateSettings | undefined {
+  return normalizeIntranetUpdateSettings(value);
+}
+
 // —— 每助手工作区记忆 + 默认工作区（2026-09-03 方案 B）——
 
 /**
@@ -746,6 +756,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     antigravity: normalizeAntigravityCliSettings(source.antigravity),
     intranetStore: normalizeIntranetStore(source.intranetStore),
     galleryMarket: normalizeGalleryMarket(source.galleryMarket),
+    intranetUpdate: normalizeIntranetUpdate(source.intranetUpdate),
     im: normalizeIm(source.im),
     personal: normalizePersonalSettings(source.personal),
     remote: normalizeRemoteSettings(source.remote),

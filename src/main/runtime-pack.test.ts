@@ -1,0 +1,226 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  applyRuntimeBridgeToEnv,
+  buildRuntimePackBridge,
+  cleanupInactiveRuntimeVersions,
+  findColocatedRuntimePackZip,
+  installRuntimePackFromZip,
+  probeRuntimeEnvironment,
+  removeManagedRuntimePack,
+  resolveActiveRuntimePack,
+  validateZipEntriesSafe
+} from "./runtime-pack.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "pidesktop-runtime-pack-"));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function writeMockRuntimeTree(root: string, packVersion: string, platform: NodeJS.Platform = process.platform, arch: string = process.arch): void {
+  const gitCmd = join(root, "git", "cmd");
+  const gitUsrBin = join(root, "git", "usr", "bin");
+  const caDir = join(root, "git", "mingw64", "etc", "ssl", "certs");
+  const pyDir = join(root, "python");
+  const pyScripts = join(root, "python", "Scripts");
+  const nodeDir = join(root, "node");
+  for (const dir of [gitCmd, gitUsrBin, caDir, pyDir, pyScripts, nodeDir]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const exeSuffix = platform === "win32" ? ".exe" : "";
+  writeFileSync(join(gitCmd, `git${exeSuffix}`), "stub");
+  writeFileSync(join(gitUsrBin, `bash${exeSuffix}`), "stub");
+  writeFileSync(join(caDir, "ca-bundle.crt"), "ca");
+  writeFileSync(join(pyDir, `python${exeSuffix}`), "stub");
+  writeFileSync(join(nodeDir, `node${exeSuffix}`), "stub");
+  writeFileSync(
+    join(root, "manifest.json"),
+    JSON.stringify({
+      schemaVersion: 1,
+      packVersion,
+      platform,
+      arch,
+      components: {
+        git: { version: "2.49.0", pathEntries: ["git/cmd", "git/usr/bin"], bash: `git/usr/bin/bash${exeSuffix}` },
+        python: { version: "3.12.10", pathEntries: ["python", "python/Scripts"], executable: `python/python${exeSuffix}`, computerUseReady: true },
+        node: { version: "22.19.0", pathEntries: ["node"], executable: `node/node${exeSuffix}` }
+      }
+    }),
+    "utf8"
+  );
+}
+
+describe("validateZipEntriesSafe", () => {
+  it("放行安全相对路径并拦截路径穿越与绝对路径", () => {
+    expect(validateZipEntriesSafe(["manifest.json", "git/cmd/git.exe", "python/python.exe"]).ok).toBe(true);
+    expect(validateZipEntriesSafe(["../evil.exe"]).ok).toBe(false);
+    expect(validateZipEntriesSafe(["git/../../evil.exe"]).ok).toBe(false);
+    expect(validateZipEntriesSafe(["/etc/passwd"]).ok).toBe(false);
+    expect(validateZipEntriesSafe(["C:\\Windows\\evil.dll"]).ok).toBe(false);
+  });
+});
+
+describe("installRuntimePackFromZip / resolve / bridge / cleanup", () => {
+  it("安全安装扩展包、生成 current.json、追加 PATH 末尾、支持热切换与旧版回收", async () => {
+    const dir = makeTempDir();
+    const userDataDir = join(dir, "userData");
+    const installRoot = join(dir, "runtime-root");
+    const fakeZip1 = join(dir, "chatanytime-runtime-win-x64-1.0.0.zip");
+    writeFileSync(fakeZip1, "zip-v1-bytes");
+    const sha1 = createHash("sha256").update("zip-v1-bytes").digest("hex");
+
+    const installed1 = await installRuntimePackFromZip({
+      zipPath: fakeZip1,
+      installRoot,
+      expectedSha256: sha1,
+      listZipEntries: async () => ["manifest.json", "git/cmd/git.exe", "python/python.exe", "node/node.exe"],
+      extractZip: async (_src, dst) => writeMockRuntimeTree(dst, "1.0.0")
+    });
+
+    expect(installed1.manifest.packVersion).toBe("1.0.0");
+    expect(existsSync(join(installRoot, "current.json"))).toBe(true);
+
+    const resolved1 = resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} });
+    expect(resolved1.sourceKind).toBe("managed");
+    expect(resolved1.activeVersion).toBe("1.0.0");
+
+    const bridge1 = buildRuntimePackBridge(resolved1);
+    expect(bridge1.pathEntries.length).toBe(5);
+    expect(bridge1.fallbackBashPath).toContain("bash");
+    expect(bridge1.bundledPythonPath).toContain("python");
+    expect(bridge1.extraEnv.GIT_SSL_CAINFO).toContain("ca-bundle.crt");
+
+    // PATH 追加到末尾：用户系统路径始终在前面
+    const env: NodeJS.ProcessEnv = { Path: `C:\\UserBin${delimiter}C:\\Windows\\System32` };
+    const applied1 = applyRuntimeBridgeToEnv(env, bridge1, undefined, "win32");
+    const parts1 = (env.Path ?? "").split(delimiter);
+    expect(parts1[0]).toBe("C:\\UserBin");
+    expect(parts1[1]).toBe("C:\\Windows\\System32");
+    expect(parts1.slice(2)).toEqual(bridge1.pathEntries);
+    expect(env.GIT_SSL_CAINFO).toBe(bridge1.extraEnv.GIT_SSL_CAINFO);
+
+    // 升级到 1.1.0：不覆盖旧目录，热替换 PATH（剥离 1.0.0，换上 1.1.0）
+    const fakeZip2 = join(dir, "chatanytime-runtime-win-x64-1.1.0.zip");
+    writeFileSync(fakeZip2, "zip-v2-bytes");
+    await installRuntimePackFromZip({
+      zipPath: fakeZip2,
+      installRoot,
+      listZipEntries: async () => ["wrapper/manifest.json"],
+      extractZip: async (_src, dst) => writeMockRuntimeTree(join(dst, "wrapper"), "1.1.0")
+    });
+
+    const resolved2 = resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} });
+    expect(resolved2.activeVersion).toBe("1.1.0");
+    const bridge2 = buildRuntimePackBridge(resolved2);
+    applyRuntimeBridgeToEnv(env, bridge2, applied1, "win32");
+    expect(env.Path).not.toContain(join(installRoot, "versions", "1.0.0"));
+    expect(env.Path).toContain(join(installRoot, "versions", "1.1.0"));
+
+    // 冷启动回收：清理旧版本 1.0.0，保留激活中的 1.1.0
+    cleanupInactiveRuntimeVersions(installRoot);
+    expect(existsSync(join(installRoot, "versions", "1.0.0"))).toBe(false);
+    expect(existsSync(join(installRoot, "versions", "1.1.0"))).toBe(true);
+
+    // 卸载清理
+    removeManagedRuntimePack(installRoot);
+    expect(resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} }).sourceKind).toBe("none");
+  });
+
+  it("拒绝含路径穿越或 SHA256 不匹配的扩展包且不留脏文件", async () => {
+    const dir = makeTempDir();
+    const installRoot = join(dir, "runtime-root");
+    const zipPath = join(dir, "evil.zip");
+    writeFileSync(zipPath, "evil");
+
+    await expect(
+      installRuntimePackFromZip({
+        zipPath,
+        installRoot,
+        expectedSha256: "0".repeat(64)
+      })
+    ).rejects.toThrow(/SHA256/u);
+
+    await expect(
+      installRuntimePackFromZip({
+        zipPath,
+        installRoot,
+        listZipEntries: async () => ["../../escape.exe"]
+      })
+    ).rejects.toThrow(/目录穿越/u);
+
+    expect(existsSync(join(installRoot, "current.json"))).toBe(false);
+  });
+
+  it("支持环境变量覆盖与同目录扩展包自动发现", () => {
+    const dir = makeTempDir();
+    const envDir = join(dir, "env-runtime");
+    writeMockRuntimeTree(envDir, "2.0.0");
+
+    const resolved = resolveActiveRuntimePack({
+      userDataDir: join(dir, "ud"),
+      env: { CHATANYTIME_RUNTIME_DIR: envDir }
+    });
+    expect(resolved.sourceKind).toBe("env-override");
+    expect(resolved.activeVersion).toBe("2.0.0");
+
+    const exeDir = join(dir, "app");
+    mkdirSync(exeDir, { recursive: true });
+    writeFileSync(join(exeDir, "chatanytime-runtime-win-x64-1.0.0.zip"), "zip");
+    expect(findColocatedRuntimePackZip(exeDir, "win32", "x64")).toBe(join(exeDir, "chatanytime-runtime-win-x64-1.0.0.zip"));
+  });
+
+  it("环境体检能准确区分系统已安装与扩展包提供", async () => {
+    const dir = makeTempDir();
+    const packDir = join(dir, "pack");
+    writeMockRuntimeTree(packDir, "1.0.0", "win32", "x64");
+    const sysGitDir = join(dir, "sys-git");
+    mkdirSync(sysGitDir, { recursive: true });
+    writeFileSync(join(sysGitDir, "git.exe"), "stub");
+
+    const resolved = {
+      sourceKind: "managed" as const,
+      installRoot: dir,
+      activeDir: packDir,
+      activeVersion: "1.0.0",
+      manifest: JSON.parse(readFileSync(join(packDir, "manifest.json"), "utf8"))
+    };
+    const bridge = buildRuntimePackBridge(resolved);
+    const env: NodeJS.ProcessEnv = { Path: sysGitDir };
+    applyRuntimeBridgeToEnv(env, bridge, undefined, "win32");
+
+    const report = await probeRuntimeEnvironment({
+      resolved,
+      bridge,
+      env,
+      platform: "win32",
+      arch: "x64",
+      runCommand: async (file, args) => {
+        if (args.includes("--version") && file.endsWith("git.exe")) return { ok: true, stdout: "git version 2.47.0", stderr: "" };
+        if (args.includes("--version") && file.endsWith("bash.exe")) return { ok: true, stdout: "GNU bash 5.2", stderr: "" };
+        if (args.includes("--version") && file.endsWith("python.exe")) return { ok: true, stdout: "Python 3.12.10", stderr: "" };
+        if (args.includes("-c")) return { ok: true, stdout: JSON.stringify({ win32gui: true, PIL: true, uiautomation: true }), stderr: "" };
+        if (args.includes("-v")) return { ok: true, stdout: "v22.19.0", stderr: "" };
+        return { ok: false, stdout: "", stderr: "" };
+      }
+    });
+
+    expect(report.tools.git.source).toBe("system");
+    expect(report.tools.bash.source).toBe("runtime-pack");
+    expect(report.tools.python.source).toBe("runtime-pack");
+    expect(report.tools.computerUseDeps.source).toBe("runtime-pack");
+    expect(report.tools.computerUseDeps.version).toContain("pywin32");
+    expect(report.tools.node.source).toBe("runtime-pack");
+  });
+});

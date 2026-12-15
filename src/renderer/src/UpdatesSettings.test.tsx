@@ -1,0 +1,159 @@
+// @vitest-environment happy-dom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { IntranetUpdateState, RuntimeCommand } from "../../shared/protocol";
+import { UpdatesSettings } from "./UpdatesSettings";
+import { useDesktopStore } from "./store";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+function makeState(overrides: Partial<IntranetUpdateState> = {}): IntranetUpdateState {
+  return {
+    config: { baseUrl: "http://10.0.0.9:9000", autoCheck: true },
+    checking: false,
+    connectionOk: true,
+    app: {
+      currentVersion: "3.3.0",
+      hasUpdate: true,
+      status: "idle",
+      downloadedBytes: 0,
+      totalBytes: 0,
+      latest: {
+        id: "app340",
+        name: "ChatAnyTime Setup 3.4.0.exe",
+        size: 130 * 1024 * 1024,
+        sha256: "a".repeat(64),
+        category: "客户端",
+        app: "ChatAnyTime",
+        version: "3.4.0",
+        note: "新增内网更新"
+      }
+    },
+    runtime: {
+      env: {
+        installRoot: "C:\\Users\\demo\\AppData\\Local\\ChatAnyTime\\runtime",
+        sourceKind: "managed",
+        activeVersion: "1.0.0",
+        tools: {
+          git: { source: "system", version: "git version 2.47.0" },
+          bash: { source: "runtime-pack", version: "GNU bash 5.2" },
+          python: { source: "runtime-pack", version: "Python 3.12.10" },
+          computerUseDeps: { source: "runtime-pack", version: "pywin32 + Pillow + UIA" },
+          node: { source: "missing" },
+          npm: { source: "missing" }
+        }
+      },
+      hasUpdate: true,
+      status: "idle",
+      downloadedBytes: 0,
+      totalBytes: 0,
+      latest: {
+        id: "rt110",
+        name: "chatanytime-runtime-win-x64-1.1.0.zip",
+        size: 92 * 1024 * 1024,
+        sha256: "b".repeat(64),
+        category: "运行环境",
+        app: "ChatAnyTime-Runtime",
+        version: "1.1.0",
+        note: "升级 Node 22"
+      }
+    },
+    ...overrides
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root;
+let sends: RuntimeCommand[];
+
+beforeEach(() => {
+  sends = [];
+  (window as unknown as Record<string, unknown>).piDesktop = {
+    send: vi.fn(async (cmd: RuntimeCommand) => {
+      sends.push(cmd);
+    })
+  };
+  useDesktopStore.setState({
+    appVersion: "3.3.0",
+    intranetUpdate: makeState(),
+    intranetUpdateNotice: undefined
+  });
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => {
+    root.unmount();
+  });
+  container.remove();
+});
+
+describe("UpdatesSettings", () => {
+  it("挂载时触发环境体检，并能保存 PkgStore 地址与发起主程序/扩展包下载及本地导入", () => {
+    act(() => {
+      root.render(<UpdatesSettings />);
+    });
+
+    expect(sends.some((c) => c.type === "intranet-update.runtime.probe")).toBe(true);
+    expect(container.textContent).toContain("系统已安装");
+    expect(container.textContent).toContain("扩展包提供");
+    expect(container.textContent).toContain("未检测到");
+
+    const urlInput = container.querySelector<HTMLInputElement>('[data-control="updates-url"]');
+    expect(urlInput?.value).toBe("http://10.0.0.9:9000");
+
+    const saveBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-save"]');
+    act(() => {
+      saveBtn?.click();
+    });
+    expect(sends.some((c) => c.type === "intranet-update.config.save")).toBe(true);
+
+    const appDlBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-app-download"]');
+    act(() => {
+      appDlBtn?.click();
+    });
+    expect(sends.some((c) => c.type === "intranet-update.app.download")).toBe(true);
+
+    const rtDlBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-runtime-download"]');
+    act(() => {
+      rtDlBtn?.click();
+    });
+    expect(sends.some((c) => c.type === "intranet-update.runtime.download")).toBe(true);
+
+    const rtImpBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-runtime-import"]');
+    act(() => {
+      rtImpBtn?.click();
+    });
+    expect(sends.some((c) => c.type === "intranet-update.runtime.import-local")).toBe(true);
+  });
+
+  it("主程序安装包就绪后点击「立即重启并更新」下发静默安装命令", () => {
+    useDesktopStore.setState({
+      intranetUpdate: makeState({
+        app: {
+          currentVersion: "3.3.0",
+          hasUpdate: true,
+          status: "ready",
+          readyVersion: "3.4.0",
+          readyFilePath: "C:\\updates\\ChatAnyTime Setup 3.4.0.exe",
+          downloadedBytes: 100,
+          totalBytes: 100
+        }
+      })
+    });
+
+    act(() => {
+      root.render(<UpdatesSettings />);
+    });
+
+    const installBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-app-install"]');
+    expect(installBtn).toBeTruthy();
+    act(() => {
+      installBtn?.click();
+    });
+    expect(sends).toContainEqual({ type: "intranet-update.app.install", silent: true });
+  });
+});

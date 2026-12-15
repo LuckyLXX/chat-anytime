@@ -14,6 +14,7 @@ import {
   Clock,
   Computer,
   Cpu,
+  Download,
   Eye,
   FileText,
   Folder,
@@ -183,6 +184,7 @@ import {
 } from "./lib/settings-nav";
 import { McpSettings, SkillSettings, CommandSettings } from "./ResourceSettings";
 import { IntranetSkillStoreSettings } from "./IntranetSkillStoreSettings";
+import { UpdatesSettings } from "./UpdatesSettings";
 import { ImChannelSettings } from "./ImChannelSettings";
 import { RemoteMobileSettings } from "./RemoteMobileSettings";
 import { SkillStoreSettings } from "./SkillStoreSettings";
@@ -310,6 +312,7 @@ function PreviewDivider({ split, dragging, onStart, onMove, onEnd, onCancel, onK
 const SETTINGS_TAB_ICONS: Record<VisibleSettingsTab, typeof Settings> = {
   general: SlidersHorizontal,
   appearance: Sparkles,
+  updates: Download,
   models: Cpu,
   agents: Bot,
   subagents: Users,
@@ -471,6 +474,11 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
   // 左栏底部的版本标签：读 bootstrap 带下来的 app.getVersion()（打包版 = 安装包版本，
   // dev 版 = package.json 版本），用于一眼确认当前跑的是哪一版。
   const appVersion = useDesktopStore((state) => state.appVersion);
+  const dialogUpdateVersion = useDesktopStore((state) =>
+    state.intranetUpdate?.app.hasUpdate || state.intranetUpdate?.app.status === "ready"
+      ? (state.intranetUpdate.app.readyVersion ?? state.intranetUpdate.app.latest?.version ?? "")
+      : ""
+  );
   const selectedAgent = agentList.find((agent) => agent.id === selectedAgentId) ?? agentList[0];
   const configuredModels = selectableCatalogModels(models).filter((model) => model.configured);
   function closeSettings(): void {
@@ -667,10 +675,18 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
                 ))
               )}
             </div>
-            <div className="settings-version" data-control="settings-version" title={appVersion ? `当前运行版本 ${appVersion}` : undefined}>{appVersion ? `版本 ${appVersion}` : ""}</div>
+            <div
+              className={dialogUpdateVersion ? "settings-version has-update" : "settings-version"}
+              data-control="settings-version"
+              title={dialogUpdateVersion ? `发现新版本 v${dialogUpdateVersion}，点击查看更新` : appVersion ? `当前运行版本 ${appVersion}` : undefined}
+              onClick={() => setTab("updates")}
+            >
+              {appVersion ? `版本 ${appVersion}` : ""}
+              {dialogUpdateVersion && <em className="settings-version-badge">v{dialogUpdateVersion}</em>}
+            </div>
           </nav>
           <div className="settings-content">
-            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} onOpenWebhookSettings={() => setTab("webhooks")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} initialView={skillInitialView} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "webhooks" ? <WebhookSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings onOpenSkillUsage={() => { setSkillInitialView("overview"); setTab("skills"); }} /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onThemeApplied={(nextSettings) => markSettingsSaved(nextSettings, { appearanceSaved: true })} onCancel={closeSettings} />}
+            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} onOpenWebhookSettings={() => setTab("webhooks")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} initialView={skillInitialView} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "updates" ? <UpdatesSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "webhooks" ? <WebhookSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings onOpenSkillUsage={() => { setSkillInitialView("overview"); setTab("skills"); }} /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onThemeApplied={(nextSettings) => markSettingsSaved(nextSettings, { appearanceSaved: true })} onCancel={closeSettings} />}
           </div>
         </div>
       </section>
@@ -701,6 +717,13 @@ export function App(): ReactNode {
   const sshBatchOpenSignal = useDesktopStore((state) => state.sshBatchOpenSignal);
   const sshBatchPromptSignal = useDesktopStore((state) => state.sshBatchPromptSignal);
   const imStatus = useDesktopStore((state) => state.imStatus);
+  const appUpdateBadgeVersion = useDesktopStore((state) =>
+    state.intranetUpdate?.app.hasUpdate || state.intranetUpdate?.app.status === "ready"
+      ? (state.intranetUpdate.app.readyVersion ?? state.intranetUpdate.app.latest?.version ?? "")
+      : ""
+  );
+  const appUpdateReady = useDesktopStore((state) => state.intranetUpdate?.app.status === "ready");
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState("");
   const initialize = useDesktopStore((state) => state.initialize);
   const clearError = useDesktopStore((state) => state.clearError);
   // snapshot 字段级订阅。sessions/recentWorkspaces 在 store 合并层做了身份保留
@@ -3583,8 +3606,26 @@ export function App(): ReactNode {
       <button className={`automation-nav-button${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={15} /><span>记忆</span></button>
       <button className={`automation-nav-button${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={15} /><span>上下文</span></button>
       <button className="automation-nav-button" data-control="ssh-open" type="button" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={15} /><span>SSH</span></button>
+      {appUpdateBadgeVersion && dismissedUpdateVersion !== appUpdateBadgeVersion && (
+        <div className="sidebar-update-pill" role="status">
+          <button type="button" className="sidebar-update-pill-main" onClick={() => openSettings("updates")}>
+            <Download size={13} />
+            <span>{appUpdateReady ? `v${appUpdateBadgeVersion} 已就绪 · 重启更新` : `发现新版本 v${appUpdateBadgeVersion}`}</span>
+          </button>
+          <button
+            type="button"
+            className="sidebar-update-pill-close"
+            aria-label="忽略此次更新提示"
+            onClick={() => setDismissedUpdateVersion(appUpdateBadgeVersion)}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      )}
       <div className="sidebar-footer">
-        <button type="button" data-control="settings" onClick={() => openSettings()}><Settings size={16} />设置</button>
+        <button type="button" data-control="settings" onClick={() => openSettings()}>
+          <Settings size={16} />设置{appUpdateBadgeVersion && <i className="sidebar-settings-update-dot" aria-hidden="true" />}
+        </button>
         <span className={`runtime-indicator${runtimeBusy ? " busy" : ""}`}><i />{runtimeStatus}</span>
       </div>
     </>

@@ -8,7 +8,7 @@ import {
 } from "./settings-nav";
 
 describe("settings-nav 分组与检索", () => {
-  it("17 个可见设置项全部归入 5 个分组且无重复", () => {
+  it("18 个可见设置项全部归入 5 个分组且无重复", () => {
     expect(SETTINGS_NAV_GROUPS.map((group) => group.label)).toEqual([
       "基础",
       "模型与智能体",
@@ -17,10 +17,10 @@ describe("settings-nav 分组与检索", () => {
       "自动化与统计"
     ]);
     const tabs = SETTINGS_NAV_ITEMS.map((item) => item.tab);
-    expect(tabs).toHaveLength(17);
-    expect(new Set(tabs).size).toBe(17);
-    // 确认包含此前命令面板遗漏的 im / remote，以及资源三拆的 mcp / skills / commands
-    for (const tab of ["general", "appearance", "models", "agents", "subagents", "personal", "mcp", "skills", "commands", "skill-store", "intranet-store", "im", "webhooks", "remote", "automation", "hooks", "usage"] as const) {
+    expect(tabs).toHaveLength(18);
+    expect(new Set(tabs).size).toBe(18);
+    // 确认包含此前命令面板遗漏的 im / remote、资源三拆的 mcp / skills / commands，以及更新与环境
+    for (const tab of ["general", "appearance", "updates", "models", "agents", "subagents", "personal", "mcp", "skills", "commands", "skill-store", "intranet-store", "im", "webhooks", "remote", "automation", "hooks", "usage"] as const) {
       expect(tabs).toContain(tab);
     }
   });
