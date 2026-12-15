@@ -1,6 +1,6 @@
 name: release-runtime-pack
 
-# 独立构建 ChatAnyTime 运行时扩展包（MinGit + Python 3.12 含电脑控制依赖 + Node 22 LTS）。
+# 独立构建 ChatAnyTime 运行时扩展包（裁剪版 Git for Windows 含完整 bash.exe + Python 3.12 含电脑控制依赖 + Node 22 LTS）。
 # 与主程序 release.yml 解耦：日常发版无需重跑，仅在需要升级运行时版本时手动触发或推 runtime-v* tag。
 on:
   push:
@@ -79,7 +79,7 @@ jobs:
           VERSION='${{ steps.meta.outputs.version }}'
           REPO="$GITHUB_REPOSITORY"
           gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1 || \
-            gh release create "$TAG" --repo "$REPO" --title "运行环境扩展包 v$VERSION" --notes "MinGit + Python 3.12（含 pywin32 / Pillow / uiautomation）+ Node 22 LTS 离线运行时扩展包。"
+            gh release create "$TAG" --repo "$REPO" --title "运行环境扩展包 v$VERSION" --notes "Git for Windows (含完整 bash.exe) + Python 3.12（含 pywin32 / Pillow / uiautomation）+ Node 22 LTS 离线运行时扩展包。"
           gh release upload "$TAG" --repo "$REPO" --clobber \
             "dist/chatanytime-runtime-win-x64-$VERSION.zip" \
             "dist/runtime-pack-meta.json"

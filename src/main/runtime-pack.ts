@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
   parseRuntimePackManifest,
@@ -341,6 +341,13 @@ export function resolveEffectiveShellPath(
       if (normalizePathCompareKey(resolve(candidateBash), platform) === fallbackNorm) continue;
       return undefined;
     }
+    const candidateGit = join(dir, "git.exe");
+    if (existsSync(candidateGit)) {
+      const siblingBash = resolve(dir, "..", "bin", "bash.exe");
+      if (existsSync(siblingBash) && normalizePathCompareKey(siblingBash, platform) !== fallbackNorm) {
+        return undefined;
+      }
+    }
   }
   return fallback;
 }
@@ -373,23 +380,137 @@ function resolveTarExecutable(platform: NodeJS.Platform = process.platform): str
   return "tar";
 }
 
-async function defaultListZipEntries(zipPath: string, platform: NodeJS.Platform): Promise<string[]> {
+/**
+ * 将 `tar -tf`（纯路径）与 `tar -tvf`（含首字符文件类型位，与语言/区域无关）配对解析，
+ * 精确识别压缩包内的符号链接条目，规避中文 Windows 下 `tar -tvf` 本地化日期导致列切分错乱。
+ */
+export function parseTarSymlinkEntries(
+  plainOutput: string,
+  verboseOutput: string
+): { entries: string[]; symlinks: string[] } {
+  const entries = plainOutput
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.length > 0);
+  const verboseLines = verboseOutput
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.length > 0);
+
+  const symlinks: string[] = [];
+  const seen = new Set<string>();
+  const pushSymlink = (entry: string): void => {
+    if (!entry || seen.has(entry)) return;
+    seen.add(entry);
+    symlinks.push(entry);
+  };
+
+  if (verboseLines.length === entries.length) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (verboseLines[i]!.startsWith("l")) {
+        pushSymlink(entries[i]!);
+      }
+    }
+    return { entries, symlinks };
+  }
+
+  // 防御性回退：若行数偶发不一致，按 " <entry> -> " 匹配最长候选路径
+  const sortedEntries = [...entries].sort((a, b) => b.length - a.length);
+  for (const line of verboseLines) {
+    if (!line.startsWith("l")) continue;
+    const arrowIdx = line.indexOf(" -> ");
+    const head = arrowIdx >= 0 ? line.slice(0, arrowIdx) : line;
+    const matched = sortedEntries.find((entry) => head.endsWith(` ${entry}`));
+    if (matched) pushSymlink(matched);
+  }
+  return { entries, symlinks };
+}
+
+/**
+ * 将待跳过的压缩包条目路径转为 libarchive/bsdtar `-X` 根锚定排除规则（`^...$`），
+ * 转义 glob 通配符，防止误伤其他目录下的同名文件。
+ */
+export function buildBsdtarExcludePatterns(entries: readonly string[]): string[] {
+  const patterns: string[] = [];
+  const seen = new Set<string>();
+  const add = (rawPath: string): void => {
+    const normalized = rawPath.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    if (!normalized) return;
+    const escaped = normalized.replace(/([*?[])/gu, "[$1]");
+    const anchored = `^${escaped}$`;
+    if (!seen.has(anchored)) {
+      seen.add(anchored);
+      patterns.push(anchored);
+    }
+  };
+  for (const entry of entries) {
+    const normalized = entry.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    if (!normalized) continue;
+    add(normalized);
+    if (normalized.startsWith("./")) {
+      add(normalized.slice(2));
+    }
+  }
+  return patterns;
+}
+
+async function defaultInspectZip(
+  zipPath: string,
+  platform: NodeJS.Platform
+): Promise<{ entries: string[]; symlinks: string[] }> {
   const tarExe = resolveTarExecutable(platform);
-  const { stdout } = await execFileAsync(tarExe, ["-tf", zipPath], {
+  const execOpts = {
     timeout: 30_000,
     maxBuffer: 32 * 1024 * 1024,
     windowsHide: true
-  });
-  return stdout.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  };
+  if (platform === "win32") {
+    const [plainRes, verboseRes] = await Promise.all([
+      execFileAsync(tarExe, ["-tf", zipPath], execOpts),
+      execFileAsync(tarExe, ["-tvf", zipPath], execOpts)
+    ]);
+    return parseTarSymlinkEntries(plainRes.stdout, verboseRes.stdout);
+  }
+  const { stdout } = await execFileAsync(tarExe, ["-tf", zipPath], execOpts);
+  const entries = stdout
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.length > 0);
+  return { entries, symlinks: [] };
 }
 
-async function defaultExtractZip(zipPath: string, destDir: string, platform: NodeJS.Platform): Promise<void> {
+async function defaultExtractZip(
+  zipPath: string,
+  destDir: string,
+  platform: NodeJS.Platform,
+  excludeEntries: readonly string[] = []
+): Promise<void> {
   const tarExe = resolveTarExecutable(platform);
-  await execFileAsync(tarExe, ["-xf", zipPath, "-C", destDir], {
-    timeout: TAR_EXTRACT_TIMEOUT_MS,
-    maxBuffer: 16 * 1024 * 1024,
-    windowsHide: true
-  });
+  const args = ["-xf", zipPath, "-C", destDir];
+  let excludeFile: string | undefined;
+  if (platform === "win32" && excludeEntries.length > 0) {
+    const patterns = buildBsdtarExcludePatterns(excludeEntries);
+    if (patterns.length > 0) {
+      excludeFile = `${destDir}.exclude.txt`;
+      writeFileSync(excludeFile, `${patterns.join("\n")}\n`, "utf8");
+      args.push("-X", excludeFile);
+    }
+  }
+  try {
+    await execFileAsync(tarExe, args, {
+      timeout: TAR_EXTRACT_TIMEOUT_MS,
+      maxBuffer: 16 * 1024 * 1024,
+      windowsHide: true
+    });
+  } finally {
+    if (excludeFile) {
+      try {
+        rmSync(excludeFile, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 function locateExtractedRoot(stagingDir: string): string | undefined {
@@ -451,10 +572,16 @@ export async function installRuntimePackFromZip(options: {
     }
   }
 
-  const listEntries = options.listZipEntries ?? ((p) => defaultListZipEntries(p, platform));
   let entries: string[];
+  let symlinkEntries: string[] = [];
   try {
-    entries = await listEntries(zipPath);
+    if (options.listZipEntries) {
+      entries = await options.listZipEntries(zipPath);
+    } else {
+      const inspected = await defaultInspectZip(zipPath, platform);
+      entries = inspected.entries;
+      symlinkEntries = inspected.symlinks;
+    }
   } catch (error) {
     throw new Error(`无法读取扩展包目录（请确认是有效的 .zip 压缩包）：${error instanceof Error ? error.message : String(error)}`);
   }
@@ -475,7 +602,9 @@ export async function installRuntimePackFromZip(options: {
 
   try {
     options.onPhase?.("extracting", "正在解压运行环境（Git / Python / Node）…");
-    const extractFn = options.extractZip ?? ((src, dst) => defaultExtractZip(src, dst, platform));
+    // Windows 非管理员无创建 NTFS 符号链接权限（SeCreateSymbolicLinkPrivilege），
+    // 自动跳过包内虚拟/符号链接条目（如 Git 历史包残留的 git/etc/mtab、git/dev/fd 等）。
+    const extractFn = options.extractZip ?? ((src, dst) => defaultExtractZip(src, dst, platform, symlinkEntries));
     await extractFn(zipPath, stagingDir);
 
     const extractedRoot = locateExtractedRoot(stagingDir);
@@ -684,7 +813,21 @@ function findSystemBash(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): stri
     for (const candidate of candidates) {
       if (existsSync(candidate)) return candidate;
     }
-    return findExecutableOnPath(["bash.exe"], env, platform);
+    // 支持装在自定义目录的 Git for Windows（PATH 往往只有 <Git>\cmd，同级 ..\bin\bash.exe 存在）
+    const gitOnPath = findExecutableOnPath(["git.exe"], env, platform);
+    if (gitOnPath) {
+      const siblingBash = resolve(dirname(gitOnPath), "..", "bin", "bash.exe");
+      if (existsSync(siblingBash)) return siblingBash;
+    }
+    const pathKey = findPathEnvKey(env, platform);
+    const dirs = (env[pathKey] ?? "").split(delimiter).map((d) => d.trim().replace(/^"+|"+$/gu, "")).filter(Boolean);
+    for (const dir of dirs) {
+      const lowerDir = dir.toLowerCase();
+      if (lowerDir.includes("\\system32") || lowerDir.includes("\\sysnative") || lowerDir.includes("\\windowsapps")) continue;
+      const full = join(dir, "bash.exe");
+      if (existsSync(full)) return full;
+    }
+    return undefined;
   }
   if (existsSync("/bin/bash")) return "/bin/bash";
   return findExecutableOnPath(["bash"], env, platform);

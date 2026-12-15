@@ -5,10 +5,12 @@ import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   applyRuntimeBridgeToEnv,
+  buildBsdtarExcludePatterns,
   buildRuntimePackBridge,
   cleanupInactiveRuntimeVersions,
   findColocatedRuntimePackZip,
   installRuntimePackFromZip,
+  parseTarSymlinkEntries,
   probeRuntimeEnvironment,
   removeManagedRuntimePack,
   resolveActiveRuntimePack,
@@ -69,6 +71,44 @@ describe("validateZipEntriesSafe", () => {
     expect(validateZipEntriesSafe(["git/../../evil.exe"]).ok).toBe(false);
     expect(validateZipEntriesSafe(["/etc/passwd"]).ok).toBe(false);
     expect(validateZipEntriesSafe(["C:\\Windows\\evil.dll"]).ok).toBe(false);
+  });
+
+  it("配对解析中文 Windows bsdtar -tf/-tvf 精准识别符号链接并生成根锚定排除规则", () => {
+    const plain = [
+      "manifest.json",
+      "git/etc/mtab",
+      "git/dev/fd",
+      "git/dev/stdin",
+      "git/dev/stdout",
+      "git/dev/stderr",
+      "git/bin/bash.exe"
+    ].join("\r\n");
+    // 模拟中文 Windows 控制台 GBK 月份导致的本地化/乱码日期列
+    const verbose = [
+      "-rw-r--r--  0 0      0          11 11\ufffd\ufffd 30  1979 manifest.json",
+      "lrwxrwxrwx  0 0      0           0 11\ufffd\ufffd 30  1979 git/etc/mtab -> /proc/mounts",
+      "lrwxrwxrwx  0 0      0           0 11\ufffd\ufffd 30  1979 git/dev/fd -> /proc/self/fd",
+      "lrwxrwxrwx  0 0      0           0 11\ufffd\ufffd 30  1979 git/dev/stdin -> /proc/self/fd/0",
+      "lrwxrwxrwx  0 0      0           0 11\ufffd\ufffd 30  1979 git/dev/stdout -> /proc/self/fd/1",
+      "lrwxrwxrwx  0 0      0           0 11\ufffd\ufffd 30  1979 git/dev/stderr -> /proc/self/fd/2",
+      "-rwxr-xr-x  0 0      0       45056 11\ufffd\ufffd 30  1979 git/bin/bash.exe"
+    ].join("\r\n");
+
+    const parsed = parseTarSymlinkEntries(plain, verbose);
+    expect(parsed.entries).toHaveLength(7);
+    expect(parsed.symlinks).toEqual([
+      "git/etc/mtab",
+      "git/dev/fd",
+      "git/dev/stdin",
+      "git/dev/stdout",
+      "git/dev/stderr"
+    ]);
+
+    expect(buildBsdtarExcludePatterns(["./git/etc/mtab", "git/dev/[fd]*?"])).toEqual([
+      "^./git/etc/mtab$",
+      "^git/etc/mtab$",
+      "^git/dev/[[]fd][*][?]$"
+    ]);
   });
 });
 
@@ -222,5 +262,32 @@ describe("installRuntimePackFromZip / resolve / bridge / cleanup", () => {
     expect(report.tools.computerUseDeps.source).toBe("runtime-pack");
     expect(report.tools.computerUseDeps.version).toContain("pywin32");
     expect(report.tools.node.source).toBe("runtime-pack");
+  });
+
+  it("支持识别装在自定义目录的系统 Git 同级 bin/bash.exe（不漏报 Bash 缺失）", async () => {
+    const dir = makeTempDir();
+    const customGitCmd = join(dir, "CustomGit", "cmd");
+    const customGitBin = join(dir, "CustomGit", "bin");
+    mkdirSync(customGitCmd, { recursive: true });
+    mkdirSync(customGitBin, { recursive: true });
+    writeFileSync(join(customGitCmd, "git.exe"), "stub");
+    writeFileSync(join(customGitBin, "bash.exe"), "stub");
+
+    const report = await probeRuntimeEnvironment({
+      resolved: { sourceKind: "none", installRoot: join(dir, "rt") },
+      bridge: { pathEntries: [], extraEnv: {} },
+      env: { Path: customGitCmd },
+      platform: "win32",
+      arch: "x64",
+      runCommand: async (file, args) => {
+        if (args.includes("--version") && file.endsWith("git.exe")) return { ok: true, stdout: "git version 2.49.0", stderr: "" };
+        if (args.includes("--version") && file.endsWith("bash.exe")) return { ok: true, stdout: "GNU bash 5.2", stderr: "" };
+        return { ok: false, stdout: "", stderr: "" };
+      }
+    });
+
+    expect(report.tools.git.source).toBe("system");
+    expect(report.tools.bash.source).toBe("system");
+    expect(report.tools.bash.path).toBe(join(customGitBin, "bash.exe"));
   });
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 构建 ChatAnyTime 独立运行时扩展包（Windows x64）：
- *   MinGit + Python 3.12（预装 pywin32 / pillow / uiautomation）+ Node 22 LTS
+ *   裁剪版 Git for Windows（含完整 bin/bash.exe）+ Python 3.12（预装 pywin32 / pillow / uiautomation）+ Node 22 LTS
  *
  * 用法：
  *   node scripts/build-runtime-pack.mjs [--version=1.0.0] [--upload=http://10.x.x.x:9000] [--skip-smoke]
@@ -13,8 +13,23 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, copyFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import {
+  copyFileSync,
+  cpSync,
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -164,6 +179,120 @@ function runChecked(file, args, options = {}) {
   return execFileSync(file, args, { stdio: "inherit", windowsHide: true, ...options });
 }
 
+function listArchiveSymlinks(tar, archivePath) {
+  const opts = { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, windowsHide: true };
+  const plainLines = execFileSync(tar, ["-tf", archivePath], opts)
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.length > 0);
+  const verboseLines = execFileSync(tar, ["-tvf", archivePath], opts)
+    .split(/\r?\n/u)
+    .map((line) => line.replace(/\r$/u, ""))
+    .filter((line) => line.length > 0);
+
+  const symlinks = [];
+  const seen = new Set();
+  const push = (entry) => {
+    if (!entry || seen.has(entry)) return;
+    seen.add(entry);
+    symlinks.push(entry);
+  };
+
+  if (plainLines.length === verboseLines.length) {
+    for (let i = 0; i < plainLines.length; i += 1) {
+      if (verboseLines[i].startsWith("l")) push(plainLines[i]);
+    }
+    return symlinks;
+  }
+
+  const sorted = [...plainLines].sort((a, b) => b.length - a.length);
+  for (const line of verboseLines) {
+    if (!line.startsWith("l")) continue;
+    const arrowIdx = line.indexOf(" -> ");
+    const head = arrowIdx >= 0 ? line.slice(0, arrowIdx) : line;
+    const matched = sorted.find((entry) => head.endsWith(` ${entry}`));
+    if (matched) push(matched);
+  }
+  return symlinks;
+}
+
+function buildBsdtarExcludePatterns(entries) {
+  const patterns = [];
+  const seen = new Set();
+  const add = (raw) => {
+    const normalized = raw.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    if (!normalized) return;
+    const escaped = normalized.replace(/([*?[])/gu, "[$1]");
+    const anchored = `^${escaped}$`;
+    if (!seen.has(anchored)) {
+      seen.add(anchored);
+      patterns.push(anchored);
+    }
+  };
+  for (const entry of entries) {
+    const normalized = entry.replace(/\\/gu, "/").replace(/\/+$/u, "");
+    if (!normalized) continue;
+    add(normalized);
+    if (normalized.startsWith("./")) add(normalized.slice(2));
+  }
+  return patterns;
+}
+
+function extractArchiveWithoutSymlinks(tar, archivePath, destDir) {
+  const symlinks = listArchiveSymlinks(tar, archivePath);
+  if (symlinks.length === 0) {
+    runChecked(tar, ["-xf", archivePath, "-C", destDir]);
+    return;
+  }
+  console.log(`[extract] 跳过 ${symlinks.length} 个符号链接条目（确保非管理员 Windows 可解压）: ${symlinks.join(", ")}`);
+  const excludeFile = `${destDir}.exclude.txt`;
+  const patterns = buildBsdtarExcludePatterns(symlinks);
+  writeFileSync(excludeFile, `${patterns.join("\n")}\n`, "utf8");
+  try {
+    runChecked(tar, ["-xf", archivePath, "-C", destDir, "-X", excludeFile]);
+  } finally {
+    rmSync(excludeFile, { force: true });
+  }
+}
+
+function isStrictlyInside(parentDir, candidatePath) {
+  const root = resolve(parentDir);
+  const target = resolve(candidatePath);
+  const rel = relative(root, target);
+  if (!rel) return true;
+  return !rel.startsWith("..") && !isAbsolute(rel);
+}
+
+function sanitizeStagingSymlinks(stageDir) {
+  let removed = 0;
+  let materialized = 0;
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      const stat = lstatSync(full);
+      if (stat.isSymbolicLink()) {
+        const rawTarget = readlinkSync(full);
+        const resolvedTarget = resolve(dirname(full), rawTarget);
+        rmSync(full, { force: true });
+        if (isStrictlyInside(stageDir, resolvedTarget) && existsSync(resolvedTarget)) {
+          cpSync(resolvedTarget, full, { recursive: true, dereference: true });
+          materialized += 1;
+          console.log(`[sanitize] 实体化符号链接：${relative(stageDir, full)} -> ${rawTarget}`);
+        } else {
+          removed += 1;
+          console.log(`[sanitize] 移除虚拟/外部符号链接：${relative(stageDir, full)} -> ${rawTarget}`);
+        }
+        continue;
+      }
+      if (stat.isDirectory()) {
+        walk(full);
+      }
+    }
+  };
+  walk(stageDir);
+  console.log(`[sanitize] 符号链接清理完成（移除 ${removed} 个，实体化 ${materialized} 个）`);
+}
+
 function fixPortablePywin32(pythonDir) {
   const sitePackages = join(pythonDir, "Lib", "site-packages");
   const dllDir = join(sitePackages, "pywin32_system32");
@@ -261,6 +390,12 @@ function runSmokeTests(stageDir, gitBashRel) {
     ["-c", ': "${PI_BASH_COMMAND?missing}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"'],
     { env: { ...env, PI_BASH_COMMAND: "echo pi-bash-env-ok && git --version" } }
   );
+  // 验证剥离 /dev/* 与 /etc/mtab 符号链接后，MSYS2 虚拟 /dev/stdin 与进程替换 <(...) 仍正常工作
+  runChecked(
+    bashExe,
+    ["-c", "echo stdin-ok | cat /dev/stdin && cat <(echo procsub-ok)"],
+    { env }
+  );
   runChecked(pyExe, ["-X", "utf8", "-c", "import win32gui, PIL, uiautomation, venv, ssl, sqlite3; print('cu-smoke-ok')"], { env });
   runChecked(nodeExe, ["-e", "console.log('node-smoke-ok', process.version)"], { env });
 }
@@ -305,14 +440,14 @@ async function main() {
   mkdirSync(join(stageDir, "git"), { recursive: true });
   mkdirSync(join(stageDir, "node-extract"), { recursive: true });
 
-  // 1. 解压并裁剪 Git for Windows（保留完整 bin/bash.exe、cmd/git.exe、GNU POSIX 工具与 SSL 证书）
+  // 1. 解压并裁剪 Git for Windows（保留完整 bin/bash.exe、cmd/git.exe、GNU POSIX 工具与 SSL 证书，跳过符号链接）
   const gitDir = join(stageDir, "git");
-  runChecked(tar, ["-xf", gitZip, "-C", gitDir]);
+  extractArchiveWithoutSymlinks(tar, gitZip, gitDir);
   pruneGitForRuntimePack(gitDir);
   const gitBashRel = resolveGitBashRelative(gitDir);
 
   // 2. 解压 python-build-standalone（归档顶层自带 python/ 目录）
-  runChecked(tar, ["-xf", pyTarGz, "-C", stageDir]);
+  extractArchiveWithoutSymlinks(tar, pyTarGz, stageDir);
   const pyDir = join(stageDir, "python");
   const pyExe = join(pyDir, "python.exe");
   if (!existsSync(pyExe)) throw new Error(`解压 Python 后找不到 ${pyExe}`);
@@ -329,11 +464,14 @@ async function main() {
   }
 
   // 4. 解压 Node 22 LTS 并规范为 stageDir/node/
-  runChecked(tar, ["-xf", nodeZip, "-C", join(stageDir, "node-extract")]);
+  extractArchiveWithoutSymlinks(tar, nodeZip, join(stageDir, "node-extract"));
   const nodeInner = readdirSync(join(stageDir, "node-extract"))[0];
   if (!nodeInner) throw new Error("解压 Node 压缩包为空");
   renameSync(join(stageDir, "node-extract", nodeInner), join(stageDir, "node"));
   rmSync(join(stageDir, "node-extract"), { recursive: true, force: true });
+
+  // 4.5 兜底清理暂存目录内任何残留符号链接，确保非管理员 Windows 均可无错解压
+  sanitizeStagingSymlinks(stageDir);
 
   // 5. 写入 manifest.json
   const manifest = {
@@ -368,12 +506,19 @@ async function main() {
     runSmokeTests(stageDir, gitBashRel);
   }
 
-  // 7. 打包为标准 ZIP
+  // 7. 打包为标准 ZIP，并硬性校验产物零符号链接
   mkdirSync(DIST_DIR, { recursive: true });
   const fileName = `chatanytime-runtime-win-x64-${packVersion}.zip`;
   const zipPath = join(DIST_DIR, fileName);
   rmSync(zipPath, { force: true });
   runChecked(tar, ["-a", "-cf", zipPath, "-C", stageDir, "manifest.json", "git", "python", "node"]);
+
+  const packedSymlinks = listArchiveSymlinks(tar, zipPath);
+  if (packedSymlinks.length > 0) {
+    rmSync(zipPath, { force: true });
+    throw new Error(`打包产物中仍包含符号链接（会导致非管理员 Windows 解压失败）：${packedSymlinks.join(", ")}`);
+  }
+  console.log("[verify] 已确认 ZIP 产物包含 0 个符号链接（兼容非管理员 Windows 解压）");
 
   const size = statSync(zipPath).size;
   const sha256 = await computeSha256(zipPath);
