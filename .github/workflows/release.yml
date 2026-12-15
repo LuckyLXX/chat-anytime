@@ -99,8 +99,8 @@ jobs:
       - name: 断言 pi 依赖版本（node_modules）
         run: node .github/scripts/verify-package.cjs --preinstall
 
-      - name: 单元测试
-        run: npm test
+      - name: 全量测试（unit + integration）
+        run: npm run test:all
 
       - name: 构建
         run: npm run build

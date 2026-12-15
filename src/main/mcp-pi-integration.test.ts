@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import {
   createAgentSession,
   createCodemodeExtension,
@@ -34,7 +34,9 @@ import { buildMcpSummaries, groupMcpToolsByServer, parseMcpStatusText } from "./
 
 const temporaryDirectories: string[] = [];
 
-afterEach(async () => {
+// 用例并发执行（describe.concurrent），每个用例独占临时目录与伪服务器；清理放到
+// afterAll，避免一个用例结束时删掉仍在运行的其它用例的目录。
+afterAll(async () => {
   // stdio 子进程退出与文件句柄释放有延迟（Windows 上 rmdir 会 EBUSY）：
   // 重试后放弃并留给系统清理临时目录，不让清理噪声掩盖真实断言。
   await Promise.all(temporaryDirectories.splice(0).map(async (directory) => {
@@ -208,7 +210,9 @@ async function sessionEntryCount(file: string | undefined): Promise<number> {
   return text.split(/\r?\n/u).filter((line) => line.trim()).length;
 }
 
-describe("MCP → Pi 内置扩展：真实会话集成（stdio 伪服务器）", () => {
+// 每个用例都独立建会话 + 拉起 stdio 子进程，互不共享状态：并发跑，墙钟从
+// 「各用例之和」降到「最慢用例」量级。
+describe.concurrent("MCP → Pi 内置扩展：真实会话集成（stdio 伪服务器）", () => {
   it("桥接注册的服务器真实连接，direct 工具注册并自动激活；调用走完整管线（权限门兼容）", { timeout: 60000 }, async () => {
     const probe = await makeProbeSession({
       mcpJson: { mcpServers: { poc: { command: process.execPath, args: ["./server.mjs"] } } }

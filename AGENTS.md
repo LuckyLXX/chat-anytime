@@ -17,6 +17,12 @@
 
 ## 工程与提交纪律
 
-- 交付前必须保证 `npm test` 与 `npm run build` 全绿；打包发布仅走 GitHub Actions（推 `vX.Y.Z` tag 或 `workflow_dispatch`），不发本地包。
-- 聚焦改动：不顺手重构无关代码，不混入工作区已有的无关未提交改动，不引入外部 ChatAnyTime 插件运行时或第三方 Pi 扩展 shim。
-- 跨平台测试：Windows CI 检出 CRLF，跨行源码断言读入时须归一化 `\r\n`。
+- 交付前 `npm test`（unit 层）与 `npm run build` 必须全绿；涉及 git / pty / MCP stdio / 子进程 / SSH 时加跑 `npm run test:integration`（CI 跑 `test:all`）。迭代中用 `npm run test:changed` 或 `npx vitest related <文件> --run`。打包发布仅走 GitHub Actions，不发本地包。
+- 聚焦改动：不顺手重构无关代码，不混入工作区无关未提交改动，不引入外部 ChatAnyTime 插件运行时或第三方 Pi 扩展 shim。
+- 跨平台：Windows CI 检出 CRLF，跨行源码断言须归一化 `\r\n`。
+
+## 测试纪律
+
+- **分层**：拉起真实外部进程（git、pty、stdio MCP、真实命令、网络）的测试命名 `*.e2e.test.ts`，自动归入 integration；不扩充 `vitest.config.ts` 遗留清单。
+- **耗时**：unit 用例 > 1s 标黄即超标，优化或改 e2e；禁止固定 sleep，用 `waitFor`/fake timers；独立重型用例用 `describe.concurrent`。
+- **不为每个修复新建文件**：回归用例加进已有测试文件；读源码文本的接线断言合并进 `architecture-invariants.test.ts` 表驱动用例，行为测试已覆盖的删除。
