@@ -9,6 +9,7 @@ import {
 } from "../shared/protocol.js";
 import { normalizeThinkingLevelMap } from "../shared/thinking-levels.js";
 import { normalizeShortcuts } from "../shared/shortcuts.js";
+import { normalizeCompactionSettings } from "../shared/compaction.js";
 import { parseImSettings } from "../shared/im.js";
 import { normalizePersonalSettings } from "../shared/personal.js";
 import { normalizeRemoteSettings } from "../shared/remote.js";
@@ -640,6 +641,7 @@ export function defaultSettings(): DesktopSettings {
     version: 2,
     lastWorkspace: undefined,
     shortcuts: undefined,
+    compaction: undefined,
     // Codex CLI 接入缺省未配置（`undefined` = 没有这份配置，不落键）；显式列出这个键，
     // 好让 settings-store 的「新增顶层字段必须进脏字段夹具」契约测试盯住它。
     codex: undefined,
@@ -740,6 +742,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     agents: normalizedAgents,
     currentAgentId,
     shortcuts: normalizeShortcuts(source.shortcuts),
+    compaction: normalizeCompactionSettings(source.compaction),
     appearance: { theme, themePreset, customCss, ...(Object.keys(customCssAssets).length > 0 ? { customCssAssets } : {}), customThemes, ...(customCssThemeId ? { customCssThemeId } : {}), ...(wallpaperOpacity ? { wallpaperOpacity } : {}), ...(bubbleOpacity ? { bubbleOpacity } : {}), ...(panelOpacity ? { panelOpacity } : {}), ...(tune ? { tune } : {}), ...(blur ? { blur } : {}), motion: appearanceSource.motion !== false, showThinking: appearanceSource.showThinking !== false, showGalleryWall: appearanceSource.showGalleryWall !== false },
     vision: normalizeVision(source.vision),
     memory: normalizeMemory(source.memory),

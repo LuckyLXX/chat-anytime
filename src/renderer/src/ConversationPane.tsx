@@ -3152,7 +3152,7 @@ export const ConversationPane = memo(function ConversationPane({
     try {
       // 设置弹窗开着时（正常点不到这里，但程序化触发可能发生）不能把外观草稿顺手写盘：
       // 只提交「已落盘外观」，弹窗关闭时 = store 本身（见 lib/appearance-commit.ts）。
-      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: committedAppearance() ?? nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
+      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: committedAppearance() ?? nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts, compaction: nextSettings.compaction } });
     } catch (error) {
       useDesktopStore.setState({ settings: previousSettings });
       onActionError(error instanceof Error ? error.message : "访问模式切换失败");

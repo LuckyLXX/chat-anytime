@@ -12,12 +12,45 @@
 // 读取点，其余成员原样透传（方法绑回原对象）。
 
 import type { SettingsManager } from "@earendil-works/pi-coding-agent";
+import { resolveEffectiveCompactionSettings, type CompactionSettings } from "../shared/compaction.js";
 
-/** 单一覆盖点：缓存保温一律读作 "off"（其余成员透传，详见模块注释）。 */
-export function withCacheWarmingOff(manager: SettingsManager): SettingsManager {
+export interface RuntimeSettingsOverrides {
+  /**
+   * 动态读取应用层上下文自动压缩配置；未提供或返回 undefined 时完全沿用底层
+   * Pi SettingsManager（保留用户手写的 ~/.pi/agent/settings.json / .pi/settings.json）。
+   */
+  compaction?: () => CompactionSettings | undefined;
+}
+
+type CompactionModelLike = { provider: string; id: string; contextWindow?: number };
+
+/**
+ * 读侧覆盖包装：
+ * 1) 缓存保温一律读作 "off"（不替用户发隐性保温请求，也不写盘污染 Pi settings.json）；
+ * 2) 若提供 `overrides.compaction`，按最新应用设置动态计算自动压缩参数（含按窗口占比换算），
+ *    保存应用设置后对活跃会话立即生效，无需重建会话。
+ * 其余成员原样透传（方法绑回原对象）。
+ */
+export function withCacheWarmingOff(manager: SettingsManager, overrides?: RuntimeSettingsOverrides): SettingsManager {
+  const resolveCompaction = (target: SettingsManager, model?: CompactionModelLike) => {
+    const base = target.getCompactionSettings(model as never);
+    return resolveEffectiveCompactionSettings(base, overrides?.compaction?.(), model?.contextWindow);
+  };
   return new Proxy(manager, {
-    get(target, property, receiver) {
+    get(target, property) {
       if (property === "getCacheWarmingMode") return () => "off" as const;
+      if (property === "getCompactionSettings") {
+        return (model?: CompactionModelLike) => resolveCompaction(target, model);
+      }
+      if (property === "getCompactionEnabled") {
+        return () => resolveCompaction(target).enabled;
+      }
+      if (property === "getCompactionReserveTokens") {
+        return (model?: CompactionModelLike) => resolveCompaction(target, model).reserveTokens;
+      }
+      if (property === "getCompactionKeepRecentTokens") {
+        return (model?: CompactionModelLike) => resolveCompaction(target, model).keepRecentTokens;
+      }
       const value = Reflect.get(target, property, target);
       return typeof value === "function" ? (value as (...args: unknown[]) => unknown).bind(target) : value;
     }

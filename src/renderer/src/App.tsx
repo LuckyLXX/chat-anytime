@@ -3642,7 +3642,7 @@ export function App(): ReactNode {
       // 设置弹窗开着时，外观页的草稿（改到一半的主题/滑块）不能跟着这次无关保存写进磁盘：
       // 只提交「已落盘外观」（弹窗关闭时 = store 本身）。否则点「取消」只回滚内存，磁盘已是草稿，
       // 重启后「取消掉的改动又回来了」（2026-12-05 修）。
-      settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: committedAppearance() ?? next.appearance, browser: next.browser, computer: next.computer, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts }
+      settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: committedAppearance() ?? next.appearance, browser: next.browser, computer: next.computer, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts, compaction: next.compaction }
     }).catch((error: unknown) => {
       useDesktopStore.setState({ settings });
       setMessageActionError(error instanceof Error ? error.message : "访问模式切换失败");

@@ -39,6 +39,7 @@ function desktopSettingsKeys(): string[] {
 const FULL_PERSISTED_SETTINGS: Record<string, unknown> = {
   version: 2,
   shortcuts: { paletteHotkey: "CommandOrControl+Shift+Space" },
+  compaction: { enabled: true, mode: "percent", thresholdPercent: 80 },
   workspace: "/tmp/legacy-ws",
   agentWorkspaces: { default: "/tmp/agent-ws" },
   lastWorkspace: "/tmp/last-ws",

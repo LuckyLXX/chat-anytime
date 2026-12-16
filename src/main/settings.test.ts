@@ -651,3 +651,34 @@ describe("角色头像（AgentProfile.avatar）", () => {
     expect(migrated.settings.agents.find((agent) => agent.id === "bad")?.avatar).toBeUndefined();
   });
 });
+
+describe("上下文自动压缩配置（settings.compaction）", () => {
+  it("默认态收敛为 undefined，避免污染 settings.json", () => {
+    expect(migrateSettings({}).settings.compaction).toBeUndefined();
+    expect(migrateSettings({ compaction: { enabled: true, mode: "auto" } }).settings.compaction).toBeUndefined();
+  });
+
+  it("保留并钳制 percent / tokens / keepRecentTokens 与关闭态", () => {
+    expect(
+      migrateSettings({ compaction: { enabled: true, mode: "percent", thresholdPercent: 75, keepRecentTokens: 24000 } }).settings.compaction
+    ).toEqual({ enabled: true, mode: "percent", thresholdPercent: 75, keepRecentTokens: 24000 });
+
+    // 超界百分比钳制到 40..95
+    expect(
+      migrateSettings({ compaction: { enabled: true, mode: "percent", thresholdPercent: 120 } }).settings.compaction
+    ).toEqual({ enabled: true, mode: "percent", thresholdPercent: 95 });
+    expect(
+      migrateSettings({ compaction: { enabled: true, mode: "percent", thresholdPercent: 10 } }).settings.compaction
+    ).toEqual({ enabled: true, mode: "percent", thresholdPercent: 40 });
+
+    // 固定预留与关闭态保留已选参数
+    expect(
+      migrateSettings({ compaction: { enabled: false, mode: "tokens", reserveTokens: 32000 } }).settings.compaction
+    ).toEqual({ enabled: false, mode: "tokens", reserveTokens: 32000 });
+
+    // 坏字段各自回落，不抛错
+    expect(
+      migrateSettings({ compaction: { enabled: true, mode: "tokens", reserveTokens: -5, keepRecentTokens: "bad" } }).settings.compaction
+    ).toEqual({ enabled: true, mode: "tokens", reserveTokens: 16384 });
+  });
+});

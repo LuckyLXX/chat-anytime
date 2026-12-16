@@ -27,7 +27,7 @@ import {
   type ToolDefinition
 } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { AccessMode, AgentProfile, PermissionDecision, SubagentDefinition, TeamLeadSummary, TeamMemberActivityStep, TeamMemberBlocker, TeamMemberReport, TeamMemberSettlement, TeamMemberSummary, TeamMessageSummary, TeamSnapshot, TeamTaskSummary, ThinkingLevel } from "../shared/protocol.js";
+import type { AccessMode, AgentProfile, CompactionSettings, PermissionDecision, SubagentDefinition, TeamLeadSummary, TeamMemberActivityStep, TeamMemberBlocker, TeamMemberReport, TeamMemberSettlement, TeamMemberSummary, TeamMessageSummary, TeamSnapshot, TeamTaskSummary, ThinkingLevel } from "../shared/protocol.js";
 import type { PermissionSettlement } from "./permission-broker.js";
 import { createCheckpointExtension, type CheckpointExtensionDeps } from "./runtime-checkpoint.js";
 import { createChildPermissionExtension, parseModelId, resolveSubagentDefinition } from "./subagent.js";
@@ -206,6 +206,8 @@ export interface TeamRuntimeOptions {
   getSubagentCatalog?(): SubagentDefinition[] | undefined;
   isModelEnabled?(provider: string, id: string): boolean;
   transformModel?(model: Model<Api>): Model<Api>;
+  /** 动态读取应用层上下文自动压缩策略（缺省沿用 Pi 原生配置）。 */
+  getCompactionSettings?(): CompactionSettings | undefined;
   /**
    * 成员请求权限：身份（Lead 会话 + 不可复用的成员 id/名字）与回调由运行时注入，
    * 实现侧（pi-runtime）负责挂到共享权限门上——按成员隔离长期授权、按成员取消、
@@ -1982,7 +1984,9 @@ export class TeamRuntime implements TeamService {
     const member: TeamMemberIdentity = { memberId, memberName: request.name };
     const requestForMember = (toolName: string, args: Record<string, unknown>, toolCallId: string): Promise<PermissionDecision> =>
       this.memberPermissionRequest(member, toolName, args, toolCallId);
-    const settingsManager = withCacheWarmingOff(SettingsManager.create(this.options.workspace, this.options.agentDir));
+    const settingsManager = withCacheWarmingOff(SettingsManager.create(this.options.workspace, this.options.agentDir), {
+      compaction: this.options.getCompactionSettings
+    });
     const extensions = [
       createChildPermissionExtension(requestForMember, "用户已在 CA 中拒绝该团队成员操作"),
       ...(this.options.checkpoint

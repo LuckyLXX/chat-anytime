@@ -15,7 +15,7 @@ import {
   type ToolDefinition
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import type { AccessMode, AgentProfile, DelegationProgress, DelegationRole, DelegationStep, PermissionDecision, SubagentDefinition, ThinkingLevel } from "../shared/protocol.js";
+import type { AccessMode, AgentProfile, CompactionSettings, DelegationProgress, DelegationRole, DelegationStep, PermissionDecision, SubagentDefinition, ThinkingLevel } from "../shared/protocol.js";
 import { createCheckpointExtension, snapshotTargetsFor, type CheckpointExtensionDeps } from "./runtime-checkpoint.js";
 import { summarizeArgs } from "./runtime-permissions.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
@@ -54,6 +54,8 @@ export interface SubagentContext {
   isModelEnabled?: (providerId: string, modelId: string) => boolean;
   /** 将目录 Model 交给子代理前的变换钩子（主进程用来套 token-limit 覆盖）。 */
   transformModel?: (model: Model<Api>) => Model<Api>;
+  /** 动态读取应用层上下文自动压缩策略（缺省沿用 Pi 原生配置）。 */
+  getCompactionSettings?: () => CompactionSettings | undefined;
   parentSessionId?: string;
   /** Route risky tool calls from the child through the same permission broker. */
   requestPermission(toolName: string, args: Record<string, unknown>, toolCallId: string): Promise<PermissionDecision>;
@@ -473,7 +475,9 @@ async function runDelegation(ctx: SubagentContext, parentToolCallId: string, par
   } else {
     sessionManager = SessionManager.create(ctx.workspace, delegationsDir);
   }
-  const settingsManager = withCacheWarmingOff(SettingsManager.create(ctx.workspace, ctx.agentDir));
+  const settingsManager = withCacheWarmingOff(SettingsManager.create(ctx.workspace, ctx.agentDir), {
+    compaction: ctx.getCompactionSettings
+  });
   const changedFilesMap = new Map<string, { relativePath: string }>();
   const recordChangedFile = (relativePath: string): void => {
     changedFilesMap.set(relativePath.toLowerCase(), { relativePath });

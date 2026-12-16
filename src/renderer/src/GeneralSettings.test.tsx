@@ -111,7 +111,7 @@ describe("通用页结构契约", () => {
     // 2026-11-30 重排：前半段 5 张卡片归底部「保存通用设置」统一提交，
     // 后半段 2 张可折叠扩展卡（视觉识别兜底 / Jev 快速决策）各自独立保存。
     expect([...container.querySelectorAll(".general-card")].map((card) => card.getAttribute("aria-label"))).toEqual([
-      "对话与权限", "默认工作区", "界面", "快捷键", "能力总闸", "视觉识别（图片兜底）", "Jev 快速决策"
+      "对话与权限", "上下文自动压缩", "默认工作区", "界面", "快捷键", "能力总闸", "视觉识别（图片兜底）", "Jev 快速决策"
     ]);
   });
 
@@ -159,9 +159,9 @@ describe("通用页结构契约", () => {
   it("四个能力总闸各是一行开关（图标 + 名称 + 可见说明），且缺省启用语义与运行时一致", () => {
     render();
     const rows = [...container.querySelectorAll(".general-switch-row")];
-    // 3 个能力总闸（SSH 那行后面紧跟它的两个子开关）+「展示思考过程」+「空态展示作品墙」
-    // +「全局快捷键」共 8 行。
-    expect(rows).toHaveLength(8);
+    // 3 个能力总闸（SSH 那行后面紧跟它的两个子开关）+「启用自动压缩」+「展示思考过程」+「空态展示作品墙」
+    // +「全局快捷键」共 9 行。
+    expect(rows).toHaveLength(9);
     const capRows = rows.filter((row) => row.querySelector("[data-control=\"capability-switch\"]"));
     const caps = capRows.map((row) => ({
       control: row.querySelector("[data-control=\"capability-switch\"]")?.getAttribute("data-capability"),
@@ -332,7 +332,7 @@ describe("保存与取消", () => {
     const payload = handlers.sends.find((command) => command.type === "settings.save") as { settings: Record<string, unknown> } | undefined;
     expect(payload).toBeDefined();
     expect(Object.keys(payload!.settings).sort()).toEqual([
-      "accessMode", "appearance", "browser", "computer", "defaultWorkspace", "jev", "model", "shortcuts", "ssh", "thinkingLevel"
+      "accessMode", "appearance", "browser", "compaction", "computer", "defaultWorkspace", "jev", "model", "shortcuts", "ssh", "thinkingLevel"
     ]);
     expect(handlers.saved).toHaveLength(1);
   });
@@ -395,5 +395,41 @@ describe("保存与取消", () => {
     act(() => { (container.querySelector(".general-settings-footer .secondary-button") as HTMLButtonElement).click(); });
     expect(handlers.cancelled).toBe(1);
     expect(handlers.saved).toHaveLength(0);
+  });
+
+  it("「上下文自动压缩」卡：默认开启并跟随 Pi；切按占比触发可改阈值并随保存提交，关闭则隐藏阈值项", async () => {
+    const handlers = render();
+    const card = container.querySelector(".general-card[aria-label=\"上下文自动压缩\"]") as HTMLElement;
+    expect(card).not.toBeNull();
+    const toggle = card.querySelector("input[type=\"checkbox\"]") as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+
+    const modeSelect = card.querySelector("select") as HTMLSelectElement;
+    expect(modeSelect.value).toBe("auto");
+
+    // 切到「按窗口占比触发」
+    await act(async () => {
+      modeSelect.value = "percent";
+      modeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(useDesktopStore.getState().settings.compaction).toEqual({
+      enabled: true,
+      mode: "percent",
+      thresholdPercent: 80
+    });
+    expect(card.textContent).toContain("200k 窗口约在 160k");
+
+    // 提交保存
+    await act(async () => {
+      (container.querySelector(".general-settings-footer button[type=\"submit\"]") as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    const payload = handlers.sends.find((command) => command.type === "settings.save") as { settings: { compaction?: Record<string, unknown> } } | undefined;
+    expect(payload?.settings.compaction).toEqual({ enabled: true, mode: "percent", thresholdPercent: 80 });
+
+    // 关闭自动压缩 → 阈值表单收起，仍保留已选配置便于再打开
+    await act(async () => { toggle.click(); });
+    expect(card.querySelector("select")).toBeNull();
+    expect(useDesktopStore.getState().settings.compaction).toEqual({ enabled: false, mode: "percent", thresholdPercent: 80 });
   });
 });

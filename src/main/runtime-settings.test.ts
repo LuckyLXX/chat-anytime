@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { readFile, readdir } from "node:fs/promises";
 import { mkdtemp } from "node:fs/promises";
 import { readFileSync } from "node:fs";
@@ -6,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { CompactionSettings } from "../shared/compaction.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
 
 // Pi 0.86.0 起 cacheWarming 缺省 "streaming"（长工具运行期间发真实请求保温缓存，
@@ -48,7 +50,7 @@ describe("withCacheWarmingOff (real SettingsManager)", () => {
     // 时上面的行为断言仍然全绿，而保温缺省 "streaming" 会默默回来。这个文件
     // 就是新增的外部依赖，改名也会让下面的断言失败。
     const mainDir = dirname(fileURLToPath(import.meta.url));
-    const sites = ["pi-runtime.ts", "subagent.ts"].map((file) => ({
+    const sites = ["pi-runtime.ts", "subagent.ts", "team-runtime.ts"].map((file) => ({
       file,
       source: readFileSync(join(mainDir, file), "utf8")
     }));
@@ -99,5 +101,65 @@ describe("withCacheWarmingOff (real SettingsManager)", () => {
     await wrapped.flush();
     expect(await readGlobalSettings(agentDir)).toMatchObject({ lastChangelogVersion: "0.87.1" });
     expect((await readdir(agentDir)).sort()).toEqual(["settings.json"]);
+  });
+
+  it("overrides compaction settings dynamically by window percent or fixed tokens without mutating Pi settings.json", async () => {
+    const { agentDir, proj } = await makeAgentRoot();
+    // 先在 Pi 自己的 settings.json 里放一份非默认配置，验证应用层未覆盖时完全透传。
+    await writeFile(
+      join(agentDir, "settings.json"),
+      JSON.stringify({
+        compaction: {
+          enabled: true,
+          reserveTokens: 22000,
+          keepRecentTokens: 18000,
+          modelOverrides: { "anthropic/claude-opus-4-6": { reserveTokens: 30000 } }
+        }
+      }),
+      "utf8"
+    );
+
+    let liveCompaction: CompactionSettings | undefined = undefined;
+    const wrapped = withCacheWarmingOff(SettingsManager.create(proj, agentDir), {
+      compaction: () => liveCompaction
+    });
+
+    const model200k = { provider: "anthropic", id: "claude-opus-4-6", contextWindow: 200_000 } as never;
+    const model1m = { provider: "google", id: "gemini-2.5-pro", contextWindow: 1_000_000 } as never;
+    const model32k = { provider: "local", id: "small-32k", contextWindow: 32_000 } as never;
+
+    // 1) 未配置应用层覆写 → 完整沿用 Pi settings.json（含 modelOverrides）
+    expect(wrapped.getCompactionSettings(model200k)).toEqual({
+      enabled: true,
+      reserveTokens: 30000,
+      keepRecentTokens: 18000
+    });
+
+    // 2) 热切换为按窗口占比 80% 触发（无需重建 SettingsManager）
+    liveCompaction = { enabled: true, mode: "percent", thresholdPercent: 80, keepRecentTokens: 25000 };
+    expect(wrapped.getCompactionSettings(model200k)).toEqual({
+      enabled: true,
+      reserveTokens: 40000,
+      keepRecentTokens: 25000
+    });
+    expect(wrapped.getCompactionReserveTokens(model1m)).toBe(200000);
+    expect(wrapped.getCompactionKeepRecentTokens(model1m)).toBe(25000);
+
+    // 3) 固定预留模式 + 小窗口防反复压缩安全护栏
+    liveCompaction = { enabled: true, mode: "tokens", reserveTokens: 50000 };
+    expect(wrapped.getCompactionReserveTokens(model200k)).toBe(50000);
+    expect(wrapped.getCompactionReserveTokens(model32k)).toBe(28800); // 32000 - max(1024, 3200)
+    expect(wrapped.getCompactionKeepRecentTokens(model32k)).toBe(18000); // 未覆盖时沿用底层
+
+    // 4) 关闭自动压缩
+    liveCompaction = { enabled: false, mode: "percent", thresholdPercent: 80 };
+    expect(wrapped.getCompactionEnabled()).toBe(false);
+    expect(wrapped.getCompactionSettings(model200k).enabled).toBe(false);
+
+    // 5) 读侧覆盖绝不污染 Pi 自己的 settings.json
+    await wrapped.flush();
+    expect(await readGlobalSettings(agentDir)).toMatchObject({
+      compaction: { enabled: true, reserveTokens: 22000, keepRecentTokens: 18000 }
+    });
   });
 });

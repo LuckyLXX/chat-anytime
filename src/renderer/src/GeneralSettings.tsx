@@ -1,6 +1,14 @@
-import { Bot, Check, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AccessMode, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
+import type { AccessMode, CompactionMode, CompactionSettings, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
+import {
+  COMPACTION_DEFAULT_KEEP_RECENT_TOKENS,
+  COMPACTION_DEFAULT_RESERVE_TOKENS,
+  COMPACTION_DEFAULT_THRESHOLD_PERCENT,
+  COMPACTION_MAX_THRESHOLD_PERCENT,
+  COMPACTION_MIN_THRESHOLD_PERCENT,
+  normalizeCompactionSettings
+} from "../../shared/compaction";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
 import { thinkingLevelLabels } from "../../shared/locale";
 import { PALETTE_HOTKEY, PALETTE_HOTKEY_LABEL } from "../../shared/shortcuts";
@@ -146,6 +154,122 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
   const [visionSaving, setVisionSaving] = useState(false);
   const [visionError, setVisionError] = useState<string>();
   const visionModelOptions = selectableCatalogModels(models).filter((model) => model.configured && model.imageInput);
+
+  // 上下文自动压缩：数值输入保留本地字符串草稿（允许退格清空再键入），同步写入 store，
+  // 随底部「保存通用设置」统一提交，取消时由父级回滚基线。
+  const compactionEnabled = settings.compaction?.enabled !== false;
+  const compactionMode: CompactionMode = settings.compaction?.mode ?? "auto";
+  const [compactionPercentInput, setCompactionPercentInput] = useState(() => String(settings.compaction?.thresholdPercent ?? COMPACTION_DEFAULT_THRESHOLD_PERCENT));
+  const [compactionReserveInput, setCompactionReserveInput] = useState(() => String(settings.compaction?.reserveTokens ?? COMPACTION_DEFAULT_RESERVE_TOKENS));
+  const [compactionKeepRecentInput, setCompactionKeepRecentInput] = useState(() => (settings.compaction?.keepRecentTokens !== undefined ? String(settings.compaction.keepRecentTokens) : ""));
+
+  function updateCompaction(next: CompactionSettings): void {
+    patchSettings({ compaction: normalizeCompactionSettings(next) });
+  }
+
+  function toggleCompactionEnabled(enabled: boolean): void {
+    updateCompaction({
+      ...settings.compaction,
+      enabled,
+      mode: compactionMode
+    });
+  }
+
+  function changeCompactionMode(mode: CompactionMode): void {
+    const keepRecentTokens = settings.compaction?.keepRecentTokens;
+    if (mode === "percent") {
+      const pct = settings.compaction?.thresholdPercent ?? COMPACTION_DEFAULT_THRESHOLD_PERCENT;
+      setCompactionPercentInput(String(pct));
+      updateCompaction({ enabled: compactionEnabled, mode, thresholdPercent: pct, ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}) });
+      return;
+    }
+    if (mode === "tokens") {
+      const reserve = settings.compaction?.reserveTokens ?? COMPACTION_DEFAULT_RESERVE_TOKENS;
+      setCompactionReserveInput(String(reserve));
+      updateCompaction({ enabled: compactionEnabled, mode, reserveTokens: reserve, ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}) });
+      return;
+    }
+    updateCompaction({ enabled: compactionEnabled, mode: "auto", ...(keepRecentTokens !== undefined ? { keepRecentTokens } : {}) });
+  }
+
+  function onCompactionPercentChange(raw: string): void {
+    setCompactionPercentInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    updateCompaction({
+      ...settings.compaction,
+      enabled: compactionEnabled,
+      mode: "percent",
+      thresholdPercent: parsed
+    });
+  }
+
+  function onCompactionPercentBlur(): void {
+    const parsed = Number(compactionPercentInput.trim());
+    const normalized = Number.isFinite(parsed)
+      ? Math.min(COMPACTION_MAX_THRESHOLD_PERCENT, Math.max(COMPACTION_MIN_THRESHOLD_PERCENT, Math.round(parsed)))
+      : COMPACTION_DEFAULT_THRESHOLD_PERCENT;
+    setCompactionPercentInput(String(normalized));
+    updateCompaction({ ...settings.compaction, enabled: compactionEnabled, mode: "percent", thresholdPercent: normalized });
+  }
+
+  function onCompactionReserveChange(raw: string): void {
+    setCompactionReserveInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    updateCompaction({
+      ...settings.compaction,
+      enabled: compactionEnabled,
+      mode: "tokens",
+      reserveTokens: parsed
+    });
+  }
+
+  function onCompactionReserveBlur(): void {
+    const parsed = Number(compactionReserveInput.trim());
+    const normalized = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed) : COMPACTION_DEFAULT_RESERVE_TOKENS;
+    setCompactionReserveInput(String(normalized));
+    updateCompaction({ ...settings.compaction, enabled: compactionEnabled, mode: "tokens", reserveTokens: normalized });
+  }
+
+  function onCompactionKeepRecentChange(raw: string): void {
+    setCompactionKeepRecentInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      const rest = { ...settings.compaction, enabled: compactionEnabled, mode: compactionMode };
+      delete rest.keepRecentTokens;
+      updateCompaction(rest);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    updateCompaction({
+      ...settings.compaction,
+      enabled: compactionEnabled,
+      mode: compactionMode,
+      keepRecentTokens: parsed
+    });
+  }
+
+  function onCompactionKeepRecentBlur(): void {
+    const trimmed = compactionKeepRecentInput.trim();
+    if (!trimmed) {
+      setCompactionKeepRecentInput("");
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      setCompactionKeepRecentInput(settings.compaction?.keepRecentTokens !== undefined ? String(settings.compaction.keepRecentTokens) : "");
+      return;
+    }
+    const normalized = Math.round(parsed);
+    setCompactionKeepRecentInput(String(normalized));
+    updateCompaction({ ...settings.compaction, enabled: compactionEnabled, mode: compactionMode, keepRecentTokens: normalized });
+  }
 
   function patchSettings(patch: Partial<DesktopSettings>): void {
     useDesktopStore.setState({ settings: { ...settings, ...patch } });
@@ -295,7 +419,8 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
     if (committed) {
       nextSettings.appearance = { ...committed, showThinking: settings.appearance.showThinking, showGalleryWall: settings.appearance.showGalleryWall };
     }
-    void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts } });
+    nextSettings.compaction = normalizeCompactionSettings(nextSettings.compaction);
+    void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts, compaction: nextSettings.compaction } });
     // 通知父级「已保存」：父级负责 markSettingsSaved（刷新取消回滚基线），弹窗不自动关闭（2026-12-15）。
     onSaved(nextSettings);
     markGeneralSaved();
@@ -349,6 +474,67 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
             </div>
             {settings.accessMode === "full" && <p className="general-warning">完全访问会允许 CA 直接执行命令并访问工作区外路径，请只在可信项目中使用。</p>}
             {settings.accessMode === "workspace" && <p className="general-hint">工作区内的文件写入会自动允许；bash 命令和工作区外路径仍会询问。</p>}
+          </div>
+        </section>
+
+        <section className="general-card" aria-label="上下文自动压缩">
+          <div className="general-card-head"><strong>上下文自动压缩</strong><small>接近模型窗口上限时自动摘要较早消息；保存后立即对活跃会话生效</small></div>
+          <div className="general-card-body">
+            <label className="general-switch-row">
+              <span className="general-switch-icon"><Minimize2 size={13} /></span>
+              <span className="general-switch-copy"><strong>启用自动压缩</strong><small>关闭后不再按阈值自动压缩，仍可随时手动发送 /compact</small></span>
+              <input type="checkbox" className="general-switch" checked={compactionEnabled} onChange={(event) => toggleCompactionEnabled(event.target.checked)} />
+            </label>
+            {compactionEnabled && (
+              <div className="general-field-row">
+                <label className="general-field">
+                  <span>触发方式</span>
+                  <select value={compactionMode} onChange={(event) => changeCompactionMode(event.target.value as CompactionMode)}>
+                    <option value="auto">跟随 Pi 默认（预留 16k tokens）</option>
+                    <option value="percent">按窗口占比触发</option>
+                    <option value="tokens">按固定预留空间触发</option>
+                  </select>
+                  <small>{compactionMode === "auto" ? "沿用 Pi SDK / ~/.pi/agent/settings.json 原生配置" : compactionMode === "percent" ? "按当前模型上下文窗口比例自动换算阈值，适配 64k–1M 模型" : "按固定预留 token 计算：contextWindow − 预留空间"}</small>
+                </label>
+                {compactionMode === "percent" && (
+                  <label className="general-field">
+                    <span>触发占比（%）</span>
+                    <input
+                      inputMode="numeric"
+                      value={compactionPercentInput}
+                      placeholder={String(COMPACTION_DEFAULT_THRESHOLD_PERCENT)}
+                      onChange={(event) => onCompactionPercentChange(event.target.value)}
+                      onBlur={onCompactionPercentBlur}
+                    />
+                    <small>{`${COMPACTION_MIN_THRESHOLD_PERCENT}–${COMPACTION_MAX_THRESHOLD_PERCENT}%；当前 ${settings.compaction?.thresholdPercent ?? COMPACTION_DEFAULT_THRESHOLD_PERCENT}%：200k 窗口约在 ${Math.round(200 * (settings.compaction?.thresholdPercent ?? COMPACTION_DEFAULT_THRESHOLD_PERCENT) / 100)}k、1M 窗口约在 ${Math.round(1000 * (settings.compaction?.thresholdPercent ?? COMPACTION_DEFAULT_THRESHOLD_PERCENT) / 100)}k 触发`}</small>
+                  </label>
+                )}
+                {compactionMode === "tokens" && (
+                  <label className="general-field">
+                    <span>预留空间（tokens）</span>
+                    <input
+                      inputMode="numeric"
+                      value={compactionReserveInput}
+                      placeholder={String(COMPACTION_DEFAULT_RESERVE_TOKENS)}
+                      onChange={(event) => onCompactionReserveChange(event.target.value)}
+                      onBlur={onCompactionReserveBlur}
+                    />
+                    <small>填大触发更早；小窗口模型会自动保留至少 10% 可用空间防反复压缩</small>
+                  </label>
+                )}
+                <label className="general-field">
+                  <span>保留最近上下文（tokens，可选）</span>
+                  <input
+                    inputMode="numeric"
+                    value={compactionKeepRecentInput}
+                    placeholder={`留空沿用 Pi 默认（${COMPACTION_DEFAULT_KEEP_RECENT_TOKENS}）`}
+                    onChange={(event) => onCompactionKeepRecentChange(event.target.value)}
+                    onBlur={onCompactionKeepRecentBlur}
+                  />
+                  <small>压缩时尽量保留的最近原文长度，自动压缩与手动 /compact 均生效</small>
+                </label>
+              </div>
+            )}
           </div>
         </section>
 

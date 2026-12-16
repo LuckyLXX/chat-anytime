@@ -9,6 +9,8 @@ export type AccessMode = "read-only" | "ask" | "workspace" | "full";
  */
 export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
 
+import type { CompactionMode, CompactionSettings, EffectiveCompactionSettings } from "./compaction.js";
+export type { CompactionMode, CompactionSettings, EffectiveCompactionSettings } from "./compaction.js";
 import type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemoryStatus } from "./memory.js";
 export type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemorySnapshotEntry, MemoryStatus } from "./memory.js";
 import type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult } from "./codex.js";
@@ -728,6 +730,8 @@ export interface DesktopSettings {
   version: 2;
   /** 全局快捷键（v1 只有命令面板的开关；见 shared/shortcuts.ts）。 */
   shortcuts?: ShortcutsSettings;
+  /** 上下文自动压缩策略（见 shared/compaction.ts；缺省沿用 Pi 原生配置）。 */
+  compaction?: CompactionSettings;
   /** @deprecated（仅迁移期读取）旧版全局工作区；由 lastWorkspace 取代，不再写入。 */
   workspace?: string;
   /** @deprecated（仅迁移期读取）每助手最后使用的工作区；工作区归属以会话 record.workspace 为准，不再写入/参与 UI。 */
@@ -3834,7 +3838,7 @@ export type RuntimeCommand =
   | { type: "agent.select"; agentId: string; openSession?: boolean }
   | { type: "agent.save"; agent: AgentProfile }
   | { type: "agent.archive"; agentId: string; archived: boolean }
-  | { type: "settings.save"; settings: Pick<DesktopSettings, "model" | "thinkingLevel" | "accessMode" | "appearance" | "browser" | "computer" | "ssh" | "jev" | "defaultWorkspace" | "shortcuts"> }
+  | { type: "settings.save"; settings: Pick<DesktopSettings, "model" | "thinkingLevel" | "accessMode" | "appearance" | "browser" | "computer" | "ssh" | "jev" | "defaultWorkspace" | "shortcuts" | "compaction"> }
   /**
    * 渲染端上报的界面主题快照（只在模式/壁纸/色板变化时发，JSON 去重）。主进程不
    * 读它、不落盘（`updateSettings` 的空 diff 分支直接返回），只透传给 utility 的

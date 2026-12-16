@@ -103,6 +103,7 @@ import { extractFileAttachmentsBlock } from "../shared/user-message-display.js";
 import { downloadDirFor } from "./browser-downloads.js";
 import { saveBrowserScreenshot } from "./browser-screenshot.js";
 import { autoCompactionFailureNotice, runManualCompaction } from "./compaction-lifecycle.js";
+import { normalizeCompactionSettings } from "../shared/compaction.js";
 import { isAbortErrorMessage, resolveRunOutcomeStatus, type OutcomeMessageLike, type TerminalRunStatus } from "./run-outcome.js";
 import { readGitBranch, watchGitBranch, type GitBranchWatchHandle } from "./git-branch.js";
 import { builtinProviderOverlay, buildFetchedProviderModels, resolveBuiltinOverlayAction, resolveCustomProviderRegistration } from "./custom-provider.js";
@@ -1214,6 +1215,7 @@ function buildSubagentTools(
     isModelEnabled: (providerId, modelId) => isModelEnabled(providerId, modelId, settings?.providers),
     // 子代理与主会话同口径：目录模型交给子代理前套上 token-limit 覆盖。
     transformModel: (candidate) => applyModelOverrides(candidate),
+    getCompactionSettings: () => settings?.compaction,
     parentSessionId: sessionId,
     requestPermission: (toolName, args, toolCallId) => runtimePermissions.requestPermission(record.permissionDeps, toolName, args, toolCallId, "subagent"),
     // 子代理写操作快照进父会话的 checkpoints/<parentSessionId>.jsonl（按 delegate_agent 调用 id 归档），
@@ -7318,7 +7320,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     : undefined;
   if (existing) disposeRecord(existing, { keepBrowserTab: true, cacheForReopen: false });
 
-  const settingsManager = withCacheWarmingOff(SettingsManager.create(recordWorkspace, getAgentDir()));
+  const settingsManager = withCacheWarmingOff(SettingsManager.create(recordWorkspace, getAgentDir()), {
+    compaction: () => settings?.compaction
+  });
   // Pi's own discovery is fully disabled: no extensions, no skills, no themes,
   // no ambient context files. The app injects its own system prompt, skills,
   // AGENTS.md instructions, MCP/subagent/todo tools explicitly (built in later
@@ -8019,6 +8023,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       getSubagentCatalog: () => workspaceResources.load(recordWorkspace).subagents,
       isModelEnabled: (providerId, modelId) => isModelEnabled(providerId, modelId, settings?.providers),
       transformModel: (candidate) => applyModelOverrides(candidate),
+      getCompactionSettings: () => settings?.compaction,
       // 团队成员权限：principal 带 Lead 会话 + 不可复用的成员 id（审批卡显示成员名，
       // 长期授权按成员隔离，取消也按成员精确取消）。上限逐次取严：成员 accessModeCap
       // （可选）与 Lead 当前模式各算一次动作后取更严格结果；缺省成员继承原会话策略。
@@ -10788,6 +10793,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       settings.defaultWorkspace = command.settings.defaultWorkspace;
       // 全局快捷键只有主进程消费；utility 镜像一份只为满足 settings.save 的三处镜像契约。
       settings.shortcuts = command.settings.shortcuts;
+      settings.compaction = normalizeCompactionSettings(command.settings.compaction);
       thinkingLevel = command.settings.thinkingLevel;
       accessMode = command.settings.accessMode;
       if (accessModeTightened) {
