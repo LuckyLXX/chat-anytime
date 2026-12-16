@@ -163,15 +163,15 @@ describe("附件来源不受工作区限制", () => {
 
   it("Ctrl+V 粘贴磁盘文件：同一口径导进来；没有路径的剪贴板位图仍内联为图片", async () => {
     const { root } = render();
-    const textarea = container.querySelector("textarea");
-    if (!textarea) throw new Error("找不到输入框");
+    const editor = container.querySelector<HTMLElement>('[data-composer-input="true"]');
+    if (!editor) throw new Error("找不到输入框");
     const diskFile = new File(["hello"], "外部文件.txt", { type: "text/plain" });
     const bitmap = new File([new Uint8Array([1, 2, 3])], "image.png", { type: "image/png" });
     const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
     Object.defineProperty(paste, "clipboardData", { value: { files: [diskFile, bitmap], items: [], getData: () => "" } });
 
     await act(async () => {
-      textarea.dispatchEvent(paste);
+      editor.dispatchEvent(paste);
     });
     // 等到位图也读完（chips 同时有磁盘文件与内联图片）再断言，避免时序抖动。
     await flushUntil(() => attachmentChips().includes("image.png"));

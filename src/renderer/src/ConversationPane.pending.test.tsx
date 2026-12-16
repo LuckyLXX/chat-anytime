@@ -110,14 +110,13 @@ function render(sessionId: string | undefined): { root: ReturnType<typeof create
   return { root };
 }
 
-/** 受控 textarea：走原生 setter + input 事件，再提交表单（与用户回车等价）。 */
+/** 受控行内输入框：写入文本 + input 事件，再提交表单（与用户回车等价）。 */
 async function sendPrompt(text: string): Promise<void> {
-  const textarea = container.querySelector("textarea");
-  if (!textarea) throw new Error("找不到输入框");
-  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  const editor = container.querySelector<HTMLElement>('[data-composer-input="true"]');
+  if (!editor) throw new Error("找不到输入框");
   await act(async () => {
-    setter?.call(textarea, text);
-    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    editor.textContent = text;
+    editor.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => {
     container.querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));

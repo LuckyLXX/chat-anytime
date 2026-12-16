@@ -470,11 +470,11 @@ describe("持续输出的滚动契约", () => {
 
   it("输入框和其他面板的方向键不解除时间线跟随", async () => {
     const { root, timeline, layout } = await streamingPane();
-    const textarea = container.querySelector("textarea")!;
+    const editor = container.querySelector<HTMLElement>('[data-composer-input="true"]')!;
     const otherPanel = document.createElement("div");
     document.body.appendChild(otherPanel);
     act(() => {
-      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
       otherPanel.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp", bubbles: true }));
     });
     otherPanel.remove();

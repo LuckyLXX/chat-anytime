@@ -819,6 +819,8 @@ html[data-theme-effective="dark"] .message-user .message-body { box-shadow: var(
 .msg-chip.is-mention:hover { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-text); }
 .msg-chip.is-mention.is-folder, .composer-skill-chip.is-mention.is-folder { border-color: color-mix(in srgb, var(--warning, #d97706) 34%, var(--border)); background: color-mix(in srgb, var(--warning-soft, #fffbeb) 72%, var(--surface)); }
 .msg-chip.is-mention.is-folder:hover { border-color: var(--warning, #d97706); color: var(--text); }
+.msg-chip.is-inline { min-height: 20px; margin: 0 2px; padding: 1px 7px; vertical-align: -2px; line-height: 1.3; }
+.msg-chip.is-inline:first-child { margin-left: 0; }
 .mention-folder-icon { flex: 0 0 auto; color: var(--warning, #d97706); }
 .message-mention-badges { display: contents; }
 .message-user-attachments { display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 8px; }
@@ -844,7 +846,7 @@ html[data-theme-effective="dark"] .message-user .message-body { box-shadow: var(
 .message-context-body { display: grid; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--user-action-border); background: var(--surface); }
 .message-context-meta { color: var(--text-muted); font-size: 11px; overflow-wrap: anywhere; }
 .message-context-snippet { margin: 0; max-height: 180px; overflow: auto; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-raised); color: var(--text); font-family: var(--font-mono); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.user-text { margin: 0; white-space: pre-wrap; }
+.user-text { margin: 0; white-space: pre-wrap; line-height: 1.65; }
 .image-message-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .image-message-list:last-child { margin-bottom: 0; }
 .image-message { display: block; max-width: min(280px, 100%); padding: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-raised); cursor: zoom-in; }
@@ -1193,6 +1195,11 @@ html[data-theme-effective="dark"] .message-user .message-body { box-shadow: var(
 .composer-skill-chip button { display: grid; flex: 0 0 auto; place-items: center; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 5px; color: inherit; background: transparent; cursor: pointer; }
 .composer-skill-chip button:hover { background: var(--surface-button-hover); }
 .composer-input-row textarea { width: 100%; min-width: 0; padding: 2px 3px; }
+.composer-inline-chip { display: inline-flex; align-items: center; gap: 4px; max-width: min(260px, 100%); min-height: 21px; margin: 0 3px; padding: 1px 4px 1px 6px; vertical-align: -2px; line-height: 1.3; user-select: none; white-space: nowrap; }
+.composer-inline-chip:first-child { margin-left: 0; }
+.composer-inline-chip-icon { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; }
+.composer-inline-chip-remove { display: inline-grid; flex: 0 0 auto; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 4px; color: inherit; background: transparent; cursor: pointer; }
+.composer-inline-chip-remove:hover { background: var(--surface-button-hover); }
 .composer-mention-chips { display: contents; }
 .composer-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; min-width: 0; }
 .composer-footer-left, .composer-footer-right { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 7px; }
@@ -1355,6 +1362,10 @@ html[data-theme-effective="dark"] .message-user .message-body { box-shadow: var(
 /* 自适应高度（ConversationPane 的 useLayoutEffect 写入 height）：一行起随内容长高，
    到 max-height 后停止长高、改为内部滚动。min-height 保持 input 行 32px 的基线。 */
 .composer textarea { width: 100%; min-height: 32px; max-height: 240px; overflow-y: auto; resize: none; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 13px; line-height: 1.5; }
+/* 行内芯片输入框：自然随内容长高，到达上限后内部滚动；文字与 @文件 / Skill 芯片按顺序混排。 */
+.composer .composer-editor { width: 100%; min-width: 0; min-height: 32px; max-height: 240px; padding: 2px 3px; overflow-y: auto; border: 0; outline: 0; color: var(--text); caret-color: var(--accent); background: transparent; font-size: 13px; line-height: 1.65; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.composer .composer-editor[data-empty="true"]::before { content: attr(data-placeholder); color: var(--text-muted); pointer-events: none; user-select: none; }
+.composer .composer-editor[aria-disabled="true"] { opacity: .6; cursor: not-allowed; }
 .send-button, .stop-button { display: grid; place-items: center; align-self: end; width: 33px; height: 33px; padding: 0; border: 0; border-radius: 6px; color: var(--on-accent); background: var(--accent); cursor: pointer; }
 .send-button:disabled { opacity: .35; cursor: default; }.stop-button { background: var(--danger); }
 .empty-workspace, .empty-conversation { display: grid; place-items: center; align-content: center; height: 100%; color: var(--text-muted); animation: soft-fade .15s ease; }

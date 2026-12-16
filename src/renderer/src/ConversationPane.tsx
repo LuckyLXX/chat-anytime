@@ -82,7 +82,7 @@ import { SshBatchCallCard, parseSshBatchToolArgs } from "./components/SshBatchCa
 import { ModelMenu } from "./components/ModelMenu";
 import { QuestionPanel } from "./components/QuestionPanel";
 import { useFileContextMenu } from "./lib/use-file-context-menu";
-import { compactPath, extractMentionTokens, formatDuration, type Artifact } from "./lib/content";
+import { compactPath, formatDuration, type Artifact } from "./lib/content";
 import { contextUsageCacheLabel, contextUsagePercentLabel, contextUsageTone, contextUsageTooltip, formatTokenCount } from "./lib/context-usage";
 import { speedStatsGroups } from "./lib/speed-stats-format";
 import { actionTimelineSegments, actionTimelineStats, formatProcessDuration, type ActionTimelineSegment } from "./lib/action-timeline";
@@ -93,7 +93,21 @@ import { commandErrorTargetsPane, localTurnDeadline, localTurnForPane, type Loca
 import { buildTurnSummaries } from "./lib/turn-summary";
 import { TIMELINE_LIVE_MARGIN, TIMELINE_WINDOW_MIN_MESSAGES, createTimelineObserver, estimateMessageHeight, placeholderHeightFor, shouldRenderLive, type TimelineObserver } from "./lib/timeline-window";
 import { followTimelineBottom } from "./lib/timeline-scroll";
-import { resizeComposerTextarea } from "./lib/composer-input";
+import { ComposerInlineEditor, type ActiveInlineToken, type ComposerInlineEditorHandle } from "./components/ComposerInlineEditor";
+import {
+  composerChipFromMention,
+  composerSegmentsHaveCommand,
+  composerSegmentsHaveInvocation,
+  createComposerChipId,
+  deserializeComposerDraft,
+  hasComposerSegmentsContent,
+  messageToComposerSegments,
+  serializeComposerDraft,
+  serializeComposerSegments,
+  tokenizeUserMessageInline,
+  type ComposerSegment,
+  type UserMessageInlinePart
+} from "./lib/composer-inline";
 import { findRevealMessage, findRevealTurnKey } from "./lib/reveal";
 import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, toolCallTargetSummary, writeArgsSummary, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
 import {
@@ -222,11 +236,6 @@ export interface PaneComposerApi {
 export interface PaneDraftStore {
   load(sessionId: string): string | undefined;
   save(sessionId: string, text: string): void;
-}
-
-function mentionEntryToken(entry: WorkspaceFileSearchEntry): string {
-  const clean = entry.relativePath.replace(/\/+$/u, "");
-  return entry.kind === "directory" ? `@${clean}/` : `@${clean}`;
 }
 
 function attachmentKey(attachment: PromptAttachment): string {
@@ -1438,23 +1447,59 @@ export const MessageView = memo(function MessageView({ message, executions, work
       );
     }
     const { text: cleanBaseText, fileAttachments } = cleanUserDisplayText(message);
-    // @文件引用在气泡里渲染为 chip 行（同 skill badge），正文去掉路径尾巴；
-    // 复制/编辑仍用原始全文，重新发送后同样回环成 chip。
-    const { mentions, body } = extractMentionTokens(cleanBaseText);
-    // 定时任务投递消息：气泡里只展示任务名徽标 + 提示词正文，保留完整原文用于复制/编辑。
-    const scheduled = parseScheduledReminderText(body);
-    const displayBody = scheduled ? scheduled.body : body;
+    // 定时任务 / 选区修改 / 浏览器拾取 / 继续开发作品先在完整原文上识别，再对其正文做行内芯片渲染。
+    const scheduled = parseScheduledReminderText(cleanBaseText);
+    const displayBody = scheduled ? scheduled.body : cleanBaseText;
     const previewSelection = scheduled ? undefined : parsePreviewSelectionText(displayBody);
     const browserPick = scheduled || previewSelection ? undefined : parseBrowserPickText(displayBody);
     const galleryDev = scheduled || previewSelection || browserPick ? undefined : parseGalleryDevMessage(displayBody);
-    const hasMetaChips = Boolean(message.invocations?.length || scheduled || mentions.length > 0);
+    const bodyTextForInline = previewSelection
+      ? previewSelection.feedback
+      : browserPick
+        ? browserPick.note
+        : galleryDev
+          ? galleryDev.note
+          : displayBody;
+    // @文件/目录引用与 Skill/命令按输入顺序渲染在正文中；未出现在正文里的历史调用仍在顶部兜底展示。
+    const { parts: inlineParts, leadingInvocations } = tokenizeUserMessageInline(bodyTextForInline, message.invocations);
+    const hasMetaChips = Boolean(leadingInvocations.length > 0 || scheduled);
+    const renderInlineParts = (parts: readonly UserMessageInlinePart[]): ReactNode => parts.map((part, index) => {
+      if (part.type === "text") return <Fragment key={`t-${index}`}>{part.text}</Fragment>;
+      if (part.type === "mention") {
+        return (
+          <button
+            type="button"
+            className={`message-skill-badge msg-chip is-mention is-inline${part.isFolder ? " is-folder" : ""}`}
+            key={`m-${index}-${part.token}`}
+            title={part.isFolder ? (workspace ? `在文件管理器中打开目录：${part.token}` : part.token) : (workspace ? `打开引用文件：${part.token}` : part.token)}
+            onClick={() => {
+              if (!workspace) return;
+              if (part.isFolder) {
+                if (part.cleanPath) void window.piDesktop.revealInExplorer?.(workspace, part.cleanPath).catch(() => undefined);
+                return;
+              }
+              onOpenFile(part.token, workspace);
+            }}
+          >
+            {part.isFolder ? <Folder size={13} className="mention-folder-icon" /> : <FileTypeIcon path={part.token} size={13} />}
+            <strong>{part.label}</strong>
+          </button>
+        );
+      }
+      return (
+        <span className={`message-skill-badge msg-chip is-${part.kind} is-inline`} key={`i-${index}-${part.kind}:${part.name}`}>
+          {part.kind === "skill" ? <Puzzle size={12} /> : <Zap size={12} />}
+          <strong>{part.kind === "skill" ? part.name : `/${part.name}`}</strong>
+        </span>
+      );
+    });
     return (
       <article ref={rootRef} className="message message-user" data-role="user" data-turn-key={turnKey} data-revealed={revealed || undefined}>
         <div className="message-avatar user-avatar" data-part="avatar">我</div>
         <div className="message-body message-bubble" data-part="bubble">
           {hasMetaChips && (
             <div className="message-user-chips">
-              {message.invocations?.map((item) => (
+              {leadingInvocations.map((item) => (
                 <span className={`message-skill-badge msg-chip is-${item.kind}`} key={`${item.kind}:${item.name}`}>
                   {item.kind === "skill" ? <Puzzle size={12} /> : <Zap size={12} />}
                   <strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong>
@@ -1465,36 +1510,6 @@ export const MessageView = memo(function MessageView({ message, executions, work
                   <Clock size={12} />
                   <strong>定时任务{scheduled.title ? ` · ${scheduled.title}` : ""}</strong>
                 </span>
-              )}
-              {mentions.length > 0 && (
-                <div className="message-mention-badges">
-                  {mentions.map((token) => {
-                    const isFolder = token.endsWith("/") || token.endsWith("\\");
-                    const cleanPath = token.replace(/[\\/]+$/u, "");
-                    const label = isFolder
-                      ? `${cleanAttachmentDisplayName(cleanPath) || cleanPath}/`
-                      : (cleanAttachmentDisplayName(token) || token);
-                    return (
-                      <button
-                        type="button"
-                        className={`message-skill-badge msg-chip is-mention${isFolder ? " is-folder" : ""}`}
-                        key={token}
-                        title={isFolder ? (workspace ? `在文件管理器中打开目录：${token}` : token) : (workspace ? `打开引用文件：${token}` : token)}
-                        onClick={() => {
-                          if (!workspace) return;
-                          if (isFolder) {
-                            if (cleanPath) void window.piDesktop.revealInExplorer?.(workspace, cleanPath).catch(() => undefined);
-                            return;
-                          }
-                          onOpenFile(token, workspace);
-                        }}
-                      >
-                        {isFolder ? <Folder size={13} className="mention-folder-icon" /> : <FileTypeIcon path={token} size={13} />}
-                        <strong>{label}</strong>
-                      </button>
-                    );
-                  })}
-                </div>
               )}
             </div>
           )}
@@ -1534,7 +1549,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
                   <pre className="message-context-snippet">{previewSelection.selectedText}</pre>
                 </div>
               </details>
-              {previewSelection.feedback && <p className="user-text">{previewSelection.feedback}</p>}
+              {inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>}
             </>
           ) : browserPick ? (
             <>
@@ -1553,7 +1568,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
                   {browserPick.snippet && <pre className="message-context-snippet">{browserPick.snippet}</pre>}
                 </div>
               </details>
-              {browserPick.note && <p className="user-text">{browserPick.note}</p>}
+              {inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>}
             </>
           ) : galleryDev ? (
             <>
@@ -1573,10 +1588,10 @@ export const MessageView = memo(function MessageView({ message, executions, work
                   {galleryDev.url && <div className="message-context-meta">服务地址：{galleryDev.url}</div>}
                 </div>
               </details>
-              {galleryDev.note && <p className="user-text">{galleryDev.note}</p>}
+              {inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>}
             </>
           ) : (
-            displayBody && <p className="user-text">{displayBody}</p>
+            inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>
           )}
         </div>
         {!isControlMessage && (
@@ -1812,13 +1827,18 @@ export const ConversationPane = memo(function ConversationPane({
   /** composer 上方状态条堆栈是否出现（计划 / 团队共用同一个容器）。 */
   const composerStatusStackVisible = data.planMode || (data.team?.members.length ?? 0) > 0;
 
-  const [input, setInput] = useState(() => (sessionId !== undefined ? draftStore?.load(sessionId) ?? "" : ""));
-  // 已选斜杠调用（Skill / 自定义命令，可多个混搭）：一次消息可同时挂多个，按选择
-  // 顺序排成 chips，输入框文字作为共享的用户要求/命令参数。
-  const [invocations, setInvocations] = useState<SlashInvocation[]>([]);
-  // / 匹配：tokenStart = 输入串中 / 的下标（行首或空白之后才算），query = / 之后的
-  // 片段。光标驱动，所以「空格 + /」就能重新匹配（已选项不再是阻塞条件）。
-  const [slash, setSlash] = useState<{ query: string; tokenStart: number }>();
+  // 输入框有序行内段：文字与 @文件 / Skill / 自定义命令芯片按输入顺序混排，不再堆到输入框上方。
+  const initialSegments = useMemo<ComposerSegment[]>(
+    () => deserializeComposerDraft(sessionId !== undefined ? draftStore?.load(sessionId) : undefined),
+    // 仅首次挂载取初始草稿；后续会话切换由下方 effect 主动切换。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [composerSegments, setComposerSegments] = useState<ComposerSegment[]>(initialSegments);
+  const composerSegmentsRef = useRef<ComposerSegment[]>(composerSegments);
+  composerSegmentsRef.current = composerSegments;
+  // 光标处的活跃 @ / 触发器（由 ComposerInlineEditor 实时检测并回传）。
+  const [activeToken, setActiveToken] = useState<ActiveInlineToken | undefined>(undefined);
   const [slashDismissedToken, setSlashDismissedToken] = useState<string>();
   const [editingMessageTimestamp, setEditingMessageTimestamp] = useState<number>();
   // 本地待回复计时必须绑定发起回合时的会话：跨会话/跨格子同时执行时 busy 恒为
@@ -1839,21 +1859,16 @@ export const ConversationPane = memo(function ConversationPane({
   // 上下文占用明细卡（点击 chip 展开，dsh ContextMeter 同款三段构成）。
   const [contextUsageOpen, setContextUsageOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
-  // @ 提及：tokenStart 为输入串中 @ 的下标；Esc 后按 token 记忆“已关闭”，
-  // 继续输入（token 变化）才重新弹出。
-  const [mention, setMention] = useState<{ query: string; tokenStart: number }>();
   const [mentionResults, setMentionResults] = useState<WorkspaceFileSearchEntry[]>([]);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [mentionDismissedToken, setMentionDismissedToken] = useState<string>();
-  // @ 选中的文件引用：与 skill chip 同样的气泡交互，发送时拼回 @路径。
-  const [mentionedFiles, setMentionedFiles] = useState<WorkspaceFileSearchEntry[]>([]);
   // 作品「继续开发」上下文芯片：挂在输入框上方，正文留空给用户输入修改需求，发送时再自动附带精简上下文。
   const [galleryContext, setGalleryContext] = useState<GalleryDevContextChip | undefined>(undefined);
 
   const accessModeMenuRef = useRef<HTMLDivElement>(null);
   const contextUsageRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLFormElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<ComposerInlineEditorHandle>(null);
   const slashMenuRef = useRef<HTMLDivElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
   const questionPanelRef = useRef<HTMLDivElement | null>(null);
@@ -1902,8 +1917,23 @@ export const ConversationPane = memo(function ConversationPane({
   const [activeTurnKey, setActiveTurnKey] = useState<string | undefined>(undefined);
   const activeTurnKeyRef = useRef<string | undefined>(undefined);
   activeTurnKeyRef.current = activeTurnKey;
-  const inputRef = useRef(input);
-  inputRef.current = input;
+  const handleComposerSegmentsChange = useCallback((segments: ComposerSegment[]): void => {
+    composerSegmentsRef.current = segments;
+    setComposerSegments(segments);
+  }, []);
+  const handleActiveTokenChange = useCallback((token: ActiveInlineToken | undefined): void => {
+    setActiveToken((previous) => {
+      if (
+        previous?.kind === token?.kind &&
+        previous?.query === token?.query &&
+        previous?.tokenKey === token?.tokenKey &&
+        previous?.caretAtEnd === token?.caretAtEnd
+      ) {
+        return previous;
+      }
+      return token;
+    });
+  }, []);
   const selectedModel = data.model ? `${data.model.provider}/${data.model.id}` : "";
   const availableModels = useMemo(() => selectableCatalogModels(models).filter((model) => model.configured), [models]);
   const selectedModelOption = availableModels.find((model) => `${model.provider}/${model.id}` === selectedModel);
@@ -1964,10 +1994,13 @@ export const ConversationPane = memo(function ConversationPane({
   // / PendingResponse 的 caption）展示实时耗时；回合结束后在最新一条回复的气泡
   // 下方展示定格值，不再嵌进气泡内容（用户反馈：气泡内不应出现回答耗时/总耗时）。
   const showTurnTimingOnLatest = Boolean(data.turnTiming && !isGenerating);
-  // 工作区缺失时后端把会话标记为只读：发送按钮、Enter 与 textarea 三处都要拦住
+  // 工作区缺失时后端把会话标记为只读：发送按钮、Enter 与输入框三处都要拦住
   // （Enter 走 requestSubmit()，会绕过 disabled 的提交按钮）。
   const readOnlyReason = data.readOnlyReason?.trim() || undefined;
-  const canSubmit = Boolean(!readOnlyReason && data.workspace && (input.trim() || attachments.length > 0 || invocations.length > 0 || mentionedFiles.length > 0 || galleryContext) && data.model);
+  const hasComposerContent = useMemo(() => hasComposerSegmentsContent(composerSegments), [composerSegments]);
+  const hasInvocationChip = useMemo(() => composerSegmentsHaveInvocation(composerSegments), [composerSegments]);
+  const hasCommandChip = useMemo(() => composerSegmentsHaveCommand(composerSegments), [composerSegments]);
+  const canSubmit = Boolean(!readOnlyReason && data.workspace && (hasComposerContent || attachments.length > 0 || galleryContext) && data.model);
   // 只读是“10s 复检”的状态：目录恢复后如果用户正好停在这一格，按 10s 轻量复检
   // （不走会清空全部会话基线的 state.sync；窗口不可见时暂停）。
   useEffect(() => {
@@ -1978,16 +2011,15 @@ export const ConversationPane = memo(function ConversationPane({
     }, 10_000);
     return () => window.clearInterval(timer);
   }, [readOnlyReason, data.sessionId]);
-  const workingLabel = `${title ?? "Pi"}正在努力输出中……`;
+  const workingLabel = title ? `${title}正在努力输出中……` : "CA 正在努力输出中……";
   let composerPlaceholder = "请先打开一个项目";
   if (readOnlyReason) composerPlaceholder = "工作区不可用，当前会话只读";
   else if (data.workspace) {
-    const hasCommandPick = invocations.some((item) => item.kind === "command");
     composerPlaceholder = galleryContext
       ? `输入想对「${galleryContext.title}」做的修改，回车发送…`
-      : invocations.length > 0
-        ? (hasCommandPick ? "输入命令参数（可留空直接发送）" : "输入任务要求")
-        : "让 Pi 检查、修改或运行这个项目，@ 可引用文件";
+      : hasInvocationChip
+        ? (hasCommandChip ? "输入命令参数（可留空直接发送）" : "输入任务要求")
+        : "让 CA 检查、修改或运行这个项目，@ 引用文件，/ 调用技能";
   }
   if (!readOnlyReason && data.workspace && data.busy) composerPlaceholder = "连续输入以排队后续修改";
 
@@ -2020,11 +2052,12 @@ export const ConversationPane = memo(function ConversationPane({
     return [...fixed, ...commands, ...skills];
   }, [resources.commands, resources.skills, data.planMode, data.computerMode, data.teamMode]);
 
-  // 仅当光标前的最后一个 token 是 /xxx（/ 位于行首或空白之后）时才过滤指令——
-  // 「空格 + /」即可重新匹配，与 @ 提及同一套光标规则（不再要求整串以 / 开头）。
+  const slash = activeToken?.kind === "slash" ? activeToken : undefined;
+  const mention = activeToken?.kind === "mention" ? activeToken : undefined;
+
   const slashToken = useMemo(() => {
     if (!slash) return undefined;
-    if (`${slash.tokenStart}:${slash.query}` === slashDismissedToken) return undefined;
+    if (slash.tokenKey === slashDismissedToken) return undefined;
     return `/${slash.query}`.toLowerCase();
   }, [slash, slashDismissedToken]);
 
@@ -2034,20 +2067,20 @@ export const ConversationPane = memo(function ConversationPane({
     const matchedSkills: Array<{ cmd: SlashCommand; rank: number; order: number }> = [];
     slashCommands.forEach((cmd, order) => {
       if (cmd.kind === "skill") {
-        const rank = matchSkillSlashQuery({ name: cmd.skillName, slug: cmd.skillSlug }, slashToken, invocations.length > 0);
+        const rank = matchSkillSlashQuery({ name: cmd.skillName, slug: cmd.skillSlug }, slashToken, hasInvocationChip);
         if (rank !== undefined) matchedSkills.push({ cmd, rank, order });
         return;
       }
       const trigger = cmd.trigger.toLowerCase();
-      // 完全匹配时收起菜单（用户把名字敲完了，Enter 就是直接发）；已挂 chips 时不收起
+      // 完全匹配时收起菜单（用户把名字敲完了，Enter 就是直接发）；已挂芯片时不收起
       // ——否则「已选 Skill 后再敲 /compact」会把指令当参数发给模型。
-      if (trigger.startsWith(slashToken) && (trigger !== slashToken || invocations.length > 0)) {
+      if (trigger.startsWith(slashToken) && (trigger !== slashToken || hasInvocationChip)) {
         nonSkills.push(cmd);
       }
     });
     matchedSkills.sort((left, right) => (left.rank - right.rank) || (left.order - right.order));
     return [...nonSkills, ...matchedSkills.map((item) => item.cmd)];
-  }, [slashToken, slashCommands, invocations.length]);
+  }, [slashToken, slashCommands, hasInvocationChip]);
 
   // 候选框按「会话指令 / 技能」分组渲染；flatIndex 保持键盘导航指向扁平 slashMatches。
   const slashGroups = useMemo(() => {
@@ -2077,12 +2110,6 @@ export const ConversationPane = memo(function ConversationPane({
     setSlashIndex(0);
   }, [slashToken]);
 
-  // /token 与 @token 同款失效清理：输入被外部清空/替换（发送、编辑回填、切会话）后
-  // tokenStart 不再指向 /，菜单必须收起，否则会挂在错误的插入位置上。
-  useEffect(() => {
-    if (slash && (slash.tokenStart >= input.length || input[slash.tokenStart] !== "/")) setSlash(undefined);
-  }, [input, slash]);
-
   // 键盘上下键只移动高亮；菜单可滚动（技能多时超 max-height）时，滚动条必须跟随高亮，
   // 否则激活项会滚出可视区，看起来像「上下键翻不动滚动条」。
   useEffect(() => {
@@ -2091,7 +2118,7 @@ export const ConversationPane = memo(function ConversationPane({
   }, [slashOpen, activeSlashIndex]);
 
   // —— @ 提及工作区文件 ——
-  const mentionToken = mention ? `${mention.tokenStart}:${mention.query}` : "";
+  const mentionToken = mention?.tokenKey ?? "";
   const mentionOpen = Boolean(mention && data.workspace && mentionToken !== mentionDismissedToken && mentionResults.length > 0);
   const activeMentionIndex = Math.min(mentionIndex, mentionResults.length - 1);
 
@@ -2104,12 +2131,6 @@ export const ConversationPane = memo(function ConversationPane({
     if (!mentionOpen) return;
     mentionMenuRef.current?.querySelector<HTMLElement>(".slash-menu-item.active")?.scrollIntoView({ block: "nearest" });
   }, [mentionOpen, activeMentionIndex]);
-
-  // 输入被外部清空/替换（发送、编辑消息回填等）后，失效的 tokenStart 需要清理，
-  // 否则菜单会挂在错误的插入位置上。
-  useEffect(() => {
-    if (mention && (mention.tokenStart >= input.length || input[mention.tokenStart] !== "@")) setMention(undefined);
-  }, [input, mention]);
 
   useEffect(() => {
     const workspace = data.workspace;
@@ -2132,30 +2153,6 @@ export const ConversationPane = memo(function ConversationPane({
   useEffect(() => {
     if (!mention) setMentionResults([]);
   }, [mention]);
-
-  // 输入框随内容增高：换行/折行在绘制前量高，到 CSS 上限后改为内部滚动。
-  useLayoutEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    resizeComposerTextarea(textarea);
-  }, [input, ready]);
-
-  // 宽度变化会改变折行（窗口缩放、侧栏折叠、分屏拖动、chip 增减）：只在宽度
-  // 真变时重算。容差 8px 用来忽略「内部滚动条出现/消失」造成的 ~7px 内容宽度
-  // 变化，否则会形成「改高度 → 滚动条 → ResizeObserver → 再改高度」的自激循环。
-  useEffect(() => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    let width = textarea.getBoundingClientRect().width;
-    const observer = new ResizeObserver((entries) => {
-      const nextWidth = entries[0]?.target.getBoundingClientRect().width ?? textarea.getBoundingClientRect().width;
-      if (Math.abs(nextWidth - width) < 8) return;
-      width = nextWidth;
-      resizeComposerTextarea(textarea);
-    });
-    observer.observe(textarea);
-    return () => observer.disconnect();
-  }, [ready]);
 
   // composer 高度变量写入自己的 parent（每格独立，QuestionPanel 锚定用）。
   useEffect(() => {
@@ -2515,11 +2512,13 @@ export const ConversationPane = memo(function ConversationPane({
     if (previousDraftSessionIdRef.current === sessionId) return;
     const previous = previousDraftSessionIdRef.current;
     previousDraftSessionIdRef.current = sessionId;
-    if (previous !== undefined && draftStore) draftStore.save(previous, inputRef.current);
-    setInput(sessionId !== undefined ? draftStore?.load(sessionId) ?? "" : "");
-    setInvocations([]);
+    if (previous !== undefined && draftStore) draftStore.save(previous, serializeComposerDraft(composerSegmentsRef.current));
+    const nextSegments = deserializeComposerDraft(sessionId !== undefined ? draftStore?.load(sessionId) : undefined);
+    editorRef.current?.setSegments(nextSegments, false);
     setGalleryContext(undefined);
-    setSlash(undefined);
+    setActiveToken(undefined);
+    setSlashDismissedToken(undefined);
+    setMentionDismissedToken(undefined);
     setEditingMessageTimestamp(undefined);
     attachmentsRef.current = [];
     setAttachments([]);
@@ -2532,31 +2531,27 @@ export const ConversationPane = memo(function ConversationPane({
     const store = draftStore;
     const currentSessionId = sessionId;
     return () => {
-      if (store && currentSessionId !== undefined) store.save(currentSessionId, inputRef.current);
+      if (store && currentSessionId !== undefined) store.save(currentSessionId, serializeComposerDraft(composerSegmentsRef.current));
     };
   }, [draftStore, sessionId]);
 
   // 草稿持续落盘（ref 写入，不触发 App 重渲染）。
   useEffect(() => {
-    if (sessionId !== undefined) draftStore?.save(sessionId, input);
-  }, [input, sessionId, draftStore]);
+    if (sessionId !== undefined) draftStore?.save(sessionId, serializeComposerDraft(composerSegments));
+  }, [composerSegments, sessionId, draftStore]);
 
   // 注册 App 层主动写入通道。
   useEffect(() => {
     if (!registerComposerApi) return;
     const focus = (): void => {
       window.setTimeout(() => {
-        const textarea = textareaRef.current;
-        if (!textarea) return;
-        textarea.focus();
-        textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        editorRef.current?.focus(true);
       }, 0);
     };
     const api: PaneComposerApi = {
       focus,
       insertText: (text) => {
-        setInput((current) => current.trim() ? `${current.trim()}\n${text}` : text);
-        setInvocations([]);
+        editorRef.current?.appendTextBlock(text, "\n", true);
         setEditingMessageTimestamp(undefined);
         focus();
       },
@@ -2566,8 +2561,11 @@ export const ConversationPane = memo(function ConversationPane({
         focus();
       },
       selectSkill: (skillName, prompt) => {
-        setInvocations([{ kind: "skill", name: skillName }]);
-        setInput(prompt ?? "");
+        const nextSegments: ComposerSegment[] = [
+          { type: "chip", id: createComposerChipId(), chip: { kind: "skill", name: skillName } },
+          ...(prompt ? [{ type: "text" as const, text: ` ${prompt}` }] : [])
+        ];
+        editorRef.current?.setSegments(nextSegments, true);
         setEditingMessageTimestamp(undefined);
         focus();
       },
@@ -2618,23 +2616,23 @@ export const ConversationPane = memo(function ConversationPane({
 
   async function submit(event: FormEvent): Promise<void> {
     event.preventDefault();
-    // 只读会话的硬拦截：textarea 的 readOnly 与 disabled 的发送按钮都挡不住
+    // 只读会话的硬拦截：输入框的 readOnly 与 disabled 的发送按钮都挡不住
     // Enter 触发的 requestSubmit()（表单提交不检查按钮 disabled）。
     if (readOnlyReason) {
       setSendFailure({ sessionId: paneSessionId, message: readOnlyReason, at: Date.now() });
       return;
     }
-    const text = input.trim();
-    if (!text && attachments.length === 0 && invocations.length === 0 && mentionedFiles.length === 0 && !galleryContext) return;
+    const currentSegments = editorRef.current?.getSegments() ?? composerSegmentsRef.current;
+    const serialized = serializeComposerSegments(currentSegments);
+    if (!serialized.hasContent && attachments.length === 0 && !galleryContext) return;
+    const text = serialized.text;
     // 客户端执行的固定指令：不透传给 Pi（会话层会当噪声），直接发协议命令。
     // /new 在生成中也可用：新会话独立于正在运行的旧会话。
-    if (invocations.length === 0 && !galleryContext && text === "/new") {
+    if (!serialized.hasChips && !galleryContext && text === "/new") {
       try {
         await onNewSession();
-        setInput("");
+        editorRef.current?.setSegments([], false);
         setAttachments([]);
-        setMentionedFiles([]);
-        setInvocations([]);
         setGalleryContext(undefined);
         setEditingMessageTimestamp(undefined);
       } catch (error) {
@@ -2642,11 +2640,11 @@ export const ConversationPane = memo(function ConversationPane({
       }
       return;
     }
-    if (invocations.length === 0 && !galleryContext && (text === "/compact" || text.startsWith("/compact "))) {
+    if (!serialized.hasChips && !galleryContext && (text === "/compact" || text.startsWith("/compact "))) {
       const instructions = text.startsWith("/compact ") ? text.slice("/compact ".length).trim() || undefined : undefined;
       try {
         await window.piDesktop.send({ type: "session.compact", instructions, sessionId: data.sessionId });
-        setInput("");
+        editorRef.current?.setSegments([], false);
         setAttachments([]);
         setGalleryContext(undefined);
         setEditingMessageTimestamp(undefined);
@@ -2655,21 +2653,20 @@ export const ConversationPane = memo(function ConversationPane({
       }
       return;
     }
-    // 没有 chips 时兼容裸输入直达（菜单在完全匹配时会收起）：/skill:名字 要求、
+    // 没有斜杠调用芯片时兼容裸输入直达（菜单在完全匹配时会收起）：/skill:名字 要求、
     // /命令名 参数。Skill 走最长前缀匹配（容忍带空格的技能名与 slug），命令名必须命中已发现列表。
-    const rawSkill = invocations.length === 0 && !galleryContext ? parseRawSkillCommand(text, resources.skills) : undefined;
-    const commandMatch = invocations.length === 0 && !galleryContext ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
+    const rawSkill = serialized.invocations.length === 0 && !galleryContext ? parseRawSkillCommand(text, resources.skills) : undefined;
+    const commandMatch = serialized.invocations.length === 0 && !galleryContext ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
     const rawCommandName = !rawSkill && commandMatch && resources.commands.some((entry) => entry.name === commandMatch[1]) ? commandMatch[1] : undefined;
-    const resolved: SlashInvocation[] = invocations.length > 0
-      ? invocations
+    const resolved: SlashInvocation[] = serialized.invocations.length > 0
+      ? serialized.invocations
       : rawSkill
         ? [{ kind: "skill", name: rawSkill.name }]
         : rawCommandName ? [{ kind: "command", name: rawCommandName }] : [];
-    // @ 提及与「继续开发」作品上下文在发送时拼回完整消息，输入框与气泡只凸显用户自己的需求。
-    const userAndMentions = [text, ...mentionedFiles.map(mentionEntryToken)].filter(Boolean).join("\n\n");
-    const composedText = galleryContext ? composeGalleryDevSubmission(galleryContext.contextBlock, userAndMentions) : userAndMentions;
-    // chips 路径：输入框文字即共享的用户要求/命令参数；裸输入路径：取解析出的参数段。
-    const invocationText = invocations.length > 0 ? composedText : rawSkill?.instructions ?? (commandMatch?.[2]?.trim() || "");
+    // @ 提及与 Skill/命令芯片已按输入顺序内联在 serialized.text 中；仅附带「继续开发」作品上下文块。
+    const composedText = galleryContext ? composeGalleryDevSubmission(galleryContext.contextBlock, text) : text;
+    // 行内芯片路径：带顺序的完整正文直接作为用户要求/命令参数；裸输入路径：取解析出的参数段。
+    const invocationText = serialized.invocations.length > 0 ? composedText : rawSkill?.instructions ?? (commandMatch?.[2]?.trim() || "");
     const sendText = resolved.length > 0 ? invocationText : composedText;
     if (attachments.some((item) => item.kind === "image") && !modelAcceptsImages && !visionFallbackAvailable) { setAttachmentError("当前模型不支持图片输入，请先切换多模态模型，或在设置的模型服务中启用视觉识别"); return; }
     // 生成中回车不丢弃输入：进入输入框上方的待发送队列，默认在本轮回复
@@ -2678,10 +2675,8 @@ export const ConversationPane = memo(function ConversationPane({
       if (editingMessageTimestamp !== undefined) return; // 编辑重发要求会话空闲，不排队
       try {
         await window.piDesktop.send({ type: "session.queue.add", text: sendText, invocations: resolved.length > 0 ? resolved : undefined, attachments, sessionId: data.sessionId });
-        setInput("");
-        setInvocations([]);
+        editorRef.current?.setSegments([], false);
         setAttachments([]);
-        setMentionedFiles([]);
         setGalleryContext(undefined);
       } catch (error) {
         setAttachmentError(error instanceof Error ? error.message : "消息排队失败");
@@ -2698,12 +2693,12 @@ export const ConversationPane = memo(function ConversationPane({
       } else {
         await window.piDesktop.send({ type: "session.prompt", text: composedText, attachments, sessionId: data.sessionId });
       }
-      setInput("");
-      setInvocations([]);
+      editorRef.current?.setSegments([], false);
       setAttachments([]);
-      setMentionedFiles([]);
       setGalleryContext(undefined);
-      setSlash(undefined);
+      setActiveToken(undefined);
+      setSlashDismissedToken(undefined);
+      setMentionDismissedToken(undefined);
       setEditingMessageTimestamp(undefined);
     } catch (error) {
       setLocalTurn(undefined);
@@ -2743,6 +2738,7 @@ export const ConversationPane = memo(function ConversationPane({
       size: 0
     }));
     const parsedGallery = parseGalleryDevMessage(clean);
+    let bodyForEditor = clean;
     if (parsedGallery) {
       const kindMatch = /\((file|server|panel)\)|（(file|server|panel)）/u.exec(parsedGallery.kind ?? "");
       const restoredKind = (kindMatch?.[1] ?? kindMatch?.[2] ?? "file") as "file" | "server" | "panel";
@@ -2753,30 +2749,29 @@ export const ConversationPane = memo(function ConversationPane({
         entry: parsedGallery.entry ?? ".",
         contextBlock: parsedGallery.contextBlock
       });
-      setInput(parsedGallery.note);
+      bodyForEditor = parsedGallery.note;
     } else {
       setGalleryContext(undefined);
-      setInput(clean);
     }
-    setInvocations(message.invocations ?? []);
+    editorRef.current?.setSegments(messageToComposerSegments(bodyForEditor, message.invocations), true);
     attachmentsRef.current = restoredAttachments;
     setAttachments(restoredAttachments);
-    setMentionedFiles([]);
     setEditingMessageTimestamp(message.timestamp);
     onActionError(undefined);
-    window.setTimeout(() => textareaRef.current?.focus(), 0);
+    window.setTimeout(() => editorRef.current?.focus(true), 0);
   }, [onActionError]);
 
-  /** 编辑排队消息：文本回填输入框（剥离调用 marker 与文件附件提示词），同时从队列移除。 */
+  /** 编辑排队消息：文本与行内芯片回填输入框（剥离调用 marker 与文件附件提示词），同时从队列移除。 */
   function editQueuedMessage(item: QueuedMessage): void {
     const formatted = formatQueuedMessageDisplay(item.text);
-    setInput(formatted.text);
-    setInvocations([]);
+    const restoredInvocations: SlashInvocation[] = formatted.invocationNames.map((label) => (
+      label.startsWith("/") ? { kind: "command", name: label.slice(1) } : { kind: "skill", name: label }
+    ));
+    editorRef.current?.setSegments(messageToComposerSegments(formatted.text, restoredInvocations), true);
     setAttachments([]);
-    setMentionedFiles([]);
     setEditingMessageTimestamp(undefined);
     removeQueuedMessage(item);
-    window.setTimeout(() => textareaRef.current?.focus(), 0);
+    window.setTimeout(() => editorRef.current?.focus(true), 0);
   }
 
   /** 立即发送：升级为 steering，AI 在当前回合下一次模型调用前就能读到，不打断正在执行的工具。 */
@@ -2837,7 +2832,7 @@ export const ConversationPane = memo(function ConversationPane({
     void window.piDesktop.send({ type: "session.abort", sessionId: data.sessionId }).catch((error) => {
       onActionError(error instanceof Error ? error.message : "停止失败");
     });
-    if (pending.length > 0) setInput((current) => current.trim() ? `${current}\n\n${pending.map((item) => item.text).join("\n\n")}` : pending.map((item) => item.text).join("\n\n"));
+    if (pending.length > 0) editorRef.current?.appendTextBlock(pending.map((item) => item.text).join("\n\n"), "\n\n", false);
   }
 
   // Latest data ref so regenerateMessage keeps a stable identity instead of
@@ -2966,7 +2961,7 @@ export const ConversationPane = memo(function ConversationPane({
     mergeIncomingAttachments(imported, errors.join("；"));
   }
 
-  function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
+  function handlePaste(event: React.ClipboardEvent<HTMLDivElement>): void {
     const files = Array.from(event.clipboardData.files);
     // 部分来源的图片只出现在 items 里（files 为空），用 getAsFile 补齐。
     const pastedFiles = files.length ? files : Array.from(event.clipboardData.items)
@@ -3002,111 +2997,52 @@ export const ConversationPane = memo(function ConversationPane({
     void addLocalFiles(event.dataTransfer.files);
   }
 
-  /** 把已选项加入 chips（同 kind+name 不重复：共享同一段文本，重复挂没有意义）。 */
-  function addInvocation(invocation: SlashInvocation): void {
-    setInvocations((current) => current.some((item) => item.kind === invocation.kind && item.name === invocation.name) ? current : [...current, invocation]);
-    window.setTimeout(() => textareaRef.current?.focus(), 0);
-  }
-
-  /** 摘除输入框里的当前 /token，保留其余文本（与 @ 引用同一交互），返回摘除后的光标位置。 */
-  function consumeSlashToken(): void {
-    const token = slash;
-    setSlash(undefined);
-    setSlashDismissedToken(undefined);
-    setSlashIndex(0);
-    if (!token) return;
-    const start = token.tokenStart;
-    const end = start + 1 + token.query.length;
-    setInput((current) => `${current.slice(0, start)}${current.slice(end)}`);
-    window.setTimeout(() => {
-      const textarea = textareaRef.current;
-      if (!textarea) return;
-      textarea.focus();
-      textarea.setSelectionRange(start, start);
-    }, 0);
-  }
-
   function applySlashCommand(command: SlashCommand): void {
     setEditingMessageTimestamp(undefined);
-    consumeSlashToken();
+    setSlashDismissedToken(undefined);
+    setSlashIndex(0);
     if (command.kind === "skill") {
-      addInvocation({ kind: "skill", name: command.skillName });
+      editorRef.current?.replaceActiveTokenWithChip("slash", { kind: "skill", name: command.skillName });
       return;
     }
     if (command.kind === "custom") {
-      addInvocation({ kind: "command", name: command.commandName });
+      editorRef.current?.replaceActiveTokenWithChip("slash", { kind: "command", name: command.commandName });
       return;
     }
     if (command.kind === "new") {
-      setInvocations([]);
-      setInput("");
+      editorRef.current?.setSegments([], false);
       setAttachments([]);
-      setMentionedFiles([]);
+      setGalleryContext(undefined);
       void onNewSession();
       return;
     }
+    editorRef.current?.replaceActiveTokenWithText("slash", "");
     if (data.busy) return;
-    // 会话级固定指令立即执行：已挂的 chips 与输入框其余内容不受影响。
+    // 会话级固定指令立即执行：输入框内已有的文字与行内芯片不受影响。
     void window.piDesktop.send({ ...command.command, sessionId: data.sessionId }).catch((error) => {
       onActionError(error instanceof Error ? error.message : "指令执行失败");
     });
   }
 
-  /** 从光标位置反推 @token 与 /token：两者都必须位于行首或空白之后（@ 防误伤
-   *  邮箱类文本，/ 让「空格 + /」就能重新匹配，已选项不再是阻塞条件）。 */
-  function updateComposerTokensFromCaret(target: HTMLTextAreaElement): void {
-    const caret = target.selectionStart ?? 0;
-    const before = target.value.slice(0, caret);
-    const mentionMatch = /(?:^|\s)@([^\s@]*)$/u.exec(before);
-    setMention(mentionMatch ? { query: mentionMatch[1]!, tokenStart: caret - mentionMatch[1]!.length - 1 } : undefined);
-    const slashMatch = /(?:^|\s)\/([^\s]*)$/u.exec(before);
-    setSlash(slashMatch ? { query: slashMatch[1]!, tokenStart: caret - slashMatch[1]!.length - 1 } : undefined);
-  }
-
-  function pickMentionChip(entry: WorkspaceFileSearchEntry): void {
-    const textarea = textareaRef.current;
-    if (!textarea || !mention) return;
-    const caret = textarea.selectionStart ?? input.length;
-    if (caret < mention.tokenStart || input[mention.tokenStart] !== "@") return;
-    // 文件或显式引用的目录：从文本中摘除整个 @token，转为输入框内的引用 chip；
-    // 发送时再把 @相对路径（目录带末尾 /）拼回 prompt，文本里不留痕迹。
-    const nextValue = `${input.slice(0, mention.tokenStart)}${input.slice(caret)}`;
-    setInput(nextValue);
-    setMentionedFiles((current) => current.some((item) => item.relativePath === entry.relativePath && item.kind === entry.kind) ? current : [...current, entry]);
-    setMention(undefined);
-    requestAnimationFrame(() => {
-      textarea.focus();
-      textarea.setSelectionRange(mention.tokenStart, mention.tokenStart);
-    });
-  }
-
   function drillIntoMentionDirectory(entry: WorkspaceFileSearchEntry): void {
-    const textarea = textareaRef.current;
-    if (!textarea || !mention || entry.kind !== "directory") return;
-    const caret = textarea.selectionStart ?? input.length;
-    if (caret < mention.tokenStart || input[mention.tokenStart] !== "@") return;
-    // 二级钻取：保留前导 @ 并以 / 结尾，菜单继续列出子级文件/目录，直到最终选为 chip。
+    if (!mention || entry.kind !== "directory") return;
+    // 二级钻取：就地替换为 @目录/ 文本，菜单继续列出子级文件/目录，直到最终选为行内芯片。
     const query = `${entry.relativePath.replace(/\/+$/u, "")}/`;
-    const insert = `@${query}`;
-    const nextValue = `${input.slice(0, mention.tokenStart)}${insert}${input.slice(caret)}`;
-    const nextCaret = mention.tokenStart + insert.length;
-    setInput(nextValue);
-    requestAnimationFrame(() => {
-      textarea.focus();
-      textarea.setSelectionRange(nextCaret, nextCaret);
-    });
-    setMention({ query, tokenStart: mention.tokenStart });
+    setMentionDismissedToken(undefined);
+    editorRef.current?.replaceActiveTokenWithText("mention", `@${query}`);
   }
 
   function applyMention(entry: WorkspaceFileSearchEntry): void {
-    // 默认选择（点击行 / Enter / Tab）无论文件还是文件夹都直接转为输入框内的引用 chip；
+    // 默认选择（点击行 / Enter / Tab）无论文件还是文件夹都直接就地转为行内芯片；
     // 若要继续进入目录挑子文件，可点右侧「进入」或按 → 键。
-    pickMentionChip(entry);
+    setMentionDismissedToken(undefined);
+    editorRef.current?.replaceActiveTokenWithChip("mention", composerChipFromMention(entry));
   }
 
-  function handleComposerKey(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
+  function handleComposerKey(event: React.KeyboardEvent<HTMLDivElement>): void {
     // IME 组合期（拼音候选、回车上屏）不劫持按键，避免选词被菜单吞掉。
-    if (mentionOpen && !event.nativeEvent.isComposing) {
+    if (event.nativeEvent?.isComposing) return;
+    if (mentionOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
         setMentionIndex((current) => (current + 1) % mentionResults.length);
@@ -3119,15 +3055,7 @@ export const ConversationPane = memo(function ConversationPane({
       }
       if (event.key === "ArrowRight") {
         const selected = mentionResults[activeMentionIndex];
-        const textarea = textareaRef.current;
-        const caretStart = textarea?.selectionStart ?? -1;
-        const caretEnd = textarea?.selectionEnd ?? -1;
-        if (
-          selected?.kind === "directory" &&
-          mention &&
-          caretStart === caretEnd &&
-          caretStart === mention.tokenStart + 1 + mention.query.length
-        ) {
+        if (selected?.kind === "directory" && mention?.caretAtEnd) {
           event.preventDefault();
           drillIntoMentionDirectory(selected);
           return;
@@ -3165,13 +3093,9 @@ export const ConversationPane = memo(function ConversationPane({
       if (event.key === "Escape") {
         event.preventDefault();
         // 与 @ 提及同款：只收起菜单并记住本 token，不动输入内容。
-        setSlashDismissedToken(slash ? `${slash.tokenStart}:${slash.query}` : undefined);
+        setSlashDismissedToken(slash?.tokenKey);
         return;
       }
-    }
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      event.currentTarget.form?.requestSubmit();
     }
   }
 
@@ -3254,10 +3178,9 @@ export const ConversationPane = memo(function ConversationPane({
     return () => root.removeAttribute("data-ui-attachments");
   }, [focused, attachments.length]);
 
-  /** 气泡内 HTML 动作回填：文本追加进本格草稿，已选斜杠调用/编辑态复位。 */
+  /** 气泡内 HTML 动作回填：文本追加进本格草稿，编辑态复位。 */
   const handleHtmlAction = useCallback((text: string): void => {
-    setInput((current) => current.trim() ? `${current.trim()}\n${text}` : text);
-    setInvocations([]);
+    editorRef.current?.appendTextBlock(text, "\n", true);
     setEditingMessageTimestamp(undefined);
     onActionError(undefined);
   }, [onActionError]);
@@ -3386,8 +3309,7 @@ export const ConversationPane = memo(function ConversationPane({
                   type="button"
                   className="landing-quick-card"
                   onClick={() => {
-                    setInput(item.prompt);
-                    window.requestAnimationFrame(() => textareaRef.current?.focus());
+                    editorRef.current?.setSegments([{ type: "text", text: item.prompt }], true);
                   }}
                 >
                   <strong>{item.title}</strong>
@@ -3555,6 +3477,7 @@ export const ConversationPane = memo(function ConversationPane({
                     key={`${cmd.kind}:${cmd.trigger}`}
                     className={`slash-menu-item${flatIndex === activeSlashIndex ? " active" : ""}`}
                     disabled={cmd.kind === "command" && data.busy}
+                    onMouseDown={(event) => event.preventDefault()}
                     onMouseEnter={() => setSlashIndex(flatIndex)}
                     onClick={() => applySlashCommand(cmd)}
                   >
@@ -3580,6 +3503,7 @@ export const ConversationPane = memo(function ConversationPane({
                   role="option"
                   aria-selected={index === activeMentionIndex}
                   className={`slash-menu-item${index === activeMentionIndex ? " active" : ""}`}
+                  onMouseDown={(event) => event.preventDefault()}
                   onClick={() => applyMention(entry)}
                 >
                   <span className="slash-menu-icon">{entry.kind === "directory" ? <Folder size={14} className="mention-folder-icon" /> : <File size={14} />}</span>
@@ -3591,6 +3515,7 @@ export const ConversationPane = memo(function ConversationPane({
                     className="mention-folder-enter"
                     title="进入目录选择子文件（或按 →）"
                     aria-label={`进入目录 ${entry.relativePath}`}
+                    onMouseDown={(event) => event.preventDefault()}
                     onClick={(event) => {
                       event.stopPropagation();
                       drillIntoMentionDirectory(entry);
@@ -3606,68 +3531,36 @@ export const ConversationPane = memo(function ConversationPane({
         )}
 
         <div className="composer-input-row" data-composer-zone="input">
-          {(invocations.length > 0 || mentionedFiles.length > 0 || galleryContext) && (
+          {galleryContext && (
             <div className="composer-chips-tray">
-              {galleryContext && (
-                <span
-                  className="composer-skill-chip is-gallery"
-                  data-chip="gallery-context"
-                  title={`继续开发：${galleryContext.title}（${GALLERY_KIND_LABELS[galleryContext.kind]} · ${galleryContext.entry}${galleryContext.appId ? ` · ID ${galleryContext.appId}` : ""}）\n发送时自动附带精简作品上下文`}
-                >
-                  <Hammer size={12} />
-                  <strong>作品 · {galleryContext.title}</strong>
-                  <button
-                    type="button"
-                    title="移除作品上下文"
-                    aria-label={`移除作品上下文 ${galleryContext.title}`}
-                    onClick={() => setGalleryContext(undefined)}
-                  ><X size={12} /></button>
-                </span>
-              )}
-              {invocations.map((item) => (
-                <span className={`composer-skill-chip is-${item.kind}`} key={`${item.kind}:${item.name}`}>
-                  {item.kind === "skill" ? <Puzzle size={12} /> : <Zap size={12} />}
-                  <strong>{item.kind === "skill" ? item.name : `/${item.name}`}</strong>
-                  <button
-                    type="button"
-                    title={item.kind === "skill" ? "取消 Skill" : "取消命令"}
-                    aria-label={item.kind === "skill" ? `取消 Skill ${item.name}` : `取消命令 ${item.name}`}
-                    onClick={() => setInvocations((current) => current.filter((entry) => !(entry.kind === item.kind && entry.name === item.name)))}
-                  ><X size={12} /></button>
-                </span>
-              ))}
-              {mentionedFiles.length > 0 && (
-                <span className="composer-mention-chips">
-                  {mentionedFiles.map((entry) => {
-                    const isFolder = entry.kind === "directory";
-                    return (
-                      <span
-                        className={`composer-skill-chip is-mention${isFolder ? " is-folder" : ""}`}
-                        key={`${entry.kind}:${entry.relativePath}`}
-                        title={isFolder ? `${entry.relativePath}/` : entry.relativePath}
-                      >
-                        {isFolder ? <Folder size={13} className="mention-folder-icon" /> : <FileTypeIcon path={entry.relativePath} size={13} />}
-                        <strong>{isFolder ? `${entry.name}/` : entry.name}</strong>
-                        <button type="button" title="移除引用" aria-label={`移除引用 ${entry.relativePath}`} onClick={() => setMentionedFiles((current) => current.filter((item) => !(item.relativePath === entry.relativePath && item.kind === entry.kind)))}><X size={12} /></button>
-                      </span>
-                    );
-                  })}
-                </span>
-              )}
+              <span
+                className="composer-skill-chip is-gallery"
+                data-chip="gallery-context"
+                title={`继续开发：${galleryContext.title}（${GALLERY_KIND_LABELS[galleryContext.kind]} · ${galleryContext.entry}${galleryContext.appId ? ` · ID ${galleryContext.appId}` : ""}）\n发送时自动附带精简作品上下文`}
+              >
+                <Hammer size={12} />
+                <strong>作品 · {galleryContext.title}</strong>
+                <button
+                  type="button"
+                  title="移除作品上下文"
+                  aria-label={`移除作品上下文 ${galleryContext.title}`}
+                  onClick={() => setGalleryContext(undefined)}
+                ><X size={12} /></button>
+              </span>
             </div>
           )}
-          <textarea
-            ref={textareaRef}
-            value={input}
-            rows={1}
+          <ComposerInlineEditor
+            ref={editorRef}
+            initialSegments={initialSegments}
+            placeholder={composerPlaceholder}
             disabled={!data.workspace}
             readOnly={Boolean(readOnlyReason)}
             title={readOnlyReason}
-            placeholder={composerPlaceholder}
+            onSegmentsChange={handleComposerSegmentsChange}
+            onActiveTokenChange={handleActiveTokenChange}
             onKeyDown={handleComposerKey}
             onPaste={handlePaste}
-            onChange={(event) => { setInput(event.target.value); updateComposerTokensFromCaret(event.target); }}
-            onSelect={(event) => updateComposerTokensFromCaret(event.currentTarget)}
+            onSubmitRequest={() => composerRef.current?.requestSubmit()}
           />
         </div>
         <div className="composer-footer" data-composer-zone="footer">

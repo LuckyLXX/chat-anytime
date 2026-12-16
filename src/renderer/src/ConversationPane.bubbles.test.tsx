@@ -168,7 +168,7 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     expect(targets).toEqual(["…/src/ConversationPane.tsx", "npm test"]);
   });
 
-  it("用户消息里的 @文件夹/ 引用渲染为文件夹 chip，点击在资源管理器中打开", () => {
+  it("用户消息里的 @文件夹/ 引用按原位行内渲染为文件夹 chip，点击在资源管理器中打开", () => {
     const revealInExplorer = vi.fn().mockResolvedValue(undefined);
     const onOpenFile = vi.fn();
     (globalThis as unknown as { piDesktop?: unknown }).piDesktop = { revealInExplorer };
@@ -181,17 +181,44 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     };
     renderMessage(message, { onOpenFile, workspace: "D:/repo" });
 
-    const chip = container.querySelector<HTMLButtonElement>(".msg-chip.is-mention.is-folder");
+    const userText = container.querySelector(".user-text");
+    const chip = userText?.querySelector<HTMLButtonElement>(".msg-chip.is-mention.is-folder.is-inline");
     expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe("main/");
-    expect(container.querySelector(".user-text")?.textContent).toBe("帮我检查一下 目录");
+    expect(userText?.textContent).toBe("帮我检查一下 main/ 目录");
 
     act(() => { chip?.click(); });
     expect(revealInExplorer).toHaveBeenCalledWith("D:/repo", "src/main");
     expect(onOpenFile).not.toHaveBeenCalled();
   });
 
-  it("输入框 @ 选择文件夹直接转为文件夹 chip，点「进入」才展开 @目录/ 子级", async () => {
+  it("用户消息里混合 @文件 与 Skill 调用按输入顺序在正文中行内渲染，不堆到气泡顶部", () => {
+    const onOpenFile = vi.fn();
+    const message: ChatMessage = {
+      id: "u-ordered",
+      uuid: "u-ordered",
+      role: "user",
+      timestamp: 1000,
+      invocations: [{ kind: "skill", name: "design-taste" }],
+      blocks: [{ type: "text", text: "将 @src/app.ts ，使用 Skill「design-taste」 进行编辑" }]
+    };
+    renderMessage(message, { onOpenFile, workspace: "D:/repo" });
+
+    expect(container.querySelector(".message-user-chips")).toBeNull();
+    const userText = container.querySelector(".user-text");
+    expect(userText?.textContent).toBe("将 app.ts ，使用 design-taste 进行编辑");
+    const chips = [...(userText?.querySelectorAll(".msg-chip.is-inline") ?? [])];
+    expect(chips).toHaveLength(2);
+    expect(chips[0]?.classList.contains("is-mention")).toBe(true);
+    expect(chips[0]?.textContent).toBe("app.ts");
+    expect(chips[1]?.classList.contains("is-skill")).toBe(true);
+    expect(chips[1]?.textContent).toBe("design-taste");
+
+    act(() => { (chips[0] as HTMLButtonElement).click(); });
+    expect(onOpenFile).toHaveBeenCalledWith("src/app.ts", "D:/repo");
+  });
+
+  it("输入框 @ 选择文件夹就地转为行内文件夹 chip，点「进入」才展开 @目录/ 子级", async () => {
     const host = globalThis as unknown as { ResizeObserver?: unknown; IntersectionObserver?: unknown; window: unknown; piDesktop?: unknown };
     host.ResizeObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} };
     host.IntersectionObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} takeRecords(): unknown[] { return []; } };
@@ -238,12 +265,10 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
       );
     });
 
-    const textarea = container.querySelector<HTMLTextAreaElement>("textarea")!;
+    const editor = container.querySelector<HTMLDivElement>('[data-composer-input="true"]')!;
     await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
-      setter.call(textarea, "请分析 @doc");
-      textarea.setSelectionRange(9, 9);
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      editor.textContent = "请分析 @doc";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
       await new Promise((r) => setTimeout(r, 150));
     });
 
@@ -257,16 +282,16 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
       enterBtn?.click();
       await new Promise((r) => setTimeout(r, 150));
     });
-    expect(textarea.value).toBe("请分析 @docs/");
+    expect(editor.textContent).toBe("请分析 @docs/");
 
-    // 点击目录选项本身：直接转为文件夹 chip，清掉文本里的 @docs/，并在提交时带上 @docs/
+    // 点击目录选项本身：就地转为行内文件夹 chip，不在文字上方单独建托盘
     const drilledOption = container.querySelector<HTMLButtonElement>(".mention-menu [role='option']");
     expect(drilledOption?.textContent).toContain("docs/");
     act(() => { drilledOption?.click(); });
 
-    const chip = container.querySelector(".composer-skill-chip.is-mention.is-folder");
+    expect(container.querySelector(".composer-chips-tray")).toBeNull();
+    const chip = editor.querySelector(".composer-skill-chip.composer-inline-chip.is-mention.is-folder");
     expect(chip?.textContent).toContain("docs/");
-    expect(textarea.value).toBe("请分析 ");
 
     const form = container.querySelector<HTMLFormElement>("form.composer")!;
     await act(async () => {
@@ -274,7 +299,222 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     });
     expect(send).toHaveBeenCalledWith(expect.objectContaining({
       type: "session.prompt",
-      text: "请分析\n\n@docs/"
+      text: "请分析 @docs/"
+    }));
+  });
+
+  it("输入框按顺序混排 @文件 与 /skill，提交给 AI 的正文与调用列表保持严格顺序", async () => {
+    const host = globalThis as unknown as { ResizeObserver?: unknown; IntersectionObserver?: unknown; window: unknown; piDesktop?: unknown };
+    host.ResizeObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} };
+    host.IntersectionObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} takeRecords(): unknown[] { return []; } };
+    host.window ??= host;
+    const send = vi.fn().mockResolvedValue(undefined);
+    const searchEntries: WorkspaceFileSearchEntry[] = [{ name: "app.ts", relativePath: "src/app.ts", kind: "file" }];
+    host.piDesktop = {
+      send,
+      onRuntimeMessage: () => () => undefined,
+      searchWorkspaceFiles: vi.fn().mockResolvedValue({ entries: searchEntries })
+    };
+
+    const snapshot: RuntimeSnapshot = {
+      agentId: "default",
+      agentName: "默认助手",
+      thinkingLevel: "medium",
+      busy: false,
+      status: "",
+      sessionId: "s-ordered",
+      workspace: "D:/repo",
+      model: { provider: "openai", id: "gpt-4o" },
+      messages: [],
+      executions: [],
+      queuedMessages: [],
+      backgroundProcesses: [],
+      sessions: [],
+      recentWorkspaces: []
+    };
+    useDesktopStore.setState({
+      ready: true,
+      snapshot,
+      paneStates: {},
+      parkedPanels: {},
+      error: undefined,
+      commandError: undefined,
+      resources: {
+        ...useDesktopStore.getState().resources,
+        skills: [{
+          id: "skill:design-taste",
+          name: "design-taste",
+          slug: "design-taste",
+          description: "页面视觉美化",
+          source: "global",
+          scope: "global",
+          filePath: "/skills/design-taste/SKILL.md",
+          defaultEnabled: true,
+          enabled: true,
+          toggleable: true,
+          disableModelInvocation: false
+        }],
+        commands: []
+      }
+    });
+
+    act(() => {
+      root.render(
+        <ConversationPane
+          sessionId="s-ordered"
+          focused
+          onNewSession={noop}
+          onOpenArtifact={noop}
+          onOpenFile={noop}
+          onOpenDiff={noop}
+          onOpenPlanDetail={noop}
+          onOpenMemoryTopic={noop}
+          onActionError={noop}
+        />
+      );
+    });
+
+    const editor = container.querySelector<HTMLDivElement>('[data-composer-input="true"]')!;
+
+    // 1. 输入「将 @app」并选中 src/app.ts
+    await act(async () => {
+      editor.textContent = "将 @app";
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 150));
+    });
+    const mentionOption = container.querySelector<HTMLButtonElement>(".mention-menu [role='option']");
+    expect(mentionOption?.textContent).toContain("app.ts");
+    act(() => { mentionOption?.click(); });
+
+    // 2. 在芯片后继续输入「，使用 /design」并选中 design-taste
+    await act(async () => {
+      const tail = document.createTextNode("，使用 /design");
+      editor.appendChild(tail);
+      const sel = document.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.setStart(tail, tail.data.length);
+        range.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const slashOption = container.querySelector<HTMLButtonElement>(".slash-menu [role='option']");
+    expect(slashOption?.textContent).toContain("design-taste");
+    act(() => { slashOption?.click(); });
+
+    // 3. 继续输入「进行编辑」
+    await act(async () => {
+      const endText = document.createTextNode("进行编辑");
+      editor.appendChild(endText);
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // 验证：角标都在输入框内部按顺序排列，上方没有托盘
+    expect(container.querySelector(".composer-chips-tray")).toBeNull();
+    const inlineChips = [...editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"]')];
+    expect(inlineChips.map((el) => `${el.dataset.chipKind}:${el.dataset.chipName}`)).toEqual([
+      "mention:app.ts",
+      "skill:design-taste"
+    ]);
+
+    // 4. 提交并校验发给后端的正文严格保持顺序
+    const form = container.querySelector<HTMLFormElement>("form.composer")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "session.invoke",
+      invocations: [{ kind: "skill", name: "design-taste" }],
+      text: "将 @src/app.ts ，使用 Skill「design-taste」 进行编辑"
+    }));
+  });
+
+  it("点击行内芯片 × 移除单个芯片，点击历史消息「重新编辑」按原顺序回填行内芯片", async () => {
+    const host = globalThis as unknown as { ResizeObserver?: unknown; IntersectionObserver?: unknown; window: unknown; piDesktop?: unknown };
+    host.ResizeObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} };
+    host.IntersectionObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} takeRecords(): unknown[] { return []; } };
+    host.window ??= host;
+    const send = vi.fn().mockResolvedValue(undefined);
+    host.piDesktop = {
+      send,
+      onRuntimeMessage: () => () => undefined,
+      searchWorkspaceFiles: vi.fn().mockResolvedValue({ entries: [] })
+    };
+
+    const snapshot: RuntimeSnapshot = {
+      agentId: "default",
+      agentName: "默认助手",
+      thinkingLevel: "medium",
+      busy: false,
+      status: "",
+      sessionId: "s-edit",
+      workspace: "D:/repo",
+      model: { provider: "openai", id: "gpt-4o" },
+      messages: [{
+        id: "u-edit",
+        uuid: "u-edit",
+        role: "user",
+        timestamp: 1234,
+        invocations: [{ kind: "skill", name: "design-taste" }],
+        blocks: [{ type: "text", text: "将 @src/app.ts ，使用 Skill「design-taste」 进行编辑" }]
+      }],
+      executions: [],
+      queuedMessages: [],
+      backgroundProcesses: [],
+      sessions: [],
+      recentWorkspaces: []
+    };
+    useDesktopStore.setState({ ready: true, snapshot, paneStates: {}, parkedPanels: {}, error: undefined, commandError: undefined });
+
+    act(() => {
+      root.render(
+        <ConversationPane
+          sessionId="s-edit"
+          focused
+          onNewSession={noop}
+          onOpenArtifact={noop}
+          onOpenFile={noop}
+          onOpenDiff={noop}
+          onOpenPlanDetail={noop}
+          onOpenMemoryTopic={noop}
+          onActionError={noop}
+        />
+      );
+    });
+
+    // 点击「重新编辑」：两个芯片按原顺序回到输入框里
+    const editBtn = container.querySelector<HTMLButtonElement>('.message-user [data-control="edit"]');
+    expect(editBtn).not.toBeNull();
+    act(() => { editBtn?.click(); });
+
+    const editor = container.querySelector<HTMLDivElement>('[data-composer-input="true"]')!;
+    const chipsBefore = [...editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"]')];
+    expect(chipsBefore.map((el) => `${el.dataset.chipKind}:${el.dataset.chipName}`)).toEqual([
+      "mention:app.ts",
+      "skill:design-taste"
+    ]);
+
+    // 点击第一个芯片（app.ts）的移除按钮 ×，仅移除它，保留后面的 design-taste 与正文
+    const removeFirst = chipsBefore[0]?.querySelector<HTMLButtonElement>('[data-chip-remove="true"]');
+    expect(removeFirst).not.toBeNull();
+    act(() => { removeFirst?.click(); });
+
+    const chipsAfter = [...editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"]')];
+    expect(chipsAfter.map((el) => `${el.dataset.chipKind}:${el.dataset.chipName}`)).toEqual([
+      "skill:design-taste"
+    ]);
+
+    const form = container.querySelector<HTMLFormElement>("form.composer")!;
+    await act(async () => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({
+      type: "session.regenerate",
+      timestamp: 1234,
+      invocations: [{ kind: "skill", name: "design-taste" }],
+      text: "将  ，使用 Skill「design-taste」 进行编辑"
     }));
   });
 });
