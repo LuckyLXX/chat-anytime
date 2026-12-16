@@ -2,14 +2,20 @@ import { existsSync, mkdirSync, openSync, readSync, readdirSync, rmSync, closeSy
 import { basename, join } from "node:path";
 import {
   compareVersions,
+  getMissingRuntimeComponents,
   normalizeIntranetUpdateSettings,
   normalizePkgStoreBaseUrl,
+  RUNTIME_COMPONENT_IDS,
+  RUNTIME_COMPONENT_LABELS,
   selectLatestAppRelease,
+  selectLatestRuntimeComponentReleases,
   selectLatestRuntimeRelease,
   type IntranetUpdateCommand,
   type IntranetUpdateNotice,
   type IntranetUpdateSettings,
   type IntranetUpdateState,
+  type PkgStoreItem,
+  type RuntimeComponentId,
   type RuntimeEnvironmentStatus,
   type RuntimePackRuntimeBridge
 } from "../shared/intranet-update.js";
@@ -229,7 +235,7 @@ export class IntranetUpdaterController {
   }
 
   /** 主进程命令路由入口；返回 true 表示命令已消费。 */
-  handleCommand(command: { type: string }): boolean {
+  handleCommand(command: IntranetUpdateCommand | { type: string }): boolean {
     if (!command.type.startsWith("intranet-update.")) return false;
     const typed = command as IntranetUpdateCommand;
     switch (typed.type) {
@@ -255,7 +261,7 @@ export class IntranetUpdaterController {
         void this.installAppUpdate(typed.silent !== false);
         return true;
       case "intranet-update.runtime.download":
-        void this.downloadAndInstallRuntimePack(typed.requestId);
+        void this.downloadAndInstallRuntimePack(typed.requestId, typed.components);
         return true;
       case "intranet-update.runtime.cancel":
         this.cancelRuntimeDownload();
@@ -267,7 +273,7 @@ export class IntranetUpdaterController {
         void this.probeEnvironment(typed.requestId);
         return true;
       case "intranet-update.runtime.remove":
-        void this.removeRuntimePack(typed.requestId);
+        void this.removeRuntimePack(typed.requestId, typed.component);
         return true;
       case "intranet-update.runtime.open-dir":
         void this.openRuntimeDir();
@@ -281,6 +287,16 @@ export class IntranetUpdaterController {
   }
 
   private cloneState(): IntranetUpdateState {
+    const clonedActiveComponents = this.state.runtime.env.activeComponents
+      ? Object.fromEntries(
+          Object.entries(this.state.runtime.env.activeComponents).map(([k, v]) => [k, v ? { ...v } : v])
+        )
+      : undefined;
+    const clonedComponentLatest = this.state.runtime.componentLatest
+      ? Object.fromEntries(
+          Object.entries(this.state.runtime.componentLatest).map(([k, v]) => [k, v ? { ...v } : v])
+        )
+      : undefined;
     return {
       ...this.state,
       config: { ...this.state.config },
@@ -290,6 +306,7 @@ export class IntranetUpdaterController {
         env: {
           ...this.state.runtime.env,
           ...(this.state.runtime.env.components ? { components: { ...this.state.runtime.env.components } } : {}),
+          ...(clonedActiveComponents ? { activeComponents: clonedActiveComponents } : {}),
           tools: {
             git: { ...this.state.runtime.env.tools.git },
             bash: { ...this.state.runtime.env.tools.bash },
@@ -299,7 +316,9 @@ export class IntranetUpdaterController {
             npm: { ...this.state.runtime.env.tools.npm }
           }
         },
-        ...(this.state.runtime.latest ? { latest: { ...this.state.runtime.latest } } : {})
+        ...(this.state.runtime.latest ? { latest: { ...this.state.runtime.latest } } : {}),
+        ...(clonedComponentLatest ? { componentLatest: clonedComponentLatest } : {}),
+        ...(this.state.runtime.componentHasUpdate ? { componentHasUpdate: { ...this.state.runtime.componentHasUpdate } } : {})
       }
     };
   }
@@ -343,13 +362,37 @@ export class IntranetUpdaterController {
   }
 
   private recomputeRuntimeHasUpdate(): void {
+    const componentLatest = this.state.runtime.componentLatest ?? {};
+    const componentHasUpdate: Partial<Record<RuntimeComponentId, boolean>> = {};
+    let anyComponentUpgrade = false;
+    for (const comp of RUNTIME_COMPONENT_IDS) {
+      const remote = componentLatest[comp];
+      const activeComp = this.resolvedPack.components?.[comp];
+      if (remote && activeComp && compareVersions(remote.version, activeComp.packVersion) > 0) {
+        componentHasUpdate[comp] = true;
+        anyComponentUpgrade = true;
+      } else if (remote) {
+        componentHasUpdate[comp] = false;
+      }
+    }
+    this.state.runtime.componentHasUpdate = Object.keys(componentHasUpdate).length > 0 ? componentHasUpdate : undefined;
+
     const latest = this.state.runtime.latest;
-    if (!latest) {
-      this.state.runtime.hasUpdate = false;
+    const hasSplitPackages = Object.keys(componentLatest).length > 0;
+    if (anyComponentUpgrade) {
+      this.state.runtime.hasUpdate = true;
       return;
     }
-    const active = this.resolvedPack.activeVersion;
-    this.state.runtime.hasUpdate = !active || compareVersions(latest.version, active) > 0;
+    if (latest) {
+      const active = this.resolvedPack.activeVersion;
+      if (!hasSplitPackages) {
+        this.state.runtime.hasUpdate = !active || compareVersions(latest.version, active) > 0;
+        return;
+      }
+      this.state.runtime.hasUpdate = Boolean(active && compareVersions(latest.version, active) > 0);
+      return;
+    }
+    this.state.runtime.hasUpdate = false;
   }
 
   private async saveConfigCommand(incoming: IntranetUpdateSettings, requestId: string): Promise<void> {
@@ -379,6 +422,8 @@ export class IntranetUpdaterController {
       this.state.app.latest = undefined;
       this.state.app.hasUpdate = false;
       this.state.runtime.latest = undefined;
+      this.state.runtime.componentLatest = undefined;
+      this.state.runtime.componentHasUpdate = undefined;
       this.state.runtime.hasUpdate = false;
       this.emit(requestId, { kind: "ok", message: "更新设置已保存" });
       return;
@@ -399,6 +444,8 @@ export class IntranetUpdaterController {
     this.state.app.latest = undefined;
     this.state.app.hasUpdate = false;
     this.state.runtime.latest = undefined;
+    this.state.runtime.componentLatest = undefined;
+    this.state.runtime.componentHasUpdate = undefined;
     this.state.runtime.hasUpdate = false;
     this.emit(requestId, { kind: "info", message: "已清除内网更新源地址" });
   }
@@ -477,15 +524,27 @@ export class IntranetUpdaterController {
         platform: this.platform,
         arch: this.arch
       });
+      const componentLatest = selectLatestRuntimeComponentReleases(list.items, {
+        runtimeAppName: config.runtimeAppName,
+        platform: this.platform,
+        arch: this.arch
+      });
       this.state.runtime.latest = latestRuntime;
+      this.state.runtime.componentLatest = Object.keys(componentLatest).length > 0 ? componentLatest : undefined;
       this.recomputeRuntimeHasUpdate();
 
       let notice: IntranetUpdateNotice | undefined;
       if (!options.silent) {
         if (this.state.app.hasUpdate && latestApp) {
           notice = { kind: "ok", message: `发现主程序新版本 v${latestApp.version}` };
-        } else if (this.state.runtime.hasUpdate && latestRuntime) {
-          notice = { kind: "info", message: `主程序已是最新；发现运行时扩展包 v${latestRuntime.version}` };
+        } else if (this.state.runtime.hasUpdate) {
+          const upgradedComps = RUNTIME_COMPONENT_IDS.filter((c) => this.state.runtime.componentHasUpdate?.[c]);
+          if (upgradedComps.length > 0) {
+            const labels = upgradedComps.map((c) => RUNTIME_COMPONENT_LABELS[c]).join("、");
+            notice = { kind: "info", message: `主程序已是最新；发现运行环境组件更新（${labels}）` };
+          } else if (latestRuntime) {
+            notice = { kind: "info", message: `主程序已是最新；发现运行时扩展包 v${latestRuntime.version}` };
+          }
         } else {
           notice = { kind: "ok", message: "已是最新版本" };
         }
@@ -634,58 +693,157 @@ export class IntranetUpdaterController {
     });
   }
 
-  async downloadAndInstallRuntimePack(requestId?: string): Promise<void> {
+  async downloadAndInstallRuntimePack(requestId?: string, requestedComponents?: RuntimeComponentId[]): Promise<void> {
     const config = this.deps.getConfig() ?? {};
     const baseUrl = config.baseUrl?.trim();
-    const item = this.state.runtime.latest;
-    if (!baseUrl || !item) {
-      this.emit(requestId, { kind: "error", message: "PkgStore 中未找到可用的运行时扩展包，请先检查更新或使用本地导入" });
+    if (!baseUrl) {
+      this.emit(requestId, { kind: "error", message: "尚未配置内网 PkgStore 服务地址，请先配置或使用本地导入" });
       return;
     }
     if (this.state.runtime.status === "downloading" || this.state.runtime.status === "extracting") return;
+
+    const componentLatest = this.state.runtime.componentLatest ?? {};
+    const fullLatest = this.state.runtime.latest;
+    const validRequested = Array.isArray(requestedComponents)
+      ? [...new Set(requestedComponents.filter((c): c is RuntimeComponentId => RUNTIME_COMPONENT_IDS.includes(c)))]
+      : undefined;
+
+    type DownloadTask = { label: string; component?: RuntimeComponentId; item: PkgStoreItem };
+    const queue: DownloadTask[] = [];
+
+    if (validRequested && validRequested.length > 0) {
+      const missingRemote: RuntimeComponentId[] = [];
+      for (const comp of validRequested) {
+        const item = componentLatest[comp];
+        if (item) {
+          queue.push({ label: RUNTIME_COMPONENT_LABELS[comp], component: comp, item });
+        } else {
+          missingRemote.push(comp);
+        }
+      }
+      if (missingRemote.length > 0) {
+        if (fullLatest) {
+          queue.length = 0;
+          queue.push({ label: "完整运行时扩展包", item: fullLatest });
+        } else {
+          const labels = missingRemote.map((c) => RUNTIME_COMPONENT_LABELS[c]).join("、");
+          this.emit(requestId, {
+            kind: "error",
+            message: `PkgStore 中未找到「${labels}」对应的运行时子包，请先检查更新或使用本地导入`
+          });
+          return;
+        }
+      }
+    } else {
+      // 未指定组件：若 PkgStore 有拆分子包，优先按需仅下载缺失项与待升级项；否则退回整包
+      const availableSplitComps = RUNTIME_COMPONENT_IDS.filter((c) => Boolean(componentLatest[c]));
+      if (availableSplitComps.length > 0) {
+        const missingComps = getMissingRuntimeComponents(this.state.runtime.env);
+        const upgradeComps = RUNTIME_COMPONENT_IDS.filter((c) => this.state.runtime.componentHasUpdate?.[c]);
+        const needed = [...new Set([...missingComps, ...upgradeComps])].filter((c) => Boolean(componentLatest[c]));
+        const targets = needed.length > 0 ? needed : (fullLatest ? [] : availableSplitComps);
+        if (targets.length > 0) {
+          for (const comp of targets) {
+            queue.push({ label: RUNTIME_COMPONENT_LABELS[comp], component: comp, item: componentLatest[comp]! });
+          }
+        } else if (fullLatest) {
+          queue.push({ label: "完整运行时扩展包", item: fullLatest });
+        }
+      } else if (fullLatest) {
+        queue.push({ label: "完整运行时扩展包", item: fullLatest });
+      }
+    }
+
+    if (queue.length === 0) {
+      this.emit(requestId, { kind: "error", message: "PkgStore 中未找到可用的运行时扩展包，请先检查更新或使用本地导入" });
+      return;
+    }
 
     this.runtimeAbort?.abort();
     const abort = new AbortController();
     this.runtimeAbort = abort;
 
-    const cachePath = join(this.deps.userDataDir, "updates", "runtime-cache", sanitizeFileSegment(item.name));
+    const totalBytesAll = queue.reduce((sum, task) => sum + Math.max(0, task.item.size), 0);
+    const activeTaskComponent: RuntimeComponentId | "all" =
+      queue.length === 1 && queue[0]!.component ? queue[0]!.component : "all";
+    this.state.runtime.activeTaskComponent = activeTaskComponent;
     this.state.runtime.status = "downloading";
     this.state.runtime.error = undefined;
     this.state.runtime.downloadedBytes = 0;
-    this.state.runtime.totalBytes = item.size;
-    this.state.runtime.progressText = `正在下载运行时扩展包 v${item.version}…`;
+    this.state.runtime.totalBytes = totalBytesAll;
+    this.state.runtime.progressText =
+      queue.length === 1
+        ? `正在下载 ${queue[0]!.label} v${queue[0]!.item.version}…`
+        : `正在按需下载 ${queue.length} 项运行环境…`;
     this.emit(requestId);
 
-    try {
-      const downloaded = await downloadPkgStoreFile({
-        baseUrl,
-        item,
-        destPath: cachePath,
-        signal: abort.signal,
-        fetchImpl: this.deps.fetchImpl,
-        onProgress: ({ downloadedBytes, totalBytes }) => {
-          this.state.runtime.downloadedBytes = downloadedBytes;
-          this.state.runtime.totalBytes = totalBytes;
-          this.emit();
-        }
-      });
+    let completedBytes = 0;
+    const installedLabels: string[] = [];
 
-      await this.applyRuntimeZip(downloaded.filePath, item.sha256 || undefined, requestId);
-      try {
-        rmSync(downloaded.filePath, { force: true });
-      } catch {
-        // ignore cache cleanup error
+    try {
+      for (let i = 0; i < queue.length; i += 1) {
+        const task = queue[i]!;
+        const stepTag = queue.length > 1 ? `（${i + 1}/${queue.length}）` : "";
+        const cachePath = join(this.deps.userDataDir, "updates", "runtime-cache", sanitizeFileSegment(task.item.name));
+        this.state.runtime.status = "downloading";
+        this.state.runtime.progressText = `正在下载 ${task.label} v${task.item.version}${stepTag}…`;
+        this.emit();
+
+        const downloaded = await downloadPkgStoreFile({
+          baseUrl,
+          item: task.item,
+          destPath: cachePath,
+          signal: abort.signal,
+          fetchImpl: this.deps.fetchImpl,
+          onProgress: ({ downloadedBytes, totalBytes }) => {
+            const effectiveItemTotal = totalBytes > 0 ? totalBytes : task.item.size;
+            this.state.runtime.downloadedBytes = completedBytes + downloadedBytes;
+            this.state.runtime.totalBytes = Math.max(totalBytesAll, completedBytes + effectiveItemTotal);
+            this.emit();
+          }
+        });
+        completedBytes += downloaded.size;
+
+        const outcome = await this.installRuntimeZipInternal(
+          downloaded.filePath,
+          task.item.sha256 || undefined,
+          `${task.label}${stepTag}`
+        );
+        try {
+          rmSync(downloaded.filePath, { force: true });
+        } catch {
+          // ignore cache cleanup error
+        }
+        const compNames = outcome.installedComponents.map((c) => RUNTIME_COMPONENT_LABELS[c]);
+        installedLabels.push(...(compNames.length > 0 ? compNames : [task.label]));
       }
+
+      this.refreshActiveRuntimeSync(true);
+      await this.probeEnvironment();
+      this.state.runtime.status = "ready";
+      this.state.runtime.activeTaskComponent = undefined;
+      this.state.runtime.progressText = undefined;
+      this.state.runtime.error = undefined;
+      const summary = [...new Set(installedLabels)].join("、");
+      this.emit(requestId, {
+        kind: "ok",
+        message: `运行环境已启用：${summary}（已热生效，已打开的旧终端窗口重开即可）`
+      });
     } catch (error) {
+      this.state.runtime.activeTaskComponent = undefined;
+      if (installedLabels.length > 0) {
+        this.refreshActiveRuntimeSync(true);
+        await this.probeEnvironment();
+      }
       if (isAbortError(error)) {
         this.state.runtime.status = "idle";
         this.state.runtime.progressText = undefined;
-        this.emit(requestId, { kind: "info", message: "已暂停运行时扩展包下载（下次可断点续传）" });
+        this.emit(requestId, { kind: "info", message: "已暂停运行环境下载（下次可断点续传）" });
       } else {
         this.state.runtime.status = "error";
         this.state.runtime.progressText = undefined;
         this.state.runtime.error = errorText(error);
-        this.emit(requestId, { kind: "error", message: `安装运行时扩展包失败：${errorText(error)}` });
+        this.emit(requestId, { kind: "error", message: `安装运行环境失败：${errorText(error)}` });
       }
     } finally {
       if (this.runtimeAbort === abort) this.runtimeAbort = undefined;
@@ -708,19 +866,25 @@ export class IntranetUpdaterController {
       if (!filePath) return;
     }
     this.state.runtime.error = undefined;
+    this.state.runtime.activeTaskComponent = "all";
     try {
       await this.applyRuntimeZip(filePath, undefined, requestId);
     } catch (error) {
       this.state.runtime.status = "error";
+      this.state.runtime.activeTaskComponent = undefined;
       this.state.runtime.progressText = undefined;
       this.state.runtime.error = errorText(error);
       this.emit(requestId, { kind: "error", message: `导入运行时扩展包失败：${errorText(error)}` });
     }
   }
 
-  private async applyRuntimeZip(zipPath: string, expectedSha256: string | undefined, requestId?: string): Promise<void> {
+  private async installRuntimeZipInternal(
+    zipPath: string,
+    expectedSha256: string | undefined,
+    label?: string
+  ) {
     const installRoot = this.resolvedPack.installRoot;
-    const outcome = await installRuntimePackFromZip({
+    return installRuntimePackFromZip({
       zipPath,
       installRoot,
       expectedSha256,
@@ -730,19 +894,27 @@ export class IntranetUpdaterController {
       extractZip: this.deps.extractZip,
       onPhase: (phase, detail) => {
         this.state.runtime.status = phase;
-        this.state.runtime.progressText = detail;
+        this.state.runtime.progressText = label
+          ? `${phase === "verifying" ? "正在校验" : "正在解压"} ${label}…`
+          : detail;
         this.emit();
       }
     });
+  }
+
+  private async applyRuntimeZip(zipPath: string, expectedSha256: string | undefined, requestId?: string): Promise<void> {
+    const outcome = await this.installRuntimeZipInternal(zipPath, expectedSha256);
 
     this.refreshActiveRuntimeSync(true);
     await this.probeEnvironment();
     this.state.runtime.status = "ready";
+    this.state.runtime.activeTaskComponent = undefined;
     this.state.runtime.progressText = undefined;
     this.state.runtime.error = undefined;
+    const summary = outcome.installedComponents.map((c) => RUNTIME_COMPONENT_LABELS[c]).join("、") || "运行环境";
     this.emit(requestId, {
       kind: "ok",
-      message: `运行时扩展包 v${outcome.manifest.packVersion} 已启用（Git / Python / Node 已热生效，已打开的旧终端窗口重开即可）`
+      message: `运行时扩展包 v${outcome.manifest.packVersion} 已启用（${summary} 已热生效，已打开的旧终端窗口重开即可）`
     });
   }
 
@@ -761,8 +933,30 @@ export class IntranetUpdaterController {
     this.emit(requestId);
   }
 
-  private async removeRuntimePack(requestId?: string): Promise<void> {
-    if (this.resolvedPack.sourceKind !== "managed") {
+  private async removeRuntimePack(requestId?: string, component?: RuntimeComponentId): Promise<void> {
+    if (component) {
+      const target = this.resolvedPack.components?.[component];
+      if (!target || target.sourceKind !== "managed") {
+        this.emit(requestId, {
+          kind: "info",
+          message: `当前未启用用户托管的 ${RUNTIME_COMPONENT_LABELS[component]} 扩展包`
+        });
+        return;
+      }
+      removeManagedRuntimePack(this.resolvedPack.installRoot, component);
+      this.refreshActiveRuntimeSync(true);
+      await this.probeEnvironment();
+      this.state.runtime.status = "idle";
+      this.emit(requestId, {
+        kind: "ok",
+        message: `已移除托管的 ${RUNTIME_COMPONENT_LABELS[component]} 扩展包（若个别文件正被占用将在下次重启时自动清理）`
+      });
+      return;
+    }
+
+    const hasManaged = Object.values(this.resolvedPack.components ?? {}).some((c) => c?.sourceKind === "managed")
+      || this.resolvedPack.sourceKind === "managed";
+    if (!hasManaged) {
       this.emit(requestId, { kind: "info", message: "当前未启用用户导入的托管扩展包" });
       return;
     }
@@ -770,7 +964,7 @@ export class IntranetUpdaterController {
     this.refreshActiveRuntimeSync(true);
     await this.probeEnvironment();
     this.state.runtime.status = "idle";
-    this.emit(requestId, { kind: "ok", message: "已移除托管运行时扩展包（若个别文件正被占用将在下次重启时自动清理）" });
+    this.emit(requestId, { kind: "ok", message: "已移除全部托管运行时扩展包（若个别文件正被占用将在下次重启时自动清理）" });
   }
 
   private async openRuntimeDir(): Promise<void> {

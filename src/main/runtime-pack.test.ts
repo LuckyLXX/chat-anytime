@@ -290,4 +290,147 @@ describe("installRuntimePackFromZip / resolve / bridge / cleanup", () => {
     expect(report.tools.bash.source).toBe("system");
     expect(report.tools.bash.path).toBe(join(customGitBin, "bash.exe"));
   });
+
+  it("支持按组件独立安装、合并激活、单独卸载与老版整包平滑升级单个组件", async () => {
+    const dir = makeTempDir();
+    const userDataDir = join(dir, "userData");
+    const installRoot = join(dir, "runtime-root");
+    const exeSuffix = process.platform === "win32" ? ".exe" : "";
+
+    const writeSingleComp = (root: string, comp: "git" | "python" | "node", packVersion: string): void => {
+      if (comp === "python") {
+        mkdirSync(join(root, "python", "Scripts"), { recursive: true });
+        writeFileSync(join(root, "python", `python${exeSuffix}`), "stub");
+        writeFileSync(
+          join(root, "manifest.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            packVersion,
+            platform: process.platform,
+            arch: process.arch,
+            components: {
+              python: { version: "3.12.10", pathEntries: ["python", "python/Scripts"], executable: `python/python${exeSuffix}`, computerUseReady: true }
+            }
+          }),
+          "utf8"
+        );
+      } else if (comp === "node") {
+        mkdirSync(join(root, "node"), { recursive: true });
+        writeFileSync(join(root, "node", `node${exeSuffix}`), "stub");
+        writeFileSync(
+          join(root, "manifest.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            packVersion,
+            platform: process.platform,
+            arch: process.arch,
+            components: {
+              node: { version: "22.21.0", pathEntries: ["node"], executable: `node/node${exeSuffix}` }
+            }
+          }),
+          "utf8"
+        );
+      }
+    };
+
+    // 1. 先单独安装 Python 子包
+    const pyZip = join(dir, "chatanytime-runtime-python-win-x64-1.0.1.zip");
+    writeFileSync(pyZip, "py-zip");
+    const pyRes = await installRuntimePackFromZip({
+      zipPath: pyZip,
+      installRoot,
+      listZipEntries: async () => ["manifest.json", "python/python.exe"],
+      extractZip: async (_src, dst) => writeSingleComp(dst, "python", "1.0.1")
+    });
+    expect(pyRes.installedComponents).toEqual(["python"]);
+
+    // 2. 再单独安装 Node 子包：不应覆盖已装的 Python
+    const nodeZip = join(dir, "chatanytime-runtime-node-win-x64-1.0.2.zip");
+    writeFileSync(nodeZip, "node-zip");
+    const nodeRes = await installRuntimePackFromZip({
+      zipPath: nodeZip,
+      installRoot,
+      listZipEntries: async () => ["manifest.json", "node/node.exe"],
+      extractZip: async (_src, dst) => writeSingleComp(dst, "node", "1.0.2")
+    });
+    expect(nodeRes.installedComponents).toEqual(["node"]);
+
+    const resolved = resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} });
+    expect(resolved.sourceKind).toBe("managed");
+    expect(Object.keys(resolved.components ?? {}).sort()).toEqual(["node", "python"]);
+    expect(resolved.components?.python?.packVersion).toBe("1.0.1");
+    expect(resolved.components?.node?.packVersion).toBe("1.0.2");
+
+    const bridge = buildRuntimePackBridge(resolved);
+    expect(bridge.bundledPythonPath).toContain(join(installRoot, "versions", "python-1.0.1"));
+    expect(bridge.pathEntries.some((p) => p.includes(join("versions", "python-1.0.1")))).toBe(true);
+    expect(bridge.pathEntries.some((p) => p.includes(join("versions", "node-1.0.2")))).toBe(true);
+    expect(bridge.fallbackBashPath).toBeUndefined();
+
+    // 冷启动回收应同时保留两个在用目录
+    cleanupInactiveRuntimeVersions(installRoot);
+    expect(existsSync(join(installRoot, "versions", "python-1.0.1"))).toBe(true);
+    expect(existsSync(join(installRoot, "versions", "node-1.0.2"))).toBe(true);
+
+    // 3. 单独移除 Node：Python 保持生效且目录仍在，Node 目录被清理
+    removeManagedRuntimePack(installRoot, "node");
+    const afterRemoveNode = resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} });
+    expect(Object.keys(afterRemoveNode.components ?? {})).toEqual(["python"]);
+    expect(existsSync(join(installRoot, "versions", "python-1.0.1"))).toBe(true);
+    expect(existsSync(join(installRoot, "versions", "node-1.0.2"))).toBe(false);
+
+    // 4. 再移除最后一个组件 Python：彻底清空 current.json
+    removeManagedRuntimePack(installRoot, "python");
+    expect(resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} }).sourceKind).toBe("none");
+    expect(existsSync(join(installRoot, "current.json"))).toBe(false);
+  });
+
+  it("兼容旧版无 slots 的整包 current.json，单独升级 Python 时保留旧整包的 Git/Node 槽位", async () => {
+    const dir = makeTempDir();
+    const userDataDir = join(dir, "userData");
+    const installRoot = join(dir, "runtime-root");
+    const legacyDir = join(installRoot, "versions", "1.0.0");
+    writeMockRuntimeTree(legacyDir, "1.0.0");
+    writeFileSync(
+      join(installRoot, "current.json"),
+      JSON.stringify({ schemaVersion: 1, active: "1.0.0", packVersion: "1.0.0", installedAt: "2026-12-01T00:00:00Z" }),
+      "utf8"
+    );
+
+    const exeSuffix = process.platform === "win32" ? ".exe" : "";
+    const pyZip = join(dir, "chatanytime-runtime-python-win-x64-1.2.0.zip");
+    writeFileSync(pyZip, "py-120");
+    await installRuntimePackFromZip({
+      zipPath: pyZip,
+      installRoot,
+      listZipEntries: async () => ["manifest.json", "python/python.exe"],
+      extractZip: async (_src, dst) => {
+        mkdirSync(join(dst, "python", "Scripts"), { recursive: true });
+        writeFileSync(join(dst, "python", `python${exeSuffix}`), "stub");
+        writeFileSync(
+          join(dst, "manifest.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            packVersion: "1.2.0",
+            platform: process.platform,
+            arch: process.arch,
+            components: {
+              python: { version: "3.12.11", pathEntries: ["python", "python/Scripts"], executable: `python/python${exeSuffix}`, computerUseReady: true }
+            }
+          }),
+          "utf8"
+        );
+      }
+    });
+
+    const resolved = resolveActiveRuntimePack({ userDataDir, customDir: installRoot, env: {} });
+    expect(resolved.components?.git?.packVersion).toBe("1.0.0");
+    expect(resolved.components?.node?.packVersion).toBe("1.0.0");
+    expect(resolved.components?.python?.packVersion).toBe("1.2.0");
+
+    // 垃圾回收不得误删仍被 git/node 引用的 1.0.0 整包目录
+    cleanupInactiveRuntimeVersions(installRoot);
+    expect(existsSync(legacyDir)).toBe(true);
+    expect(existsSync(join(installRoot, "versions", "python-1.2.0"))).toBe(true);
+  });
 });

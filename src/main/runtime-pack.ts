@@ -3,8 +3,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, s
 import { delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import {
+  compareVersions,
   parseRuntimePackManifest,
+  RUNTIME_COMPONENT_IDS,
+  type RuntimeComponentActiveInfo,
+  type RuntimeComponentId,
   type RuntimeEnvironmentStatus,
+  type RuntimePackComponentSpec,
   type RuntimePackManifest,
   type RuntimePackRuntimeBridge,
   type RuntimePackSourceKind,
@@ -20,11 +25,29 @@ const MANIFEST_FILE = "manifest.json";
 const PROBE_TIMEOUT_MS = 3_500;
 const TAR_EXTRACT_TIMEOUT_MS = 180_000;
 
-export interface ActiveRuntimePointer {
-  schemaVersion: 1;
+export interface ActiveRuntimeComponentSlot {
   active: string;
   packVersion: string;
   installedAt: string;
+}
+
+export interface ActiveRuntimePointer {
+  schemaVersion: 1;
+  /** 兼容整包指针：当所有激活组件共享同一目录时写入。 */
+  active?: string;
+  packVersion?: string;
+  installedAt?: string;
+  /** 按组件独立激活槽位（git / python / node 各自独立升级/卸载，互不覆盖）。 */
+  slots?: Partial<Record<RuntimeComponentId, ActiveRuntimeComponentSlot>>;
+}
+
+export interface ResolvedRuntimeComponent {
+  id: RuntimeComponentId;
+  sourceKind: Exclude<RuntimePackSourceKind, "none">;
+  dir: string;
+  packVersion: string;
+  installedAt?: string;
+  spec: RuntimePackComponentSpec;
 }
 
 export interface ResolvedRuntimePack {
@@ -34,6 +57,7 @@ export interface ResolvedRuntimePack {
   activeVersion?: string;
   installedAt?: string;
   manifest?: RuntimePackManifest;
+  components?: Partial<Record<RuntimeComponentId, ResolvedRuntimeComponent>>;
 }
 
 export interface AppliedRuntimeEnvRecord {
@@ -89,27 +113,107 @@ function readManifestFromDir(
   }
 }
 
+function isValidVersionDirName(name: unknown): name is string {
+  if (typeof name !== "string") return false;
+  const trimmed = name.trim();
+  if (!trimmed) return false;
+  return !trimmed.includes("/") && !trimmed.includes("\\") && !trimmed.includes("..");
+}
+
 function readCurrentPointer(installRoot: string): ActiveRuntimePointer | undefined {
   const pointerPath = join(installRoot, CURRENT_POINTER_FILE);
   if (!existsSync(pointerPath)) return undefined;
   try {
     const raw = JSON.parse(readFileSync(pointerPath, "utf8")) as Partial<ActiveRuntimePointer>;
-    if (raw.schemaVersion !== 1 || typeof raw.active !== "string" || !raw.active.trim()) return undefined;
-    if (raw.active.includes("/") || raw.active.includes("\\") || raw.active.includes("..")) return undefined;
+    if (raw.schemaVersion !== 1) return undefined;
+    const active = isValidVersionDirName(raw.active) ? raw.active.trim() : undefined;
+    const slots: Partial<Record<RuntimeComponentId, ActiveRuntimeComponentSlot>> = {};
+    if (raw.slots && typeof raw.slots === "object" && !Array.isArray(raw.slots)) {
+      const rawSlots = raw.slots as Record<string, unknown>;
+      for (const comp of RUNTIME_COMPONENT_IDS) {
+        const entry = rawSlots[comp];
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+        const slot = entry as Partial<ActiveRuntimeComponentSlot>;
+        if (!isValidVersionDirName(slot.active)) continue;
+        slots[comp] = {
+          active: slot.active.trim(),
+          packVersion: typeof slot.packVersion === "string" && slot.packVersion.trim() ? slot.packVersion.trim() : slot.active.trim(),
+          installedAt: typeof slot.installedAt === "string" ? slot.installedAt : ""
+        };
+      }
+    }
+    const hasSlots = Object.keys(slots).length > 0;
+    if (!active && !hasSlots) return undefined;
     return {
       schemaVersion: 1,
-      active: raw.active.trim(),
-      packVersion: typeof raw.packVersion === "string" ? raw.packVersion.trim() : raw.active.trim(),
-      installedAt: typeof raw.installedAt === "string" ? raw.installedAt : ""
+      ...(active ? { active } : {}),
+      ...(typeof raw.packVersion === "string" && raw.packVersion.trim() ? { packVersion: raw.packVersion.trim() } : active ? { packVersion: active } : {}),
+      ...(typeof raw.installedAt === "string" ? { installedAt: raw.installedAt } : {}),
+      ...(hasSlots ? { slots } : {})
     };
   } catch {
     return undefined;
   }
 }
 
+function writeCurrentPointer(installRoot: string, pointer: ActiveRuntimePointer): void {
+  mkdirSync(installRoot, { recursive: true });
+  const pointerPath = join(installRoot, CURRENT_POINTER_FILE);
+  const tmpPointer = `${pointerPath}.tmp-${process.pid}-${Date.now()}`;
+  writeFileSync(tmpPointer, `${JSON.stringify(pointer, null, 2)}\n`, "utf8");
+  rmSync(pointerPath, { force: true });
+  renameSync(tmpPointer, pointerPath);
+}
+
+/** 将新旧两种 `current.json` 格式统一展开为组件槽位表（向后兼容旧版整包指针）。 */
+function expandPointerToSlots(
+  installRoot: string,
+  pointer: ActiveRuntimePointer | undefined,
+  expected?: { platform?: NodeJS.Platform; arch?: string }
+): Partial<Record<RuntimeComponentId, ActiveRuntimeComponentSlot>> {
+  if (!pointer) return {};
+  if (pointer.slots && Object.keys(pointer.slots).length > 0) {
+    return { ...pointer.slots };
+  }
+  if (!pointer.active) return {};
+  const versionDir = join(installRoot, VERSIONS_DIR_NAME, pointer.active);
+  const manifest = existsSync(versionDir) ? readManifestFromDir(versionDir, expected) : undefined;
+  if (!manifest) return {};
+  const expanded: Partial<Record<RuntimeComponentId, ActiveRuntimeComponentSlot>> = {};
+  for (const comp of RUNTIME_COMPONENT_IDS) {
+    if (manifest.components[comp]) {
+      expanded[comp] = {
+        active: pointer.active,
+        packVersion: pointer.packVersion || manifest.packVersion,
+        installedAt: pointer.installedAt || ""
+      };
+    }
+  }
+  return expanded;
+}
+
+function buildPointerFromSlots(
+  slots: Partial<Record<RuntimeComponentId, ActiveRuntimeComponentSlot>>
+): ActiveRuntimePointer | undefined {
+  const entries = Object.values(slots).filter((s): s is ActiveRuntimeComponentSlot => Boolean(s));
+  if (entries.length === 0) return undefined;
+  const uniqueDirs = new Set(entries.map((s) => s.active));
+  const newestInstalledAt = entries.map((s) => s.installedAt).filter(Boolean).sort().at(-1) ?? "";
+  const highestPackVersion = entries
+    .map((s) => s.packVersion)
+    .sort((a, b) => compareVersions(b, a))[0];
+  return {
+    schemaVersion: 1,
+    ...(uniqueDirs.size === 1 ? { active: entries[0]!.active } : {}),
+    ...(highestPackVersion ? { packVersion: highestPackVersion } : {}),
+    ...(newestInstalledAt ? { installedAt: newestInstalledAt } : {}),
+    slots
+  };
+}
+
 /**
- * 解析当前生效的运行时扩展包目录。
- * 优先级：环境变量 `CHATANYTIME_RUNTIME_DIR` > 随包内置 `<resourcesPath>/runtime` > 用户托管目录 `current.json`。
+ * 解析当前生效的运行时扩展包（按组件独立解析并合并）。
+ * 每项组件优先级：环境变量 `CHATANYTIME_RUNTIME_DIR` > 随包内置 `<resourcesPath>/runtime` > 用户托管槽位 `current.json`。
  */
 export function resolveActiveRuntimePack(options: {
   userDataDir: string;
@@ -129,72 +233,120 @@ export function resolveActiveRuntimePack(options: {
     env
   });
 
-  // 1. 环境变量覆盖（适合 IT 集中预置）
-  const envDir = env.CHATANYTIME_RUNTIME_DIR?.trim();
-  if (envDir && existsSync(envDir)) {
-    const resolvedDir = resolve(envDir);
-    const manifest = readManifestFromDir(resolvedDir, { platform, arch });
-    if (manifest) {
-      return {
-        sourceKind: "env-override",
-        installRoot,
-        activeDir: resolvedDir,
-        activeVersion: manifest.packVersion,
-        manifest
+  const resolvedComponents: Partial<Record<RuntimeComponentId, ResolvedRuntimeComponent>> = {};
+
+  const mergeManifestSource = (
+    dir: string,
+    sourceKind: Exclude<RuntimePackSourceKind, "none">,
+    installedAt?: string,
+    overridePackVersion?: string
+  ): void => {
+    if (!existsSync(dir)) return;
+    const manifest = readManifestFromDir(dir, { platform, arch });
+    if (!manifest) return;
+    for (const comp of RUNTIME_COMPONENT_IDS) {
+      if (resolvedComponents[comp]) continue;
+      const spec = manifest.components[comp];
+      if (!spec) continue;
+      resolvedComponents[comp] = {
+        id: comp,
+        sourceKind,
+        dir,
+        packVersion: overridePackVersion || manifest.packVersion,
+        ...(installedAt ? { installedAt } : {}),
+        spec
       };
     }
+  };
+
+  // 1. 环境变量覆盖（适合 IT 集中预置）
+  const envDir = env.CHATANYTIME_RUNTIME_DIR?.trim();
+  if (envDir) {
+    mergeManifestSource(resolve(envDir), "env-override");
   }
 
   // 2. 安装目录内置 resources/runtime（兼容形态 A 一体包）
   if (options.resourcesPath) {
-    const bundledDir = join(resolve(options.resourcesPath), "runtime");
-    if (existsSync(bundledDir)) {
-      const manifest = readManifestFromDir(bundledDir, { platform, arch });
-      if (manifest) {
-        return {
-          sourceKind: "bundled",
-          installRoot,
-          activeDir: bundledDir,
-          activeVersion: manifest.packVersion,
-          manifest
-        };
-      }
-    }
+    mergeManifestSource(join(resolve(options.resourcesPath), "runtime"), "bundled");
   }
 
-  // 3. 独立扩展包托管目录（形态 B）
+  // 3. 独立扩展包托管目录（形态 B：支持旧整包 current.json 与新按组件 slots）
   const pointer = readCurrentPointer(installRoot);
   if (pointer) {
-    const versionDir = join(installRoot, VERSIONS_DIR_NAME, pointer.active);
-    if (existsSync(versionDir)) {
-      const manifest = readManifestFromDir(versionDir, { platform, arch });
-      if (manifest) {
-        return {
-          sourceKind: "managed",
-          installRoot,
-          activeDir: versionDir,
-          activeVersion: manifest.packVersion,
-          installedAt: pointer.installedAt || undefined,
-          manifest
-        };
+    const slots = expandPointerToSlots(installRoot, pointer, { platform, arch });
+    const manifestCache = new Map<string, RuntimePackManifest | undefined>();
+    for (const comp of RUNTIME_COMPONENT_IDS) {
+      if (resolvedComponents[comp]) continue;
+      const slot = slots[comp];
+      if (!slot) continue;
+      const versionDir = join(installRoot, VERSIONS_DIR_NAME, slot.active);
+      if (!existsSync(versionDir)) continue;
+      if (!manifestCache.has(versionDir)) {
+        manifestCache.set(versionDir, readManifestFromDir(versionDir, { platform, arch }));
       }
+      const manifest = manifestCache.get(versionDir);
+      const spec = manifest?.components[comp];
+      if (!manifest || !spec) continue;
+      resolvedComponents[comp] = {
+        id: comp,
+        sourceKind: "managed",
+        dir: versionDir,
+        packVersion: manifest.packVersion || slot.packVersion,
+        ...(slot.installedAt ? { installedAt: slot.installedAt } : {}),
+        spec
+      };
     }
   }
 
-  return { sourceKind: "none", installRoot };
+  const activeList = RUNTIME_COMPONENT_IDS
+    .map((id) => resolvedComponents[id])
+    .filter((item): item is ResolvedRuntimeComponent => Boolean(item));
+
+  if (activeList.length === 0) {
+    return { sourceKind: "none", installRoot, components: {} };
+  }
+
+  const sourceKind: Exclude<RuntimePackSourceKind, "none"> = activeList.some((c) => c.sourceKind === "env-override")
+    ? "env-override"
+    : activeList.some((c) => c.sourceKind === "bundled")
+      ? "bundled"
+      : "managed";
+
+  const uniqueDirs = new Set(activeList.map((c) => c.dir));
+  const activeVersion = activeList
+    .map((c) => c.packVersion)
+    .sort((a, b) => compareVersions(b, a))[0];
+  const installedAt = activeList.map((c) => c.installedAt).filter((v): v is string => Boolean(v)).sort().at(-1);
+
+  const mergedManifest: RuntimePackManifest = {
+    schemaVersion: 1,
+    packVersion: activeVersion ?? "0.0.0",
+    platform,
+    arch,
+    components: {
+      ...(resolvedComponents.git ? { git: resolvedComponents.git.spec } : {}),
+      ...(resolvedComponents.python ? { python: resolvedComponents.python.spec } : {}),
+      ...(resolvedComponents.node ? { node: resolvedComponents.node.spec } : {})
+    }
+  };
+
+  return {
+    sourceKind,
+    installRoot,
+    ...(uniqueDirs.size === 1 ? { activeDir: activeList[0]!.dir } : {}),
+    ...(activeVersion ? { activeVersion } : {}),
+    ...(installedAt ? { installedAt } : {}),
+    manifest: mergedManifest,
+    components: resolvedComponents
+  };
 }
 
-/** 将激活中的扩展包编译为可下发给主进程 / utility 进程的环境变量补丁与定向兜底路径。 */
+/** 将激活中的扩展包（整包或任意组合的单组件子包）编译为环境变量补丁与定向兜底路径。 */
 export function buildRuntimePackBridge(resolved: ResolvedRuntimePack): RuntimePackRuntimeBridge {
-  if (!resolved.activeDir || !resolved.manifest) {
-    return { pathEntries: [], extraEnv: {} };
-  }
-  const root = resolved.activeDir;
-  const { components } = resolved.manifest;
   const pathEntries: string[] = [];
   const seen = new Set<string>();
 
-  const pushPath = (relPath: string): void => {
+  const pushPath = (root: string, relPath: string): void => {
     const full = resolve(root, relPath);
     if (!isStrictlyInside(root, full) || !existsSync(full)) return;
     const key = process.platform === "win32" ? full.toLowerCase() : full;
@@ -203,31 +355,47 @@ export function buildRuntimePackBridge(resolved: ResolvedRuntimePack): RuntimePa
     pathEntries.push(full);
   };
 
-  for (const spec of [components.git, components.python, components.node]) {
-    if (!spec) continue;
-    for (const relPath of spec.pathEntries) pushPath(relPath);
+  const componentList: Array<{ id: RuntimeComponentId; dir: string; spec: RuntimePackComponentSpec }> = [];
+  if (resolved.components && Object.keys(resolved.components).length > 0) {
+    for (const id of RUNTIME_COMPONENT_IDS) {
+      const comp = resolved.components[id];
+      if (comp) componentList.push({ id, dir: comp.dir, spec: comp.spec });
+    }
+  } else if (resolved.activeDir && resolved.manifest) {
+    for (const id of RUNTIME_COMPONENT_IDS) {
+      const spec = resolved.manifest.components[id];
+      if (spec) componentList.push({ id, dir: resolved.activeDir, spec });
+    }
+  }
+
+  if (componentList.length === 0) {
+    return { pathEntries: [], extraEnv: {} };
   }
 
   let fallbackBashPath: string | undefined;
-  if (components.git?.bash) {
-    const candidate = resolve(root, components.git.bash);
-    if (isStrictlyInside(root, candidate) && existsSync(candidate)) {
-      fallbackBashPath = candidate;
-    }
-  }
-
   let bundledPythonPath: string | undefined;
-  if (components.python?.executable) {
-    const candidate = resolve(root, components.python.executable);
-    if (isStrictlyInside(root, candidate) && existsSync(candidate)) {
-      bundledPythonPath = candidate;
-    }
-  }
-
   const extraEnv: Record<string, string> = {};
-  const caBundle = resolve(root, "git", "mingw64", "etc", "ssl", "certs", "ca-bundle.crt");
-  if (isStrictlyInside(root, caBundle) && existsSync(caBundle)) {
-    extraEnv.GIT_SSL_CAINFO = caBundle;
+
+  for (const { id, dir, spec } of componentList) {
+    for (const relPath of spec.pathEntries) pushPath(dir, relPath);
+
+    if (id === "git") {
+      if (spec.bash) {
+        const candidate = resolve(dir, spec.bash);
+        if (isStrictlyInside(dir, candidate) && existsSync(candidate)) {
+          fallbackBashPath = candidate;
+        }
+      }
+      const caBundle = resolve(dir, "git", "mingw64", "etc", "ssl", "certs", "ca-bundle.crt");
+      if (isStrictlyInside(dir, caBundle) && existsSync(caBundle)) {
+        extraEnv.GIT_SSL_CAINFO = caBundle;
+      }
+    } else if (id === "python" && spec.executable) {
+      const candidate = resolve(dir, spec.executable);
+      if (isStrictlyInside(dir, candidate) && existsSync(candidate)) {
+        bundledPythonPath = candidate;
+      }
+    }
   }
 
   return {
@@ -532,6 +700,7 @@ export interface InstallRuntimePackResult {
   activeDir: string;
   manifest: RuntimePackManifest;
   installedAt: string;
+  installedComponents: RuntimeComponentId[];
 }
 
 /**
@@ -648,7 +817,9 @@ export async function installRuntimePackFromZip(options: {
       }
     }
 
-    const baseName = sanitizeVersionDirName(manifest.packVersion);
+    const installedComponents = RUNTIME_COMPONENT_IDS.filter((comp) => Boolean(manifest.components[comp]));
+    const dirPrefix = installedComponents.length === 1 ? `${installedComponents[0]}-` : "";
+    const baseName = sanitizeVersionDirName(`${dirPrefix}${manifest.packVersion}`);
     let targetName = baseName;
     let targetDir = join(versionsDir, targetName);
     if (existsSync(targetDir)) {
@@ -662,19 +833,20 @@ export async function installRuntimePackFromZip(options: {
     }
 
     const installedAt = new Date().toISOString();
-    const pointer: ActiveRuntimePointer = {
-      schemaVersion: 1,
-      active: targetName,
-      packVersion: manifest.packVersion,
-      installedAt
-    };
-    const pointerPath = join(installRoot, CURRENT_POINTER_FILE);
-    const tmpPointer = `${pointerPath}.tmp-${process.pid}`;
-    writeFileSync(tmpPointer, `${JSON.stringify(pointer, null, 2)}\n`, "utf8");
-    rmSync(pointerPath, { force: true });
-    renameSync(tmpPointer, pointerPath);
+    // 合并已有组件槽位：安装单组件子包时保留其他已安装组件，整包则整体更新全部对应槽位
+    const existingPointer = readCurrentPointer(installRoot);
+    const mergedSlots = expandPointerToSlots(installRoot, existingPointer, { platform, arch });
+    for (const comp of installedComponents) {
+      mergedSlots[comp] = {
+        active: targetName,
+        packVersion: manifest.packVersion,
+        installedAt
+      };
+    }
+    const nextPointer = buildPointerFromSlots(mergedSlots)!;
+    writeCurrentPointer(installRoot, nextPointer);
 
-    return { activeDir: targetDir, manifest, installedAt };
+    return { activeDir: targetDir, manifest, installedAt, installedComponents };
   } catch (error) {
     rmSync(stagingDir, { recursive: true, force: true });
     throw error;
@@ -682,12 +854,19 @@ export async function installRuntimePackFromZip(options: {
 }
 
 /**
- * 冷启动垃圾回收：清理不再激活的旧版本目录与中途失败残留的 `staging-*` 目录。
+ * 冷启动垃圾回收：清理不再被任何激活槽位引用的旧版本目录与中途失败残留的 `staging-*` 目录。
  * 失败静默跳过（若个别文件被杀软或残留进程占用，下次冷启动再清）。
  */
 export function cleanupInactiveRuntimeVersions(installRoot: string): void {
   if (!existsSync(installRoot)) return;
   const pointer = readCurrentPointer(installRoot);
+  const keepDirs = new Set<string>();
+  if (pointer?.active) keepDirs.add(pointer.active);
+  if (pointer?.slots) {
+    for (const slot of Object.values(pointer.slots)) {
+      if (slot?.active) keepDirs.add(slot.active);
+    }
+  }
   try {
     for (const entry of readdirSync(installRoot, { withFileTypes: true })) {
       if (entry.isDirectory() && entry.name.startsWith("staging-")) {
@@ -702,7 +881,7 @@ export function cleanupInactiveRuntimeVersions(installRoot: string): void {
     if (!existsSync(versionsDir)) return;
     for (const entry of readdirSync(versionsDir, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
-      if (pointer && entry.name === pointer.active) continue;
+      if (keepDirs.has(entry.name)) continue;
       try {
         rmSync(join(versionsDir, entry.name), { recursive: true, force: true });
       } catch {
@@ -714,9 +893,34 @@ export function cleanupInactiveRuntimeVersions(installRoot: string): void {
   }
 }
 
-/** 停用并清理用户托管的运行时扩展包（不影响系统本机已安装环境）。 */
-export function removeManagedRuntimePack(installRoot: string): void {
+/**
+ * 停用并清理用户托管的运行时扩展包（不影响系统本机已安装环境）。
+ * - 传入 `component`：仅移除该组件槽位，其他已安装的组件保持生效；
+ * - 省略 `component`：移除全部托管组件并清理所有版本目录。
+ */
+export function removeManagedRuntimePack(
+  installRoot: string,
+  component?: RuntimeComponentId
+): void {
   const pointerPath = join(installRoot, CURRENT_POINTER_FILE);
+  if (component) {
+    const existing = readCurrentPointer(installRoot);
+    if (!existing) return;
+    const slots = expandPointerToSlots(installRoot, existing);
+    delete slots[component];
+    const nextPointer = buildPointerFromSlots(slots);
+    if (nextPointer) {
+      writeCurrentPointer(installRoot, nextPointer);
+    } else {
+      try {
+        rmSync(pointerPath, { force: true });
+      } catch {
+        // ignore
+      }
+    }
+    cleanupInactiveRuntimeVersions(installRoot);
+    return;
+  }
   try {
     rmSync(pointerPath, { force: true });
   } catch {
@@ -787,12 +991,18 @@ function findExecutableOnPath(
   return undefined;
 }
 
-function classifyPathSource(foundPath: string | undefined, activeDir: string | undefined, platform: NodeJS.Platform): "system" | "runtime-pack" | "missing" {
+function classifyPathSource(
+  foundPath: string | undefined,
+  activeDirs: readonly string[],
+  platform: NodeJS.Platform
+): "system" | "runtime-pack" | "missing" {
   if (!foundPath) return "missing";
-  if (activeDir) {
-    const normFound = normalizePathCompareKey(resolve(foundPath), platform);
+  const normFound = normalizePathCompareKey(resolve(foundPath), platform);
+  const sep = platform === "win32" ? "\\" : "/";
+  for (const activeDir of activeDirs) {
+    if (!activeDir) continue;
     const normRoot = normalizePathCompareKey(resolve(activeDir), platform);
-    if (normFound === normRoot || normFound.startsWith(`${normRoot}${platform === "win32" ? "\\" : "/"}`)) {
+    if (normFound === normRoot || normFound.startsWith(`${normRoot}${sep}`)) {
       return "runtime-pack";
     }
   }
@@ -850,7 +1060,14 @@ export async function probeRuntimeEnvironment(options: {
   const arch = options.arch ?? process.arch;
   const env = options.env ?? process.env;
   const run = options.runCommand ?? defaultProbeCommandRunner;
-  const activeDir = options.resolved.activeDir;
+  const activeDirSet = new Set<string>();
+  if (options.resolved.activeDir) activeDirSet.add(options.resolved.activeDir);
+  if (options.resolved.components) {
+    for (const comp of Object.values(options.resolved.components)) {
+      if (comp?.dir) activeDirSet.add(comp.dir);
+    }
+  }
+  const activeDirs = [...activeDirSet];
 
   const probeSimpleTool = async (
     names: readonly string[],
@@ -859,7 +1076,7 @@ export async function probeRuntimeEnvironment(options: {
   ): Promise<RuntimeToolProbe> => {
     const located = findExecutableOnPath(names, env, platform) ?? (fallbackPath && existsSync(fallbackPath) ? fallbackPath : undefined);
     if (!located) return { source: "missing" };
-    const source = classifyPathSource(located, activeDir, platform);
+    const source = classifyPathSource(located, activeDirs, platform);
     const res = await run(located, versionArgs, env);
     const output = firstLine(res.stdout || res.stderr);
     return {
@@ -875,7 +1092,7 @@ export async function probeRuntimeEnvironment(options: {
     const pathBash = findSystemBash(env, platform);
     const located = pathBash ?? (options.bridge.fallbackBashPath && existsSync(options.bridge.fallbackBashPath) ? options.bridge.fallbackBashPath : undefined);
     if (!located) return { source: "missing", detail: "未找到 Git Bash，AI 的 bash 工具将不可用" };
-    const source = classifyPathSource(located, activeDir, platform);
+    const source = classifyPathSource(located, activeDirs, platform);
     const res = await run(located, ["--version"], env);
     return {
       source,
@@ -894,7 +1111,7 @@ export async function probeRuntimeEnvironment(options: {
     if (primaryPython) {
       const res = await run(primaryPython, ["--version"], env);
       pythonProbe = {
-        source: classifyPathSource(primaryPython, activeDir, platform),
+        source: classifyPathSource(primaryPython, activeDirs, platform),
         path: primaryPython,
         ...(firstLine(res.stdout || res.stderr) ? { version: firstLine(res.stdout || res.stderr) } : {})
       };
@@ -927,7 +1144,7 @@ export async function probeRuntimeEnvironment(options: {
         const hasUia = parsed.uiautomation === true;
         if (hasCore) {
           computerUseDeps = {
-            source: classifyPathSource(candidate, activeDir, platform),
+            source: classifyPathSource(candidate, activeDirs, platform),
             path: candidate,
             version: hasUia ? "pywin32 + Pillow + UIA" : "pywin32 + Pillow",
             detail: hasUia ? "桌面控制与 UIA 控件定位已就绪" : "基础桌面控制已就绪（未装 uiautomation）"
@@ -960,6 +1177,33 @@ export async function probeRuntimeEnvironment(options: {
   ]);
 
   const manifestComps = options.resolved.manifest?.components;
+  const activeComponents: Partial<Record<RuntimeComponentId, RuntimeComponentActiveInfo>> = {};
+  if (options.resolved.components) {
+    for (const compId of RUNTIME_COMPONENT_IDS) {
+      const entry = options.resolved.components[compId];
+      if (!entry) continue;
+      activeComponents[compId] = {
+        version: entry.spec.version,
+        packVersion: entry.packVersion,
+        sourceKind: entry.sourceKind,
+        dir: entry.dir,
+        ...(entry.installedAt ? { installedAt: entry.installedAt } : {})
+      };
+    }
+  } else if (options.resolved.activeDir && manifestComps && options.resolved.sourceKind !== "none") {
+    for (const compId of RUNTIME_COMPONENT_IDS) {
+      const spec = manifestComps[compId];
+      if (!spec) continue;
+      activeComponents[compId] = {
+        version: spec.version,
+        packVersion: options.resolved.activeVersion ?? options.resolved.manifest?.packVersion ?? "0.0.0",
+        sourceKind: options.resolved.sourceKind,
+        dir: options.resolved.activeDir,
+        ...(options.resolved.installedAt ? { installedAt: options.resolved.installedAt } : {})
+      };
+    }
+  }
+  const hasActiveComponents = Object.keys(activeComponents).length > 0;
   const colocatedZipPath = options.resolved.sourceKind === "none"
     ? findColocatedRuntimePackZip(options.exeDir, platform, arch)
     : undefined;
@@ -981,6 +1225,7 @@ export async function probeRuntimeEnvironment(options: {
           }
         }
       : {}),
+    ...(hasActiveComponents ? { activeComponents } : {}),
     tools: {
       git,
       bash,

@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 /**
  * 构建 ChatAnyTime 独立运行时扩展包（Windows x64）：
- *   裁剪版 Git for Windows（含完整 bin/bash.exe）+ Python 3.12（预装 pywin32 / pillow / uiautomation）+ Node 22 LTS
+ *   支持按组件独立拆包（git / python / node），用户缺哪项只需下载对应子包；也支持 `--with-full` 附加三合一离线整包。
  *
  * 用法：
- *   node scripts/build-runtime-pack.mjs [--version=1.0.0] [--upload=http://10.x.x.x:9000] [--skip-smoke]
+ *   node scripts/build-runtime-pack.mjs [--version=1.0.1] [--only=git,python,node] [--with-full] [--upload=http://10.x.x.x:9000] [--skip-smoke]
  *
- * 产出：
- *   dist/chatanytime-runtime-win-x64-<version>.zip
+ * 产出（默认拆分 3 个独立子包）：
+ *   dist/chatanytime-runtime-git-win-x64-<version>.zip
+ *   dist/chatanytime-runtime-python-win-x64-<version>.zip
+ *   dist/chatanytime-runtime-node-win-x64-<version>.zip
+ *   dist/chatanytime-runtime-win-x64-<version>.zip（仅开启 --with-full 且包含全部 3 项时）
  *   dist/runtime-pack-meta.json
  */
 
@@ -38,12 +41,40 @@ const LOCK_PATH = join(here, "runtime-pack.lock.json");
 const CACHE_DIR = join(ROOT, ".cache", "runtime-pack");
 const DIST_DIR = join(ROOT, "dist");
 
+const ALL_COMPONENTS = ["git", "python", "node"];
+
 function parseArgs(argv) {
-  const opts = { version: "", upload: "", skipSmoke: false };
+  const opts = {
+    version: "",
+    upload: "",
+    skipSmoke: false,
+    withFull: false,
+    only: [...ALL_COMPONENTS]
+  };
   for (const arg of argv) {
     if (arg.startsWith("--version=")) opts.version = arg.slice("--version=".length).trim();
     else if (arg.startsWith("--upload=")) opts.upload = arg.slice("--upload=".length).trim().replace(/\/+$/u, "");
     else if (arg === "--skip-smoke") opts.skipSmoke = true;
+    else if (arg === "--with-full") opts.withFull = true;
+    else if (arg.startsWith("--only=")) {
+      const raw = arg.slice("--only=".length).trim().toLowerCase();
+      if (!raw || raw === "all") {
+        opts.only = [...ALL_COMPONENTS];
+      } else {
+        const picked = raw
+          .split(/[,\s]+/u)
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const invalid = picked.filter((c) => !ALL_COMPONENTS.includes(c));
+        if (invalid.length > 0) {
+          throw new Error(`未知组件：${invalid.join(", ")}（仅支持 ${ALL_COMPONENTS.join(" / ")} 或 all）`);
+        }
+        opts.only = ALL_COMPONENTS.filter((c) => picked.includes(c));
+      }
+    }
+  }
+  if (opts.only.length === 0) {
+    throw new Error("至少需要构建一个组件（git / python / node）");
   }
   return opts;
 }
@@ -360,18 +391,20 @@ function resolveGitBashRelative(gitDir) {
   throw new Error(`解压 Git 后在 ${gitDir} 中找不到 bin/bash.exe 或 usr/bin/bash.exe`);
 }
 
-function runSmokeTests(stageDir, gitBashRel) {
-  console.log("[smoke] 在剥离系统开发工具后的纯净 PATH 下验证 Git Bash / Python / Node…");
+function runSmokeTests(stageDir, selectedComponents, gitBashRel) {
+  console.log(`[smoke] 在剥离系统开发工具后的纯净 PATH 下验证：${selectedComponents.join(" / ")}…`);
   const sysRoot = process.env.SystemRoot || "C:\\Windows";
-  const pathEntries = [
-    join(stageDir, "git", "cmd"),
-    join(stageDir, "git", "bin"),
-    join(stageDir, "python"),
-    join(stageDir, "python", "Scripts"),
-    join(stageDir, "node"),
-    join(sysRoot, "System32"),
-    sysRoot
-  ];
+  const pathEntries = [];
+  if (selectedComponents.includes("git")) {
+    pathEntries.push(join(stageDir, "git", "cmd"), join(stageDir, "git", "bin"));
+  }
+  if (selectedComponents.includes("python")) {
+    pathEntries.push(join(stageDir, "python"), join(stageDir, "python", "Scripts"));
+  }
+  if (selectedComponents.includes("node")) {
+    pathEntries.push(join(stageDir, "node"));
+  }
+  pathEntries.push(join(sysRoot, "System32"), sysRoot);
   const env = {
     SystemRoot: sysRoot,
     TEMP: process.env.TEMP || process.env.TMP || join(sysRoot, "Temp"),
@@ -379,46 +412,70 @@ function runSmokeTests(stageDir, gitBashRel) {
     USERPROFILE: process.env.USERPROFILE || "",
     PATH: pathEntries.join(";")
   };
-  const bashExe = join(stageDir, gitBashRel);
-  const pyExe = join(stageDir, "python", "python.exe");
-  const nodeExe = join(stageDir, "node", "node.exe");
 
-  runChecked(bashExe, ["-c", "ls >/dev/null && git --version && python --version && node -v && npm -v"], { env });
-  // 同步验证 Pi SDK 在 Windows Git Bash 上使用的环境变量命令通道（PI_BASH_COMMAND）
-  runChecked(
-    bashExe,
-    ["-c", ': "${PI_BASH_COMMAND?missing}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"'],
-    { env: { ...env, PI_BASH_COMMAND: "echo pi-bash-env-ok && git --version" } }
-  );
-  // 验证剥离 /dev/* 与 /etc/mtab 符号链接后，MSYS2 虚拟 /dev/stdin 与进程替换 <(...) 仍正常工作
-  runChecked(
-    bashExe,
-    ["-c", "echo stdin-ok | cat /dev/stdin && cat <(echo procsub-ok)"],
-    { env }
-  );
-  runChecked(pyExe, ["-X", "utf8", "-c", "import win32gui, PIL, uiautomation, venv, ssl, sqlite3; print('cu-smoke-ok')"], { env });
-  runChecked(nodeExe, ["-e", "console.log('node-smoke-ok', process.version)"], { env });
+  if (selectedComponents.includes("git")) {
+    const bashExe = join(stageDir, gitBashRel);
+    runChecked(bashExe, ["-c", "ls >/dev/null && git --version"], { env });
+    // 同步验证 Pi SDK 在 Windows Git Bash 上使用的环境变量命令通道（PI_BASH_COMMAND）
+    runChecked(
+      bashExe,
+      ["-c", ': "${PI_BASH_COMMAND?missing}"; eval -- "unset PI_BASH_COMMAND; $PI_BASH_COMMAND"'],
+      { env: { ...env, PI_BASH_COMMAND: "echo pi-bash-env-ok && git --version" } }
+    );
+    // 验证剥离 /dev/* 与 /etc/mtab 符号链接后，MSYS2 虚拟 /dev/stdin 与进程替换 <(...) 仍正常工作
+    runChecked(
+      bashExe,
+      ["-c", "echo stdin-ok | cat /dev/stdin && cat <(echo procsub-ok)"],
+      { env }
+    );
+  }
+  if (selectedComponents.includes("python")) {
+    const pyExe = join(stageDir, "python", "python.exe");
+    runChecked(pyExe, ["--version"], { env });
+    runChecked(pyExe, ["-X", "utf8", "-c", "import win32gui, PIL, uiautomation, venv, ssl, sqlite3; print('cu-smoke-ok')"], { env });
+  }
+  if (selectedComponents.includes("node")) {
+    const nodeExe = join(stageDir, "node", "node.exe");
+    const npmCmd = join(stageDir, "node", "npm.cmd");
+    runChecked(nodeExe, ["-e", "console.log('node-smoke-ok', process.version)"], { env });
+    runChecked(process.env.ComSpec || "cmd.exe", ["/c", npmCmd, "-v"], { env });
+  }
 }
 
-async function uploadToPkgStore(baseUrl, zipPath, meta) {
-  const bytes = readFileSync(zipPath);
-  const note = `Git Bash ${meta.components.git} + Python ${meta.components.python} (含 pywin32/Pillow/UIA) + Node ${meta.components.node}`;
+async function uploadPackageToPkgStore(baseUrl, pkg) {
+  const bytes = readFileSync(pkg.zipPath);
   const res = await fetch(`${baseUrl}/api/upload`, {
     method: "POST",
     headers: {
       "Content-Type": "application/octet-stream",
       "Content-Length": String(bytes.byteLength),
-      "X-File-Name": encodeURIComponent(meta.fileName),
+      "X-File-Name": encodeURIComponent(pkg.fileName),
       "X-File-Category": encodeURIComponent("运行环境"),
-      "X-File-App": encodeURIComponent("ChatAnyTime-Runtime"),
-      "X-File-Version": encodeURIComponent(meta.version),
-      "X-File-Note": encodeURIComponent(note)
+      "X-File-App": encodeURIComponent(pkg.appName),
+      "X-File-Version": encodeURIComponent(pkg.version),
+      "X-File-Note": encodeURIComponent(pkg.note)
     },
     body: bytes
   });
   const text = await res.text();
-  if (!res.ok) throw new Error(`上传 PkgStore 失败 HTTP ${res.status}: ${text}`);
-  console.log(`[upload] 已上传到 PkgStore：${text}`);
+  if (!res.ok) throw new Error(`上传 ${pkg.fileName} 到 PkgStore 失败 HTTP ${res.status}: ${text}`);
+  console.log(`[upload] 已上传 ${pkg.appName} (${pkg.fileName})：${text}`);
+}
+
+async function packAndVerifyZip({ tar, stageDir, zipPath, entries, manifest }) {
+  writeFileSync(join(stageDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+  rmSync(zipPath, { force: true });
+  runChecked(tar, ["-a", "-cf", zipPath, "-C", stageDir, "manifest.json", ...entries]);
+
+  const packedSymlinks = listArchiveSymlinks(tar, zipPath);
+  if (packedSymlinks.length > 0) {
+    rmSync(zipPath, { force: true });
+    throw new Error(`打包产物 ${zipPath} 中仍包含符号链接（会导致非管理员 Windows 解压失败）：${packedSymlinks.join(", ")}`);
+  }
+  const size = statSync(zipPath).size;
+  const sha256 = await computeSha256(zipPath);
+  console.log(`[pack] ${zipPath} (${(size / (1024 * 1024)).toFixed(2)} MB, sha256=${sha256.slice(0, 12)}…, 0 symlinks)`);
+  return { size, sha256 };
 }
 
 async function main() {
@@ -428,122 +485,186 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const lock = JSON.parse(readFileSync(LOCK_PATH, "utf8"));
   const packVersion = args.version || lock.packVersion;
+  const selected = args.only;
 
   const tar = tarExecutable();
-  const gitZip = await downloadCached(lock.git.url, lock.git.url.split("/").pop(), lock.git.sha256);
-  const pyAsset = await resolvePythonAsset(lock.python);
-  const pyTarGz = await downloadCached(pyAsset.url, pyAsset.fileName, pyAsset.sha256);
-  const nodeZip = await downloadCached(lock.node.url, lock.node.url.split("/").pop(), lock.node.sha256);
-
   const stageDir = join(DIST_DIR, `runtime-pack-stage-${packVersion}`);
   rmSync(stageDir, { recursive: true, force: true });
-  mkdirSync(join(stageDir, "git"), { recursive: true });
-  mkdirSync(join(stageDir, "node-extract"), { recursive: true });
+  mkdirSync(stageDir, { recursive: true });
 
-  // 1. 解压并裁剪 Git for Windows（保留完整 bin/bash.exe、cmd/git.exe、GNU POSIX 工具与 SSL 证书，跳过符号链接）
-  const gitDir = join(stageDir, "git");
-  extractArchiveWithoutSymlinks(tar, gitZip, gitDir);
-  pruneGitForRuntimePack(gitDir);
-  const gitBashRel = resolveGitBashRelative(gitDir);
+  const componentSpecs = {};
+  const componentVersions = {};
+  let gitBashRel = "";
 
-  // 2. 解压 python-build-standalone（归档顶层自带 python/ 目录）
-  extractArchiveWithoutSymlinks(tar, pyTarGz, stageDir);
-  const pyDir = join(stageDir, "python");
-  const pyExe = join(pyDir, "python.exe");
-  if (!existsSync(pyExe)) throw new Error(`解压 Python 后找不到 ${pyExe}`);
-
-  // 3. 预装电脑控制依赖（pywin32 / pillow / uiautomation）并修复便携 DLL 解析
-  if (Array.isArray(lock.python.pipPackages) && lock.python.pipPackages.length > 0) {
-    runChecked(pyExe, [
-      "-m", "pip", "install",
-      "--no-cache-dir",
-      "--no-warn-script-location",
-      ...lock.python.pipPackages
-    ]);
-    fixPortablePywin32(pyDir);
+  // 1. Git for Windows（按需构建）
+  if (selected.includes("git")) {
+    const gitZip = await downloadCached(lock.git.url, lock.git.url.split("/").pop(), lock.git.sha256);
+    const gitDir = join(stageDir, "git");
+    mkdirSync(gitDir, { recursive: true });
+    extractArchiveWithoutSymlinks(tar, gitZip, gitDir);
+    pruneGitForRuntimePack(gitDir);
+    gitBashRel = resolveGitBashRelative(gitDir);
+    componentSpecs.git = {
+      version: lock.git.version,
+      pathEntries: ["git/cmd", "git/bin"],
+      bash: gitBashRel
+    };
+    componentVersions.git = lock.git.version;
   }
 
-  // 4. 解压 Node 22 LTS 并规范为 stageDir/node/
-  extractArchiveWithoutSymlinks(tar, nodeZip, join(stageDir, "node-extract"));
-  const nodeInner = readdirSync(join(stageDir, "node-extract"))[0];
-  if (!nodeInner) throw new Error("解压 Node 压缩包为空");
-  renameSync(join(stageDir, "node-extract", nodeInner), join(stageDir, "node"));
-  rmSync(join(stageDir, "node-extract"), { recursive: true, force: true });
+  // 2. Python 3.12 + 电脑控制依赖（按需构建）
+  if (selected.includes("python")) {
+    const pyAsset = await resolvePythonAsset(lock.python);
+    const pyTarGz = await downloadCached(pyAsset.url, pyAsset.fileName, pyAsset.sha256);
+    extractArchiveWithoutSymlinks(tar, pyTarGz, stageDir);
+    const pyDir = join(stageDir, "python");
+    const pyExe = join(pyDir, "python.exe");
+    if (!existsSync(pyExe)) throw new Error(`解压 Python 后找不到 ${pyExe}`);
+    if (Array.isArray(lock.python.pipPackages) && lock.python.pipPackages.length > 0) {
+      runChecked(pyExe, [
+        "-m", "pip", "install",
+        "--no-cache-dir",
+        "--no-warn-script-location",
+        ...lock.python.pipPackages
+      ]);
+      fixPortablePywin32(pyDir);
+    }
+    componentSpecs.python = {
+      version: pyAsset.version,
+      pathEntries: ["python", "python/Scripts"],
+      executable: "python/python.exe",
+      computerUseReady: true
+    };
+    componentVersions.python = pyAsset.version;
+  }
 
-  // 4.5 兜底清理暂存目录内任何残留符号链接，确保非管理员 Windows 均可无错解压
+  // 3. Node 22 LTS（按需构建）
+  if (selected.includes("node")) {
+    const nodeZip = await downloadCached(lock.node.url, lock.node.url.split("/").pop(), lock.node.sha256);
+    const nodeExtractDir = join(stageDir, "node-extract");
+    mkdirSync(nodeExtractDir, { recursive: true });
+    extractArchiveWithoutSymlinks(tar, nodeZip, nodeExtractDir);
+    const nodeInner = readdirSync(nodeExtractDir)[0];
+    if (!nodeInner) throw new Error("解压 Node 压缩包为空");
+    renameSync(join(nodeExtractDir, nodeInner), join(stageDir, "node"));
+    rmSync(nodeExtractDir, { recursive: true, force: true });
+    componentSpecs.node = {
+      version: lock.node.version,
+      pathEntries: ["node"],
+      executable: "node/node.exe"
+    };
+    componentVersions.node = lock.node.version;
+  }
+
+  // 4. 兜底清理暂存目录内任何残留符号链接，确保非管理员 Windows 均可无错解压
   sanitizeStagingSymlinks(stageDir);
 
-  // 5. 写入 manifest.json
-  const manifest = {
-    schemaVersion: 1,
-    packVersion,
-    platform: "win32",
-    arch: "x64",
-    builtAt: new Date().toISOString(),
-    components: {
-      git: {
-        version: lock.git.version,
-        pathEntries: ["git/cmd", "git/bin"],
-        bash: gitBashRel
-      },
-      python: {
-        version: pyAsset.version,
-        pathEntries: ["python", "python/Scripts"],
-        executable: "python/python.exe",
-        computerUseReady: true
-      },
-      node: {
-        version: lock.node.version,
-        pathEntries: ["node"],
-        executable: "node/node.exe"
-      }
-    }
-  };
-  writeFileSync(join(stageDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-
-  // 6. 纯净 PATH 实测冒烟验证
+  // 5. 纯净 PATH 实测冒烟验证
   if (!args.skipSmoke) {
-    runSmokeTests(stageDir, gitBashRel);
+    runSmokeTests(stageDir, selected, gitBashRel);
   }
 
-  // 7. 打包为标准 ZIP，并硬性校验产物零符号链接
+  // 6. 分别打包各单组件独立子包（以及可选的三合一离线整包）
   mkdirSync(DIST_DIR, { recursive: true });
-  const fileName = `chatanytime-runtime-win-x64-${packVersion}.zip`;
-  const zipPath = join(DIST_DIR, fileName);
-  rmSync(zipPath, { force: true });
-  runChecked(tar, ["-a", "-cf", zipPath, "-C", stageDir, "manifest.json", "git", "python", "node"]);
+  const builtAt = new Date().toISOString();
+  const packagesMeta = {};
+  const uploadList = [];
 
-  const packedSymlinks = listArchiveSymlinks(tar, zipPath);
-  if (packedSymlinks.length > 0) {
-    rmSync(zipPath, { force: true });
-    throw new Error(`打包产物中仍包含符号链接（会导致非管理员 Windows 解压失败）：${packedSymlinks.join(", ")}`);
+  const COMP_APP_NAMES = {
+    git: "ChatAnyTime-Runtime-Git",
+    python: "ChatAnyTime-Runtime-Python",
+    node: "ChatAnyTime-Runtime-Node"
+  };
+  const COMP_NOTES = {
+    git: () => `裁剪版 Git ${componentVersions.git}（含完整 Bash / POSIX 工具与 SSL 证书）`,
+    python: () => `Python ${componentVersions.python}（预装 pywin32 / Pillow / uiautomation 电脑控制依赖）`,
+    node: () => `Node.js ${componentVersions.node} LTS（含 npm / npx）`
+  };
+
+  for (const comp of selected) {
+    const fileName = `chatanytime-runtime-${comp}-win-x64-${packVersion}.zip`;
+    const zipPath = join(DIST_DIR, fileName);
+    const manifest = {
+      schemaVersion: 1,
+      packVersion,
+      platform: "win32",
+      arch: "x64",
+      builtAt,
+      components: { [comp]: componentSpecs[comp] }
+    };
+    const { size, sha256 } = await packAndVerifyZip({
+      tar,
+      stageDir,
+      zipPath,
+      entries: [comp],
+      manifest
+    });
+    const entry = {
+      component: comp,
+      appName: COMP_APP_NAMES[comp],
+      version: packVersion,
+      componentVersion: componentVersions[comp],
+      fileName,
+      size,
+      sha256,
+      note: COMP_NOTES[comp]()
+    };
+    packagesMeta[comp] = entry;
+    uploadList.push({ ...entry, zipPath });
   }
-  console.log("[verify] 已确认 ZIP 产物包含 0 个符号链接（兼容非管理员 Windows 解压）");
 
-  const size = statSync(zipPath).size;
-  const sha256 = await computeSha256(zipPath);
+  let fullPackageMeta;
+  if (args.withFull && selected.length === ALL_COMPONENTS.length) {
+    const fileName = `chatanytime-runtime-win-x64-${packVersion}.zip`;
+    const zipPath = join(DIST_DIR, fileName);
+    const fullManifest = {
+      schemaVersion: 1,
+      packVersion,
+      platform: "win32",
+      arch: "x64",
+      builtAt,
+      components: componentSpecs
+    };
+    const { size, sha256 } = await packAndVerifyZip({
+      tar,
+      stageDir,
+      zipPath,
+      entries: [...ALL_COMPONENTS],
+      manifest: fullManifest
+    });
+    fullPackageMeta = {
+      appName: "ChatAnyTime-Runtime",
+      version: packVersion,
+      fileName,
+      size,
+      sha256,
+      note: `完整离线三合一运行环境：Git ${componentVersions.git} + Python ${componentVersions.python} (含 pywin32/Pillow/UIA) + Node ${componentVersions.node}`
+    };
+    packagesMeta.full = fullPackageMeta;
+    uploadList.push({ ...fullPackageMeta, zipPath });
+  }
+
   const meta = {
     version: packVersion,
     platform: "win32",
     arch: "x64",
-    fileName,
-    size,
-    sha256,
-    builtAt: manifest.builtAt,
-    components: {
-      git: lock.git.version,
-      python: pyAsset.version,
-      node: lock.node.version
-    }
+    builtAt,
+    components: componentVersions,
+    ...(fullPackageMeta ? { fileName: fullPackageMeta.fileName, size: fullPackageMeta.size, sha256: fullPackageMeta.sha256 } : {}),
+    packages: packagesMeta
   };
   writeFileSync(join(DIST_DIR, "runtime-pack-meta.json"), `${JSON.stringify(meta, null, 2)}\n`, "utf8");
   rmSync(stageDir, { recursive: true, force: true });
 
-  console.log(`\n[done] ${zipPath}`);
-  console.log(`       size=${(size / (1024 * 1024)).toFixed(2)} MB  sha256=${sha256}`);
+  console.log(`\n[done] 共构建 ${uploadList.length} 个运行时扩展包（v${packVersion}）：`);
+  for (const pkg of uploadList) {
+    console.log(`       - ${pkg.fileName}  ${(pkg.size / (1024 * 1024)).toFixed(2)} MB  app=${pkg.appName}`);
+  }
 
   if (args.upload) {
-    await uploadToPkgStore(args.upload, zipPath, meta);
+    for (const pkg of uploadList) {
+      await uploadPackageToPkgStore(args.upload, pkg);
+    }
   }
 }
 

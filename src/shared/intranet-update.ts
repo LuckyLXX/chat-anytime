@@ -14,6 +14,29 @@ export const DEFAULT_APP_PKG_NAME = "ChatAnyTime";
 export const DEFAULT_RUNTIME_PKG_NAME = "ChatAnyTime-Runtime";
 export const RUNTIME_MANIFEST_SCHEMA_VERSION = 1;
 
+/** 可独立拆分、按需下载安装的运行环境组件标识。 */
+export type RuntimeComponentId = "git" | "python" | "node";
+
+export const RUNTIME_COMPONENT_IDS: readonly RuntimeComponentId[] = ["git", "python", "node"] as const;
+
+export const RUNTIME_COMPONENT_LABELS: Record<RuntimeComponentId, string> = {
+  git: "Git + Bash",
+  python: "Python 3 + 电脑控制依赖",
+  node: "Node.js + npm"
+};
+
+const COMPONENT_APP_SUFFIX: Record<RuntimeComponentId, string> = {
+  git: "Git",
+  python: "Python",
+  node: "Node"
+};
+
+/** 计算某运行环境组件在 PkgStore 中的默认 `app` 名称（例如 `ChatAnyTime-Runtime-Python`）。 */
+export function defaultRuntimeComponentAppName(component: RuntimeComponentId, runtimeAppName?: string): string {
+  const base = runtimeAppName?.trim() || DEFAULT_RUNTIME_PKG_NAME;
+  return `${base}-${COMPONENT_APP_SUFFIX[component]}`;
+}
+
 /** 跨进程平台标识（不依赖 @types/node，保证 renderer tsc:web 零 Node 类型耦合）。 */
 export type RuntimePlatform = "win32" | "darwin" | "linux" | (string & {});
 
@@ -92,6 +115,17 @@ export interface RuntimeToolProbe {
 
 export type RuntimePackSourceKind = "none" | "managed" | "bundled" | "env-override";
 
+/** 单个运行环境组件的激活元信息（支持各组件独立版本与来源）。 */
+export interface RuntimeComponentActiveInfo {
+  /** 组件自身版本（如 `2.49.0`、`3.12.10`、`22.21.0`）。 */
+  version: string;
+  /** 来源扩展包版本号（如 `1.0.2`）。 */
+  packVersion: string;
+  sourceKind: Exclude<RuntimePackSourceKind, "none">;
+  dir: string;
+  installedAt?: string;
+}
+
 /** 当前机器运行环境体检快照 + 激活中的扩展包元数据。 */
 export interface RuntimeEnvironmentStatus {
   probedAt?: string;
@@ -107,6 +141,8 @@ export interface RuntimeEnvironmentStatus {
     python?: string;
     node?: string;
   };
+  /** 按组件维度的精细激活状态（支持仅安装/独立升级/独立移除某一项）。 */
+  activeComponents?: Partial<Record<RuntimeComponentId, RuntimeComponentActiveInfo>>;
   tools: {
     git: RuntimeToolProbe;
     bash: RuntimeToolProbe;
@@ -151,8 +187,15 @@ export interface IntranetUpdateState {
   };
   runtime: {
     env: RuntimeEnvironmentStatus;
+    /** 兼容传统三合一整包（若有）。 */
     latest?: PkgStoreItem;
     hasUpdate: boolean;
+    /** 按组件拆分后的独立子包远端最新版本（优先使用，按需只下缺项）。 */
+    componentLatest?: Partial<Record<RuntimeComponentId, PkgStoreItem>>;
+    /** 已通过扩展包安装的各组件是否有远端新版本可单独升级。 */
+    componentHasUpdate?: Partial<Record<RuntimeComponentId, boolean>>;
+    /** 当前正在下载/解压的目标组件（单组件或批量）。 */
+    activeTaskComponent?: RuntimeComponentId | "all";
     status: RuntimePackTransferStatus;
     downloadedBytes: number;
     totalBytes: number;
@@ -170,11 +213,11 @@ export type IntranetUpdateCommand =
   | { type: "intranet-update.app.download"; requestId?: string }
   | { type: "intranet-update.app.cancel" }
   | { type: "intranet-update.app.install"; silent?: boolean }
-  | { type: "intranet-update.runtime.download"; requestId?: string }
+  | { type: "intranet-update.runtime.download"; requestId?: string; components?: RuntimeComponentId[] }
   | { type: "intranet-update.runtime.cancel" }
   | { type: "intranet-update.runtime.import-local"; requestId?: string; filePath?: string }
   | { type: "intranet-update.runtime.probe"; requestId?: string }
-  | { type: "intranet-update.runtime.remove"; requestId?: string }
+  | { type: "intranet-update.runtime.remove"; requestId?: string; component?: RuntimeComponentId }
   | { type: "intranet-update.runtime.open-dir" }
   | { type: "intranet-update.runtime.choose-dir"; requestId?: string };
 
@@ -354,8 +397,43 @@ export function selectLatestAppRelease(
   return best.version.trim() ? best : { ...best, version: effectiveItemVersion(best) };
 }
 
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
 /**
- * 从 PkgStore 的全量条目中选出最新一版「运行时扩展包（.zip）」。
+ * 识别某 PkgStore 条目是否属于某个单组件运行时子包（git / python / node）。
+ * 整包返回 `undefined`，避免与单组件子包互相误匹配。
+ */
+export function detectRuntimeComponentTag(
+  item: Pick<PkgStoreItem, "app" | "name">,
+  runtimeAppName?: string
+): RuntimeComponentId | undefined {
+  const baseLower = (runtimeAppName?.trim() || DEFAULT_RUNTIME_PKG_NAME).toLowerCase();
+  const itemApp = item.app.trim().toLowerCase();
+  const itemName = item.name.trim().toLowerCase();
+  const baseEsc = escapeRegexLiteral(baseLower);
+
+  const appRe = new RegExp(`^${baseEsc}[-_ ]+(git|python|node)$`, "u");
+  const appMatch = appRe.exec(itemApp);
+  if (appMatch) return appMatch[1] as RuntimeComponentId;
+
+  const nameRe = new RegExp(`^${baseEsc}[-_ ]+(git|python|node)(?:[-_.]|$)`, "u");
+  const nameMatch = nameRe.exec(itemName);
+  if (nameMatch) return nameMatch[1] as RuntimeComponentId;
+
+  if (baseLower === DEFAULT_RUNTIME_PKG_NAME.toLowerCase()) {
+    const defAppMatch = /^chatanytime[-_ ]?runtime[-_ ]+(git|python|node)$/u.exec(itemApp);
+    if (defAppMatch) return defAppMatch[1] as RuntimeComponentId;
+    const defNameMatch = /^chatanytime[-_ ]?runtime[-_ ]+(git|python|node)(?:[-_.]|$)/u.exec(itemName);
+    if (defNameMatch) return defNameMatch[1] as RuntimeComponentId;
+  }
+
+  return undefined;
+}
+
+/**
+ * 从 PkgStore 的全量条目中选出最新一版「三合一运行时整包（.zip）」（自动排除单组件子包）。
  */
 export function selectLatestRuntimeRelease(
   items: readonly PkgStoreItem[],
@@ -369,10 +447,11 @@ export function selectLatestRuntimeRelease(
     if (!item.id || !item.name || !effectiveItemVersion(item)) return false;
     if (!item.name.toLowerCase().endsWith(".zip")) return false;
     if (!matchesPlatformArch(item.name, platform, arch)) return false;
+    if (detectRuntimeComponentTag(item, options.runtimeAppName)) return false;
     const itemApp = item.app.trim().toLowerCase();
     if (itemApp === targetApp) return true;
     if (targetApp === DEFAULT_RUNTIME_PKG_NAME.toLowerCase()) {
-      return /^chatanytime[-_ ]?runtime/u.test(itemApp) || /^chatanytime[-_ ]?runtime/u.test(item.name.toLowerCase());
+      return /^chatanytime[-_ ]?runtime$/u.test(itemApp) || /^chatanytime[-_ ]?runtime-(?:win|mac|darwin|linux)/u.test(item.name.toLowerCase());
     }
     return false;
   });
@@ -380,6 +459,46 @@ export function selectLatestRuntimeRelease(
   if (candidates.length === 0) return undefined;
   const best = [...candidates].sort(comparePkgItemsNewestFirst)[0]!;
   return best.version.trim() ? best : { ...best, version: effectiveItemVersion(best) };
+}
+
+/**
+ * 从 PkgStore 的全量条目中按组件分别选出最新一版独立运行时子包（git / python / node）。
+ */
+export function selectLatestRuntimeComponentReleases(
+  items: readonly PkgStoreItem[],
+  options: { runtimeAppName?: string; platform?: RuntimePlatform; arch?: string } = {}
+): Partial<Record<RuntimeComponentId, PkgStoreItem>> {
+  const platform = options.platform ?? "win32";
+  const arch = options.arch ?? "x64";
+  const buckets: Record<RuntimeComponentId, PkgStoreItem[]> = { git: [], python: [], node: [] };
+
+  for (const item of items) {
+    if (!item.id || !item.name || !effectiveItemVersion(item)) continue;
+    if (!item.name.toLowerCase().endsWith(".zip")) continue;
+    if (!matchesPlatformArch(item.name, platform, arch)) continue;
+    const comp = detectRuntimeComponentTag(item, options.runtimeAppName);
+    if (!comp) continue;
+    buckets[comp].push(item);
+  }
+
+  const result: Partial<Record<RuntimeComponentId, PkgStoreItem>> = {};
+  for (const comp of RUNTIME_COMPONENT_IDS) {
+    const list = buckets[comp];
+    if (list.length === 0) continue;
+    const best = [...list].sort(comparePkgItemsNewestFirst)[0]!;
+    result[comp] = best.version.trim() ? best : { ...best, version: effectiveItemVersion(best) };
+  }
+  return result;
+}
+
+/** 根据实时体检结果计算本机缺失的运行环境组件列表（主进程与 UI 共用唯一口径）。 */
+export function getMissingRuntimeComponents(env: Pick<RuntimeEnvironmentStatus, "tools"> | undefined): RuntimeComponentId[] {
+  if (!env) return [...RUNTIME_COMPONENT_IDS];
+  const missing: RuntimeComponentId[] = [];
+  if (env.tools.git.source === "missing" || env.tools.bash.source === "missing") missing.push("git");
+  if (env.tools.python.source === "missing" || env.tools.computerUseDeps.source === "missing") missing.push("python");
+  if (env.tools.node.source === "missing" || env.tools.npm.source === "missing") missing.push("node");
+  return missing;
 }
 
 /** 校验解压后的 `manifest.json` 结构与平台匹配度（不触碰文件系统）。 */

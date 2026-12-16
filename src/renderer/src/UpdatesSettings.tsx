@@ -3,7 +3,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   DEFAULT_APP_PKG_NAME,
   DEFAULT_RUNTIME_PKG_NAME,
+  defaultRuntimeComponentAppName,
   formatByteSize,
+  getMissingRuntimeComponents,
+  RUNTIME_COMPONENT_IDS,
+  RUNTIME_COMPONENT_LABELS,
+  type RuntimeComponentId,
   type RuntimeToolProbe
 } from "../../shared/intranet-update";
 import { useDesktopStore } from "./store";
@@ -107,19 +112,88 @@ export function UpdatesSettings(): ReactNode {
     void window.piDesktop.send({ type: "intranet-update.runtime.probe", requestId: newRequestId("probe") });
   }
 
-  const toolRows: Array<{ key: string; label: string; desc: string; probe: RuntimeToolProbe | undefined }> = [
-    { key: "git", label: "Git", desc: "Worktree 隔离、代码对比与版本控制", probe: env?.tools.git },
-    { key: "bash", label: "Bash (POSIX)", desc: "AI 默认 bash 命令工具执行环境", probe: env?.tools.bash },
-    { key: "python", label: "Python 3", desc: "脚本执行、主题/技能自检与作品墙 venv", probe: env?.tools.python },
-    { key: "cu", label: "电脑控制依赖", desc: "pywin32 / Pillow / uiautomation（桌面操控）", probe: env?.tools.computerUseDeps },
-    { key: "node", label: "Node.js", desc: "JS/TS 脚本、draw.io 校验与本地 MCP", probe: env?.tools.node },
-    { key: "npm", label: "npm / npx", desc: "Node 作品依赖安装与 stdio MCP", probe: env?.tools.npm }
+  const componentGroups: Array<{
+    id: RuntimeComponentId;
+    title: string;
+    rows: Array<{ key: string; label: string; desc: string; probe: RuntimeToolProbe | undefined }>;
+  }> = [
+    {
+      id: "git",
+      title: RUNTIME_COMPONENT_LABELS.git,
+      rows: [
+        { key: "git", label: "Git", desc: "Worktree 隔离、代码对比与版本控制", probe: env?.tools.git },
+        { key: "bash", label: "Bash (POSIX)", desc: "AI 默认 bash 命令工具执行环境", probe: env?.tools.bash }
+      ]
+    },
+    {
+      id: "python",
+      title: RUNTIME_COMPONENT_LABELS.python,
+      rows: [
+        { key: "python", label: "Python 3", desc: "脚本执行、主题/技能自检与作品墙 venv", probe: env?.tools.python },
+        { key: "cu", label: "电脑控制依赖", desc: "pywin32 / Pillow / uiautomation（桌面操控）", probe: env?.tools.computerUseDeps }
+      ]
+    },
+    {
+      id: "node",
+      title: RUNTIME_COMPONENT_LABELS.node,
+      rows: [
+        { key: "node", label: "Node.js", desc: "JS/TS 脚本、draw.io 校验与本地 MCP", probe: env?.tools.node },
+        { key: "npm", label: "npm / npx", desc: "Node 作品依赖安装与 stdio MCP", probe: env?.tools.npm }
+      ]
+    }
   ];
 
-  const missingCount = toolRows.filter((row) => row.probe?.source === "missing").length;
+  const allToolRows = componentGroups.flatMap((group) => group.rows);
+  const missingCount = allToolRows.filter((row) => row.probe?.source === "missing").length;
+  const missingComponents = getMissingRuntimeComponents(env);
+  const componentLatest = runtimeState?.componentLatest ?? {};
+  const componentHasUpdate = runtimeState?.componentHasUpdate ?? {};
+  const availableSplitComps = RUNTIME_COMPONENT_IDS.filter((id) => Boolean(componentLatest[id]));
+  const hasSplitRemote = availableSplitComps.length > 0;
+
+  const smartTargets = hasSplitRemote
+    ? RUNTIME_COMPONENT_IDS.filter(
+        (id) => Boolean(componentLatest[id]) && (missingComponents.includes(id) || componentHasUpdate[id] === true)
+      )
+    : [];
+  const smartTargetBytes = smartTargets.reduce((sum, id) => sum + (componentLatest[id]?.size ?? 0), 0);
+
+  const activeComponents = env?.activeComponents;
+  const activeComponentIds = RUNTIME_COMPONENT_IDS.filter((id) => Boolean(activeComponents?.[id]));
+  const hasAnyManaged = activeComponentIds.some((id) => activeComponents?.[id]?.sourceKind === "managed")
+    || env?.sourceKind === "managed";
+
+  const activeSummaryText = (() => {
+    if (activeComponentIds.length > 0) {
+      if (activeComponentIds.length === RUNTIME_COMPONENT_IDS.length && env?.activeVersion) {
+        return `运行时扩展包 v${env.activeVersion}`;
+      }
+      const names = activeComponentIds.map((id) => `${id.toUpperCase()} v${activeComponents![id]!.packVersion}`);
+      return `已装组件：${names.join(" · ")}`;
+    }
+    if (env?.activeVersion) return `运行时扩展包 v${env.activeVersion}`;
+    return "未安装运行时扩展包";
+  })();
+
   const appPercent = progressPercent(appState?.downloadedBytes ?? 0, appState?.totalBytes ?? 0);
   const runtimePercent = progressPercent(runtimeState?.downloadedBytes ?? 0, runtimeState?.totalBytes ?? 0);
   const runtimeBusy = runtimeState?.status === "downloading" || runtimeState?.status === "verifying" || runtimeState?.status === "extracting";
+
+  function downloadRuntimeComponents(components?: RuntimeComponentId[]): void {
+    void window.piDesktop.send({
+      type: "intranet-update.runtime.download",
+      requestId: newRequestId("rtdl"),
+      ...(components && components.length > 0 ? { components } : {})
+    });
+  }
+
+  function removeRuntimeComponent(component?: RuntimeComponentId): void {
+    void window.piDesktop.send({
+      type: "intranet-update.runtime.remove",
+      requestId: newRequestId("rtrm"),
+      ...(component ? { component } : {})
+    });
+  }
 
   return (
     <div className="resource-page updates-settings-page" data-pane="updates-settings">
@@ -127,8 +201,7 @@ export function UpdatesSettings(): ReactNode {
         <span className="resource-page-title">
           <strong>更新与运行环境</strong>
           <small>
-            当前主程序 v{currentVersion}
-            {env?.activeVersion ? ` · 运行时扩展包 v${env.activeVersion}` : " · 未安装运行时扩展包"}
+            当前主程序 v{currentVersion} · {activeSummaryText}
           </small>
         </span>
         <span className="resource-page-actions">
@@ -352,19 +425,19 @@ export function UpdatesSettings(): ReactNode {
         {/* 3. 内置运行环境扩展包 */}
         <section className="resource-card" aria-label="运行环境扩展包">
           <div className="resource-card-head">
-            <span className="resource-card-title"><PackageCheck size={14} /><strong>离线运行环境（扩展包）</strong></span>
+            <span className="resource-card-title"><PackageCheck size={14} /><strong>离线运行环境（按组件按需安装）</strong></span>
             <small>
-              {env?.activeVersion
-                ? `${sourceKindLabel(env.sourceKind)} v${env.activeVersion}`
-                : missingCount > 0
-                  ? `缺 ${missingCount} 项基础环境`
+              {missingCount > 0
+                ? `缺 ${missingCount} 项基础环境`
+                : activeComponentIds.length > 0 || env?.activeVersion
+                  ? `${sourceKindLabel(env?.sourceKind ?? "none")} · 环境完整`
                   : "本机环境完整"}
             </small>
           </div>
           <div className="resource-card-body updates-card-stack">
             <p className="small muted">
-              独立运行时扩展包内含 <strong>MinGit（含 Bash）+ Python 3.12（预装 pywin32 / Pillow / uiautomation）+ Node 22 LTS</strong>。
-              仅追加到 PATH 末尾作兜底，不会覆盖本机已安装的开发工具；主程序升级时无需重复下载。
+              运行环境按 <strong>Git + Bash</strong>、<strong>Python 3（含电脑控制依赖）</strong>、<strong>Node 22 LTS</strong> 拆分为独立组件，
+              缺哪项只需单独安装哪一项。仅追加到 PATH 末尾作兜底，不会覆盖本机已安装的开发工具；主程序升级时无需重复下载。
             </p>
 
             {env?.colocatedZipPath && !env.activeVersion && (
@@ -381,22 +454,79 @@ export function UpdatesSettings(): ReactNode {
               </div>
             )}
 
-            <div className="updates-env-grid" role="table" aria-label="本机运行环境体检">
-              {toolRows.map((row) => {
-                const source = row.probe?.source ?? "missing";
+            <div className="updates-env-groups" aria-label="本机运行环境体检">
+              {componentGroups.map((group) => {
+                const groupMissing = group.rows.some((row) => (row.probe?.source ?? "missing") === "missing");
+                const activeComp = activeComponents?.[group.id];
+                const remotePkg = componentLatest[group.id];
+                const hasCompUpgrade = componentHasUpdate[group.id] === true;
+                const isGroupManaged = activeComp?.sourceKind === "managed";
+                const isGroupBusy = runtimeBusy && (runtimeState?.activeTaskComponent === group.id || runtimeState?.activeTaskComponent === "all");
+
                 return (
-                  <div className="updates-env-row" key={row.key} role="row" title={row.probe?.path || row.probe?.detail}>
-                    <div className="updates-env-name" role="cell">
-                      <strong>{row.label}</strong>
-                      <small>{row.desc}</small>
+                  <div className="updates-env-group" key={group.id} data-runtime-group={group.id}>
+                    <div className="updates-env-group-head">
+                      <div className="updates-env-group-title">
+                        <strong>{group.title}</strong>
+                        <small>
+                          {activeComp
+                            ? `${sourceKindLabel(activeComp.sourceKind)} v${activeComp.packVersion}`
+                            : groupMissing
+                              ? "本机缺失，可按需单独安装"
+                              : "本机系统已就绪"}
+                        </small>
+                      </div>
+                      <div className="updates-env-group-actions">
+                        {remotePkg && (groupMissing || hasCompUpgrade) && (
+                          <button
+                            type="button"
+                            className="primary-button compact-button updates-env-comp-btn"
+                            data-runtime-install={group.id}
+                            disabled={runtimeBusy}
+                            onClick={() => downloadRuntimeComponents([group.id])}
+                          >
+                            <Download size={12} />
+                            {isGroupBusy
+                              ? "安装中…"
+                              : hasCompUpgrade
+                                ? `升级 v${remotePkg.version}（${formatByteSize(remotePkg.size)}）`
+                                : `单独安装（${formatByteSize(remotePkg.size)}）`}
+                          </button>
+                        )}
+                        {isGroupManaged && (
+                          <button
+                            type="button"
+                            className="secondary-button compact-button updates-env-comp-btn intranet-store-clear"
+                            data-runtime-remove={group.id}
+                            disabled={runtimeBusy}
+                            onClick={() => removeRuntimeComponent(group.id)}
+                          >
+                            <Trash2 size={12} />移除
+                          </button>
+                        )}
+                      </div>
                     </div>
-                    <div className="updates-env-ver" role="cell">
-                      {row.probe?.version || row.probe?.detail || "—"}
-                    </div>
-                    <div className="updates-env-badge-cell" role="cell">
-                      <span className={`updates-source-badge ${source}`}>
-                        {sourceBadgeLabel(source)}
-                      </span>
+
+                    <div className="updates-env-grid" role="table" aria-label={`${group.title} 检测项`}>
+                      {group.rows.map((row) => {
+                        const source = row.probe?.source ?? "missing";
+                        return (
+                          <div className="updates-env-row" key={row.key} role="row" title={row.probe?.path || row.probe?.detail}>
+                            <div className="updates-env-name" role="cell">
+                              <strong>{row.label}</strong>
+                              <small>{row.desc}</small>
+                            </div>
+                            <div className="updates-env-ver" role="cell">
+                              {row.probe?.version || row.probe?.detail || "—"}
+                            </div>
+                            <div className="updates-env-badge-cell" role="cell">
+                              <span className={`updates-source-badge ${source}`}>
+                                {sourceBadgeLabel(source)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 );
@@ -413,7 +543,7 @@ export function UpdatesSettings(): ReactNode {
                 </div>
                 <span className="small muted">
                   {runtimeState?.status === "downloading"
-                    ? `正在下载扩展包 ${runtimePercent}%（${formatByteSize(runtimeState.downloadedBytes)} / ${formatByteSize(runtimeState.totalBytes)}）`
+                    ? `${runtimeState.progressText ?? "正在下载运行环境…"} ${runtimePercent}%（${formatByteSize(runtimeState.downloadedBytes)} / ${formatByteSize(runtimeState.totalBytes)}）`
                     : (runtimeState?.progressText ?? "正在校验并解压扩展包…")}
                 </span>
               </div>
@@ -432,22 +562,48 @@ export function UpdatesSettings(): ReactNode {
                 </button>
               ) : (
                 <>
-                  {runtimeState?.latest && (
+                  {hasSplitRemote ? (
+                    smartTargets.length > 0 ? (
+                      <button
+                        type="button"
+                        className="primary-button compact-button"
+                        data-control="updates-runtime-download"
+                        disabled={runtimeBusy}
+                        onClick={() => downloadRuntimeComponents(smartTargets)}
+                      >
+                        <Download size={13} />
+                        {smartTargets.length === 1
+                          ? `仅安装缺失/待更新项：${RUNTIME_COMPONENT_LABELS[smartTargets[0]!]}（${formatByteSize(smartTargetBytes)}）`
+                          : `一键按需补齐（${smartTargets.length} 项 · ${formatByteSize(smartTargetBytes)}）`}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="secondary-button compact-button"
+                        data-control="updates-runtime-download"
+                        disabled={runtimeBusy}
+                        onClick={() => downloadRuntimeComponents(availableSplitComps)}
+                      >
+                        <Download size={13} />
+                        重新安装全部子包（{availableSplitComps.length} 项）
+                      </button>
+                    )
+                  ) : runtimeState?.latest ? (
                     <button
                       type="button"
-                      className={runtimeState.hasUpdate ? "primary-button compact-button" : "secondary-button compact-button"}
+                      className={runtimeState.hasUpdate || missingCount > 0 ? "primary-button compact-button" : "secondary-button compact-button"}
                       data-control="updates-runtime-download"
                       disabled={runtimeBusy}
-                      onClick={() => void window.piDesktop.send({ type: "intranet-update.runtime.download", requestId: newRequestId("rtdl") })}
+                      onClick={() => downloadRuntimeComponents()}
                     >
                       <Download size={13} />
                       {env?.activeVersion
                         ? runtimeState.hasUpdate
                           ? `升级扩展包到 v${runtimeState.latest.version}（${formatByteSize(runtimeState.latest.size)}）`
                           : `重新下载 v${runtimeState.latest.version}`
-                        : `从 PkgStore 下载安装 v${runtimeState.latest.version}（${formatByteSize(runtimeState.latest.size)}）`}
+                        : `从 PkgStore 下载完整包 v${runtimeState.latest.version}（${formatByteSize(runtimeState.latest.size)}）`}
                     </button>
-                  )}
+                  ) : null}
                   <button
                     type="button"
                     className="secondary-button compact-button"
@@ -455,16 +611,16 @@ export function UpdatesSettings(): ReactNode {
                     disabled={runtimeBusy}
                     onClick={() => void window.piDesktop.send({ type: "intranet-update.runtime.import-local", requestId: newRequestId("rtimp") })}
                   >
-                    <Upload size={13} />导入本地扩展包（.zip）
+                    <Upload size={13} />导入本地包（单组件 / 整包 .zip）
                   </button>
-                  {env?.sourceKind === "managed" && (
+                  {hasAnyManaged && (
                     <button
                       type="button"
                       className="secondary-button compact-button intranet-store-clear"
                       disabled={runtimeBusy}
-                      onClick={() => void window.piDesktop.send({ type: "intranet-update.runtime.remove", requestId: newRequestId("rtrm") })}
+                      onClick={() => removeRuntimeComponent()}
                     >
-                      <Trash2 size={13} />移除扩展包
+                      <Trash2 size={13} />移除全部扩展包
                     </button>
                   )}
                 </>
@@ -472,11 +628,11 @@ export function UpdatesSettings(): ReactNode {
             </div>
 
             <details className="intranet-store-help">
-              <summary>管理员指南：如何向 PkgStore 发布新版本与扩展包？</summary>
+              <summary>管理员指南：如何向 PkgStore 发布新版本与拆分子包？</summary>
               <div>
-                <p>将打包产物直接拖入 PkgStore 网页上传即可，客户端按 <code>app</code> 名与版本号自动识别最高版本：</p>
-                <pre>{`主程序安装包：app = ${DEFAULT_APP_PKG_NAME}，文件如 ChatAnyTime Setup 3.4.0.exe\n运行时扩展包：app = ${DEFAULT_RUNTIME_PKG_NAME}，文件如 chatanytime-runtime-win-x64-1.0.0.zip`}</pre>
-                <p>也可在 GitHub Actions 触发 <code>release-runtime-pack.yml</code> 构建扩展包，或本机执行 <code>node scripts/build-runtime-pack.mjs --upload=http://你的PkgStore地址</code> 一键打包上传。</p>
+                <p>将打包产物直接拖入 PkgStore 网页上传即可，客户端按 <code>app</code> 名与版本号自动匹配各独立子包（亦向后兼容传统整包）：</p>
+                <pre>{`主程序安装包：app = ${DEFAULT_APP_PKG_NAME}，文件如 ChatAnyTime Setup 3.4.0.exe\nGit + Bash 子包：app = ${defaultRuntimeComponentAppName("git")}，文件如 chatanytime-runtime-git-win-x64-1.0.1.zip\nPython 3 子包：app = ${defaultRuntimeComponentAppName("python")}，文件如 chatanytime-runtime-python-win-x64-1.0.1.zip\nNode.js 子包：app = ${defaultRuntimeComponentAppName("node")}，文件如 chatanytime-runtime-node-win-x64-1.0.1.zip\n兼容三合一整包（可选）：app = ${DEFAULT_RUNTIME_PKG_NAME}，文件如 chatanytime-runtime-win-x64-1.0.1.zip`}</pre>
+                <p>可在 GitHub Actions 触发 <code>release-runtime-pack.yml</code>（支持按 <code>components</code> 只构建单项），或本机执行 <code>node scripts/build-runtime-pack.mjs --upload=http://你的PkgStore地址</code> 一键拆分打包并分别上传（加 <code>--only=python</code> 只构建单项，加 <code>--with-full</code> 附带整包）。</p>
               </div>
             </details>
           </div>

@@ -156,4 +156,71 @@ describe("UpdatesSettings", () => {
     });
     expect(sends).toContainEqual({ type: "intranet-update.app.install", silent: true });
   });
+
+  it("远端存在按组件拆分的子包时，可单独安装缺失组件、一键仅补缺项并单独移除已装组件", () => {
+    useDesktopStore.setState({
+      intranetUpdate: makeState({
+        runtime: {
+          env: {
+            installRoot: "C:\\Users\\demo\\AppData\\Local\\ChatAnyTime\\runtime",
+            sourceKind: "managed",
+            activeVersion: "1.0.0",
+            activeComponents: {
+              python: {
+                version: "3.12.10",
+                packVersion: "1.0.0",
+                sourceKind: "managed",
+                dir: "C:\\Users\\demo\\AppData\\Local\\ChatAnyTime\\runtime\\versions\\python-1.0.0"
+              }
+            },
+            tools: {
+              git: { source: "system", version: "git version 2.47.0" },
+              bash: { source: "system", version: "GNU bash 5.2" },
+              python: { source: "runtime-pack", version: "Python 3.12.10" },
+              computerUseDeps: { source: "runtime-pack", version: "pywin32 + Pillow + UIA" },
+              node: { source: "missing" },
+              npm: { source: "missing" }
+            }
+          },
+          hasUpdate: false,
+          status: "idle",
+          downloadedBytes: 0,
+          totalBytes: 0,
+          componentLatest: {
+            git: { id: "g1", name: "chatanytime-runtime-git-win-x64-1.0.1.zip", size: 42 * 1024 * 1024, sha256: "1".repeat(64), category: "运行环境", app: "ChatAnyTime-Runtime-Git", version: "1.0.1", note: "" },
+            python: { id: "p1", name: "chatanytime-runtime-python-win-x64-1.0.0.zip", size: 36 * 1024 * 1024, sha256: "2".repeat(64), category: "运行环境", app: "ChatAnyTime-Runtime-Python", version: "1.0.0", note: "" },
+            node: { id: "n1", name: "chatanytime-runtime-node-win-x64-1.0.1.zip", size: 28 * 1024 * 1024, sha256: "3".repeat(64), category: "运行环境", app: "ChatAnyTime-Runtime-Node", version: "1.0.1", note: "" }
+          }
+        }
+      })
+    });
+
+    act(() => {
+      root.render(<UpdatesSettings />);
+    });
+
+    // Git 已由系统提供，不展示单独安装按钮；Node 缺失，展示单独安装按钮
+    expect(container.querySelector('[data-runtime-install="git"]')).toBeNull();
+    const nodeInstallBtn = container.querySelector<HTMLButtonElement>('[data-runtime-install="node"]');
+    expect(nodeInstallBtn?.textContent).toContain("单独安装");
+    expect(nodeInstallBtn?.textContent).toContain("28.0 MB");
+
+    act(() => {
+      nodeInstallBtn?.click();
+    });
+    expect(sends).toContainEqual(expect.objectContaining({ type: "intranet-update.runtime.download", components: ["node"] }));
+
+    // 底部汇总主按钮同样只安装缺失的 node，而不拖 git/python
+    const smartBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-runtime-download"]');
+    expect(smartBtn?.textContent).toContain("Node.js + npm");
+    expect(smartBtn?.textContent).toContain("28.0 MB");
+
+    // Python 由用户托管安装，支持单独移除
+    const pyRemoveBtn = container.querySelector<HTMLButtonElement>('[data-runtime-remove="python"]');
+    expect(pyRemoveBtn).toBeTruthy();
+    act(() => {
+      pyRemoveBtn?.click();
+    });
+    expect(sends).toContainEqual(expect.objectContaining({ type: "intranet-update.runtime.remove", component: "python" }));
+  });
 });

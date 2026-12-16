@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   compareVersions,
+  detectRuntimeComponentTag,
   formatByteSize,
+  getMissingRuntimeComponents,
   normalizeIntranetUpdateSettings,
   normalizePkgStoreBaseUrl,
   parseRuntimePackManifest,
   selectLatestAppRelease,
+  selectLatestRuntimeComponentReleases,
   selectLatestRuntimeRelease,
   type PkgStoreItem
 } from "./intranet-update.js";
@@ -84,14 +87,57 @@ describe("PkgStore 条目筛选", () => {
     expect(picked?.version).toBe("3.5.0");
   });
 
-  it("从混合列表中准确挑出当前架构的运行时扩展包最高版本", () => {
+  it("从混合列表中准确区分三合一整包与 git / python / node 三个独立子包", () => {
     const items: PkgStoreItem[] = [
       item({ id: "app", name: "ChatAnyTime Setup 3.5.0.exe", app: "ChatAnyTime", version: "3.5.0" }),
       item({ id: "rt1", name: "chatanytime-runtime-win-x64-1.0.0.zip", app: "ChatAnyTime-Runtime", version: "1.0.0" }),
       item({ id: "rt2", name: "chatanytime-runtime-win-x64-1.2.0.zip", app: "ChatAnyTime-Runtime", version: "1.2.0" }),
-      item({ id: "rtArm", name: "chatanytime-runtime-win-arm64-2.0.0.zip", app: "ChatAnyTime-Runtime", version: "2.0.0" })
+      item({ id: "rtArm", name: "chatanytime-runtime-win-arm64-2.0.0.zip", app: "ChatAnyTime-Runtime", version: "2.0.0" }),
+      item({ id: "git1", name: "chatanytime-runtime-git-win-x64-1.0.0.zip", app: "ChatAnyTime-Runtime-Git", version: "1.0.0" }),
+      item({ id: "git2", name: "chatanytime-runtime-git-win-x64-1.3.0.zip", app: "ChatAnyTime-Runtime-Git", version: "1.3.0" }),
+      item({ id: "py1", name: "chatanytime-runtime-python-win-x64-1.4.0.zip", app: "ChatAnyTime-Runtime-Python", version: "" }),
+      item({ id: "node1", name: "chatanytime-runtime-node-win-x64-1.1.0.zip", app: "ChatAnyTime-Runtime-Node", version: "1.1.0" }),
+      item({ id: "nodeArm", name: "chatanytime-runtime-node-win-arm64-9.0.0.zip", app: "ChatAnyTime-Runtime-Node", version: "9.0.0" })
     ];
+    expect(selectLatestAppRelease(items, { platform: "win32", arch: "x64" })?.id).toBe("app");
+    // 整包匹配不能误命中更高版本的单组件子包
     expect(selectLatestRuntimeRelease(items, { platform: "win32", arch: "x64" })?.id).toBe("rt2");
+
+    const comps = selectLatestRuntimeComponentReleases(items, { platform: "win32", arch: "x64" });
+    expect(comps.git?.id).toBe("git2");
+    expect(comps.python?.id).toBe("py1");
+    expect(comps.python?.version).toBe("1.4.0");
+    expect(comps.node?.id).toBe("node1");
+    expect(detectRuntimeComponentTag(items[1]!)).toBeUndefined();
+    expect(detectRuntimeComponentTag(items[4]!)).toBe("git");
+  });
+
+  it("按体检状态精准识别缺失的运行环境组件", () => {
+    expect(
+      getMissingRuntimeComponents({
+        tools: {
+          git: { source: "system" },
+          bash: { source: "system" },
+          python: { source: "system" },
+          computerUseDeps: { source: "missing" },
+          node: { source: "system" },
+          npm: { source: "system" }
+        }
+      })
+    ).toEqual(["python"]);
+
+    expect(
+      getMissingRuntimeComponents({
+        tools: {
+          git: { source: "system" },
+          bash: { source: "missing" },
+          python: { source: "runtime-pack" },
+          computerUseDeps: { source: "runtime-pack" },
+          node: { source: "missing" },
+          npm: { source: "missing" }
+        }
+      })
+    ).toEqual(["git", "node"]);
   });
 });
 

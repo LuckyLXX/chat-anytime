@@ -262,4 +262,127 @@ describe("IntranetUpdaterController", () => {
     expect(controller.getState().app.readyFilePath).toBeUndefined();
     controller.dispose();
   });
+
+  it("PkgStore 提供拆分子包时，只缺 Python 则仅下载 Python 子包并支持按组件独立移除", async () => {
+    const dir = makeTempDir();
+    const sysBin = join(dir, "sys-bin");
+    mkdirSync(sysBin, { recursive: true });
+    writeFileSync(join(sysBin, "git.exe"), "stub");
+    writeFileSync(join(sysBin, "bash.exe"), "stub");
+    writeFileSync(join(sysBin, "node.exe"), "stub");
+    writeFileSync(join(sysBin, "npm.cmd"), "stub");
+
+    const gitBytes = Buffer.from("git-pack-bytes");
+    const pyBytes = Buffer.from("py-pack-bytes");
+    const nodeBytes = Buffer.from("node-pack-bytes");
+    const downloadedUrls: string[] = [];
+    let config: IntranetUpdateSettings | undefined = { baseUrl: "http://10.0.0.9:9000", runtimeInstallDir: join(dir, "rt") };
+    const env: NodeJS.ProcessEnv = { Path: sysBin };
+
+    const fetchImpl: FetchLike = async (url) => {
+      const target = String(url);
+      if (target.endsWith("/api/list")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            items: [
+              { id: "git1", name: "chatanytime-runtime-git-win-x64-1.0.1.zip", size: gitBytes.byteLength, sha256: sha256(gitBytes), category: "运行环境", app: "ChatAnyTime-Runtime-Git", version: "1.0.1", note: "" },
+              { id: "py1", name: "chatanytime-runtime-python-win-x64-1.0.1.zip", size: pyBytes.byteLength, sha256: sha256(pyBytes), category: "运行环境", app: "ChatAnyTime-Runtime-Python", version: "1.0.1", note: "" },
+              { id: "node1", name: "chatanytime-runtime-node-win-x64-1.0.1.zip", size: nodeBytes.byteLength, sha256: sha256(nodeBytes), category: "运行环境", app: "ChatAnyTime-Runtime-Node", version: "1.0.1", note: "" }
+            ]
+          }),
+          { status: 200 }
+        );
+      }
+      downloadedUrls.push(target);
+      if (target.endsWith("/api/download/py1")) {
+        return new Response(pyBytes, { status: 200, headers: { "Content-Length": String(pyBytes.byteLength) } });
+      }
+      return new Response("unexpected", { status: 404 });
+    };
+
+    const pushedStates: IntranetUpdateState[] = [];
+    let onNextPush: (() => void) | undefined;
+    const waitForPush = (): Promise<void> => new Promise((resolve) => { onNextPush = resolve; });
+
+    const controller = new IntranetUpdaterController({
+      appVersion: "3.4.1",
+      userDataDir: join(dir, "ud"),
+      platform: "win32",
+      arch: "x64",
+      targetEnv: env,
+      getConfig: () => config,
+      saveConfig: (next) => { config = next; },
+      pushState: (st) => {
+        pushedStates.push(st);
+        const cb = onNextPush;
+        onNextPush = undefined;
+        cb?.();
+      },
+      onRuntimeBridgeChanged: () => {},
+      scheduleInstallOnQuit: () => {},
+      fetchImpl,
+      probeRunner: async (file, args) => {
+        if (args.includes("--version") && file.endsWith("git.exe")) return { ok: true, stdout: "git version 2.49.0", stderr: "" };
+        if (args.includes("--version") && file.endsWith("bash.exe")) return { ok: true, stdout: "GNU bash 5.2", stderr: "" };
+        if (args.includes("-v")) return { ok: true, stdout: "v22.21.0", stderr: "" };
+        if (args.includes("--version") && file.endsWith("python.exe")) return { ok: true, stdout: "Python 3.12.10", stderr: "" };
+        if (args.includes("-c")) return { ok: true, stdout: JSON.stringify({ win32gui: true, PIL: true, uiautomation: true }), stderr: "" };
+        return { ok: false, stdout: "", stderr: "" };
+      },
+      listZipEntries: async () => ["manifest.json", "python/python.exe"],
+      extractZip: async (_src, dst) => {
+        mkdirSync(join(dst, "python", "Scripts"), { recursive: true });
+        writeFileSync(join(dst, "python", "python.exe"), "stub");
+        writeFileSync(
+          join(dst, "manifest.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            packVersion: "1.0.1",
+            platform: "win32",
+            arch: "x64",
+            components: {
+              python: { version: "3.12.10", pathEntries: ["python", "python/Scripts"], executable: "python/python.exe", computerUseReady: true }
+            }
+          }),
+          "utf8"
+        );
+      }
+    });
+
+    controller.activateOnStartup();
+    await controller.probeEnvironment();
+    await controller.checkForUpdates();
+
+    const beforeDl = controller.getState();
+    expect(beforeDl.runtime.componentLatest?.git?.id).toBe("git1");
+    expect(beforeDl.runtime.componentLatest?.python?.id).toBe("py1");
+    expect(beforeDl.runtime.componentLatest?.node?.id).toBe("node1");
+    expect(beforeDl.runtime.env.tools.git.source).toBe("system");
+    expect(beforeDl.runtime.env.tools.node.source).toBe("system");
+    expect(beforeDl.runtime.env.tools.python.source).toBe("missing");
+
+    // 触发默认一键补齐：只应下载 python 子包，绝不拉 git 和 node
+    await controller.downloadAndInstallRuntimePack();
+    expect(downloadedUrls).toEqual(["http://10.0.0.9:9000/api/download/py1"]);
+    const afterDl = controller.getState();
+    expect(afterDl.runtime.env.activeComponents?.python?.packVersion).toBe("1.0.1");
+    expect(afterDl.runtime.env.activeComponents?.git).toBeUndefined();
+    expect(afterDl.runtime.env.activeComponents?.node).toBeUndefined();
+    expect(afterDl.runtime.env.tools.python.source).toBe("runtime-pack");
+
+    // 按组件单独移除 python
+    const removeDone = waitForPush();
+    controller.handleCommand({ type: "intranet-update.runtime.remove", component: "python" });
+    await removeDone;
+    // probeEnvironment 与 removeRuntimePack 各推送一次，等待 python 回到 missing
+    while (controller.getState().runtime.env.tools.python.source !== "missing") {
+      await waitForPush();
+    }
+    expect(pushedStates.length).toBeGreaterThan(0);
+    expect(controller.getState().runtime.env.activeComponents?.python).toBeUndefined();
+    expect(controller.getState().runtime.env.tools.python.source).toBe("missing");
+
+    controller.dispose();
+  });
 });
