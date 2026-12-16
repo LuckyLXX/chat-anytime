@@ -1,6 +1,6 @@
 {
   "name": "chat-anytime",
-  "version": "3.4.1",
+  "version": "3.4.2",
   "description": "ChatAnyTime desktop client powered by the Pi coding agent SDK",
   "main": "out/main/index.js",
   "type": "module",
