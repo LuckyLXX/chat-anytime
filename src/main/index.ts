@@ -2194,6 +2194,8 @@ function isSshCommand(value: unknown): value is SshCommand {
       return typeof command.hostId === "string" && command.hostId.trim() !== "";
     case "host.test":
       return typeof command.hostId === "string" && command.hostId.trim() !== "";
+    case "host.reset-fingerprint":
+      return typeof command.hostId === "string" && command.hostId.trim() !== "";
     case "group.save": {
       const group = command.group;
       return Boolean(group) && typeof group === "object" && typeof (group as Record<string, unknown>).name === "string" && ((group as Record<string, unknown>).id === undefined || typeof (group as Record<string, unknown>).id === "string");
@@ -2208,6 +2210,13 @@ function isSshCommand(value: unknown): value is SshCommand {
       return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && typeof command.transferId === "string" && command.transferId.trim() !== "" && Array.isArray(command.remotePaths) && command.remotePaths.length > 0 && command.remotePaths.every((item) => typeof item === "string" && item.trim() !== "") && typeof command.workspace === "string" && command.workspace.trim() !== "";
     case "sftp.cancel":
       return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && typeof command.transferId === "string" && command.transferId.trim() !== "";
+    case "sftp.mkdir":
+    case "sftp.create-file":
+      return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && typeof command.path === "string" && command.path.trim() !== "";
+    case "sftp.rename":
+      return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && typeof command.from === "string" && command.from.trim() !== "" && typeof command.to === "string" && command.to.trim() !== "";
+    case "sftp.delete":
+      return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && Array.isArray(command.paths) && command.paths.length > 0 && command.paths.every((item) => typeof item === "string" && item.trim() !== "");
     // —— 后台排障（triage）：只校验形状，检查项参数与主机身份由主进程进一步把关。 ——
     case "triage.start":
       return Array.isArray(command.hostIds) && command.hostIds.length > 0 && command.hostIds.every((id) => typeof id === "string" && id.trim() !== "")

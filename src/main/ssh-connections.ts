@@ -1656,6 +1656,26 @@ export class SshConnectionManager {
       return { kind: "sftp-listing", path: listing.path, ...(listing.home ? { home: listing.home } : {}), entries: listing.entries };
     }
 
+    if (command.type === "sftp.mkdir") {
+      await service.mkdir(command.path);
+      return { kind: "void" };
+    }
+
+    if (command.type === "sftp.create-file") {
+      await service.createFile(command.path);
+      return { kind: "void" };
+    }
+
+    if (command.type === "sftp.rename") {
+      await service.rename(command.from, command.to);
+      return { kind: "void" };
+    }
+
+    if (command.type === "sftp.delete") {
+      await service.remove(command.paths);
+      return { kind: "void" };
+    }
+
     if (command.type === "sftp.upload") {
       const failures: string[] = [];
       try {

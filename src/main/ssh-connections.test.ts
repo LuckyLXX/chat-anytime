@@ -182,6 +182,10 @@ class FakeSftp implements SshSftpLike {
   readdirError: Error | undefined;
   home = "/root";
   ended = 0;
+  mkdirCalls: string[] = [];
+  renameCalls: Array<{ from: string; to: string }> = [];
+  unlinkCalls: string[] = [];
+  openCalls: string[] = [];
 
   readdir(_path: string, callback: (error: Error | undefined, list: never) => void): void {
     if (this.readdirError) callback(this.readdirError, undefined as never);
@@ -201,7 +205,27 @@ class FakeSftp implements SshSftpLike {
     callback(undefined, this.home);
   }
 
-  unlink(_path: string, callback: (error: Error | undefined) => void): void {
+  unlink(path: string, callback: (error: Error | undefined) => void): void {
+    this.unlinkCalls.push(path);
+    this.files.delete(path);
+    callback(undefined);
+  }
+
+  mkdir(path: string, callback: (error: Error | undefined) => void): void {
+    this.mkdirCalls.push(path);
+    callback(undefined);
+  }
+
+  rmdir(_path: string, callback: (error: Error | undefined) => void): void {
+    callback(undefined);
+  }
+
+  rename(from: string, to: string, callback: (error: Error | undefined) => void): void {
+    this.renameCalls.push({ from, to });
+    if (this.files.has(from)) {
+      this.files.set(to, this.files.get(from)!);
+      this.files.delete(from);
+    }
     callback(undefined);
   }
 
@@ -213,7 +237,9 @@ class FakeSftp implements SshSftpLike {
   }
 
   // 上传流水线的三原语：本文件的用例只跑下载，这里给出“能跑但用不到”的最简实现。
-  open(_path: string, _flags: string, callback: (error: Error | undefined, handle: Buffer | undefined) => void): void {
+  open(path: string, _flags: string, callback: (error: Error | undefined, handle: Buffer | undefined) => void): void {
+    this.openCalls.push(path);
+    this.files.set(path, Buffer.alloc(0));
     callback(undefined, Buffer.alloc(4));
   }
 
@@ -1353,6 +1379,22 @@ describe("ssh-connections SFTP command dispatch", () => {
     expect(harness.clients[0]!.sftpChannel!.ended).toBe(0);
     harness.manager.handle({ type: "kill", terminalId: "t1" });
     expect(harness.clients[0]!.sftpChannel!.ended).toBe(1);
+  });
+
+  it("dispatches sftp.mkdir, sftp.create-file, sftp.rename, and sftp.delete", async () => {
+    const harness = await connected();
+    const channel = harness.clients[0]!.sftpChannel!;
+    await harness.manager.handleAsync({ type: "sftp.mkdir", terminalId: "t1", path: "/root/logs" });
+    expect(channel.mkdirCalls).toEqual(["/root/logs"]);
+
+    await harness.manager.handleAsync({ type: "sftp.create-file", terminalId: "t1", path: "/root/notes.txt" });
+    expect(channel.openCalls).toEqual(["/root/notes.txt"]);
+
+    await harness.manager.handleAsync({ type: "sftp.rename", terminalId: "t1", from: "/root/notes.txt", to: "/root/readme.txt" });
+    expect(channel.renameCalls).toEqual([{ from: "/root/notes.txt", to: "/root/readme.txt" }]);
+
+    await harness.manager.handleAsync({ type: "sftp.delete", terminalId: "t1", paths: ["/root/readme.txt"] });
+    expect(channel.unlinkCalls).toEqual(["/root/readme.txt"]);
   });
 });
 

@@ -50,6 +50,7 @@ const ssh = vi.fn(async (command: { type: string; path?: string }) => {
 });
 
 beforeEach(() => {
+  window.localStorage?.removeItem?.("pidesktop.sshFilesFollowTerminal");
   ssh.mockClear();
   listener = undefined;
   errors = [];
@@ -58,9 +59,10 @@ beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  vi.stubGlobal("window", {
-    ...globalThis.window,
-    piDesktop: {
+  Object.defineProperty(window, "piDesktop", {
+    configurable: true,
+    writable: true,
+    value: {
       ssh,
       onSshData: (_id: string, fn: typeof listener) => {
         listener = fn;
@@ -82,6 +84,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  delete (window as { piDesktop?: unknown }).piDesktop;
   vi.unstubAllGlobals();
 });
 
@@ -251,5 +254,200 @@ describe("SshFilesPanel 拖入上传", () => {
 
     expect(ssh).not.toHaveBeenCalledWith(expect.objectContaining({ type: "sftp.upload" }));
     expect(errors).toEqual(["未能读取拖入文件的本地路径，请改用上方「上传」按钮选择文件"]);
+  });
+});
+
+describe("SshFilesPanel 地址栏、右键菜单、导航历史与终端目录联动", () => {
+  it("点击地址栏编辑按钮可直接输入路径并支持 ~ 展开与 Escape 取消，输错路径不清空现有目录", async () => {
+    await mount();
+    await act(async () => {});
+    // 点编辑按钮进入输入框
+    const editBtn = container.querySelector<HTMLButtonElement>('button[aria-label="编辑路径"]')!;
+    click(editBtn);
+    const input = container.querySelector<HTMLInputElement>(".ssh-files-path-input")!;
+    expect(input).not.toBeNull();
+    expect(input.value).toBe(HOME);
+
+    // Escape 退出不发请求
+    const callsBeforeEsc = ssh.mock.calls.length;
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(container.querySelector(".ssh-files-path-input")).toBeNull();
+    expect(ssh.mock.calls.length).toBe(callsBeforeEsc);
+
+    // 再次进入并输入 ~/app 回车跳转
+    click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑路径"]')!);
+    const input2 = container.querySelector<HTMLInputElement>(".ssh-files-path-input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(input2, "~/app");
+      input2.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input2.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t", path: `${HOME}/app` });
+
+    // 后退 / 前进按钮生效
+    const backBtn = container.querySelector<HTMLButtonElement>('button[aria-label="后退"]')!;
+    expect(backBtn.disabled).toBe(false);
+    await act(async () => { backBtn.click(); });
+    expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t", path: HOME });
+    const forwardBtn = container.querySelector<HTMLButtonElement>('button[aria-label="前进"]')!;
+    expect(forwardBtn.disabled).toBe(false);
+    await act(async () => { forwardBtn.click(); });
+    expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t", path: `${HOME}/app` });
+
+    // 跳转到不存在目录抛错时保留已有列表（不清空）
+    ssh.mockImplementationOnce(async () => { throw new Error("路径不存在"); });
+    click(container.querySelector<HTMLButtonElement>('button[aria-label="编辑路径"]')!);
+    const input3 = container.querySelector<HTMLInputElement>(".ssh-files-path-input")!;
+    act(() => {
+      setter.call(input3, "/no/such/dir");
+      input3.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      input3.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(errors.at(-1)).toContain("路径不存在");
+    expect(container.querySelectorAll(".ssh-files-row").length).toBe(3);
+  });
+
+  it("右键行菜单支持在终端进入目录、重命名与删除，空白右键支持新建文件夹", async () => {
+    const sentToTerminal: string[] = [];
+    await act(async () => {
+      root.render(
+        <SshFilesPanel
+          terminalId="t"
+          workspace="D:/ws"
+          onTerminalInput={(data) => sentToTerminal.push(data)}
+          onError={(message) => { errors.push(message); }}
+        />
+      );
+    });
+    await act(async () => {});
+
+    // 右键目录行 → 在终端中进入此目录（菜单必须 portal 到 document.body，不被预览面板 transform/overflow 裁切）
+    act(() => {
+      row("app").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+    });
+    expect(container.querySelector('[role="menu"]')).toBeNull();
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    const cdItem = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes("在终端中进入此目录"));
+    expect(cdItem).toBeDefined();
+    click(cdItem!);
+    expect(sentToTerminal).toEqual([`cd ${HOME}/app\r`]);
+
+    // 右键文件行 → 重命名弹窗提交
+    act(() => {
+      row("notes.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+    });
+    const renameItem = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes("重命名"));
+    expect(renameItem).toBeDefined();
+    click(renameItem!);
+    const dialogInput = document.body.querySelector<HTMLInputElement>(".permission-dialog input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(dialogInput, "notes-v2.txt");
+      dialogInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      dialogInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(ssh).toHaveBeenCalledWith({
+      type: "sftp.rename",
+      terminalId: "t",
+      from: `${HOME}/notes.txt`,
+      to: `${HOME}/notes-v2.txt`
+    });
+
+    // 右键空白处 → 新建文件夹
+    act(() => {
+      container.querySelector(".ssh-files-list")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 90 }));
+    });
+    const mkdirItem = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes("新建文件夹"));
+    expect(mkdirItem).toBeDefined();
+    click(mkdirItem!);
+    const dirInput = document.body.querySelector<HTMLInputElement>(".permission-dialog input")!;
+    act(() => {
+      setter.call(dirInput, "releases");
+      dirInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      dirInput.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(ssh).toHaveBeenCalledWith({
+      type: "sftp.mkdir",
+      terminalId: "t",
+      path: `${HOME}/releases`
+    });
+
+    // 右键文件行 → 删除确认
+    act(() => {
+      row("notes.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 50, clientY: 60 }));
+    });
+    const deleteItem = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes("删除"));
+    expect(deleteItem).toBeDefined();
+    click(deleteItem!);
+    const confirmBtn = document.body.querySelector<HTMLButtonElement>(".permission-dialog .danger-button")!;
+    await act(async () => { confirmBtn.click(); });
+    expect(ssh).toHaveBeenCalledWith({
+      type: "sftp.delete",
+      terminalId: "t",
+      paths: [`${HOME}/notes.txt`]
+    });
+  });
+
+  it("终端目录联动默认开启（pwd / cd 自动切目录），关闭跟随后不再自动跳转", async () => {
+    await act(async () => {
+      root.render(<SshFilesPanel terminalId="t" workspace="D:/ws" onError={(message) => { errors.push(message); }} />);
+    });
+    await act(async () => {});
+    expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t" });
+
+    // 终端输入 pwd 输出 /home/pi/app → SFTP 自动跳转
+    await act(async () => {
+      root.render(
+        <SshFilesPanel
+          terminalId="t"
+          workspace="D:/ws"
+          terminalCwd={{ path: `${HOME}/app`, seq: 1, force: true }}
+          onError={(message) => { errors.push(message); }}
+        />
+      );
+    });
+    await act(async () => {});
+    expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t", path: `${HOME}/app` });
+
+    // 关闭跟随终端按钮后，新终端目录更新不再自动跳转
+    const followBtn = container.querySelector<HTMLButtonElement>('button[aria-label="关闭跟随终端目录"]')!;
+    click(followBtn);
+    const callsBefore = ssh.mock.calls.length;
+    await act(async () => {
+      root.render(
+        <SshFilesPanel
+          terminalId="t"
+          workspace="D:/ws"
+          terminalCwd={{ path: HOME, seq: 2, force: true }}
+          onError={(message) => { errors.push(message); }}
+        />
+      );
+    });
+    await act(async () => {});
+    expect(ssh.mock.calls.length).toBe(callsBefore);
+  });
+
+  it("支持按文件名实时过滤当前目录", async () => {
+    await mount();
+    await act(async () => {});
+    click(container.querySelector<HTMLButtonElement>('button[aria-label="过滤文件"]')!);
+    const filterInput = container.querySelector<HTMLInputElement>(".ssh-files-filter-input")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(filterInput, "notes");
+      filterInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect([...container.querySelectorAll<HTMLButtonElement>(".ssh-files-row")].map((el) => el.dataset.name)).toEqual(["notes.txt"]);
   });
 });

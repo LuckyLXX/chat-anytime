@@ -7,11 +7,12 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { SshEventData } from "../shared/protocol.js";
 import {
-  SSH_TRANSFER_MAX_BYTES,
   SshSftpTransferService,
+  formatRemoteMode,
   formatRemoteSize,
   formatRemoteTime,
   nextAvailableName,
+  normalizeRemotePath,
   remoteEntryKind,
   remoteJoin,
   remoteParent,
@@ -105,12 +106,29 @@ describe("ssh-sftp pure helpers", () => {
   it("maps readdir results into sorted, formatted entries", () => {
     const list: SshRemoteStatsEntry[] = [
       { filename: "b.txt", attrs: fakeStats({ size: 2048, mtime: 1_700_000_000 }) },
-      { filename: "dir", attrs: fakeStats({ size: 0, isDirectory: () => true, isFile: () => false }) }
+      { filename: "dir", attrs: fakeStats({ size: 0, mode: 0o755, isDirectory: () => true, isFile: () => false }) }
     ];
     const entries = toRemoteEntries(list);
     expect(entries.map((entry) => entry.name)).toEqual(["dir", "b.txt"]);
+    expect(entries[0]!.permissions).toBe("drwxr-xr-x");
+    expect(entries[1]!.permissions).toBe("-rw-r--r--");
     expect(entries[1]!.sizeText).toBe("2.0 KB");
     expect(entries[1]!.mtimeMs).toBe(1_700_000_000_000);
+  });
+
+  it("normalizes remote POSIX paths with tilde, dots, and duplicate slashes", () => {
+    expect(normalizeRemotePath("~", "/home/pi")).toBe("/home/pi");
+    expect(normalizeRemotePath("~/app/../logs/", "/home/pi")).toBe("/home/pi/logs");
+    expect(normalizeRemotePath("///var//log/.", "/home/pi")).toBe("/var/log");
+    expect(normalizeRemotePath("sub/dir", "/home/pi", "/opt/work")).toBe("/opt/work/sub/dir");
+    expect(normalizeRemotePath("/", "/home/pi")).toBe("/");
+  });
+
+  it("formats POSIX mode bits cleanly", () => {
+    expect(formatRemoteMode(0o755, "directory")).toBe("drwxr-xr-x");
+    expect(formatRemoteMode(0o644, "file")).toBe("-rw-r--r--");
+    expect(formatRemoteMode(0o777, "link")).toBe("lrwxrwxrwx");
+    expect(formatRemoteMode(0, "file")).toBeUndefined();
   });
 });
 
@@ -122,9 +140,14 @@ class FakeSftp implements SshSftpLike {
   read?: SshSftpLike["read"];
   files = new Map<string, Buffer>();
   dirs = new Set<string>(["/"]);
+  /** 模拟符号链接（路径 → 目标），lstat 时报 isSymbolicLink()=true 且 isDirectory()=false。 */
+  links = new Map<string, string>();
   home = "/root";
   readdirCalls: string[] = [];
   unlinked: string[] = [];
+  rmdirs: string[] = [];
+  mkdirs: string[] = [];
+  renames: Array<{ from: string; to: string }> = [];
   readStreamFactory: ((path: string) => NodeJS.ReadableStream) | undefined;
   ended = 0;
   sftpError: Error | undefined;
@@ -160,16 +183,36 @@ class FakeSftp implements SshSftpLike {
     for (const dir of this.dirs) {
       if (dir !== path && remoteParent(dir) === path) entries.push({ filename: dir.split("/").pop()!, attrs: fakeStats({ isDirectory: () => true, isFile: () => false }) });
     }
+    for (const linkPath of this.links.keys()) {
+      if (remoteParent(linkPath) === path) entries.push({ filename: linkPath.split("/").pop()!, attrs: fakeStats({ isFile: () => false, isSymbolicLink: () => true }) });
+    }
     callback(undefined, entries);
   }
 
   stat(path: string, callback: (error: Error | undefined, stats: SshRemoteStats | undefined) => void): void {
     const bytes = this.files.get(path);
-    if (!bytes) {
-      callback(Object.assign(new Error("No such file"), { code: 2 }), undefined);
+    if (bytes) {
+      callback(undefined, fakeStats({ size: bytes.length }));
       return;
     }
-    callback(undefined, fakeStats({ size: bytes.length }));
+    if (this.dirs.has(path)) {
+      callback(undefined, fakeStats({ isDirectory: () => true, isFile: () => false }));
+      return;
+    }
+    const target = this.links.get(path);
+    if (target) {
+      this.stat(target, callback);
+      return;
+    }
+    callback(Object.assign(new Error("No such file"), { code: 2 }), undefined);
+  }
+
+  lstat(path: string, callback: (error: Error | undefined, stats: SshRemoteStats | undefined) => void): void {
+    if (this.links.has(path)) {
+      callback(undefined, fakeStats({ isFile: () => false, isDirectory: () => false, isSymbolicLink: () => true }));
+      return;
+    }
+    this.stat(path, callback);
   }
 
   realpath(_path: string, callback: (error: Error | undefined, resolved: string | undefined) => void): void {
@@ -179,7 +222,45 @@ class FakeSftp implements SshSftpLike {
   unlink(path: string, callback: (error: Error | undefined) => void): void {
     this.unlinked.push(path);
     this.files.delete(path);
+    this.links.delete(path);
     callback(undefined);
+  }
+
+  mkdir(path: string, callback: (error: Error | undefined) => void): void {
+    if (this.dirs.has(path) || this.files.has(path)) {
+      callback(Object.assign(new Error("File exists"), { code: 4 }));
+      return;
+    }
+    this.mkdirs.push(path);
+    this.dirs.add(path);
+    callback(undefined);
+  }
+
+  rmdir(path: string, callback: (error: Error | undefined) => void): void {
+    if (!this.dirs.has(path)) {
+      callback(Object.assign(new Error("No such file"), { code: 2 }));
+      return;
+    }
+    this.rmdirs.push(path);
+    this.dirs.delete(path);
+    callback(undefined);
+  }
+
+  rename(srcPath: string, destPath: string, callback: (error: Error | undefined) => void): void {
+    this.renames.push({ from: srcPath, to: destPath });
+    if (this.files.has(srcPath)) {
+      this.files.set(destPath, this.files.get(srcPath)!);
+      this.files.delete(srcPath);
+      callback(undefined);
+      return;
+    }
+    if (this.dirs.has(srcPath)) {
+      this.dirs.add(destPath);
+      this.dirs.delete(srcPath);
+      callback(undefined);
+      return;
+    }
+    callback(Object.assign(new Error("No such file"), { code: 2 }));
   }
 
   createReadStream(path: string): NodeJS.ReadableStream {
@@ -552,18 +633,63 @@ describe("SshSftpTransferService", () => {
     expect(readFileSync(outcome.path, "utf8")).toBe("fresh");
   });
 
-  it("rejects files above the transfer cap before touching the network", async () => {
+  it("allows uploading and downloading files larger than 500MB without a hard size cap", async () => {
     const { service, sftp, dir } = createHarness();
+    const over500Mb = 500 * 1024 * 1024 + 1024;
     const localPath = join(dir, "huge.bin");
     // 稀疏文件：只改逻辑大小，不真的写入 500MB。
     const handle = await open(localPath, "w");
-    await handle.truncate(SSH_TRANSFER_MAX_BYTES + 1);
+    await handle.truncate(over500Mb);
     await handle.close();
-    expect((await stat(localPath)).size).toBeGreaterThan(SSH_TRANSFER_MAX_BYTES);
+    expect((await stat(localPath)).size).toBeGreaterThan(500 * 1024 * 1024);
 
-    await expect(service.upload("t1", { localPath, remoteDir: "/root" })).rejects.toThrow("超过单次传输上限");
-    // 超限在 stat 阶段就拒绝，不应发出任何目录查询
-    expect(sftp.readdirCalls).toHaveLength(0);
+    // 拦截在 open 处：只要走到 SFTP open，就证明不再在 stat 阶段被 500MB 上限拒绝。
+    sftp.openError = new Error("reached-sftp-open");
+    await expect(service.upload("t-big-up", { localPath, remoteDir: "/root" })).rejects.toThrow("reached-sftp-open");
+    expect(sftp.openCalls).toEqual(["/root/huge.bin"]);
+
+    // 远端 2GB 文件下载同样不被 500MB 上限拒绝（能到达 open 阶段）。
+    sftp.stat = (_path, cb) => cb(undefined, fakeStats({ size: 2 * 1024 * 1024 * 1024 }));
+    sftp.read = () => {};
+    await expect(service.download("t-big-down", { remotePath: "/root/iso.img", localDir: dir })).rejects.toThrow("reached-sftp-open");
+  });
+
+  it("supports mkdir, createFile (exclusive), rename, recursive remove, and protects root & symlink targets", async () => {
+    const { service, sftp } = createHarness();
+    sftp.dirs.add("/root");
+    // ~ 展开列出目录
+    sftp.dirs.add("/root/sub");
+    const listed = await service.list("~/sub");
+    expect(listed.path).toBe("/root/sub");
+
+    // mkdir
+    await service.mkdir("~/newdir");
+    expect(sftp.dirs.has("/root/newdir")).toBe(true);
+
+    // createFile（独占，已存在时拒绝覆盖）
+    await service.createFile("/root/newdir/empty.txt");
+    expect(sftp.files.has("/root/newdir/empty.txt")).toBe(true);
+    await expect(service.createFile("/root/newdir/empty.txt")).rejects.toThrow("已存在");
+
+    // rename（目标冲突时拒绝覆盖）
+    await service.rename("/root/newdir/empty.txt", "/root/newdir/renamed.txt");
+    expect(sftp.files.has("/root/newdir/renamed.txt")).toBe(true);
+    expect(sftp.files.has("/root/newdir/empty.txt")).toBe(false);
+
+    // 符号链接指向真实目录：删除链接时只 unlink 链接本身，绝不清空目标目录
+    sftp.dirs.add("/root/keep");
+    sftp.files.set("/root/keep/important.txt", Buffer.from("keep"));
+    sftp.links.set("/root/newdir/link-to-keep", "/root/keep");
+
+    // 递归删除目录（含子文件与符号链接）
+    await service.remove(["/root/newdir"]);
+    expect(sftp.dirs.has("/root/newdir")).toBe(false);
+    expect(sftp.files.has("/root/newdir/renamed.txt")).toBe(false);
+    expect(sftp.links.has("/root/newdir/link-to-keep")).toBe(false);
+    expect(sftp.files.has("/root/keep/important.txt")).toBe(true);
+
+    // 硬拒绝删除根目录
+    await expect(service.remove(["/"])).rejects.toThrow("禁止删除根目录");
   });
 
   it("cleans up the remote half-file when an upload errors", async () => {

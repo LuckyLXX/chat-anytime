@@ -2076,6 +2076,8 @@ export interface SshRemoteEntry {
   mtimeText: string;
   /** 修改时间毫秒时间戳（未知为 0）。 */
   mtimeMs: number;
+  /** 人类可读 POSIX 权限串（如 `drwxr-xr-x`）；服务端未提供 mode 时缺省。 */
+  permissions?: string;
 }
 
 export type SshCommand =
@@ -2111,6 +2113,14 @@ export type SshCommand =
   | { type: "sftp.download"; terminalId: string; transferId: string; remotePaths: string[]; workspace: string }
   /** 取消在途传输（清理半成品）。 */
   | { type: "sftp.cancel"; terminalId: string; transferId: string }
+  /** 在远端新建目录。 */
+  | { type: "sftp.mkdir"; terminalId: string; path: string }
+  /** 在远端新建空白文件（独占创建，绝不覆盖已有文件）。 */
+  | { type: "sftp.create-file"; terminalId: string; path: string }
+  /** 远端文件或目录重命名/移动。 */
+  | { type: "sftp.rename"; terminalId: string; from: string; to: string }
+  /** 删除远端文件或目录（目录递归删除，符号链接仅移除链接本身；禁止删除根目录 `/`）。 */
+  | { type: "sftp.delete"; terminalId: string; paths: string[] }
   // ——— 后台排障（triage）———
   // 与交互终端完全隔离：主进程另开**临时非 PTY exec 通道**（复用同一主机库凭据、
   // 连接参数与已知指纹；缺凭据/未信任指纹一律 fail closed，绝不 reveal 终端标签）。

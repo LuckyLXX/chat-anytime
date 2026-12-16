@@ -1,6 +1,7 @@
-import { ChevronDown, FolderTree, LoaderCircle, RotateCw, ShieldAlert, ShieldCheck, X } from "lucide-react";
+import { ChevronDown, FolderOpen, FolderTree, LoaderCircle, RotateCw, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { SshFilesPanel } from "./SshFilesPanel";
+import { createSshCwdTracker } from "../lib/ssh-cwd-tracker";
+import { SshFilesPanel, type SshTerminalCwdSync } from "./SshFilesPanel";
 import { SshPasswordCard, type SshPasswordRequest } from "./SshPasswordCard";
 import { XtermView, type XtermApi } from "./XtermView";
 
@@ -72,6 +73,8 @@ function writeSplitPct(pct: number): void {
 export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, initialPath }: { terminalId: string; hostId: string; hostName: string; workspace?: string; initialPath?: string }): ReactNode {
   const [state, setState] = useState<ConnectionState>({ status: "connecting" });
   const [filesOpen, setFilesOpen] = useState(Boolean(initialPath));
+  const [drawerInitialPath, setDrawerInitialPath] = useState<string | undefined>(initialPath);
+  const [terminalCwd, setTerminalCwd] = useState<SshTerminalCwdSync | undefined>(undefined);
   const [actionError, setActionError] = useState<string | undefined>(undefined);
   const [splitPct, setSplitPct] = useState<number>(() => readSplitPct());
   const [dragging, setDragging] = useState(false);
@@ -80,6 +83,9 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
   const paneRef = useRef<HTMLDivElement | undefined>(undefined);
   const draggingRef = useRef(false);
   const splitPctRef = useRef(splitPct);
+  const cwdTrackerRef = useRef(createSshCwdTracker());
+  const cwdSeqRef = useRef(0);
+  const terminalCwdRef = useRef<SshTerminalCwdSync | undefined>(undefined);
 
   const applySplit = useCallback((pct: number): void => {
     const clamped = clampSplit(pct);
@@ -159,6 +165,16 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
       const api = apiRef.current;
       if (event.type === "data") {
         if (api) api.write(event.data);
+        const cwdUpdate = cwdTrackerRef.current.feed(event.data);
+        if (cwdUpdate) {
+          const nextSync: SshTerminalCwdSync = {
+            path: cwdUpdate.path,
+            seq: ++cwdSeqRef.current,
+            force: cwdUpdate.force
+          };
+          terminalCwdRef.current = nextSync;
+          setTerminalCwd(nextSync);
+        }
         return;
       }
       // TOFU 探测：hostVerifier 在异步握手中拿到指纹后推事件（connect 命令返回时
@@ -199,9 +215,32 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
 
   const reconnectInPlace = useCallback((): void => {
     // 原地复用 XtermView，保留断线前输出以便排查，并在缓冲末尾写一行中性重连分隔提示。
+    cwdTrackerRef.current.reset();
+    terminalCwdRef.current = undefined;
+    setTerminalCwd(undefined);
     apiRef.current?.write(`\r\n\u001b[90m--- 正在重新连接 ${hostName} ---\u001b[0m\r\n`);
     connect(false);
   }, [connect, hostName]);
+
+  const toggleFilesDrawer = useCallback((): void => {
+    setFilesOpen((open) => {
+      const next = !open;
+      if (next) setDrawerInitialPath(initialPath ?? terminalCwdRef.current?.path);
+      return next;
+    });
+    setActionError(undefined);
+  }, [initialPath]);
+
+  const openFilesAtTerminalCwd = useCallback((): void => {
+    const current = terminalCwdRef.current?.path;
+    if (!current) return;
+    setDrawerInitialPath(current);
+    setFilesOpen(true);
+    setActionError(undefined);
+    const forced: SshTerminalCwdSync = { path: current, seq: ++cwdSeqRef.current, force: true };
+    terminalCwdRef.current = forced;
+    setTerminalCwd(forced);
+  }, []);
 
   const resetFingerprintAndReconnect = useCallback(async (): Promise<void> => {
     setResettingFingerprint(true);
@@ -223,13 +262,24 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
       {/* 操作条：固定在终端下方，抽屉开关就在这里（所以永远不会被抽屉盖住）。 */}
       {state.status === "connected" && (
         <div className="ssh-actions-bar">
+          {terminalCwd?.path && (
+            <button
+              type="button"
+              className="ssh-cwd-chip"
+              title={`终端当前目录：${terminalCwd.path}（点击在远端文件面板中打开）`}
+              onClick={openFilesAtTerminalCwd}
+            >
+              <FolderOpen size={12} />
+              <span>{terminalCwd.path}</span>
+            </button>
+          )}
           <button
             type="button"
             className={`ssh-files-toggle${filesOpen ? " active" : ""}`}
             data-control="ssh-files-toggle"
             title={filesOpen ? "收起远端文件" : "浏览并传输远端文件"}
             aria-expanded={filesOpen}
-            onClick={() => { setFilesOpen((open) => !open); setActionError(undefined); }}
+            onClick={toggleFilesDrawer}
           >
             {filesOpen ? <ChevronDown size={14} /> : <FolderTree size={14} />}
             <span>{filesOpen ? "收起文件" : "远端文件"}</span>
@@ -259,7 +309,14 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
       )}
       {filesOpen && state.status === "connected" && (
         <div className="ssh-files-drawer" style={{ flexBasis: `${splitPct}%` }}>
-          <SshFilesPanel terminalId={terminalId} workspace={workspace} initialPath={initialPath} onError={setActionError} />
+          <SshFilesPanel
+            terminalId={terminalId}
+            workspace={workspace}
+            initialPath={drawerInitialPath}
+            terminalCwd={terminalCwd}
+            onTerminalInput={handleInput}
+            onError={setActionError}
+          />
         </div>
       )}
       {actionError && (

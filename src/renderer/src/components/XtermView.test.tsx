@@ -117,11 +117,11 @@ async function pasteEvent(text: string): Promise<void> {
 }
 
 function contextMenu(): HTMLElement | null {
-  return container.querySelector<HTMLElement>(".context-menu");
+  return document.body.querySelector<HTMLElement>(".context-menu");
 }
 
 function menuItems(): HTMLButtonElement[] {
-  return Array.from(container.querySelectorAll<HTMLButtonElement>(".context-menu-item"));
+  return Array.from(document.body.querySelectorAll<HTMLButtonElement>(".context-menu-item"));
 }
 
 function menuItem(label: string): HTMLButtonElement {

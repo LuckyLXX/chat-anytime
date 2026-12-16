@@ -38,7 +38,7 @@ let container: HTMLDivElement;
 let listeners: Array<(event: SshEventData) => void> = [];
 /** 面板（终端）那条订阅：始终是第一个注册的。 */
 let listener: ((event: SshEventData) => void) | undefined;
-const ssh = vi.fn(async () => ({ kind: "connect" }));
+const ssh = vi.fn(async (_command?: { type?: string; path?: string }): Promise<unknown> => ({ kind: "connect" }));
 const prompt: SshEventData = { type: "password-required", terminalId: "t", hostId: "h", hostName: "test", host: "1.2.3.4", port: 22, username: "root", reason: "missing" };
 beforeEach(() => {
   ssh.mockClear();
@@ -160,6 +160,25 @@ it("打开远端文件分屏只压缩终端高度，不重建终端（剪贴板/
   expect(container.querySelector(".ssh-files-splitter")).not.toBeNull();
   expect(container.querySelector(".ssh-files-drawer")).not.toBeNull();
   expect(xtermProbe.mounts).toBe(before);
+});
+it("终端输入 pwd 后显示当前目录胶囊并自动同步已打开的 SFTP 目录", async () => {
+  ssh.mockImplementation(async (command?: { type?: string; path?: string }) => {
+    if (command?.type === "sftp.list") {
+      return { kind: "sftp-listing", path: command.path ?? "/home/pi", home: "/home/pi", entries: [] };
+    }
+    return { kind: "connect" };
+  });
+  await mount();
+  emit({ type: "status", terminalId: "t", status: "connected" });
+  await act(async () => (container.querySelector('[data-control="ssh-files-toggle"]') as HTMLButtonElement).click());
+  await act(async () => {});
+  // 在终端输入 pwd 输出 /var/log/nginx
+  emit({ type: "data", terminalId: "t", data: "root@vm:~# pwd\r\n/var/log/nginx\r\nroot@vm:~# " });
+  await act(async () => {});
+  const chip = container.querySelector<HTMLButtonElement>(".ssh-cwd-chip");
+  expect(chip).not.toBeNull();
+  expect(chip!.textContent).toContain("/var/log/nginx");
+  expect(ssh).toHaveBeenLastCalledWith({ type: "sftp.list", terminalId: "t", path: "/var/log/nginx" });
 });
 it("卸载后不再收到事件（标签生命周期）", async () => {
   await mount();

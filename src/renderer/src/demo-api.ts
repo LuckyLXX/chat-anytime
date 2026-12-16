@@ -1063,6 +1063,9 @@ export function createDemoApi(): DesktopApi {
       // 文件传输在演示环境同样不可用：回空列表/发错误事件而不是静默成功，
       // 免 demo 里看到“操作无反应”的假象。
       if (command.type === "sftp.list") return { kind: "sftp-listing", path: "/", entries: [] };
+      if (command.type === "sftp.mkdir" || command.type === "sftp.create-file" || command.type === "sftp.rename" || command.type === "sftp.delete") {
+        throw new Error("SSH 远端文件管理仅在 Electron 桌面窗口中可用");
+      }
       if (command.type === "sftp.upload" || command.type === "sftp.download") {
         for (const listener of sshDataListeners.get(command.terminalId) ?? []) {
           listener({

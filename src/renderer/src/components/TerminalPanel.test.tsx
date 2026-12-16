@@ -83,7 +83,7 @@ describe("本地 PTY 终端的剪贴板通路", () => {
     const xterm = container.querySelector(".xterm")!;
     act(() => { xterm.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 })); });
     await flush(5);
-    const selectAll = Array.from(container.querySelectorAll<HTMLButtonElement>(".context-menu-item")).find((item) => item.textContent?.includes("全选"))!;
+    const selectAll = Array.from(document.body.querySelectorAll<HTMLButtonElement>(".context-menu-item")).find((item) => item.textContent?.includes("全选"))!;
     act(() => selectAll.click());
     await flush(5);
     const textarea = container.querySelector("textarea")!;

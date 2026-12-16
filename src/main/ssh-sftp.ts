@@ -29,9 +29,9 @@ import type { SshEventData, SshRemoteEntry } from "../shared/protocol.js";
  * 纯逻辑 + 注入 sftp 视图（ssh-connections.ts 的 SshClientLike 同模式），可单测。
  */
 
-/** 单次传输大小上限。对齐 browser 自动化的 20MB 口径思路，但文件传输需要更大的
- *  余量；500MB 走流式写盘不整包进内存，是本机与常见云主机都安全的量级。 */
-export const SSH_TRANSFER_MAX_BYTES = 500 * 1024 * 1024;
+/** 单次传输总时长兜底上限（24 小时，严格小于 Node setTimeout 2^31-1 ms 上限）。
+ *  流式分块读写内存有界（≤512KB），不对单文件体积设硬上限；真正卡住靠空闲超时及时中止。 */
+const SFTP_HARD_TOTAL_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 
 /** 进度推送节流（对齐终端 flush 的 10ms 量级，避免刷爆 IPC）。 */
 const PROGRESS_INTERVAL_MS = 100;
@@ -75,6 +75,13 @@ function resolveIdleTimeout(timeoutMs?: number): number {
   return Math.min(SFTP_MAX_TIMEOUT_MS, Math.max(1_000, Math.round(timeoutMs ?? SFTP_DEFAULT_TIMEOUT_MS)));
 }
 
+/** 总时长兜底：小文件沿用 SFTP_MAX_TIMEOUT_MS，大文件按 64KB/s 最低速率给足余量（封顶 24 小时），
+ *  避免正常传输多 GB 文件时被 30 分钟固定上限误杀。 */
+function resolveTotalTimeout(total: number, idleMs: number): number {
+  const sizeBudgetMs = Number.isFinite(total) && total > 0 ? Math.ceil(total / (64 * 1024)) * 1_000 : 0;
+  return Math.min(SFTP_HARD_TOTAL_TIMEOUT_MS, Math.max(SFTP_MAX_TIMEOUT_MS, idleMs, sizeBudgetMs));
+}
+
 /**
  * 传输进度计时器：**空闲超时** + 总时长上限（兜底，防「一直在慢慢爬」无限期占住调用）。
  *
@@ -104,8 +111,16 @@ function createProgressTimers(options: { idleMs: number; totalMs: number; onIdle
 export interface SshSftpLike {
   readdir(path: string, callback: (error: Error | undefined, list: SshRemoteStatsEntry[] | undefined) => void): void;
   stat(path: string, callback: (error: Error | undefined, stats: SshRemoteStats | undefined) => void): void;
+  /** 不跟随符号链接取元信息（删除目录时区分符号链接与真目录）。可选：缺省回退 stat。 */
+  lstat?(path: string, callback: (error: Error | undefined, stats: SshRemoteStats | undefined) => void): void;
   realpath(path: string, callback: (error: Error | undefined, resolved: string | undefined) => void): void;
   unlink(path: string, callback: (error: Error | undefined) => void): void;
+  /** 新建目录（右键菜单「新建文件夹」）。 */
+  mkdir?(path: string, callback: (error: Error | undefined) => void): void;
+  /** 删除空目录（递归删除末尾步骤）。 */
+  rmdir?(path: string, callback: (error: Error | undefined) => void): void;
+  /** 重命名或移动远端条目。 */
+  rename?(srcPath: string, destPath: string, callback: (error: Error | undefined) => void): void;
   /** 远端读流（下载回退路径：当服务端大小未知或 fake 未实现 read 时使用）。调用方负责 destroy。 */
   createReadStream(path: string): NodeJS.ReadableStream;
   /**
@@ -216,19 +231,67 @@ export function formatRemoteTime(mtimeSeconds: number): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+/** POSIX 风格路径规整：展开 `~`、解析相对路径、消解 `.` 与 `..`、折叠重复 `/` 与末尾 `/`。 */
+export function normalizeRemotePath(raw: string, home?: string, cwd?: string): string {
+  const trimmed = raw.trim().replace(/\\/gu, "/");
+  const normalizedHome = home && home.trim() ? home.trim().replace(/\/+$/u, "") || "/" : undefined;
+  let expanded: string;
+  if (!trimmed) {
+    expanded = normalizedHome ?? "/";
+  } else if (trimmed === "~") {
+    expanded = normalizedHome ?? "/";
+  } else if (trimmed.startsWith("~/")) {
+    const base = normalizedHome === "/" ? "" : (normalizedHome ?? "");
+    expanded = `${base}${trimmed.slice(1)}`;
+  } else if (trimmed.startsWith("/")) {
+    expanded = trimmed;
+  } else {
+    const base = (cwd?.trim() || normalizedHome || "/").replace(/\/+$/u, "");
+    expanded = `${base}/${trimmed}`;
+  }
+  const stack: string[] = [];
+  for (const part of expanded.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") stack.pop();
+    else stack.push(part);
+  }
+  return stack.length === 0 ? "/" : `/${stack.join("/")}`;
+}
+
+/** 格式化 POSIX 权限位（如 `drwxr-xr-x`）；mode 无效时返回 undefined。 */
+export function formatRemoteMode(mode: number | undefined, kind: SshRemoteEntry["kind"]): string | undefined {
+  if (typeof mode !== "number" || !Number.isFinite(mode) || mode <= 0) return undefined;
+  const lead = kind === "directory" ? "d" : kind === "link" ? "l" : kind === "file" ? "-" : "?";
+  const perm = mode & 0o7777;
+  const rwx = [
+    perm & 0o400 ? "r" : "-",
+    perm & 0o200 ? "w" : "-",
+    perm & 0o4000 ? (perm & 0o100 ? "s" : "S") : (perm & 0o100 ? "x" : "-"),
+    perm & 0o040 ? "r" : "-",
+    perm & 0o020 ? "w" : "-",
+    perm & 0o2000 ? (perm & 0o010 ? "s" : "S") : (perm & 0o010 ? "x" : "-"),
+    perm & 0o004 ? "r" : "-",
+    perm & 0o002 ? "w" : "-",
+    perm & 0o1000 ? (perm & 0o001 ? "t" : "T") : (perm & 0o001 ? "x" : "-")
+  ].join("");
+  return `${lead}${rwx}`;
+}
+
 /** 把远端 readdir 结果映射为可渲染条目（排序 + 格式化一次完成）。 */
 export function toRemoteEntries(list: SshRemoteStatsEntry[]): SshRemoteEntry[] {
   return sortRemoteEntries(
     list.map((item) => {
       const kind = remoteEntryKind(item.attrs);
       const size = kind === "directory" ? 0 : item.attrs.size;
+      const permissions = formatRemoteMode(item.attrs.mode, kind);
       return {
         name: item.filename,
         kind,
         size,
         sizeText: formatRemoteSize(item.attrs.size, kind),
         mtimeText: formatRemoteTime(item.attrs.mtime),
-        mtimeMs: Number.isFinite(item.attrs.mtime) && item.attrs.mtime > 0 ? item.attrs.mtime * 1000 : 0
+        mtimeMs: Number.isFinite(item.attrs.mtime) && item.attrs.mtime > 0 ? item.attrs.mtime * 1000 : 0,
+        ...(permissions ? { permissions } : {})
       };
     })
   );
@@ -321,35 +384,90 @@ export class SshSftpTransferService {
     });
   }
 
-  /** 列目录。path 缺省=远端 home（解析不出时退回 `/`）。 */
+  /** 列目录。path 缺省=远端 home（解析不出时退回 `/`），支持 `~` 与 `..` 规整。 */
   async list(path?: string): Promise<{ path: string; home?: string; entries: SshRemoteEntry[] }> {
     this.assertUsable();
     const home = await this.home();
-    const target = path?.trim() ? path.trim() : (home ?? "/");
-    const list = await new Promise<SshRemoteStatsEntry[]>((resolveList, rejectList) => {
-      let settled = false;
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        rejectList(new Error(`读取目录超时（${Math.round(this.metaTimeoutMs / 1000)} 秒未响应）：${target}`));
-      }, this.metaTimeoutMs);
-      timer.unref?.();
-      try {
-        this.sftp.readdir(target, (error, entries) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (error) rejectList(new Error(describeSftpError(error, `读取目录失败：${target}`)));
-          else resolveList(entries ?? []);
-        });
-      } catch (error) {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        rejectList(error instanceof Error ? error : new Error(String(error)));
-      }
-    });
+    const target = path?.trim() ? normalizeRemotePath(path, home) : (home ? normalizeRemotePath(home) : "/");
+    const list = await this.readDirRaw(target);
     return { path: target, ...(home ? { home } : {}), entries: toRemoteEntries(list) };
+  }
+
+  /** 在远端新建目录。 */
+  async mkdir(path: string): Promise<string> {
+    this.assertUsable();
+    const home = await this.home();
+    const target = normalizeRemotePath(path, home);
+    if (target === "/") throw new Error("不能以根目录作为新建目录路径");
+    const fn = this.sftp.mkdir;
+    if (typeof fn !== "function") throw new Error("当前 SFTP 通道不支持新建文件夹");
+    await this.runMetaOp(`新建目录超时：${target}`, (done) => {
+      fn.call(this.sftp, target, (error) => {
+        if (error) done(new Error(describeSftpError(error, `新建目录失败：${target}`)));
+        else done(undefined);
+      });
+    });
+    return target;
+  }
+
+  /** 在远端新建空白文件（独占创建，若同名已存在则明确报错，绝不覆盖）。 */
+  async createFile(path: string): Promise<string> {
+    this.assertUsable();
+    const home = await this.home();
+    const target = normalizeRemotePath(path, home);
+    if (target === "/") throw new Error("无效的文件路径");
+    if (await this.remoteExists(target)) {
+      throw new Error(`远端已存在同名文件或目录：${target}`);
+    }
+    const handle = await this.runMetaOp<Buffer>(`新建文件超时：${target}`, (done) => {
+      this.sftp.open(target, "wx", (error, opened) => {
+        if (error || !opened) done(new Error(error ? describeSftpError(error, `新建文件失败：${target}`) : `无法创建文件：${target}`));
+        else done(undefined, opened);
+      });
+    });
+    await this.runMetaOp(`关闭新建文件句柄超时：${target}`, (done) => {
+      this.sftp.close(handle, (error) => {
+        if (error) done(new Error(describeSftpError(error, `新建文件收尾失败：${target}`)));
+        else done(undefined);
+      });
+    });
+    return target;
+  }
+
+  /** 远端文件或目录重命名/移动（目标已存在时拒绝覆盖）。 */
+  async rename(from: string, to: string): Promise<{ from: string; to: string }> {
+    this.assertUsable();
+    const home = await this.home();
+    const src = normalizeRemotePath(from, home);
+    const dst = normalizeRemotePath(to, home);
+    if (src === "/" || dst === "/") throw new Error("不允许重命名根目录");
+    if (src === dst) return { from: src, to: dst };
+    const fn = this.sftp.rename;
+    if (typeof fn !== "function") throw new Error("当前 SFTP 通道不支持重命名");
+    if (await this.remoteExists(dst)) {
+      throw new Error(`目标名称已存在：${dst}`);
+    }
+    await this.runMetaOp(`重命名超时：${src}`, (done) => {
+      fn.call(this.sftp, src, dst, (error) => {
+        if (error) done(new Error(describeSftpError(error, `重命名失败：${src} → ${dst}`)));
+        else done(undefined);
+      });
+    });
+    return { from: src, to: dst };
+  }
+
+  /** 删除远端文件或目录（目录递归删除；符号链接仅删链接本身；硬拒绝删除 `/`）。 */
+  async remove(paths: string[]): Promise<void> {
+    this.assertUsable();
+    const home = await this.home();
+    const targets = [...new Set(paths.map((item) => normalizeRemotePath(item, home)))];
+    if (targets.length === 0) throw new Error("请至少指定一个要删除的远端路径");
+    for (const target of targets) {
+      if (target === "/") throw new Error("禁止删除根目录 `/`");
+    }
+    for (const target of targets) {
+      await this.removeEntry(target, 0);
+    }
   }
 
   /**
@@ -367,9 +485,6 @@ export class SshSftpTransferService {
         size = info.size;
       } catch (error) {
         throw error instanceof Error && error.message.startsWith("只能上传") ? error : new Error(`无法读取本地文件：${request.localPath}`);
-      }
-      if (size > SSH_TRANSFER_MAX_BYTES) {
-        throw new Error(`文件超过单次传输上限 ${formatRemoteSize(SSH_TRANSFER_MAX_BYTES, "file")}：${basename(request.localPath)}（${formatRemoteSize(size, "file")}）`);
       }
 
       const name = request.remoteName?.trim() ? safeRemoteName(request.remoteName) : safeRemoteName(basename(request.localPath));
@@ -413,9 +528,6 @@ export class SshSftpTransferService {
       const rawName = request.remotePath.split("/").pop() ?? "";
       const name = safeRemoteName(rawName) || "download";
       const total = await this.remoteSize(request.remotePath);
-      if (total !== undefined && total > SSH_TRANSFER_MAX_BYTES) {
-        throw new Error(`远端文件超过单次传输上限 ${formatRemoteSize(SSH_TRANSFER_MAX_BYTES, "file")}：${name}（${formatRemoteSize(total, "file")}）`);
-      }
 
       await mkdir(dir, { recursive: true });
       // 用 `wx` 独占创建 `.part` 占位：同名冲突时递增，避免覆盖也避免竞态。
@@ -506,6 +618,94 @@ export class SshSftpTransferService {
   private finish(): void {
     this.active = undefined;
     this.pendingCancelId = undefined;
+  }
+
+  private runMetaOp<T = void>(timeoutMessage: string, invoke: (done: (error: Error | undefined, value?: T) => void) => void): Promise<T> {
+    return new Promise<T>((resolveOp, rejectOp) => {
+      let settled = false;
+      const finish = (error: Error | undefined, value?: T): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) rejectOp(error);
+        else resolveOp(value as T);
+      };
+      const timer = setTimeout(() => {
+        finish(new Error(`${timeoutMessage}（${Math.round(this.metaTimeoutMs / 1000)} 秒未响应）`));
+      }, this.metaTimeoutMs);
+      timer.unref?.();
+      try {
+        invoke(finish);
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  private readDirRaw(target: string): Promise<SshRemoteStatsEntry[]> {
+    return this.runMetaOp<SshRemoteStatsEntry[]>(`读取目录超时：${target}`, (done) => {
+      this.sftp.readdir(target, (error, entries) => {
+        if (error) done(new Error(describeSftpError(error, `读取目录失败：${target}`)));
+        else done(undefined, entries ?? []);
+      });
+    });
+  }
+
+  private remoteStats(remotePath: string, followLinks: boolean): Promise<SshRemoteStats | undefined> {
+    return new Promise((resolveStats) => {
+      let settled = false;
+      const finish = (value: SshRemoteStats | undefined): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolveStats(value);
+      };
+      const timer = setTimeout(() => finish(undefined), this.metaTimeoutMs);
+      timer.unref?.();
+      const statFn = !followLinks && typeof this.sftp.lstat === "function" ? this.sftp.lstat : this.sftp.stat;
+      try {
+        statFn.call(this.sftp, remotePath, (error, stats) => {
+          finish(error || !stats ? undefined : stats);
+        });
+      } catch {
+        finish(undefined);
+      }
+    });
+  }
+
+  private async remoteExists(remotePath: string): Promise<boolean> {
+    return (await this.remoteStats(remotePath, false)) !== undefined;
+  }
+
+  private async removeEntry(target: string, depth: number): Promise<void> {
+    if (depth > 64) throw new Error(`目录层级过深，已中止删除：${target}`);
+    const stats = await this.remoteStats(target, false);
+    if (!stats) {
+      throw new Error(`远端路径不存在或无法访问：${target}`);
+    }
+    const isRealDir = stats.isDirectory() && !stats.isSymbolicLink();
+    if (!isRealDir) {
+      await this.runMetaOp(`删除文件超时：${target}`, (done) => {
+        this.sftp.unlink(target, (error) => {
+          if (error) done(new Error(describeSftpError(error, `删除失败：${target}`)));
+          else done(undefined);
+        });
+      });
+      return;
+    }
+    const children = await this.readDirRaw(target);
+    for (const child of children) {
+      if (child.filename === "." || child.filename === "..") continue;
+      await this.removeEntry(remoteJoin(target, child.filename), depth + 1);
+    }
+    const rmdirFn = this.sftp.rmdir;
+    if (typeof rmdirFn !== "function") throw new Error("当前 SFTP 通道不支持删除目录");
+    await this.runMetaOp(`删除目录超时：${target}`, (done) => {
+      rmdirFn.call(this.sftp, target, (error) => {
+        if (error) done(new Error(describeSftpError(error, `删除目录失败：${target}`)));
+        else done(undefined);
+      });
+    });
   }
 
   private async remoteNames(dir: string): Promise<Set<string>> {
@@ -626,7 +826,7 @@ export class SshSftpTransferService {
     return new Promise<{ bytes: number; recoveredBySizeCheck: boolean }>((resolveDone, rejectDone) => {
       const total = options.total;
       const idleMs = resolveIdleTimeout(options.timeoutMs);
-      const totalMs = Math.max(SFTP_MAX_TIMEOUT_MS, idleMs);
+      const totalMs = resolveTotalTimeout(total, idleMs);
 
       // 本地读流按「一块」为单位产出。不用 pipe：我们要的是「在途 WRITE 达配额就停」
       // 的反压语义，交给流自己 pipe 会把数据无节制地灌进内存排队。
@@ -839,7 +1039,7 @@ export class SshSftpTransferService {
     return new Promise<number>((resolveDone, rejectDone) => {
       const total = options.total;
       const idleMs = resolveIdleTimeout(options.timeoutMs);
-      const totalMs = Math.max(SFTP_MAX_TIMEOUT_MS, idleMs);
+      const totalMs = resolveTotalTimeout(total, idleMs);
 
       let remoteHandle: Buffer | undefined;
       let localHandle: FileHandle | undefined;
@@ -1056,7 +1256,7 @@ export class SshSftpTransferService {
     return new Promise<number>((resolveDone, rejectDone) => {
       const total = options.total ?? 0;
       const idleMs = resolveIdleTimeout(options.timeoutMs);
-      const totalMs = Math.max(SFTP_MAX_TIMEOUT_MS, idleMs);
+      const totalMs = resolveTotalTimeout(total, idleMs);
 
       let read: NodeJS.ReadableStream;
       let write: NodeJS.WritableStream;

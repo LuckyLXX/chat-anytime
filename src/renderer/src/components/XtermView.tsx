@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
@@ -440,7 +441,7 @@ export function XtermView({
           </div>
         </div>
       )}
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />}
+      {menu && createPortal(<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={closeMenu} />, document.body)}
     </div>
   );
 }

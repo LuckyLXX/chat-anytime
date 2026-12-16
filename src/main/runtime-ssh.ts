@@ -223,7 +223,7 @@ export function buildSshTools(deps: SshToolDeps): ToolDefinition[] {
     defineTool({
       name: "ssh_upload",
       label: "SSH 上传文件",
-      description: "SFTP 上传工作区内本地文件到远端目录（不覆盖同名，上限 500MB）。",
+      description: "SFTP 上传工作区内本地文件到远端目录（流式传输，不覆盖同名）。",
       promptSnippet: "ssh_upload: 上传本地文件",
       parameters: Type.Object({
         localPath: Type.String({ description: "工作区相对路径" }),
@@ -266,7 +266,7 @@ export function buildSshTools(deps: SshToolDeps): ToolDefinition[] {
     defineTool({
       name: "ssh_download",
       label: "SSH 下载文件",
-      description: "SFTP 下载远端文件到工作区 .pidesktop/downloads/（不覆盖同名，上限 500MB）。",
+      description: "SFTP 下载远端文件到工作区 .pidesktop/downloads/（流式传输，不覆盖同名）。",
       promptSnippet: "ssh_download: 下载远端文件",
       parameters: Type.Object({
         remotePath: Type.String({ description: "远端绝对路径" }),
