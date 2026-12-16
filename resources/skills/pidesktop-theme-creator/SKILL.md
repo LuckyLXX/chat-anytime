@@ -1,11 +1,11 @@
 ---
 name: pidesktop-theme-creator
-description: 创建、审查与修复 PiDesktop 主题——明暗双模式语义 CSS 变量、无障碍对比度、结构钩子（data-pane / data-control / data-role）、状态反应式样式、视口装饰层、壁纸与字体资产包。用于设计 PiDesktop 主题、重设计输入框/按钮/面板、修复暗色模式不可读的配色、生成主题 CSS、导入主题目录或审查主题变量覆盖度。
+description: 创建、审查与修复 CA 主题——明暗双模式语义 CSS 变量、无障碍对比度、结构钩子（data-pane / data-control / data-role）、状态反应式样式、视口装饰层、壁纸与字体资产包。用于设计 CA 主题、重设计输入框/按钮/面板、修复暗色模式不可读的配色、生成主题 CSS、导入主题目录或审查主题变量覆盖度。
 ---
 
-# PiDesktop 主题创建器
+# CA 主题创建器
 
-为 PiDesktop 桌面客户端生成主题。一份主题 = 一份 CSS + 可选资产（壁纸图片、字体文件），以目录形式导入。颜色、字体、布局、动画、视口画面都是主题的领地；行为与 DOM 结构不是——主题按设计只含纯 CSS。
+为 CA 桌面客户端生成主题。一份主题 = 一份 CSS + 可选资产（壁纸图片、字体文件），以目录形式导入。颜色、字体、布局、动画、视口画面都是主题的领地；行为与 DOM 结构不是——主题按设计只含纯 CSS。
 
 ## 主题类型
 
@@ -21,7 +21,7 @@ description: 创建、审查与修复 PiDesktop 主题——明暗双模式语�
 3. 调色板主题：两种模式下写全所有必需变量。输出最终的 `hex` / `rgb()` / `rgba()` 值——内嵌 Chromium 必须能脱离新式 CSS 函数解析它们。
 4. 运行 `scripts/check_theme.py <theme.css>`，交付前修掉所有覆盖度、对比度、钩子名、可移植性错误并审视警告。
 5. 运行 `scripts/preview_theme.py <theme.css> --modes dark,light,editorial-dark,floating` 渲染真实截图，**亲眼检查**边界、浮层、文字可读性与光源对齐，微调后再交付。
-6. 资产引用保持相对路径（`url("wallpaper-dark.png")`、`url(brand.woff2)`），文件与 CSS 同目录，在 PiDesktop 中导入整个目录。绝不在可编辑 CSS 里内嵌 base64（极简装饰可用非 base64 内联 SVG 配合 `mask-image`）。
+6. 资产引用保持相对路径（`url("wallpaper-dark.png")`、`url(brand.woff2)`），文件与 CSS 同目录，在 CA 中导入整个目录。绝不在可编辑 CSS 里内嵌 base64（极简装饰可用非 base64 内联 SVG 配合 `mask-image`）。
 7. 结构类改动优先瞄准契约钩子——`data-pane` 区域、`data-control` 控件、`data-role` 消息角色、`data-part` 消息部件、`data-surface` 浮层表面、`data-ui-*` 状态属性、`--pi-layer-*` / `--pi-overlay-*` 装饰层变量、`--panel-blur` / `--radius-*` 造型公开量——避免裸类名。
 
 ## CSS 形态
@@ -42,7 +42,7 @@ description: 创建、审查与修复 PiDesktop 主题——明暗双模式语�
 
 用户或系统切换模式时，应用会在 `<html>` 上切换 `data-theme-effective`，两组规则始终生效、无需重载主题。裸 `:root` 规则会被导入器自动附加作用域与优先级；请用上面的显式模式选择器，不要依赖优先级技巧。用头注释命名主题——`/* Theme Name: 我的主题 */`——目录导入会自动读取。
 
-> 旧格式导入：PiDesktop 之前模板时代的 CSS 仍可导入，运行时会自动转换其变量别名与模式选择器；请不要再用该格式创作新主题。
+> 旧格式导入：CA 之前模板时代的 CSS 仍可导入，运行时会自动转换其变量别名与模式选择器；请不要再用该格式创作新主题。
 
 ## 结构钩子
 

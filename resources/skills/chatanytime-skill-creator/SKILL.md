@@ -1,11 +1,11 @@
 ---
 name: ChatAnyTime 技能创建器
-description: 从零创建、重构、校验、评测与优化 ChatAnyTime / PiDesktop 技能（Skill）。当用户想「做一个新 Skill」「把当前工作流沉淀成技能」「审查或改进现有 Skill」「给技能补校验脚本或跑基线评测」「打磨 Skill 的触发描述（description）」时使用；即使没明说「Skill」，只要想把可复用的操作规范、脚本或模板沉淀成长期能力也应使用本技能。配置 MCP / 自定义命令 / 钩子 / 子智能体或排查配置未生效请改用「ChatAnyTime 配置」。
+description: 从零创建、重构、校验、评测与优化 ChatAnyTime（CA）技能（Skill）。当用户想「做一个新 Skill」「把当前工作流沉淀成技能」「审查或改进现有 Skill」「给技能补校验脚本或跑基线评测」「打磨 Skill 的触发描述（description）」时使用；即使没明说「Skill」，只要想把可复用的操作规范、脚本或模板沉淀成长期能力也应使用本技能。配置 MCP / 自定义命令 / 钩子 / 子智能体或排查配置未生效请改用「ChatAnyTime 配置」。
 ---
 
 # ChatAnyTime 技能创建器
 
-用于设计、编写、校验、实测与持续打磨 **ChatAnyTime（PiDesktop）Skill**。
+用于设计、编写、校验、实测与持续打磨 **ChatAnyTime（CA）Skill**。
 
 > 本目录随应用分发（`resources/skills/chatanytime-skill-creator/`），是只读内置资产。要自定义本技能，请在「设置 → Skill」点击「复制到全局自定义」生成个人覆写副本。
 

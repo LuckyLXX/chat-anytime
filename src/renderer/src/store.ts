@@ -935,7 +935,7 @@ const emptySnapshot: RuntimeSnapshot = {
   agentName: "默认助手",
   thinkingLevel: "medium",
   busy: false,
-  status: "正在启动 Pi 运行时",
+  status: "正在启动 CA 运行时",
   messages: [],
   executions: [],
   backgroundProcesses: [],

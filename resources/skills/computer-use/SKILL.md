@@ -87,10 +87,10 @@ python <本目录>/test/selfcheck.py --all
 4. **终端/xterm/密码框输入**：优先用默认 `method="auto"` 或显式 `method="unicode"`（`SendInput` Unicode），不要强行 `Ctrl+V`；含换行的多行消息在聊天软件里走默认 `auto`（粘贴），防止 `\n` 被拆成 Enter 误发送。
 5. **同进程弹窗/下拉菜单**：下拉选项和对话框常是独立顶层窗口，命中守卫与前台校验已按 `SameApp` 放行同进程窗口；原生下拉框仍优先用 `computer_inspect` / UIA Select。
 6. **同名多窗口与会话恢复类应用**：回执提示「匹配到 N 个候选」时改传精确 `hwnd`；记事本/浏览器打开可能带未保存旧内容，写入前先看清标题与内容。
-7. **不要操作 PiDesktop/ChatAnyTime 自身窗口**（除非用户明确要求），**高危不可逆动作先确认**。
+7. **不要操作 CA/ChatAnyTime 自身窗口**（除非用户明确要求），**高危不可逆动作先确认**。
 
 ---
 
 ## 4. 来源与许可
 
-`ljqCtrl.py` 与 `ui_detect.py` 源自 [GenericAgent](https://github.com/)（MIT License, Copyright (c) 2025 lsdefine），经 PiDesktop 裁剪与持续重构（常驻 Worker、Per-Monitor DPI v2、SendInput Unicode/扩展键、UIA Snapshot/@cN 体系、局部裁剪与 Set-of-Mark 标注、自检套件）。
+`ljqCtrl.py` 与 `ui_detect.py` 源自 [GenericAgent](https://github.com/)（MIT License, Copyright (c) 2025 lsdefine），经 CA 裁剪与持续重构（常驻 Worker、Per-Monitor DPI v2、SendInput Unicode/扩展键、UIA Snapshot/@cN 体系、局部裁剪与 Set-of-Mark 标注、自检套件）。

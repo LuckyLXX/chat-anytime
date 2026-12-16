@@ -612,7 +612,7 @@ export class AntigravityAcpClient {
     try {
       decision = await this.requestHandler({ id, method, params });
     } catch (error) {
-      decision = { kind: "error", message: `PiDesktop 拒绝该请求：${errorText(error)}` };
+      decision = { kind: "error", message: `CA 拒绝该请求：${errorText(error)}` };
     }
     if (this.closed) return;
     const frame = decision.kind === "result"
@@ -647,6 +647,6 @@ export function defaultAcpServerRequestDecision(request: AcpServerRequest): AcpS
   return {
     kind: "error",
     code: -32000,
-    message: `PiDesktop 不承接 Antigravity ACP 服务端请求 ${request.method}：已明确拒绝`
+    message: `CA 不承接 Antigravity ACP 服务端请求 ${request.method}：已明确拒绝`
   };
 }

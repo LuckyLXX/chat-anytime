@@ -217,7 +217,7 @@ export function assistantText(message: unknown): string {
  */
 export function createChildPermissionExtension(
   requestPermission: SubagentContext["requestPermission"],
-  denyReason = "用户已在 PiDesktop 中拒绝该子代理操作"
+  denyReason = "用户已在 CA 中拒绝该子代理操作"
 ): InlineExtension {
   return {
     name: "chat-anytime-subagent-permissions",

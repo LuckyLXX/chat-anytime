@@ -616,7 +616,7 @@ export class WebhookGateway {
         ...(payloadPath ? { payloadPath } : {}),
         summary
       });
-      sendJson(res, 200, { ok: true, deliveryId, ping: true, message: "PiDesktop Webhook 连通测试成功" });
+      sendJson(res, 200, { ok: true, deliveryId, ping: true, message: "CA Webhook 连通测试成功" });
       return;
     }
 
@@ -756,7 +756,7 @@ export class WebhookGateway {
           pull_request: {
             number: 101,
             title: "[模拟演练] 优化业务校验逻辑",
-            body: "这是一条来自 PiDesktop 本地模拟器的 Gitee PR 测试事件，用于验证总控分析与派单链路。",
+            body: "这是一条来自 CA 本地模拟器的 Gitee PR 测试事件，用于验证总控分析与派单链路。",
             source_branch: "feat/webhook-sim",
             target_branch: branch
           }

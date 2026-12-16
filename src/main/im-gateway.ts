@@ -559,7 +559,7 @@ export class ImGateway {
     card.patches += 1;
     card.lastPatchAt = this.now();
     const chunk = answerChunks(conversation.lastDelta)[0] ?? conversation.lastDelta;
-    void channel.api.patchCard(card.messageId, buildImAnswerCard(chunk, { title: "PiDesktop · 处理中", template: "blue" }), card.sentAt)
+    void channel.api.patchCard(card.messageId, buildImAnswerCard(chunk, { title: "CA · 处理中", template: "blue" }), card.sentAt)
       .then((result) => {
         if (!result.ok) this.log("info", `进度卡片更新失败（${result.message}），最终答案会改发新卡片`);
       })
@@ -720,7 +720,7 @@ export class ImGateway {
     try {
       await channel.api.patchCard(
         approval.messageId,
-        buildImAnswerCard(text, { title: "PiDesktop · 审批结果", template: "green" }),
+        buildImAnswerCard(text, { title: "CA · 审批结果", template: "green" }),
         approval.sentAt
       );
     } catch {
@@ -774,7 +774,7 @@ export class ImGateway {
       }
       case "new": {
         this.resetConversation(conversation);
-        await this.replyText(conversation, "已开启新话题。下一条消息会建一个新的 PiDesktop 会话。");
+        await this.replyText(conversation, "已开启新话题。下一条消息会建一个新的 CA 会话。");
         return;
       }
       case "status": {
@@ -806,7 +806,7 @@ export class ImGateway {
       return;
     }
     if (channel.config.ack !== false && !conversation.statusCard) {
-      const sent = await channel.api.sendCard(conversation.chatId, buildImAnswerCard("已收到，正在处理…", { title: "PiDesktop · 处理中", template: "blue" }));
+      const sent = await channel.api.sendCard(conversation.chatId, buildImAnswerCard("已收到，正在处理…", { title: "CA · 处理中", template: "blue" }));
       if (sent.ok) {
         conversation.statusCard = { messageId: sent.data.messageId, sentAt: this.now(), patches: 0, lastPatchAt: this.now() };
       } else {
@@ -900,13 +900,13 @@ export class ImGateway {
     if (kind === "error") {
       // 失败优先发文本（卡片更新失败也不能让用户看不到原因）：先把状态卡改成
       // 同内容（避免一直显示「处理中」），再补一条纯文本，保证一定送达。
-      if (card) await this.tryPatch(channel, card, text, "PiDesktop · 执行失败", "red");
+      if (card) await this.tryPatch(channel, card, text, "CA · 执行失败", "red");
       await this.replyText(conversation, text);
       return;
     }
     const chunks = answerChunks(text);
     const first = chunks[0] ?? text;
-    const title = "PiDesktop";
+    const title = "CA";
     let delivered = false;
     if (card) {
       const result = await this.tryPatch(channel, card, first, title, kind === "neutral" ? "grey" : "blue");
@@ -1070,7 +1070,7 @@ export class ImGateway {
       this.log("warn", `IM 命令下发失败：${reason}`);
       if (conversation) {
         // 运行时不可用（重启中/退出）：明确告诉手机端，不让消息静默丢失。
-        void this.replyText(conversation, `PiDesktop 运行时当前不可用（${reason}），消息未送达。`);
+        void this.replyText(conversation, `CA 运行时当前不可用（${reason}），消息未送达。`);
       }
     }
   }

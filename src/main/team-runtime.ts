@@ -1984,7 +1984,7 @@ export class TeamRuntime implements TeamService {
       this.memberPermissionRequest(member, toolName, args, toolCallId);
     const settingsManager = withCacheWarmingOff(SettingsManager.create(this.options.workspace, this.options.agentDir));
     const extensions = [
-      createChildPermissionExtension(requestForMember, "用户已在 PiDesktop 中拒绝该团队成员操作"),
+      createChildPermissionExtension(requestForMember, "用户已在 CA 中拒绝该团队成员操作"),
       ...(this.options.checkpoint
         ? [createCheckpointExtension({
           ...this.options.checkpoint,

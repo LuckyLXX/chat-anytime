@@ -276,7 +276,7 @@ export function inspectCodexEffectiveConfig(value: unknown): CodexEffectiveConfi
   if (!features) return fail("生效配置里没有 features：无法确认 hooks/apps/plugins 已关闭，已拦下本回合");
   const stillOn = CODEX_REQUIRED_OFF_FEATURES.filter((name) => features[name] !== false);
   if (stillOn.length > 0) {
-    return fail(`生效配置里仍有未关闭的 Codex 扩展（${stillOn.join(", ")}）：它们会在 PiDesktop 的权限域之外执行命令，已拦下本回合`);
+    return fail(`生效配置里仍有未关闭的 Codex 扩展（${stillOn.join(", ")}）：它们会在 CA 的权限域之外执行命令，已拦下本回合`);
   }
   const mcp = config.mcp_servers;
   if (mcp !== undefined && mcp !== null) {
@@ -286,7 +286,7 @@ export function inspectCodexEffectiveConfig(value: unknown): CodexEffectiveConfi
       .map(([name]) => name)
       .sort();
     if (enabled.length > 0) {
-      return fail(`生效配置里仍有启用中的 MCP 服务器（${enabled.join(", ")}）：它们会在 PiDesktop 的权限域之外执行命令，已拦下本回合`, enabled);
+      return fail(`生效配置里仍有启用中的 MCP 服务器（${enabled.join(", ")}）：它们会在 CA 的权限域之外执行命令，已拦下本回合`, enabled);
     }
   }
   const notify = config.notify;
@@ -343,13 +343,13 @@ export function decideCodexServerRequest(
     return {
       kind: "error",
       code: -32001,
-      message: `PiDesktop 拒绝扩大 Codex 的权限（${method}）：本轮授权只限于工作区 ${options.workspace} 内的编辑与命令执行`
+      message: `CA 拒绝扩大 Codex 的权限（${method}）：本轮授权只限于工作区 ${options.workspace} 内的编辑与命令执行`
     };
   }
   return {
     kind: "error",
     code: -32000,
-    message: `PiDesktop 不承接 Codex 的服务端请求 ${method}：已明确拒绝（不会以默认权限放行）`
+    message: `CA 不承接 Codex 的服务端请求 ${method}：已明确拒绝（不会以默认权限放行）`
   };
 }
 

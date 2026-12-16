@@ -347,7 +347,7 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
               <label className="general-field"><span>默认思考等级</span><select value={settings.thinkingLevel} onChange={(event) => patchSettings({ thinkingLevel: event.target.value as ThinkingLevel })}>{THINKING_LEVELS.map((level) => <option key={level} value={level}>{thinkingLevelLabels[level]}</option>)}</select></label>
               <label className="general-field"><span>访问模式</span><select value={settings.accessMode} onChange={(event) => patchSettings({ accessMode: event.target.value as AccessMode })}>{ACCESS_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></label>
             </div>
-            {settings.accessMode === "full" && <p className="general-warning">完全访问会允许 Pi 直接执行命令并访问工作区外路径，请只在可信项目中使用。</p>}
+            {settings.accessMode === "full" && <p className="general-warning">完全访问会允许 CA 直接执行命令并访问工作区外路径，请只在可信项目中使用。</p>}
             {settings.accessMode === "workspace" && <p className="general-hint">工作区内的文件写入会自动允许；bash 命令和工作区外路径仍会询问。</p>}
           </div>
         </section>

@@ -517,7 +517,7 @@ ${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
   return (
     <div className="theme-preview" aria-label="主题预览">
       <style>{previewCss}</style>
-      <div className="theme-preview-header"><span className="theme-preview-dot" /><strong>Pi Desktop</strong><small>深浅模式实时预览</small></div>
+      <div className="theme-preview-header"><span className="theme-preview-dot" /><strong>CA</strong><small>深浅模式实时预览</small></div>
       <div className="theme-preview-modes">
         {panes.map((pane) => (
           <section className="theme-preview-pane theme-preview-scope" data-theme={pane.effective} data-theme-effective={pane.effective} data-theme-preset={appearance.themePreset} data-theme-custom="true" data-theme-wallpaper={hasWallpaper ? "true" : undefined} data-ui-chat-style={chatStyle} key={pane.id}>
@@ -531,7 +531,7 @@ ${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
                 <div className="theme-preview-body">
                   <div className="theme-preview-user-bubble">用户消息：主题色也会实时更新</div>
                   <article className="message message-assistant" data-role="assistant">
-                    <AgentAvatar name="Pi" className="message-avatar pi-avatar" part="avatar" />
+                    <AgentAvatar name="CA" className="message-avatar pi-avatar" part="avatar" />
                     <div className="message-body message-bubble" data-part="bubble">
                       <div className="assistant-share-content"><RichContent streaming={false} artifactPrefix={`theme-preview-${pane.id}`} onOpenArtifact={previewOpenArtifact}>{PREVIEW_CONTENT}</RichContent></div>
                     </div>

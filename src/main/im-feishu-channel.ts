@@ -179,7 +179,7 @@ export function buildImApprovalCard(input: {
     value: { k: `perm:${input.code}:${decision}` }
   });
   return card({
-    title: "PiDesktop · 需要你确认",
+    title: "CA · 需要你确认",
     template: "orange",
     elements: [
       { tag: "markdown", content: body },

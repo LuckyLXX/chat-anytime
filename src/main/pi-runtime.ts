@@ -315,7 +315,7 @@ import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabl
 import { applyHookSaveTrust, evaluateHookTrust, pruneTrust, readHookTrust, revokeRule, trustRule, workspaceTrustKey, writeHookTrust, type HookTrustData } from "./hooks-trust.js";
 
 const parentPort = process.parentPort;
-if (!parentPort) throw new Error("Pi 运行时必须作为 Electron 工具进程启动");
+if (!parentPort) throw new Error("CA 运行时必须作为 Electron 工具进程启动");
 
 let modelRuntime: ModelRuntime | undefined;
 let workspace: string | undefined;
@@ -6358,7 +6358,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
   switch (event.type) {
     case "agent_start":
       record.busy = true;
-      record.status = "Pi 正在工作";
+      record.status = "CA 正在工作";
       record.abortRequested = false;
       record.runStatus = "running";
       // 新回合开始：若计划模式仍开启且无待注入叙事，安排一段短提醒（完整
@@ -9633,7 +9633,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       // run 的延续）与 regenerate（重跑当前任务）不算边界、不清。
       if (record.todoStore.list().length > 0) record.todoStore.replaceAll([]);
       record.busy = true;
-      record.status = "Pi 正在工作";
+      record.status = "CA 正在工作";
       record.abortRequested = false;
       record.runStatus = "running";
       patchSessionRunStatus(record);
@@ -9753,7 +9753,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       }
       const regenerateSession = record.session;
       record.busy = true;
-      record.status = "Pi 正在重新生成";
+      record.status = "CA 正在重新生成";
       record.abortRequested = false;
       record.runStatus = "running";
       patchSessionRunStatus(record);
@@ -10207,7 +10207,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (!record.session.model) throw new Error("请先配置并选择模型，再压缩上下文");
       if (runActive(record)) throw new Error(record.busy ? "当前话题正在执行，请等待完成后再压缩上下文" : "上一回合仍在收尾（自动重试 / 压缩上下文），请稍候再压缩");
       record.busy = true;
-      record.status = "Pi 正在压缩上下文";
+      record.status = "CA 正在压缩上下文";
       record.runStatus = "running";
       patchSessionRunStatus(record);
       beginTurn(record);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ChatAnyTime（PiDesktop）Skill 零依赖静态校验器。
+"""ChatAnyTime（CA）Skill 零依赖静态校验器。
 
 用法：
   python check_skill.py <skill-dir> [--json]

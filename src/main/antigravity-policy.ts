@@ -88,7 +88,7 @@ export function assertAntigravityTurnPolicy(
   expected: { access: AntigravityTurnAccess; workspace: string }
 ): void {
   if (policy.modeId !== "default") {
-    throw new Error(`Antigravity 回合模式必须固定为 default（实际 ${policy.modeId}）：不允许绕过 PiDesktop 权限门`);
+    throw new Error(`Antigravity 回合模式必须固定为 default（实际 ${policy.modeId}）：不允许绕过 CA 权限门`);
   }
   if (policy.cwd !== expected.workspace) {
     throw new Error(`Antigravity 回合的 cwd 必须是当前工作区（期望 ${expected.workspace}，实际 ${policy.cwd}）`);
@@ -201,7 +201,7 @@ export function decideAntigravityServerRequest(
     return {
       kind: "error",
       code: -32000,
-      message: `PiDesktop 不承接 Antigravity ACP 服务端请求 ${request.method}：已明确拒绝（不会以默认权限放行）`
+      message: `CA 不承接 Antigravity ACP 服务端请求 ${request.method}：已明确拒绝（不会以默认权限放行）`
     };
   }
   const parsed = readAcpPermissionRequest(request.params);

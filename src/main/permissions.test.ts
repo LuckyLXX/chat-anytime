@@ -144,7 +144,7 @@ describe("desktop tool permissions", () => {
     expect(formatPermissionDenyReason("mode", "read-only", "ssh_connect")).toContain("未向用户弹出授权卡");
     expect(formatPermissionDenyReason("timeout", "workspace", "ssh_connect")).toContain("超时");
     expect(formatPermissionDenyReason("cancel", "workspace", "ssh_connect")).toContain("取消");
-    expect(formatPermissionDenyReason("user", "workspace", "ssh_connect")).toBe("用户已在 PiDesktop 中拒绝此操作");
+    expect(formatPermissionDenyReason("user", "workspace", "ssh_connect")).toBe("用户已在 CA 中拒绝此操作");
 
     const emitted: string[] = [];
     const broker = new PermissionBroker((req) => { emitted.push(req.id); });
@@ -174,7 +174,7 @@ describe("desktop tool permissions", () => {
     const modeBlocked = await toolCallHandler!({ toolName: "ssh_connect", input: { host: "12.103.29.132" }, toolCallId: "tc-1" });
     expect(emitted).toEqual([]);
     expect(modeBlocked).toMatchObject({ block: true, reason: expect.stringContaining("read-only") });
-    expect((modeBlocked as { reason: string }).reason).not.toContain("用户已在 PiDesktop 中拒绝");
+    expect((modeBlocked as { reason: string }).reason).not.toContain("用户已在 CA 中拒绝");
 
     // workspace 模式下等待审批超时：明确告知超时而非用户点击拒绝。
     vi.useFakeTimers();
@@ -186,7 +186,7 @@ describe("desktop tool permissions", () => {
       await vi.advanceTimersByTimeAsync(5_000);
       const timeoutBlocked = await pending;
       expect(timeoutBlocked).toMatchObject({ block: true, reason: expect.stringContaining("超时") });
-      expect((timeoutBlocked as { reason: string }).reason).not.toContain("用户已在 PiDesktop 中拒绝");
+      expect((timeoutBlocked as { reason: string }).reason).not.toContain("用户已在 CA 中拒绝");
     } finally {
       vi.useRealTimers();
     }
@@ -195,6 +195,6 @@ describe("desktop tool permissions", () => {
     timeoutMs = undefined;
     const userPending = toolCallHandler!({ toolName: "ssh_connect", input: { host: "12.103.29.132" }, toolCallId: "tc-3" });
     broker.resolve(emitted.at(-1)!, "deny");
-    expect(await userPending).toEqual({ block: true, reason: "用户已在 PiDesktop 中拒绝此操作" });
+    expect(await userPending).toEqual({ block: true, reason: "用户已在 CA 中拒绝此操作" });
   });
 });

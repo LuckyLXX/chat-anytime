@@ -488,7 +488,7 @@ export function SubagentSettings({ resources, workspaceOpen, models, providers }
             </label>
           </div>
           <p className="resource-form-help">
-            凭据由你本机的 Codex 安装自己管理：这里只保存开关、可执行文件路径、访问上限与可选默认模型，<strong>不存任何 Codex 令牌</strong>。Codex 访问它自己的本机线程记录，PiDesktop 只保留团队转写。
+            凭据由你本机的 Codex 安装自己管理：这里只保存开关、可执行文件路径、访问上限与可选默认模型，<strong>不存任何 Codex 令牌</strong>。Codex 访问它自己的本机线程记录，CA 只保留团队转写。
             「当前工作区可写」只是上限：每一轮还要同时满足 Lead 会话的当前模式（只读恒只读、ask 先拿本轮确认），写入根只有当前工作区并排除临时目录、禁用网络。Windows 上只读与工作区写入都要求 Codex 的 Windows 沙箱就绪（windowsSandbox/readiness = ready）；不 ready 或该版本不支持时两种访问级别都会被拦下并给出具体原因，不会静默降级成只读。「测试连接」只握手、读登录状态、检查 Windows 沙箱就绪并拉取可用模型列表（不建线程、不跑模型、不写配置），可以在保存前先测。
           </p>
           {codexTestStatus !== "idle" && <p className={codexTestStatus === "error" ? "form-error jev-test-result" : "form-hint jev-test-result"} data-role="codex-test-result">{codexTestStatus === "loading" ? "正在连接 Codex…" : codexTestMessage}</p>}
@@ -529,7 +529,7 @@ export function SubagentSettings({ resources, workspaceOpen, models, providers }
           </div>
           <p className="resource-form-help">
             凭据由你本机的 Antigravity CLI（<code>agy</code>）自己管理：这里只保存开关、可执行文件路径、访问上限与可选默认模型，<strong>不存任何登录凭据</strong>。
-            进程固定以 <code>agy acp --stdio --sandbox --include-default-customizations=false</code> 拉起（绝不开启免审批开关），ACP 保持 <code>default</code> 模式由 PiDesktop 在 <code>session/request_permission</code> 上逐次守门：「只读」拦截一切写/执行操作；「当前工作区可写」还受当前会话访问模式约束（只读恒只读、ask 先弹本轮确认卡），并拒绝越界出当前工作区的路径。「测试连接」只做 ACP 握手与探测会话（建完即关，不发 prompt、不跑模型、不写配置）。
+            进程固定以 <code>agy acp --stdio --sandbox --include-default-customizations=false</code> 拉起（绝不开启免审批开关），ACP 保持 <code>default</code> 模式由 CA 在 <code>session/request_permission</code> 上逐次守门：「只读」拦截一切写/执行操作；「当前工作区可写」还受当前会话访问模式约束（只读恒只读、ask 先弹本轮确认卡），并拒绝越界出当前工作区的路径。「测试连接」只做 ACP 握手与探测会话（建完即关，不发 prompt、不跑模型、不写配置）。
           </p>
           {antigravityTestStatus !== "idle" && <p className={antigravityTestStatus === "error" ? "form-error jev-test-result" : "form-hint jev-test-result"} data-role="antigravity-test-result">{antigravityTestStatus === "loading" ? "正在连接 Antigravity CLI…" : antigravityTestMessage}</p>}
           {antigravityNote && <p className="form-hint" data-role="antigravity-save-note">{antigravityNote}</p>}

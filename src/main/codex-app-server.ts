@@ -551,7 +551,7 @@ export class CodexAppServerClient {
     try {
       decision = this.requestHandler({ id, method, params });
     } catch (error) {
-      decision = { kind: "error", message: `PiDesktop 拒绝该请求：${errorText(error)}` };
+      decision = { kind: "error", message: `CA 拒绝该请求：${errorText(error)}` };
     }
     // 任何服务端请求都必须有回应：不回应会让 Codex 回合永久挂起。
     const frame = decision.kind === "result"
@@ -591,6 +591,6 @@ export function defaultServerRequestDecision(request: CodexServerRequest): Codex
   return {
     kind: "error",
     code: -32000,
-    message: `PiDesktop 尚未接入 Codex 审批：已拒绝 ${request.method}（不会以默认权限放行）`
+    message: `CA 尚未接入 Codex 审批：已拒绝 ${request.method}（不会以默认权限放行）`
   };
 }

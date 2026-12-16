@@ -1,6 +1,6 @@
 ---
 name: 交互可视化微件
-description: 当需要向用户呈现图表、数据可视化、架构/流程图、交互式演示、参数调优器、对比矩阵、原型预览或任何超越普通 Markdown 的富视觉/交互内容时使用。指导在 PiDesktop 聊天窗口内生成高表现力、主题自适应、隔离沙箱运行的内联 HTML 微件（支持本地离线 Tailwind CSS 与实时明暗主题同步），并与 Markdown 正文自然混排。
+description: 当需要向用户呈现图表、数据可视化、架构/流程图、交互式演示、参数调优器、对比矩阵、原型预览或任何超越普通 Markdown 的富视觉/交互内容时使用。指导在 CA 聊天窗口内生成高表现力、主题自适应、隔离沙箱运行的内联 HTML 微件（支持本地离线 Tailwind CSS 与实时明暗主题同步），并与 Markdown 正文自然混排。
 ---
 
 # 交互可视化微件（Generative UI）
@@ -44,7 +44,7 @@ description: 当需要向用户呈现图表、数据可视化、架构/流程图
 
 ## 三、宿主能力与样式基座（离线可用）
 
-PiDesktop 会自动向每个内联微件沙箱（`sandbox="allow-scripts"`）注入以下能力，**无需引入任何外网 CDN**（若模板里写了外网 Tailwind CDN，宿主也会自动改写到本地离线缓存）：
+CA 会自动向每个内联微件沙箱（`sandbox="allow-scripts"`）注入以下能力，**无需引入任何外网 CDN**（若模板里写了外网 Tailwind CDN，宿主也会自动改写到本地离线缓存）：
 
 1. **本地离线 Tailwind CSS v4**：可直接使用全部标准 Tailwind 工具类（如 `flex`, `grid`, `gap-3`, `rounded-xl`, `text-xs`, `tabular-nums`, `bg-[var(--surface-raised)]`, `text-[var(--text)]`, `border-[var(--border)]`）。
 2. **宿主自动注入的语义与图表 CSS 变量**（随浅色/深色与自定义主题自动变化）：

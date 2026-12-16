@@ -366,7 +366,7 @@ const demoSnapshot: RuntimeSnapshot = {
           text: `第一版包含三个清晰的进程边界：
 
 - **Electron 主进程**负责窗口与原生对话框。
-- **Pi 运行时**负责 Agent 会话、工具与权限。
+- **CA 运行时**负责 Agent 会话、工具与权限。
 - **React 渲染进程**接收稳定的应用协议。
 
 事件链路保持精简：$E_{ui} = f(E_{pi})$。
@@ -374,12 +374,12 @@ const demoSnapshot: RuntimeSnapshot = {
 \`\`\`mermaid
 flowchart LR
   UI[React 界面] --> IPC[类型化 IPC]
-  IPC --> Runtime[Pi 运行时]
+  IPC --> Runtime[CA 运行时]
   Runtime --> Tools[项目工具]
   Runtime --> Models[模型服务]
 \`\`\`
 
-渲染进程还能直接打开完整产物，不需要向 Pi 的系统提示词添加渲染说明。
+渲染进程还能直接打开完整产物，不需要向 CA 的系统提示词添加渲染说明。
 
 \`\`\`html
 <!doctype html>
@@ -754,7 +754,7 @@ function sendDemoPrompt(text: string): void {
   const promptTimestamp = Date.now();
   updateSnapshot({
     busy: true,
-    status: "Pi 正在工作",
+    status: "CA 正在工作",
     messages: [...demoSnapshot.messages, { id: `user-${promptTimestamp}`, role: "user", timestamp: promptTimestamp, blocks: [{ type: "text", text }] }],
     sessions: demoSnapshot.sessions.map((item) => item.id === activeId ? { ...item, runStatus: "running" as const } : item)
   });
@@ -806,7 +806,7 @@ export function createDemoApi(): DesktopApi {
     getPathForFile(): string { return ""; },
     async readClipboardImage(): Promise<{ data: string } | undefined> { return undefined; },
     async choosePreviewFile(): Promise<import("../../shared/protocol").WorkspaceFilePreview> {
-      return { relativePath: "README.md", name: "README.md", kind: "markdown", language: "markdown", size: 70, content: "# Pi Desktop\n\n- Electron 主进程\n- Pi 工具进程\n- React 渲染进程\n" };
+      return { relativePath: "README.md", name: "README.md", kind: "markdown", language: "markdown", size: 70, content: "# CA\n\n- Electron 主进程\n- CA 工具进程\n- React 渲染进程\n" };
     },
     async readWorkspaceFile(relativePath: string, _workspace?: string): Promise<import("../../shared/protocol").WorkspaceFilePreview> {
       if (relativePath === "demo.png") {
@@ -816,7 +816,7 @@ export function createDemoApi(): DesktopApi {
         return { relativePath, name: "runtime.ts", kind: "code", language: "typescript", size: 96, content: "export const runtime = {\n  status: \"ready\",\n  process: \"utility\"\n};\n" };
       }
       if (relativePath === "README.md") {
-        return { relativePath, name: "README.md", kind: "markdown", language: "markdown", size: 70, content: "# Pi Desktop\n\n- Electron 主进程\n- Pi 工具进程\n- React 渲染进程\n" };
+        return { relativePath, name: "README.md", kind: "markdown", language: "markdown", size: 70, content: "# CA\n\n- Electron 主进程\n- CA 工具进程\n- React 渲染进程\n" };
       }
       if (relativePath.endsWith(".pdf")) {
         return { relativePath, name: "spec.pdf", kind: "pdf", size: 2048, workspace: demoSnapshot.workspace };
@@ -1322,7 +1322,7 @@ export function createDemoApi(): DesktopApi {
           const timestamp = Date.now();
           updateSnapshot({
             busy: true,
-            status: "Pi 正在压缩上下文",
+            status: "CA 正在压缩上下文",
             messages: [...demoSnapshot.messages, { id: `demo-compact-command-${timestamp}`, role: "user", control: "compact", timestamp, blocks: [{ type: "text", text: command.instructions ? `/compact ${command.instructions}` : "/compact" }] }]
           });
           setTimeout(() => {
@@ -1355,7 +1355,7 @@ export function createDemoApi(): DesktopApi {
           ];
           updateSnapshot({
             busy: true,
-            status: "Pi 正在重新生成",
+            status: "CA 正在重新生成",
             messages: editedMessages
           });
           setTimeout(() => {

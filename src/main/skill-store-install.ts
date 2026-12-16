@@ -261,7 +261,7 @@ export function planInstall(options: {
   if (files.length > SKILL_FILE_COUNT_MAX) {
     throw new SkillStorePlanError(`技能包含 ${files.length} 个文件，超过 ${SKILL_FILE_COUNT_MAX} 个的上限，暂不支持面板安装。`, "limit");
   }
-  if (!hasSkillMd) throw new SkillStorePlanError("文件清单缺少 SKILL.md（PiDesktop 要求每个技能目录至少包含它），无法安装", "missing-skill-md");
+  if (!hasSkillMd) throw new SkillStorePlanError("文件清单缺少 SKILL.md（CA 要求每个技能目录至少包含它），无法安装", "missing-skill-md");
 
   const targetRoot = resolve(options.targetRoot);
   if (!isAbsolute(targetRoot) || /^[a-zA-Z]:\\?$/u.test(targetRoot)) {

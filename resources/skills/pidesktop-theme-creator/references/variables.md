@@ -1,6 +1,6 @@
-# PiDesktop 主题变量
+# CA 主题变量
 
-PiDesktop 主题需要在两种生效模式下定义这些变量。值可以在有明确意图时引用另一个变量，但最终的前景/背景组合必须通过对比度检查。
+CA 主题需要在两种生效模式下定义这些变量。值可以在有明确意图时引用另一个变量，但最终的前景/背景组合必须通过对比度检查。
 
 ## 契约
 
@@ -166,4 +166,4 @@ PiDesktop 主题需要在两种生效模式下定义这些变量。值可以在�
 - `send` 与 `stop` 占据同一位置并随生成状态互换——成对重设计避免视觉跳变，状态效果搭配 `[data-ui-generating]`；分屏下要只打焦点格，再叠 `[data-pane="conversation"][data-pane-active]`。
 - 输入框文本域用 `[data-pane="composer"] textarea` 命中；模型/思考菜单与斜杠面板都是 composer 区域的后代。
 - 设置页的 `agent-settings` / `general-settings` / `model-settings` 等页面用 `.xxx-settings` 前缀的 (0,2,x) 类名；在该页重设计 label / input / 开关时必须带同样前缀或更高特异性，否则会被 `[data-pane="settings-dialog"] label|input|select` 的全局规则压回（详见 `docs/theme-guide.md` 各设置页条目）。
-- 完整创作指南在 PiDesktop 仓库的 `docs/theme-guide.md`，创意参考配方在 `references/recipes.md`。
+- 完整创作指南在 CA 仓库的 `docs/theme-guide.md`，创意参考配方在 `references/recipes.md`。

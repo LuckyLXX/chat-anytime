@@ -126,7 +126,7 @@ describe("HooksSettings trust controls", () => {
     const body = (field("通知正文")?.querySelector('input') as HTMLInputElement).value;
     // 预填就用可读耗时占位符；{durationMs}（原始毫秒）不该再出现在默认文案里
     expect(body).toBe("「{sessionTitle}」{result} · 耗时 {duration}");
-    expect((field("通知标题")?.querySelector('input') as HTMLInputElement).value).toBe("PiDesktop：{sessionTitle}");
+    expect((field("通知标题")?.querySelector('input') as HTMLInputElement).value).toBe("CA：{sessionTitle}");
   });
 
   it("shows the trusted state and offers revocation", async () => {

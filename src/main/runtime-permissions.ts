@@ -140,7 +140,7 @@ export function formatPermissionDenyReason(
   if (cause === "cancel") {
     return `本次 ${toolName} 的权限确认因会话中止或状态重置而取消（并非用户点击拒绝）。`;
   }
-  return "用户已在 PiDesktop 中拒绝此操作";
+  return "用户已在 CA 中拒绝此操作";
 }
 
 /**

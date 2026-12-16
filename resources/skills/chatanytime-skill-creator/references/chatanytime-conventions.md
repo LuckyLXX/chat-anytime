@@ -1,4 +1,4 @@
-# ChatAnyTime（PiDesktop）Skill 平台契约速查
+# ChatAnyTime（CA）Skill 平台契约速查
 
 本文件总结 ChatAnyTime 对 Skill 的真实运行时行为与限制，供创作和校验 Skill 时对照。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""为 PiDesktop 主题生成本地可视化预览 HTML 与明暗/阅读流/生成态截图。
+"""为 CA 主题生成本地可视化预览 HTML 与明暗/阅读流/生成态截图。
 
 用法：
   python preview_theme.py <theme.css> [--out <dir>] [--modes dark,light] [--width 1600] [--height 960] [--html-only]
@@ -8,7 +8,7 @@
   - 零第三方依赖（仅 Python 标准库）；
   - 自动探测仓库内的 `src/renderer/src/styles.css`（仓库外运行则回落到内置轻壳样式）；
   - 自动把主题 CSS 中的相对 `url(...)` 改写成 `file:///` 路径，并解析全部 `--pi-layer-*` / `--pi-overlay-*` 声明层，
-    完整模拟 PiDesktop 运行时的壁纸与装饰层合成效果；
+    完整模拟 CA 运行时的壁纸与装饰层合成效果；
   - 自动查找本机 Edge / Chrome / Chromium 进行无头截图，便于创作期「睁眼验收」。
 """
 
@@ -140,7 +140,7 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
 <html lang="zh-CN" data-theme-effective="dark" data-theme-wallpaper="{wallpaper_flag}" data-theme-custom="true">
 <head>
 <meta charset="utf-8" />
-<title>{theme_name} — PiDesktop Theme Preview</title>
+<title>{theme_name} — CA Theme Preview</title>
 {app_style_link}
 <style>
 {rewritten_css}
@@ -172,14 +172,14 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
 {bg_layers}
   <aside class="sidebar" data-pane="sidebar" style="display:flex; flex-direction:column;">
     <div style="padding: 16px 14px 10px; display:flex; align-items:center; justify-content:space-between;">
-      <strong style="font-size:15px; color:var(--text);">PiDesktop</strong>
+      <strong style="font-size:15px; color:var(--text);">CA</strong>
       <span style="font-size:11px; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent-text); border:1px solid var(--accent-border);">{theme_name}</span>
     </div>
     <div style="padding: 4px 12px 12px;">
       <button class="new-session-button" data-control="new-session" type="button" style="width:100%; height:36px; background:var(--accent-soft); color:var(--accent-text); font-weight:600;">+ 新建对话</button>
     </div>
     <div class="session-list" style="padding: 4px 10px; display:flex; flex-direction:column; gap:5px; flex:1;">
-      <div data-row-kind="workspace" data-row-expanded style="padding:6px 8px; font-size:11px; font-weight:600; color:var(--text-muted);">PiDesktop</div>
+      <div data-row-kind="workspace" data-row-expanded style="padding:6px 8px; font-size:11px; font-weight:600; color:var(--text-muted);">CA</div>
       <button class="mock-session-item" data-row-kind="session" data-row-active type="button">主题视觉验收 · 样本对话</button>
       <button class="mock-session-item" data-row-kind="session" type="button">渲染管线与流式分块优化</button>
       <button class="mock-session-item" data-row-kind="session" type="button" style="color:var(--text-muted);">自动化任务与定时巡检</button>
@@ -210,7 +210,7 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
           </article>
 
           <article class="message message-assistant" data-role="assistant" style="display:flex; gap:12px; align-items:flex-start;">
-            <span class="message-avatar pi-avatar" data-part="avatar" style="background:var(--avatar-assistant); color:var(--avatar-assistant-text); flex-shrink:0;">Pi</span>
+            <span class="message-avatar pi-avatar" data-part="avatar" style="background:var(--avatar-assistant); color:var(--avatar-assistant-text); flex-shrink:0;">CA</span>
             <div class="message-body message-bubble" data-part="bubble">
               <div class="rich-content">
                 <p style="margin:0 0 10px;">当前预览使用真实 <code>styles.css</code> 与目标主题样式表，覆盖 <strong>正文排版</strong>、<a href="#" style="color:var(--link);">链接态</a>、行内代码 <code style="padding:2px 6px; border-radius:5px; background:var(--inline-code-surface); color:var(--inline-code-text);">data-part="bubble"</code> 与状态徽标。</p>
@@ -301,7 +301,7 @@ def parse_mode_spec(spec: str) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="生成 PiDesktop 主题预览 HTML 与无头浏览器截图。")
+    parser = argparse.ArgumentParser(description="生成 CA 主题预览 HTML 与无头浏览器截图。")
     parser.add_argument("theme", type=Path, help="主题 CSS 路径")
     parser.add_argument("--out", type=Path, default=None, help="输出目录（默认写入系统临时目录）")
     parser.add_argument("--modes", default="dark,light", help="逗号分隔预览档位：dark,light,editorial-dark,editorial-light,generating,floating")

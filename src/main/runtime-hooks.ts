@@ -479,7 +479,7 @@ export async function executeHookAction(rule: HookRule, context: HookContext, de
     if (context.aborted === true) {
       return { ok: true, detail: "已中止，未发送通知", durationMs: 0 };
     }
-    const title = fillTemplate(action.title?.trim() || `PiDesktop：${context.event}`, context);
+    const title = fillTemplate(action.title?.trim() || `CA：${context.event}`, context);
     const body = fillTemplate(action.body?.trim() || `${context.sessionTitle}${context.toolName ? ` · ${context.toolName}` : ""}`, context);
     // sessionId 让主进程能判断“这条通知是否关于用户正盯着看的会话”，聚焦时免打扰；
     // visible 进一步覆盖分屏：watched 格子里的会话同样算“正盯着看”。

@@ -75,7 +75,7 @@ export function createDefaultAgent(): AgentProfile {
     id: DEFAULT_AGENT_ID,
     name: "默认助手",
     description: "统筹规划、委派协作与代码交付的默认开发助手",
-    systemPrompt: "你是 PiDesktop 的默认开发助手。处理任务前先厘清现状与边界，再决定最合适的执行方式：简单明确的改动直接完成并验证；中等独立子任务可善用 delegate_agent 按角色委派探索/实现/测试/审查（返工优先 resumeSessionId 续接）；跨模块复杂大任务优先先规划拆解，在团队模式下作为 Team Lead 拆分任务板并按角色派发实现与独立验证，最终核验交付质量。",
+    systemPrompt: "你是 CA 的默认开发助手。处理任务前先厘清现状与边界，再决定最合适的执行方式：简单明确的改动直接完成并验证；中等独立子任务可善用 delegate_agent 按角色委派探索/实现/测试/审查（返工优先 resumeSessionId 续接）；跨模块复杂大任务优先先规划拆解，在团队模式下作为 Team Lead 拆分任务板并按角色派发实现与独立验证，最终核验交付质量。",
     divMode: "auto",
     defaultThinkingLevel: "medium",
     tools: defaultTools()

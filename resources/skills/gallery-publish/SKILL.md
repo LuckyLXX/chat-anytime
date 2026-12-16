@@ -119,7 +119,7 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
 
 ### 平台 AI 底座能力与零依赖 SDK（`./__pidesktop_sdk.js`）
 
-面板页无需配置 API Key 即可直接复用 PiDesktop 的平台能力。直接用 ES Module 引入平台虚拟脚本即可（也支持直接 `fetch` 对应虚拟端点）：
+面板页无需配置 API Key 即可直接复用 CA 的平台能力。直接用 ES Module 引入平台虚拟脚本即可（也支持直接 `fetch` 对应虚拟端点）：
 
 ```html
 <script type="module">
@@ -182,7 +182,7 @@ description: 当要做一个网页 / 小工具 / 面板类作品，或要把完�
 - **默认全关**：发布 `kind=panel` 时按需传 `capabilities: ["ai.complete", "session.send", "memory.read", "memory.write"]`（用户也能在作品墙卡片右上角「编辑」里随时开关）。
 - **`ai.complete`（`GET/POST ./__pidesktop_ai.json`）**：`GET`（`pidesktop.ai.models()`）返回本机已配可用模型、默认模型及各模型支持的思考等级；`POST` 支持 `model`、`thinkingLevel`、原生 Function Calling（`tools` JSON Schema / `toolChoice` / `assistant.toolCalls` / `role: "tool"` 回传；SDK 内置 `pidesktop.ai.runTools` 自动循环），也可在作品墙「编辑」里为单个作品绑定默认模型与思考等级。**API Key 始终留在平台进程内、绝不暴露给面板页面**；单作品内置并发上限（2 路）与频控（20 次/分钟），防止死循环烧额度。
 - **`session.send`（`POST ./__pidesktop_session.json`）**：支持 `mode: "insert"`（缺省，安全写入输入框）或 `"send"`（直接提交），可选 `newSession: true` 在作品工作区新开干净话题。
-- **`memory.read` / `memory.write`（`POST ./__pidesktop_memory.json`）**：复用 PiDesktop 双库 SQLite FTS5 检索与三道写入门禁（`kind` + 必填 `evidence` + 正文 ≤800 字 + 自动查重）；支持 `search` / `get` / `save`。
+- **`memory.read` / `memory.write`（`POST ./__pidesktop_memory.json`）**：复用 CA 双库 SQLite FTS5 检索与三道写入门禁（`kind` + 必填 `evidence` + 正文 ≤800 字 + 自动查重）；支持 `search` / `get` / `save`。
 - **`./__pidesktop_events`（SSE）与 `gallery_panel_push`**：所有面板默认可读 `state`（实时会话/待审批/待提问）与 `push`（接收主对话 AI 调用 `gallery_panel_push` 推来的结构化数据，并可通过 `GET ./__pidesktop_push.json` 读最近快照）。
 
 ## 七、封面（每个作品都要有）

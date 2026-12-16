@@ -707,7 +707,7 @@ export function PersonalSettings({
                           <span>项目名称</span>
                           <input
                             value={route.name}
-                            placeholder="如 PiDesktop"
+                            placeholder="如 CA"
                             onChange={(event) => updateRoute(route.id, { name: event.target.value })}
                           />
                         </label>
@@ -715,7 +715,7 @@ export function PersonalSettings({
                           <span>别名 / 关键词（逗号分隔）</span>
                           <input
                             value={route.aliasesText}
-                            placeholder="如 桌面端, 插件, pi"
+                            placeholder="如 桌面端, 插件, ca"
                             onChange={(event) => updateRoute(route.id, { aliasesText: event.target.value })}
                           />
                         </label>

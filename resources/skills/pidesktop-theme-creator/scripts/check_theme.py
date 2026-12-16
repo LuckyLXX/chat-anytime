@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""校验 PiDesktop 主题的覆盖度、可移植性与颜色对比度。"""
+"""校验 CA 主题的覆盖度、可移植性与颜色对比度。"""
 
 from __future__ import annotations
 
@@ -732,7 +732,7 @@ def check_theme(path: Path, allow_missing_assets: bool) -> tuple[list[str], list
 
 
 def main(argv: Iterable[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="校验一份 PiDesktop 主题 CSS 文件。")
+    parser = argparse.ArgumentParser(description="校验一份 CA 主题 CSS 文件。")
     parser.add_argument("theme", type=Path, help="主题 CSS 路径")
     parser.add_argument("--allow-missing-assets", action="store_true", help="相对路径壁纸文件不在 CSS 旁时不报错")
     args = parser.parse_args(argv)

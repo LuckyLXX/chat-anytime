@@ -2,7 +2,7 @@
 
 换配色只是换肤的起点；真正让人「一眼认出、爱不释手」的个性化主题，需要把**材质模糊度、框子轮廓、按钮手感、头像框、浮层菜单、壁纸构图**作为一整套视觉语言统一设计。
 
-本手册提供 6 套可直接套用或混搭的**完整造型原型**，全部基于 PiDesktop 公开契约钩子（`data-pane` / `data-role` / `data-part` / `data-surface` / `data-control` / `--panel-blur` / `--radius-*`），零裸类名、跨版本安全。
+本手册提供 6 套可直接套用或混搭的**完整造型原型**，全部基于 CA 公开契约钩子（`data-pane` / `data-role` / `data-part` / `data-surface` / `data-control` / `--panel-blur` / `--radius-*`），零裸类名、跨版本安全。
 
 ---
 

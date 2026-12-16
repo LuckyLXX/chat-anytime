@@ -1319,7 +1319,7 @@ h1{margin:0;max-width:1180px;font-size:76px;line-height:1.14;font-weight:750;dis
 <h1>${title}</h1>
 <p class="meta">${workspace} · ${entry}</p>
 ${description ? `<p class="desc">${description}</p>` : ""}
-<div class="brand">PiDesktop · 作品墙</div>
+<div class="brand">CA · 作品墙</div>
 </body></html>`;
 }
 

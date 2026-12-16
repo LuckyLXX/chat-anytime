@@ -245,7 +245,7 @@ const panelAiBridge = new PanelAiBridge({
     };
   },
   sendRequest: ({ requestId, appId, request }) => {
-    if (!runtimeProcess) throw new Error("Pi 运行时尚未就绪");
+    if (!runtimeProcess) throw new Error("CA 运行时尚未就绪");
     sendToRuntime({ type: "panel.ai.request", requestId, appId, request });
   },
   sendCancel: (requestId) => {
@@ -253,7 +253,7 @@ const panelAiBridge = new PanelAiBridge({
     sendToRuntime({ type: "panel.ai.cancel", requestId });
   },
   sendMemoryRequest: ({ requestId, appId, workspace, request }) => {
-    if (!runtimeProcess) throw new Error("Pi 运行时尚未就绪");
+    if (!runtimeProcess) throw new Error("CA 运行时尚未就绪");
     sendToRuntime({ type: "panel.memory.request", requestId, appId, workspace, request });
   },
   dispatchSession: (appId, request) => {
@@ -855,7 +855,7 @@ async function chooseDownloadSavePath(owner: BrowserWindow, defaultPath: string)
   return result.canceled || !result.filePath ? undefined : result.filePath;
 }
 function runtimeEntry(): string { return join(__dirname, "pi-runtime.js"); }
-function sendToRuntime(command: RuntimeCommand): void { if (!runtimeProcess) throw new Error("Pi 运行时当前不可用"); runtimeProcess.postMessage(command); }
+function sendToRuntime(command: RuntimeCommand): void { if (!runtimeProcess) throw new Error("CA 运行时当前不可用"); runtimeProcess.postMessage(command); }
 
 /**
  * IM 通道密钥在 credentials.json 里的键：`im.<kind>.<channelId>`
@@ -1024,7 +1024,7 @@ function ensureWebhookGateway(): WebhookGateway {
       deleteSecret: (ruleId) => deleteCredential(webhookCredentialKey(ruleId)),
       onEvent: (rule, event) => {
         if (!runtimeProcess) {
-          pushRuntimeMessage({ type: "log", level: "warn", message: `收到 Webhook「${rule.name}」，但 Pi 运行时尚未就绪` });
+          pushRuntimeMessage({ type: "log", level: "warn", message: `收到 Webhook「${rule.name}」，但 CA 运行时尚未就绪` });
           return;
         }
         runtimeProcess.postMessage({ type: "webhook.event", rule, event } satisfies RuntimeCommand);
@@ -1160,7 +1160,7 @@ function createRemoteBridge(): RemoteBridge {
       desktopSecret: remoteSecret(REMOTE_DESKTOP_SECRET_KEY),
       relayAccessKey: remoteSecret(REMOTE_RELAY_ACCESS_KEY)
     }),
-    getDesktopMeta: () => ({ name: hostname() || "PiDesktop", platform: process.platform, version: app.getVersion() }),
+    getDesktopMeta: () => ({ name: hostname() || "CA", platform: process.platform, version: app.getVersion() }),
     sendToRuntime: (command) => sendToRuntime(command),
     pushToDesktop: (message) => pushRuntimeMessage(message),
     getLatestSnapshot: () => latestSnapshot,
@@ -1459,7 +1459,7 @@ function startRuntime(): void {
   // 打包态禁用 stdio pipe：开发态才把 utility 日志转发到主进程控制台；若打包态仍用
   // `stdio: "pipe"` 却不消费 stdout/stderr，写满 OS 管道缓冲（Windows ~20KB）后会永久阻塞 utility。
   runtimeProcess = utilityProcess.fork(runtimeEntry(), [], {
-    serviceName: "Pi 运行时",
+    serviceName: "CA 运行时",
     stdio: app.isPackaged ? "ignore" : "pipe"
   });
   codexSupervisor = new CodexProcessSupervisor({
@@ -1763,7 +1763,7 @@ function startRuntime(): void {
     runtimeProcess = undefined;
     runtimeShutdownWaiter?.();
     // utility 意外退出：它拥有的外部 CLI 进程树必须一起回收（否则成为孤儿进程）。
-    panelAiBridge.failAll("Pi 运行时意外停止，AI 推理已中断");
+    panelAiBridge.failAll("CA 运行时意外停止，AI 推理已中断");
     codexSupervisor?.shutdown();
     codexSupervisor = undefined;
     antigravitySupervisor?.shutdown();
@@ -1771,7 +1771,7 @@ function startRuntime(): void {
     pendingQuestions.clear();
     pendingPermissions.clear();
     if (!quitting && mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("runtime:message", { type: "error", message: `Pi 运行时意外停止（退出代码 ${code}），请重启应用。` } satisfies RuntimeMessage);
+      mainWindow.webContents.send("runtime:message", { type: "error", message: `CA 运行时意外停止（退出代码 ${code}），请重启应用。` } satisfies RuntimeMessage);
     }
   });
   // Forward Pi runtime stdio only in development: in packaged builds the Pi

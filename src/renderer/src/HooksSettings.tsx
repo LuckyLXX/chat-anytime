@@ -105,7 +105,7 @@ const hookTemplates: HookTemplate[] = [
       name: "跑完通知",
       event: "agent_end",
       actionKind: "notify",
-      notifyTitle: "PiDesktop：{sessionTitle}",
+      notifyTitle: "CA：{sessionTitle}",
       notifyBody: "「{sessionTitle}」{result} · 耗时 {duration}"
     }
   },
@@ -113,7 +113,7 @@ const hookTemplates: HookTemplate[] = [
     id: "push-to-phone",
     label: "Bark / 飞书推送",
     hint: "把事件 JSON POST 到手机推送服务（地址换成自己的）",
-    values: { name: "手机推送", event: "agent_end", actionKind: "http", httpUrl: "https://api.day.app/your-key/PiDesktop" }
+    values: { name: "手机推送", event: "agent_end", actionKind: "http", httpUrl: "https://api.day.app/your-key/CA" }
   },
   {
     id: "tool-result-note",
@@ -125,7 +125,7 @@ const hookTemplates: HookTemplate[] = [
     id: "notify-before-compact",
     label: "压缩前通知",
     hint: "上下文压缩前提醒一下（阻断型命令还能取消压缩）",
-    values: { name: "压缩前通知", event: "session_before_compact", actionKind: "notify", notifyTitle: "PiDesktop：即将压缩上下文", }
+    values: { name: "压缩前通知", event: "session_before_compact", actionKind: "notify", notifyTitle: "CA：即将压缩上下文", }
   }
 ];
 
@@ -402,11 +402,11 @@ export function HooksSettings({ resources, workspaceOpen }: HooksSettingsProps):
                 <label>动作类型<select value={actionKind} onChange={(changeEvent) => setActionKind(changeEvent.target.value as HookAction["kind"])}>{actionKindsFor(event).map((item) => <option key={item} value={item}>{hookActionLabels[item]}</option>)}</select></label>
                 {isToolEvent(event) && <label className="mcp-form-wide">工具匹配（可选）<input value={matcher} placeholder="bash|write|edit（竖线分隔的精确工具名）或 ^ed.* 这类正则" onChange={(changeEvent) => setMatcher(changeEvent.target.value)} /><small>只含字母、数字、下划线或竖线时按「精确工具名集合」匹配（edit 不会命中 edit_file）；含其它字符时按正则。</small></label>}
                 {actionKind === "notify" && <>
-                  <label className="mcp-form-wide">通知标题（可选）<input value={notifyTitle} placeholder="PiDesktop：{event}" onChange={(changeEvent) => setNotifyTitle(changeEvent.target.value)} /></label>
+                  <label className="mcp-form-wide">通知标题（可选）<input value={notifyTitle} placeholder="CA：{event}" onChange={(changeEvent) => setNotifyTitle(changeEvent.target.value)} /></label>
                   <label className="mcp-form-wide">通知正文（可选）<input value={notifyBody} placeholder="「{sessionTitle}」{result} · 耗时 {duration}" onChange={(changeEvent) => setNotifyBody(changeEvent.target.value)} /></label>
                   <p className="resource-form-help">占位符：{"{event}"} {"{sessionId}"} {"{sessionTitle}"} {"{agentName}"} {"{workspace}"} {"{toolName}"} {"{duration}"}（可读耗时，如「1 分 23 秒」）{"{durationMs}"}（原始毫秒整数）{"{result}"}（结局词：完成/失败）{"{isError}"} {"{aborted}"}（中止时为 true）。用户中止的一轮**不弹通知**。</p>
                 </>}
-                {actionKind === "http" && <label className="mcp-form-wide">推送地址<input value={httpUrl} placeholder="https://api.day.app/your-key/PiDesktop" onChange={(changeEvent) => setHttpUrl(changeEvent.target.value)} /></label>}
+                {actionKind === "http" && <label className="mcp-form-wide">推送地址<input value={httpUrl} placeholder="https://api.day.app/your-key/CA" onChange={(changeEvent) => setHttpUrl(changeEvent.target.value)} /></label>}
                 {actionKind === "block" && <label className="mcp-form-wide">拦截正则（每行一条，命中任一条即否决）<textarea value={denyLines} rows={3} placeholder={"git push.*--force\nrm\\s+-rf"} onChange={(changeEvent) => setDenyLines(changeEvent.target.value)} /></label>}
                 {actionKind === "command" && <>
                   <label className="mcp-form-wide">命令（shell 语义；stdin 收到事件 JSON 上下文）<textarea value={command} rows={2} placeholder={"npx prettier --write src/"} onChange={(changeEvent) => setCommand(changeEvent.target.value)} /></label>

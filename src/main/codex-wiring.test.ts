@@ -82,7 +82,7 @@ describe("codex wiring", () => {
     expect(appServerSource).toMatch(/bufferedNotifications/u);
     expect(appServerSource).toMatch(/refreshToken: false/u);
     expect(appServerSource).toMatch(/export function defaultServerRequestDecision/u);
-    expect(appServerSource).toMatch(/PiDesktop 尚未接入 Codex 审批/u);
+    expect(appServerSource).toMatch(/CA 尚未接入 Codex 审批/u);
     // 服务端请求处理器挂在客户端的构造参数上（child 层的同名 option 从未接线，已删除）。
     expect(runtimeCodexSource).toMatch(/this\.options\.handleServerRequest/u);
   });
