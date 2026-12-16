@@ -47,6 +47,8 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   cmdline: "bash",
   // Windows
   ps1: "powershell",
+  psm1: "powershell",
+  psd1: "powershell",
   pwsh: "powershell",
   ps: "powershell",
   bat: "dos",
@@ -58,11 +60,14 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   props: "properties",
   config: "properties",
   conf: "properties",
+  cfg: "ini",
+  toml: "ini",
   // 容器 / 服务配置
   docker: "dockerfile",
   containerfile: "dockerfile",
   nginxconf: "nginx",
   "nginx.conf": "nginx",
+  rest: "http",
   // 标记语言
   htm: "xml",
   html: "xml",
@@ -76,11 +81,18 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   mdx: "markdown",
   yml: "yaml",
   json5: "json",
+  jsonl: "json",
+  geojson: "json",
   js: "javascript",
+  jsx: "javascript",
   mjs: "javascript",
   cjs: "javascript",
   node: "javascript",
   nodejs: "javascript",
+  tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
+  patch: "diff",
   py: "python",
   python3: "python",
   rs: "rust",
@@ -105,6 +117,100 @@ const PLAIN_TEXT_LABELS = new Set(["text", "plain", "plaintext", "txt", "none", 
 const GUESS_MAX_CHARS = 20_000;
 const GUESS_CACHE_LIMIT = 100;
 const guessCache = new Map<string, string>();
+
+/** 单行字符上限：压缩后的 .min.js / .min.css 避免喂给 hljs 正则引擎卡死主线程。 */
+export const HIGHLIGHT_MAX_LINE_CHARS = 8_000;
+
+/** 检查代码是否包含疑似压缩代码的超长单行。 */
+export function hasOverlongCodeLine(code: string, maxChars = HIGHLIGHT_MAX_LINE_CHARS): boolean {
+  let start = 0;
+  while (start < code.length) {
+    const end = code.indexOf("\n", start);
+    if (end === -1) return code.length - start > maxChars;
+    if (end - start > maxChars) return true;
+    start = end + 1;
+  }
+  return false;
+}
+
+/**
+ * 将长代码按行切成适合分帧高亮的块，拼接所有块与原字符串逐字节一致。
+ *
+ * 在目标行号附近 ±25 行内优先挑选「非块注释内的空行或顶层 `}` 之后」作为切点，
+ * 尽量避免把多行注释或函数体从中间截断。
+ */
+export function splitCodeHighlightChunks(code: string, targetLines = 250): string[] {
+  if (!code) return [];
+  const lineStarts: number[] = [0];
+  for (let i = 0; i < code.length; i += 1) {
+    if (code.charCodeAt(i) === 10 && i + 1 < code.length) lineStarts.push(i + 1);
+  }
+  const totalLines = lineStarts.length;
+  if (totalLines <= targetLines) return [code];
+
+  // 粗粒度追踪 /* ... */ 块注释状态，避免切点刚好落在块注释中间。
+  const inBlockComment = new Uint8Array(totalLines);
+  let commentOpen = false;
+  for (let i = 0; i < totalLines; i += 1) {
+    const start = lineStarts[i]!;
+    const end = i + 1 < totalLines ? lineStarts[i + 1]! : code.length;
+    const line = code.slice(start, end);
+    let cursor = 0;
+    while (cursor < line.length) {
+      if (commentOpen) {
+        const close = line.indexOf("*/", cursor);
+        if (close === -1) break;
+        commentOpen = false;
+        cursor = close + 2;
+      } else {
+        const open = line.indexOf("/*", cursor);
+        if (open === -1) break;
+        const lineComment = line.indexOf("//", cursor);
+        if (lineComment !== -1 && lineComment < open) break;
+        commentOpen = true;
+        cursor = open + 2;
+      }
+    }
+    inBlockComment[i] = commentOpen ? 1 : 0;
+  }
+
+  const chunks: string[] = [];
+  let lineIndex = 0;
+  const searchWindow = Math.min(25, Math.floor(targetLines / 4));
+  while (lineIndex < totalLines) {
+    const remaining = totalLines - lineIndex;
+    if (remaining <= targetLines + searchWindow) {
+      chunks.push(code.slice(lineStarts[lineIndex]!));
+      break;
+    }
+    const idealEnd = lineIndex + targetLines;
+    const minEnd = Math.max(lineIndex + 1, idealEnd - searchWindow);
+    const maxEnd = Math.min(totalLines - 1, idealEnd + searchWindow);
+    let splitLine = idealEnd;
+    let bestScore = -1;
+    for (let candidate = minEnd; candidate <= maxEnd; candidate += 1) {
+      const prevLine = candidate - 1;
+      if (inBlockComment[prevLine]) continue;
+      const start = lineStarts[prevLine]!;
+      const end = lineStarts[candidate]!;
+      const text = code.slice(start, end);
+      const trimmed = text.trim();
+      let priority = 0;
+      if (trimmed === "") priority = 3;
+      else if (text.startsWith("}") || text.startsWith("};") || text.startsWith("});")) priority = 2;
+      else priority = 1;
+      const distance = Math.abs(candidate - idealEnd);
+      const score = priority * 100 - distance;
+      if (score > bestScore) {
+        bestScore = score;
+        splitLine = candidate;
+      }
+    }
+    chunks.push(code.slice(lineStarts[lineIndex]!, lineStarts[splitLine]!));
+    lineIndex = splitLine;
+  }
+  return chunks;
+}
 
 /** hast 属性值（string | string[] | undefined）→ 空格分隔的类名字符串。 */
 export function classNameText(value: unknown): string {

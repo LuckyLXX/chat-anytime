@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { workspaceFilePreviewUrl } from "../../../shared/protocol";
-import { MarkdownPreviewContent, RichContent } from "./RichContent";
+import { CodeBlock, MarkdownPreviewContent, RichContent } from "./RichContent";
 
 describe("RichContent preview rendering", () => {
   it("does not emit KaTeX markup for documents without math", () => {
@@ -527,5 +527,26 @@ describe("RichContent dynamic bubbles", () => {
     expect(nestedWidget).toContain("理财代销告警");
     expect(nestedWidget).toContain('sandbox="allow-scripts"');
     expect(nestedWidget).not.toContain("```widget");
+  });
+
+  it("resolves language aliases inside direct CodeBlock calls and keeps large files highlighted", () => {
+    // 直接传入别名的调用方（如右侧文件预览/工具回执）也应走别名归一并高亮
+    const directAlias = renderToStaticMarkup(<CodeBlock language="env" code={"APP_ENV=prod\nPORT=3000"} />);
+    expect(directAlias).toContain("<span>env</span>");
+    expect(directAlias).toContain("hljs-attr");
+
+    // 超过 800 行的大文件走分块渐进高亮：首屏首块立即可见高亮且全文内容不截断
+    const largeCode = Array.from({ length: 950 }, (_, i) => `export const item${i} = ${i};`).join("\n");
+    const largeMarkup = renderToStaticMarkup(<CodeBlock language="typescript" code={largeCode} />);
+    expect(largeMarkup).toContain("code-chunk");
+    expect(largeMarkup).toContain("hljs-keyword");
+    expect(largeMarkup).toContain("item0");
+    expect(largeMarkup).toContain("item949");
+
+    // 单行压缩文件降级为纯文本转义，不喂给 hljs 阻塞主线程
+    const minified = `const payload="${"x".repeat(9000)}";`;
+    const minifiedMarkup = renderToStaticMarkup(<CodeBlock language="javascript" code={minified} />);
+    expect(minifiedMarkup).not.toContain("hljs-");
+    expect(minifiedMarkup).toContain("const payload=");
   });
 });

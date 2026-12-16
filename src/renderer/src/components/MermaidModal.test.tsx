@@ -14,7 +14,7 @@ vi.mock("mermaid", () => ({
   }
 }));
 
-import { RichContent } from "./RichContent";
+import { CodeBlock, RichContent } from "./RichContent";
 import { overlayLayersOpen } from "../lib/overlay-layers";
 
 /**
@@ -84,5 +84,28 @@ describe("Mermaid 放大弹窗", () => {
     // 遮罩 mousedown 是组件内唯一的关闭路径，登记必须跟着收。
     await act(async () => { document.body.querySelector<HTMLElement>(".modal-backdrop")?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
     expect(overlayLayersOpen()).toBe(false);
+  });
+
+  it("大文件 CodeBlock 按帧补齐全部后续分块高亮且文本逐字节一致", async () => {
+    vi.useFakeTimers();
+    try {
+      const largeCode = Array.from({ length: 950 }, (_, i) => `export const item${i} = ${i};`).join("\n");
+      await act(async () => {
+        root.render(<CodeBlock language="typescript" code={largeCode} />);
+      });
+      const chunks = () => Array.from(container.querySelectorAll<HTMLElement>(".code-chunk"));
+      expect(chunks().length).toBeGreaterThan(1);
+      // 首块同步完成高亮
+      expect(chunks()[0]!.querySelector(".hljs-keyword")).not.toBeNull();
+
+      // 推进帧调度后，尾块同样完成语法高亮且全文逐字节一致
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(chunks().at(-1)!.querySelector(".hljs-keyword")).not.toBeNull();
+      expect(container.querySelector("code")!.textContent).toBe(largeCode);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

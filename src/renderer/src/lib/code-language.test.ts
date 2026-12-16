@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { guessCodeLanguage, isPlainTextLabel, languageFromClassName, resolveCodeLanguage } from "./code-language";
+import { guessCodeLanguage, hasOverlongCodeLine, isPlainTextLabel, languageFromClassName, resolveCodeLanguage, splitCodeHighlightChunks } from "./code-language";
 
 describe("code language resolution", () => {
   it("resolves plain ids and the aliases models actually write", () => {
@@ -66,5 +66,28 @@ describe("code language resolution", () => {
     expect(guessCodeLanguage('<div class="card">标题</div>')).toBe("");
     // jQuery 风格 `$(...)` 不是 shell 提示符
     expect(guessCodeLanguage("$(document).ready(function () {\n  run();\n});")).toBe("");
+  });
+
+  it("splits large code into byte-identical chunks without slicing mid block comment", () => {
+    const lines: string[] = [];
+    for (let i = 0; i < 45; i += 1) lines.push(`const a${i} = ${i};`);
+    lines.push("/*");
+    for (let i = 0; i < 12; i += 1) lines.push(` * block comment line ${i}`);
+    lines.push(" */");
+    lines.push("");
+    for (let i = 0; i < 50; i += 1) lines.push(`const b${i} = ${i};`);
+    const source = lines.join("\n");
+
+    const chunks = splitCodeHighlightChunks(source, 50);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.join("")).toBe(source);
+    // 切点应避开块注释内部（第一块不应出现未闭合的 /*）
+    expect(chunks[0]!.lastIndexOf("/*")).toBeLessThanOrEqual(chunks[0]!.lastIndexOf("*/"));
+  });
+
+  it("detects minified overlong lines without flagging normal multiline files", () => {
+    const normal = Array.from({ length: 1000 }, (_, i) => `export const line${i} = ${i};`).join("\n");
+    expect(hasOverlongCodeLine(normal)).toBe(false);
+    expect(hasOverlongCodeLine(`const x = "${"a".repeat(9000)}";`)).toBe(true);
   });
 });

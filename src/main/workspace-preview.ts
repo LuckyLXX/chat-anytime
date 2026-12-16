@@ -173,55 +173,109 @@ export function previewFileResponse({ filePath, size, mimeType, rangeHeader, met
 }
 
 const codeLanguages: Record<string, string> = {
+  ".bash": "bash",
   ".bat": "dos",
   ".c": "c",
   ".cc": "cpp",
+  ".cfg": "ini",
   ".cjs": "javascript",
   ".cmd": "dos",
+  ".conf": "properties",
   ".cpp": "cpp",
   ".cs": "csharp",
   ".css": "css",
+  ".cts": "typescript",
+  ".cxx": "cpp",
+  ".diff": "diff",
   ".dockerfile": "dockerfile",
   ".env": "properties",
+  ".geojson": "json",
   ".go": "go",
   ".gql": "graphql",
   ".graphql": "graphql",
   ".h": "c",
+  ".hh": "cpp",
   ".hpp": "cpp",
   ".htm": "html",
   ".html": "html",
+  ".http": "http",
+  ".hxx": "cpp",
   ".ini": "ini",
   ".java": "java",
   ".js": "javascript",
   ".json": "json",
+  ".json5": "json",
   ".jsonc": "json",
+  ".jsonl": "json",
   ".jsx": "javascript",
+  ".ksh": "bash",
   ".kt": "kotlin",
   ".kts": "kotlin",
   ".less": "less",
+  ".lua": "lua",
+  ".m": "objectivec",
   ".mjs": "javascript",
+  ".mk": "makefile",
+  ".mm": "objectivec",
+  ".mts": "typescript",
+  ".nginx": "nginx",
+  ".patch": "diff",
   ".php": "php",
+  ".pl": "perl",
+  ".pm": "perl",
+  ".properties": "properties",
   ".ps1": "powershell",
+  ".psd1": "powershell",
+  ".psm1": "powershell",
   ".py": "python",
+  ".r": "r",
   ".rb": "ruby",
+  ".rest": "http",
   ".rs": "rust",
   ".scss": "scss",
   ".sh": "bash",
   ".sql": "sql",
   ".svelte": "xml",
+  ".swift": "swift",
   ".toml": "ini",
   ".ts": "typescript",
   ".tsx": "typescript",
+  ".vb": "vbnet",
   ".vue": "xml",
+  ".wasm": "wasm",
+  ".wat": "wasm",
   ".xml": "xml",
   ".yaml": "yaml",
   ".yml": "yaml",
   ".zsh": "bash"
 };
 const filenameLanguages: Record<string, string> = {
+  ".bash_profile": "bash",
+  ".bashrc": "bash",
+  ".editorconfig": "ini",
+  ".env": "properties",
+  ".gitconfig": "ini",
+  ".npmrc": "ini",
+  ".profile": "bash",
+  ".zprofile": "bash",
+  ".zshrc": "bash",
+  containerfile: "dockerfile",
   dockerfile: "dockerfile",
-  makefile: "makefile"
+  gnumakefile: "makefile",
+  makefile: "makefile",
+  "nginx.conf": "nginx"
 };
+
+/** 按文件名（含 .env.* / Dockerfile.* 变体）或扩展名推断代码预览的高亮语言。 */
+export function detectWorkspaceCodeLanguage(name: string, extension = extname(name).toLowerCase()): string | undefined {
+  const lowerName = name.toLowerCase();
+  const exact = filenameLanguages[lowerName];
+  if (exact) return exact;
+  if (lowerName.startsWith(".env.")) return "properties";
+  if (lowerName.startsWith("dockerfile.") || lowerName.startsWith("containerfile.")) return "dockerfile";
+  if (lowerName.endsWith(".nginx.conf")) return "nginx";
+  return codeLanguages[extension];
+}
 
 export function safeRelativePath(workspace: string, filePath: string): string | undefined {
   if (!filePath.trim()) return undefined;
@@ -562,7 +616,7 @@ export async function readWorkspaceFilePreview(workspace: string, requestedPath:
   if (isDrawioFileName(name)) return { ...base, kind: "drawio", language: "xml", content, truncated };
   if (extension === ".html" || extension === ".htm") return { ...base, kind: "html", language: "html", content, truncated };
   if (extension === ".svg") return { ...base, kind: "svg", language: "svg", content, truncated };
-  const language = filenameLanguages[name.toLowerCase()] ?? codeLanguages[extension];
+  const language = detectWorkspaceCodeLanguage(name, extension);
   if (language) return { ...base, kind: "code", language, content, truncated };
   return { ...base, kind: "text", language: "text", content, truncated };
 }

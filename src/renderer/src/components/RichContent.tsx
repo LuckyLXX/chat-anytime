@@ -18,7 +18,7 @@ import remarkMath from "remark-math";
 // 1MB，直接拖慢首屏解析。语言标注的解析与补齐在 lib/code-language.ts（含别名、
 // `<pre class="language-x">` 变体与无标注时的高置信度识别）。
 import hljs from "highlight.js/lib/common";
-import { guessCodeLanguage, isPlainTextLabel, languageFromClassName, resolveCodeLanguage } from "../lib/code-language";
+import { guessCodeLanguage, hasOverlongCodeLine, isPlainTextLabel, languageFromClassName, resolveCodeLanguage, splitCodeHighlightChunks } from "../lib/code-language";
 import { artifactSandbox, buildArtifactPreviewSource, buildWidgetPreviewSource, buildWidgetThemeCss, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, isFullArtifactDocument, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, WIDGET_ACTION_MESSAGE, WIDGET_THEME_MESSAGE, type Artifact, type DynamicPreviewAction, type WidgetThemeTokens } from "../lib/content";
 import { galleryAbsolutePath } from "../../../shared/gallery";
 import { alignSegmentHeadings, distributeHeadings, extractMarkdownHeadings, hasMathSyntax, matchHeadings, normalizeMermaidSource, parseRichContent, parseRichContentLocated, type MarkdownHeading, type RichContentSegment } from "../lib/content-pipeline";
@@ -395,9 +395,17 @@ const MermaidBlock = memo(function MermaidBlock({ code, language }: { code: stri
 //    150 行**无语言**围栏代码块实测 703ms，同一段标注 ```text 只要 23ms。仓库里
 //    无语言围栏是普遍现象（.zcode/plans、.pi-subagents/artifacts、SKILL.md …），
 //    所以无语言/未知语言一律按纯文本输出，不再走 highlightAuto。
-// ② 超长代码块即使有语言也降级为纯文本，避免一次性阻塞主线程。
-const CODE_HIGHLIGHT_MAX_LINES = 800;
+// ② 超长代码块（如右侧预览 1000~9500 行的源码/CSS 文件）一次性同步高亮会阻塞主线程
+//    100~370ms；改为「首块 250 行同步着色（首屏立即可见）+ 其余分块按帧渐进着色 +
+//    单块/单行压缩代码防回溯保护」，兼顾完整高亮与 60fps 流畅度。
+const CODE_HIGHLIGHT_SYNC_MAX_LINES = 800;
+const CODE_HIGHLIGHT_SYNC_MAX_CHARS = 64_000;
+const CODE_HIGHLIGHT_PROGRESSIVE_MAX_CHARS = 1024 * 1024;
+const CODE_HIGHLIGHT_CHUNK_LINES = 250;
+const CODE_HIGHLIGHT_CHUNK_MAX_CHARS = 48_000;
+const CODE_HIGHLIGHT_FRAME_BUDGET_MS = 10;
 const CODE_HIGHLIGHT_CACHE_LIMIT = 50;
+const CODE_HIGHLIGHT_CHUNKED_CACHE_LIMIT = 8;
 
 // ③ 流式期间「还在长大」的代码块不做同步高亮。流式期间 code 每帧都在变，
 //    LRU 的 key 含全文 → 每帧必然 miss，于是每个流式帧都要同步重跑一次
@@ -415,6 +423,8 @@ const STREAMING_HIGHLIGHT_MAX_CHARS = 6000;
  * 同一个代码块重新高亮；缓存把这些重算变成命中。Map 的插入序即 LRU 序。
  */
 const highlightCache = new Map<string, string>();
+/** 大文件分块高亮完成后的 LRU 缓存：切走预览标签再切回时 0ms 复用。 */
+const chunkedHighlightCache = new Map<string, string[]>();
 
 function escapeCodeHtml(code: string): string {
   return code.replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character] ?? character);
@@ -429,13 +439,37 @@ function hastText(node: unknown): string {
   return Array.isArray(children) ? children.map((child) => hastText(child)).join("") : "";
 }
 
+function countCodeLines(code: string): number {
+  let count = 1;
+  for (let i = 0; i < code.length; i += 1) {
+    if (code.charCodeAt(i) === 10) count += 1;
+  }
+  return count;
+}
+
+function highlightCodeSegment(segment: string, resolvedLanguage: string): string {
+  if (!resolvedLanguage || !hljs.getLanguage(resolvedLanguage) || segment.length > CODE_HIGHLIGHT_CHUNK_MAX_CHARS || hasOverlongCodeLine(segment)) {
+    return escapeCodeHtml(segment);
+  }
+  return hljs.highlight(segment, { language: resolvedLanguage }).value;
+}
+
 function highlightCode(code: string, language: string, streaming = false): string {
-  const lineCount = code.split("\n").length;
-  // 无语言 / 语言未知 / 超长：纯文本转义输出（保留 language-unknown 的工具条显示）。
-  if (!language || !hljs.getLanguage(language) || lineCount > CODE_HIGHLIGHT_MAX_LINES) return escapeCodeHtml(code);
+  const resolvedLanguage = resolveCodeLanguage(language);
+  const lineCount = countCodeLines(code);
+  // 无语言 / 语言未知 / 超出同步预算 / 疑似压缩单行：纯文本转义输出（大文件由 CodeBlock 走分块渐进高亮）。
+  if (
+    !resolvedLanguage
+    || !hljs.getLanguage(resolvedLanguage)
+    || lineCount > CODE_HIGHLIGHT_SYNC_MAX_LINES
+    || code.length > CODE_HIGHLIGHT_SYNC_MAX_CHARS
+    || hasOverlongCodeLine(code)
+  ) {
+    return escapeCodeHtml(code);
+  }
   // 流式中的大块：不进 LRU（key 含全文，进了也是纯污染），直接纯文本。
   if (streaming && (lineCount > STREAMING_HIGHLIGHT_MAX_LINES || code.length > STREAMING_HIGHLIGHT_MAX_CHARS)) return escapeCodeHtml(code);
-  const key = `${language}\u0000${code}`;
+  const key = `${resolvedLanguage}\u0000${code}`;
   const cached = highlightCache.get(key);
   if (cached !== undefined) {
     // 命中：刷新 LRU 位置（删除再插入，保持 Map 尾部为最新）。
@@ -443,7 +477,7 @@ function highlightCode(code: string, language: string, streaming = false): strin
     highlightCache.set(key, cached);
     return cached;
   }
-  const value = hljs.highlight(code, { language }).value;
+  const value = hljs.highlight(code, { language: resolvedLanguage }).value;
   highlightCache.set(key, value);
   if (highlightCache.size > CODE_HIGHLIGHT_CACHE_LIMIT) {
     const oldest = highlightCache.keys().next();
@@ -452,16 +486,113 @@ function highlightCode(code: string, language: string, streaming = false): strin
   return value;
 }
 
+function putChunkedHighlightCache(key: string, chunks: string[]): void {
+  chunkedHighlightCache.delete(key);
+  chunkedHighlightCache.set(key, chunks);
+  if (chunkedHighlightCache.size > CODE_HIGHLIGHT_CHUNKED_CACHE_LIMIT) {
+    const oldest = chunkedHighlightCache.keys().next();
+    if (!oldest.done) chunkedHighlightCache.delete(oldest.value);
+  }
+}
+
+const CodeChunk = memo(function CodeChunk({ html }: { html: string }): ReactNode {
+  return <span className="code-chunk" dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
 export const CodeBlock = memo(function CodeBlock({ language, code, streaming = false, label }: { language: string; code: string; streaming?: boolean; label?: string }): ReactNode {
+  const resolvedLanguage = resolveCodeLanguage(language);
+  const lineCount = useMemo(() => countCodeLines(code), [code]);
+  const progressive = !streaming
+    && Boolean(resolvedLanguage)
+    && code.length <= CODE_HIGHLIGHT_PROGRESSIVE_MAX_CHARS
+    && (lineCount > CODE_HIGHLIGHT_SYNC_MAX_LINES || code.length > CODE_HIGHLIGHT_SYNC_MAX_CHARS);
+  const cacheKey = `${resolvedLanguage}\u0000${code}`;
+
   // Memoize so streaming code blocks only re-highlight when the code string
   // actually changes, not on every parent re-render.
-  const highlighted = useMemo(() => highlightCode(code, language, streaming), [code, language, streaming]);
+  const highlighted = useMemo(
+    () => (progressive ? "" : highlightCode(code, resolvedLanguage, streaming)),
+    [code, resolvedLanguage, streaming, progressive]
+  );
+
+  // 大文件分块计划：首块 250 行同步高亮（打开立即可见着色），其余块先转义占位再按帧补齐。
+  const initialProgressive = useMemo(() => {
+    if (!progressive) return null;
+    const cached = chunkedHighlightCache.get(cacheKey);
+    if (cached) {
+      chunkedHighlightCache.delete(cacheKey);
+      chunkedHighlightCache.set(cacheKey, cached);
+      return { rawChunks: null as string[] | null, htmlChunks: cached, complete: true };
+    }
+    const rawChunks = splitCodeHighlightChunks(code, CODE_HIGHLIGHT_CHUNK_LINES);
+    const htmlChunks = rawChunks.map((chunk, index) => (
+      index === 0 ? highlightCodeSegment(chunk, resolvedLanguage) : escapeCodeHtml(chunk)
+    ));
+    const complete = rawChunks.length <= 1;
+    if (complete) putChunkedHighlightCache(cacheKey, htmlChunks);
+    return { rawChunks, htmlChunks, complete };
+  }, [progressive, cacheKey, code, resolvedLanguage]);
+
+  const [progressiveState, setProgressiveState] = useState<{ key: string; chunks: string[] } | null>(null);
+
+  useEffect(() => {
+    if (!progressive || !initialProgressive || initialProgressive.complete || !initialProgressive.rawChunks) return;
+    const rawChunks = initialProgressive.rawChunks;
+    const working = initialProgressive.htmlChunks.slice();
+    let nextIndex = 1;
+    let cancelled = false;
+    let frameHandle: number | ReturnType<typeof setTimeout> | null = null;
+    const useRaf = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function";
+
+    const scheduleNext = (callback: () => void): void => {
+      frameHandle = useRaf ? window.requestAnimationFrame(callback) : setTimeout(callback, 0);
+    };
+
+    const step = (): void => {
+      if (cancelled) return;
+      const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+      while (nextIndex < rawChunks.length) {
+        working[nextIndex] = highlightCodeSegment(rawChunks[nextIndex]!, resolvedLanguage);
+        nextIndex += 1;
+        const elapsed = (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
+        if (elapsed >= CODE_HIGHLIGHT_FRAME_BUDGET_MS) break;
+      }
+      const snapshot = working.slice();
+      if (nextIndex >= rawChunks.length) {
+        putChunkedHighlightCache(cacheKey, snapshot);
+        setProgressiveState({ key: cacheKey, chunks: snapshot });
+        return;
+      }
+      setProgressiveState({ key: cacheKey, chunks: snapshot });
+      scheduleNext(step);
+    };
+
+    scheduleNext(step);
+    return () => {
+      cancelled = true;
+      if (frameHandle !== null) {
+        if (useRaf) window.cancelAnimationFrame(frameHandle as number);
+        else clearTimeout(frameHandle as ReturnType<typeof setTimeout>);
+      }
+    };
+  }, [progressive, initialProgressive, cacheKey, resolvedLanguage]);
+
+  const renderedChunks = progressive && initialProgressive
+    ? (progressiveState?.key === cacheKey ? progressiveState.chunks : initialProgressive.htmlChunks)
+    : null;
+
   // label 与 language 分开：围栏写的是 ```html，高亮走 hljs 的 xml 语法，但工具条
   // 该显示作者写的 html；而 ```env 同理（高亮用 properties）。二者都缺时才是 text。
   return (
     <div className="code-block" data-part="code-block">
       <div className="code-toolbar"><span>{label || language || "text"}</span><div className="code-actions"><CopyButton text={code} /></div></div>
-      <pre><code dangerouslySetInnerHTML={{ __html: highlighted }} /></pre>
+      <pre>
+        {renderedChunks ? (
+          <code>{renderedChunks.map((chunkHtml, index) => <CodeChunk key={index} html={chunkHtml} />)}</code>
+        ) : (
+          <code dangerouslySetInnerHTML={{ __html: highlighted }} />
+        )}
+      </pre>
     </div>
   );
 });

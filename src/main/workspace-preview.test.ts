@@ -154,6 +154,20 @@ describe("workspace file preview", () => {
 
     await expect(readWorkspaceFilePreview(workspace, "README.md")).resolves.toMatchObject({ kind: "markdown", relativePath: "README.md", content: "# Preview\n", workspace });
     await expect(readWorkspaceFilePreview(workspace, "src/app.ts")).resolves.toMatchObject({ kind: "code", language: "typescript", relativePath: "src/app.ts", workspace });
+
+    await writeFile(join(workspace, ".env.local"), "API_URL=https://example.com\n", "utf8");
+    await writeFile(join(workspace, "Dockerfile.dev"), "FROM node:22-alpine\n", "utf8");
+    await writeFile(join(workspace, "nginx.conf"), "server { listen 80; }\n", "utf8");
+    await writeFile(join(workspace, "changes.patch"), "--- a/x.ts\n+++ b/x.ts\n@@ -1 +1 @@\n-a\n+b\n", "utf8");
+    await writeFile(join(workspace, "mod.mts"), "export const ok = true;\n", "utf8");
+    await writeFile(join(workspace, "req.http"), "GET https://example.com HTTP/1.1\n", "utf8");
+
+    await expect(readWorkspaceFilePreview(workspace, ".env.local")).resolves.toMatchObject({ kind: "code", language: "properties" });
+    await expect(readWorkspaceFilePreview(workspace, "Dockerfile.dev")).resolves.toMatchObject({ kind: "code", language: "dockerfile" });
+    await expect(readWorkspaceFilePreview(workspace, "nginx.conf")).resolves.toMatchObject({ kind: "code", language: "nginx" });
+    await expect(readWorkspaceFilePreview(workspace, "changes.patch")).resolves.toMatchObject({ kind: "code", language: "diff" });
+    await expect(readWorkspaceFilePreview(workspace, "mod.mts")).resolves.toMatchObject({ kind: "code", language: "typescript" });
+    await expect(readWorkspaceFilePreview(workspace, "req.http")).resolves.toMatchObject({ kind: "code", language: "http" });
   });
 
   it("previews raster images as inline base64 data and marks oversized ones as binary", async () => {
