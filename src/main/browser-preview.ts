@@ -1070,6 +1070,8 @@ export class BrowserPreviewController {
     // 新页面内容未知：先清掉旧量测，等 did-stop-loading 后重测。
     wrapper.measuredContent = undefined;
     this.updateState(tabId, { attached: true, url, title: "", loading: true, error: undefined, contentWidth: undefined, contentHeight: undefined });
+    // 从「新标签页」进入真实页面：把此前保持隐藏的 native 视图上屏。
+    this.layoutTab(tabId);
     // 导航本身可能永不 settle（服务器不结束响应），也可能被上一次导航 abort 掉：
     // 都不该把「浏览器操作超时」或假 ERR_ABORTED 报给模型（见 browser-navigate.ts）。
     const contents = wrapper.view?.webContents;
@@ -1266,6 +1268,18 @@ export class BrowserPreviewController {
     if (contents && !contents.isDestroyed()) fn(contents);
   }
 
+  /**
+   * 标签页是否已有真实页面地址（至少开始过一次导航）。
+   *
+   * 未导航的新标签页在 native 视图里只有预置的 about:blank（白底）：把它上屏会
+   * 盖住渲染端的「新标签页」占位与主题底色，打开书签下拉菜单让位 360px 时更是
+   * 整片下半屏白色空白（用户实测报告，见 2026-12-17 迭代记录）。所以无地址的
+   * 标签页只建视图不出图，导航开始时由 navigateTab 调 layoutTab 上屏。
+   */
+  private hasNavigated(wrapper: BrowserTabView): boolean {
+    return wrapper.state.url !== "";
+  }
+
   private layoutTab(tabId: string): void {
     const wrapper = this.tabs.get(tabId);
     if (!wrapper?.view) return; // 休眠标签没有视图可布局
@@ -1275,7 +1289,7 @@ export class BrowserPreviewController {
       return;
     }
     if (wrapper.bounds) wrapper.view.setBounds(wrapper.bounds);
-    wrapper.view.setVisible(wrapper.visible && Boolean(wrapper.bounds));
+    wrapper.view.setVisible(wrapper.visible && Boolean(wrapper.bounds) && this.hasNavigated(wrapper));
   }
 
   private refreshState(tabId: string, update: Partial<BrowserPreviewState> = {}): void {

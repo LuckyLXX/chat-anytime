@@ -161,8 +161,27 @@ describe("preview tab visibility contract", () => {
     const view = hoisted.views[0]!;
     expect(controller.tabIds()).toEqual(["t1"]);
     expect(view.bounds).toEqual(RECT);
-    expect(view.visible).toBe(true);
+    // 未导航的新标签页只有 about:blank 白底，不上屏（导航后才上屏，见后一用例）。
+    expect(view.visible).toBe(false);
     expect(controller.isTabRendered("t1")).toBe(true);
+    controller.dispose();
+  });
+
+  it("新标签页不上屏白底 about:blank 视图，开始导航后才上屏（书签菜单让位不再露出白色空白）", async () => {
+    const controller = makeController();
+    await controller.handle({ type: "bounds", tabId: "new-tab", bounds: RECT });
+    const fresh = await controller.handle({ type: "visible", tabId: "new-tab", visible: true });
+    const view = hoisted.views[0]!;
+    expect(fresh.attached).toBe(false);
+    expect(view.visible).toBe(false);
+    // 书签菜单打开：页面顶部让位 360px，视图仍保持隐藏（渲染端占位与主题底色可见）。
+    await controller.handle({ type: "bounds", tabId: "new-tab", bounds: { ...RECT, y: RECT.y + 360, height: RECT.height - 360 } });
+    expect(view.visible).toBe(false);
+    // 菜单关闭 + 从书签导航：开始导航即按全高矩形上屏。
+    await controller.handle({ type: "bounds", tabId: "new-tab", bounds: RECT });
+    await controller.handle({ type: "navigate", tabId: "new-tab", url: "https://example.com/" });
+    expect(view.visible).toBe(true);
+    expect(view.bounds).toEqual(RECT);
     controller.dispose();
   });
 
@@ -174,7 +193,7 @@ describe("preview tab visibility contract", () => {
     controller.dispose();
   });
 
-  it("主进程自建的标签默认不可见：单靠 bounds 点不亮它", async () => {
+  it("主进程自建的标签默认不可见：单靠 bounds 点不亮它，声明可见且有页面后才上屏", async () => {
     const controller = makeController();
     controller.ensureTab("ai-tab");
     const view = hoisted.views[0]!;
@@ -183,7 +202,11 @@ describe("preview tab visibility contract", () => {
     expect(view.visible).toBe(false);
     expect(controller.isTabRendered("ai-tab")).toBe(false);
     await controller.handle({ type: "visible", tabId: "ai-tab", visible: true });
+    // 尚未导航（只有预置白底文档）：声明可见仍不上屏，避免盖住新标签页占位。
+    expect(view.visible).toBe(false);
+    await controller.handle({ type: "navigate", tabId: "ai-tab", url: "https://example.com/" });
     expect(view.visible).toBe(true);
+    expect(controller.isTabRendered("ai-tab")).toBe(true);
     controller.dispose();
   });
 
@@ -211,6 +234,7 @@ describe("preview tab visibility contract", () => {
     for (const tabId of ["a", "b"]) {
       await controller.handle({ type: "bounds", tabId, bounds: RECT });
       await controller.handle({ type: "visible", tabId, visible: true });
+      await controller.handle({ type: "navigate", tabId, url: "https://example.com/" });
     }
     expect(hoisted.views.every((view) => view.visible)).toBe(true);
 
@@ -230,7 +254,9 @@ describe("preview tab visibility contract", () => {
     const controller = makeController();
     await controller.handle({ type: "bounds", tabId: "t1", bounds: RECT });
     await controller.handle({ type: "visible", tabId: "t1", visible: true });
+    await controller.handle({ type: "navigate", tabId: "t1", url: "https://example.com/" });
     const view = hoisted.views[0]!;
+    expect(view.visible).toBe(true);
     await controller.handle({ type: "close", tabId: "t1" });
     expect(controller.tabIds()).toEqual([]);
     expect(view.visible).toBe(false);
