@@ -233,6 +233,16 @@ describe("§9 & §11 版本同步与内置 Skill 三处一致性", () => {
     expect(verifySlugs).toEqual(diskSlugs);
   });
 
+  it("NSIS 一键快装配置合法（oneClick: true 不得与 allowToChangeInstallationDirectory 同开）", () => {
+    const pkg = JSON.parse(read("package.json")) as {
+      build?: { nsis?: { oneClick?: boolean; allowToChangeInstallationDirectory?: boolean; runAfterFinish?: boolean } };
+    };
+    const nsis = pkg.build?.nsis;
+    expect(nsis?.oneClick).toBe(true);
+    expect(nsis?.allowToChangeInstallationDirectory).not.toBe(true);
+    expect(nsis?.runAfterFinish).not.toBe(false);
+  });
+
   it("AGENTS.md 保持精简上限（<= 4 KB），防止再次膨胀为文档坟场", () => {
     const bytes = Buffer.byteLength(read("AGENTS.md"), "utf8");
     expect(bytes, `AGENTS.md 当前 ${bytes} 字节，超出 4096 字节精简预算`).toBeLessThanOrEqual(4096);

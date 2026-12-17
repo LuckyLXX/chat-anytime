@@ -724,6 +724,8 @@ interface DesktopState {
   ready: boolean;
   /** 正在运行的版本（来自主进程 bootstrap 的 `app.getVersion()`）：设置弹窗左栏底部常驻展示。 */
   appVersion: string;
+  /** 首次安装启动标记（来自主进程 bootstrap）：用于仅向全新安装用户展示首次欢迎引导。 */
+  firstRun: boolean;
   /** bootstrap 回传的主进程存活浏览器标签 id：渲染端重载后恢复面板标签用（一次性消费，App 里恢复后不再变）。 */
   restoredBrowserTabs: string[];
   snapshot: RuntimeSnapshot;
@@ -1117,6 +1119,7 @@ export function clearSkillDetails(): void {
 export const useDesktopStore = create<DesktopState>((set, get) => ({
   ready: false,
   appVersion: "",
+  firstRun: false,
   snapshot: emptySnapshot,
   paneStates: {},
   parkedPanels: {},
@@ -1195,6 +1198,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
     set({
       ready: true,
       appVersion: bootstrap.version,
+      firstRun: Boolean(bootstrap.firstRun),
       error: bootstrap.securityWarning,
       settings: bootstrap.settings,
       snapshot: restoredSnapshot,

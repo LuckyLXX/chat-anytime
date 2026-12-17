@@ -186,7 +186,7 @@ button, input, select, textarea, summary, label {
 .ui-presence { display: contents; }
 .ui-presence.is-exiting { pointer-events: none; }
 .ui-presence.is-exiting > .modal-backdrop { animation: backdrop-out .14s ease both; }
-.ui-presence.is-exiting .settings-dialog, .ui-presence.is-exiting .permission-dialog,
+.ui-presence.is-exiting .settings-dialog, .ui-presence.is-exiting .onboarding-dialog, .ui-presence.is-exiting .permission-dialog,
 .ui-presence.is-exiting .automation-dialog, .ui-presence.is-exiting .delegation-transcript-dialog { animation: dialog-out .16s ease both; }
 .ui-presence.is-exiting .image-lightbox-content { animation: soft-fade .16s ease both; }
 .ui-presence.is-exiting > .content-preview-panel { animation: preview-panel-out .18s ease both; }
@@ -199,7 +199,7 @@ button, input, select, textarea, summary, label {
   .message, .message[data-revealed] .message-body, .panel-dock, .question-panel, .context-menu, .preview-open-menu,
   .access-mode-menu, .composer-select-menu, .model-menu-panel, .slash-menu, .turn-thumb-pop,
   .context-usage-popover,
-  .modal-backdrop, .settings-dialog, .theme-store-dialog, .permission-dialog, .automation-dialog,
+  .modal-backdrop, .settings-dialog, .onboarding-dialog, .theme-store-dialog, .permission-dialog, .automation-dialog,
   .delegation-transcript-dialog, .image-lightbox-content, .content-preview-panel,
   .panel-dock-fab, .error-toast, .settings-content, .agent-list, .session-list,
   .workspace-tree, .empty-workspace, .empty-conversation, .gallery-wall,
@@ -221,7 +221,7 @@ html[data-ui-motion="off"] .preview-open-menu, html[data-ui-motion="off"] .acces
 html[data-ui-motion="off"] .context-usage-popover,
 html[data-ui-motion="off"] .composer-select-menu, html[data-ui-motion="off"] .model-menu-panel, html[data-ui-motion="off"] .slash-menu,
 html[data-ui-motion="off"] .turn-thumb-pop, html[data-ui-motion="off"] .modal-backdrop,
-html[data-ui-motion="off"] .settings-dialog, html[data-ui-motion="off"] .theme-store-dialog, html[data-ui-motion="off"] .permission-dialog,
+html[data-ui-motion="off"] .settings-dialog, html[data-ui-motion="off"] .onboarding-dialog, html[data-ui-motion="off"] .theme-store-dialog, html[data-ui-motion="off"] .permission-dialog,
 html[data-ui-motion="off"] .automation-dialog, html[data-ui-motion="off"] .delegation-transcript-dialog,
 html[data-ui-motion="off"] .image-lightbox-content, html[data-ui-motion="off"] .content-preview-panel,
 html[data-ui-motion="off"] .panel-dock-fab, html[data-ui-motion="off"] .error-toast,
@@ -9287,6 +9287,348 @@ html[data-theme-effective="dark"] .personal-run-card {
 .ssh-files-size,
 .ssh-files-time {
   font-variant-numeric: tabular-nums;
+}
+
+/* —— 首次安装欢迎引导页（FirstRunOnboarding） —— */
+.modal-backdrop.onboarding-backdrop {
+  z-index: 65;
+  backdrop-filter: blur(8px);
+}
+.onboarding-dialog {
+  width: min(680px, 100%);
+  max-height: min(640px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  animation: dialog-in .2s var(--motion-ease);
+}
+.onboarding-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--surface) 58%);
+}
+.onboarding-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.onboarding-brand-copy {
+  min-width: 0;
+}
+.onboarding-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.onboarding-title-row h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+.onboarding-version {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.onboarding-brand-copy p {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.onboarding-skip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background .12s ease, color .12s ease, border-color .12s ease;
+}
+.onboarding-skip:hover:not(:disabled) {
+  background: var(--surface-button-hover);
+  color: var(--text);
+  border-color: var(--border);
+}
+.onboarding-skip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.onboarding-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.onboarding-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.onboarding-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.onboarding-section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.onboarding-section-title svg {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.onboarding-section-title strong {
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.onboarding-section-title small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.onboarding-mode-group {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  gap: 2px;
+}
+.onboarding-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .12s ease, color .12s ease;
+}
+.onboarding-mode-btn:hover {
+  color: var(--text);
+}
+.onboarding-mode-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.onboarding-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.onboarding-theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color .14s ease, box-shadow .14s ease, transform .14s ease;
+}
+.onboarding-theme-card:hover {
+  border-color: var(--border-strong);
+}
+.onboarding-theme-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+.onboarding-theme-preview {
+  height: 66px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 28% 1fr;
+}
+.onboarding-theme-preview-side {
+  padding: 7px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.onboarding-theme-preview-side i {
+  display: block;
+  height: 4px;
+  border-radius: 99px;
+}
+.onboarding-theme-preview-main {
+  border-left: 1px solid transparent;
+  padding: 7px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  position: relative;
+}
+.onboarding-theme-preview-bubble {
+  display: block;
+  width: 68%;
+  height: 11px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  align-self: flex-end;
+}
+.onboarding-theme-preview-line {
+  display: block;
+  width: 78%;
+  height: 5px;
+  border-radius: 99px;
+  opacity: 0.72;
+}
+.onboarding-theme-preview-dot {
+  display: block;
+  width: 14px;
+  height: 5px;
+  border-radius: 99px;
+}
+.onboarding-theme-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.onboarding-theme-name {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.onboarding-theme-name strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.onboarding-theme-check {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--text-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.onboarding-theme-meta small {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.onboarding-workspace-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.onboarding-workspace-path {
+  flex: 1;
+  min-width: 200px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.onboarding-workspace-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.onboarding-error {
+  margin: 0 22px 12px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 12px;
+}
+.onboarding-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+.onboarding-models-btn,
+.onboarding-start-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+@media (max-width: 640px) {
+  .onboarding-theme-grid {
+    grid-template-columns: 1fr;
+  }
+  .onboarding-footer {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+  .onboarding-models-btn,
+  .onboarding-start-btn {
+    justify-content: center;
+  }
 }
 
 .team-board { position: absolute; z-index: 36; top: 0; right: 0; bottom: 0; display: flex; flex-direction: column; width: min(var(--team-board-width, 424px), calc(100% - 260px)); min-width: 0; border-left: 1px solid var(--border-strong); background: var(--surface); box-shadow: -18px 0 42px rgba(0, 0, 0, .22); animation: team-board-in .18s var(--motion-ease); --tb-fs-title: 13px; --tb-fs-body: 12px; --tb-fs-label: 11px; --tb-fs-micro: 10px; --tb-ctl-h: 28px; --tb-icon-btn: 26px; }

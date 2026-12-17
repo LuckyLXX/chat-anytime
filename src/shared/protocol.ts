@@ -4423,6 +4423,8 @@ export interface DesktopBootstrap {
   galleryServices?: GalleryServiceRecord[];
   /** 内网更新与运行环境体检快照（主进程独占维护）。 */
   intranetUpdate?: IntranetUpdateState;
+  /** 首次安装启动标记：仅在本次进程启动前磁盘尚无 settings.json 时为 true，老用户升级缺省。 */
+  firstRun?: boolean;
 }
 
 export interface DesktopApi {

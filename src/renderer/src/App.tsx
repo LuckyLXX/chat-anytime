@@ -120,6 +120,11 @@ import { GalleryDataDialog, GalleryEditDialog, GalleryPublishDialog, GalleryRemo
 import { GalleryImportDialog, GalleryShareDialog } from "./components/GalleryPackageDialogs";
 import { DiffView } from "./components/DiffView";
 import { BrandMark } from "./components/BrandMark";
+import {
+  FirstRunOnboarding,
+  readOnboardingCompleted,
+  shouldShowFirstRunOnboarding
+} from "./components/FirstRunOnboarding";
 import { SessionSearchResults } from "./components/SessionSearchResults";
 import { AutomationCenter, type AutomationCenterTab } from "./AutomationCenter";
 import { partitionWorkbenchRuns } from "../../shared/automation";
@@ -717,6 +722,8 @@ export function App(): ReactNode {
   const sshBatchOpenSignal = useDesktopStore((state) => state.sshBatchOpenSignal);
   const sshBatchPromptSignal = useDesktopStore((state) => state.sshBatchPromptSignal);
   const imStatus = useDesktopStore((state) => state.imStatus);
+  const appVersion = useDesktopStore((state) => state.appVersion);
+  const firstRun = useDesktopStore((state) => state.firstRun);
   const appUpdateBadgeVersion = useDesktopStore((state) =>
     state.intranetUpdate?.app.hasUpdate || state.intranetUpdate?.app.status === "ready"
       ? (state.intranetUpdate.app.readyVersion ?? state.intranetUpdate.app.latest?.version ?? "")
@@ -950,6 +957,16 @@ export function App(): ReactNode {
     if (paletteOpenTick > 0) setPaletteOpen(true);
   }, [paletteOpenTick]);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const onboardingCheckedRef = useRef(false);
+  useEffect(() => {
+    if (!ready || onboardingCheckedRef.current) return;
+    onboardingCheckedRef.current = true;
+    const liveSettings = useDesktopStore.getState().settings;
+    if (shouldShowFirstRunOnboarding({ firstRun, settings: liveSettings, completed: readOnboardingCompleted() })) {
+      setOnboardingOpen(true);
+    }
+  }, [ready, firstRun]);
   // SettingsDialog 把自己那条带基线回滚的 closeSettings 交上来（见组件里的 registerClose）。
   // Ctrl+, 收起与「打开工作台 / 记忆 / 上下文中心」都会关设置，必须走它；直接
   // setSettingsOpen(false) 会让外观草稿留在 store 里继续生效，且下次打开时被当成新基线。
@@ -1153,6 +1170,7 @@ export function App(): ReactNode {
   // —— 界面动效：模态/面板的退出动画窗口（useExitPresence 延迟卸载 + styles.css
   // 退场动画；时长与 styles.css「界面动效基建」注释的对照表一致）——
   const settingsPresence = useExitPresence(settingsOpen, 160);
+  const onboardingPresence = useExitPresence(onboardingOpen, 160);
   const automationCenterPresence = useExitPresence(automationCenterOpen, 180);
   const memoryCenterPresence = useExitPresence(memoryCenterOpen, 160);
   const contextCenterPresence = useExitPresence(contextCenterOpen, 160);
@@ -3663,12 +3681,39 @@ export function App(): ReactNode {
     });
   }
 
+  async function completeOnboarding(options: {
+    appearance: import("../../shared/protocol").AppearanceSettings;
+    defaultWorkspace: string | undefined;
+    openModelsSettings: boolean;
+  }): Promise<void> {
+    const live = useDesktopStore.getState().settings;
+    const next = {
+      ...live,
+      appearance: options.appearance,
+      defaultWorkspace: options.defaultWorkspace
+    };
+    await window.piDesktop.send({ type: "appearance.save", appearance: next.appearance });
+    updateAppearanceCommit(next.appearance);
+    if (options.defaultWorkspace !== live.defaultWorkspace) {
+      await window.piDesktop.send({
+        type: "settings.save",
+        settings: { model: next.model, thinkingLevel: next.thinkingLevel, accessMode: next.accessMode, appearance: next.appearance, browser: next.browser, computer: next.computer, ssh: next.ssh, jev: next.jev, defaultWorkspace: next.defaultWorkspace, shortcuts: next.shortcuts, compaction: next.compaction }
+      });
+      if (options.defaultWorkspace) {
+        void window.piDesktop.send({ type: "workspace.open", path: options.defaultWorkspace });
+      }
+    }
+    useDesktopStore.setState({ settings: next });
+    setOnboardingOpen(false);
+    if (options.openModelsSettings) openSettings("models");
+  }
+
   // —— 窗口内快捷键：Ctrl+K 面板 / Ctrl+N 新建话题 / Ctrl+Shift+B 浏览器 / Ctrl+, 设置 ——
   // 监听只挂一次（否则流式帧每帧重绑），动作与弹层守卫用 ref 在渲染期刷新。
   // 有对话框/全屏预览时直接动作一律不触发：用户在权限卡、提问面板或作品墙里按 Ctrl+N，
   // 不该在背后开一个话题。设置是开关语义，戴着设置窗再按 Ctrl+, 应该把它收起。
   const shortcutBlockedRef = useRef(false);
-  shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || Boolean(galleryEditingApp) || Boolean(galleryRemovingApp) || previewFullscreen || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
+  shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || Boolean(galleryEditingApp) || Boolean(galleryRemovingApp) || previewFullscreen || onboardingPresence.rendered || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
   const shortcutActionsRef = useRef({ newSession: (): void => undefined, browser: (): void => undefined, openSettings: (): void => undefined });
@@ -4446,6 +4491,16 @@ export function App(): ReactNode {
         </div>
       </main>
 
+      {onboardingPresence.rendered && (
+        <ExitWrap exiting={onboardingPresence.exiting}>
+          <FirstRunOnboarding
+            appVersion={appVersion}
+            settings={settings}
+            onComplete={completeOnboarding}
+            onSkip={() => setOnboardingOpen(false)}
+          />
+        </ExitWrap>
+      )}
       {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} registerClose={registerSettingsClose} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onInvokeSkill={invokeSkillInComposer} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
       {permissionPresence.rendered && (() => { const permission = permissionPresence.value; return permission ? <ExitWrap exiting={permissionPresence.exiting}><PermissionDialog request={permission} sessionTitle={sessionSummaries.find((item) => item.id === permission.principal.sessionId)?.title} /></ExitWrap> : null; })()}
       {transcriptPresence.rendered && (() => { const transcriptTarget = transcriptPresence.value; return transcriptTarget ? <ExitWrap exiting={transcriptPresence.exiting}><DelegationTranscript delegation={transcriptTarget} onClose={() => setTranscriptTarget(undefined)} onOpenArtifact={openArtifactPreview} /></ExitWrap> : null; })()}

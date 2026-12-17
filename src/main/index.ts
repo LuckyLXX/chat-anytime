@@ -152,6 +152,7 @@ let latestResources: ResourceCatalog | undefined;
 const pendingQuestions = new PendingQuestionMirror();
 const pendingPermissions = new PendingPermissionMirror();
 let settingsCache: DesktopSettings | undefined;
+let isFreshInstallRun = false;
 let credentialsCache: Record<string, string> = {};
 let securityWarning: string | undefined;
 let browserPreviewController: BrowserPreviewController | undefined;
@@ -643,6 +644,8 @@ function deleteCredential(providerId: string): void {
 }
 function loadSettings(): DesktopSettings {
   if (settingsCache) return settingsCache;
+  const hadSettingsFile = existsSync(settingsPath());
+  if (!hadSettingsFile) isFreshInstallRun = true;
   // 资产（主题/壁纸内联 base64）按优先级从 settings.json / appearance-assets.json
   // 合并回 raw.appearance，内存形状与旧版完全一致（migrateSettings 零改动）。
   const { raw, assetsSource } = readSettingsFile(app.getPath("userData"));
@@ -2354,7 +2357,7 @@ function registerIpc(): void {
     const settings: DesktopSettings = settingsForRenderer({ ...source, providers: source.providers.map((provider) => ({ ...provider, keyConfigured: Boolean(credentialsCache[provider.id]) })), jevKeyConfigured: Boolean(credentialsCache[JEV_CREDENTIAL_ID]) });
     // 后台服务在主进程里跑，渲染端重载不打断它们 —— 看板必须靠这一帧恢复，否则
     // 「刷新页面 = 服务从看板上消失，而进程还在」。
-    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), webhookConfig: webhookGatewayConfig(), webhookStatus: webhookGatewayStatus(), galleryServices: galleryServices?.list() ?? [], intranetUpdate: ensureIntranetUpdater().getState() };
+    return { platform: process.platform, version: app.getVersion(), securityWarning, settings, runtime: latestSnapshot, catalog: latestCatalog ? { models: latestCatalog.models, providers: latestCatalog.providers } : undefined, resources: latestResources, browserTabs: browserPreviewController?.foregroundTabIds() ?? [], questions: pendingQuestions.list(), permissions: pendingPermissions.list(), imStatus: imGatewayStatus(), remoteStatus: remoteBridgeStatus(), webhookConfig: webhookGatewayConfig(), webhookStatus: webhookGatewayStatus(), galleryServices: galleryServices?.list() ?? [], intranetUpdate: ensureIntranetUpdater().getState(), firstRun: isFreshInstallRun || undefined };
   });
   // 主题导入：对话框与全部文件工作都在主进程（渲染端不再用 webkitdirectory + FileReader
   // 读盘、不再把资产变成 base64 过 IPC）。渲染端只拿 CSS 文本与统计。
