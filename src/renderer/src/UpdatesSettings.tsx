@@ -1,11 +1,14 @@
 import { CheckCircle2, Download, FolderOpen, HardDriveDownload, PackageCheck, PlugZap, RefreshCw, RotateCcw, Server, Trash2, Upload, XCircle } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  AUTO_CHECK_INTERVAL_OPTIONS,
   DEFAULT_APP_PKG_NAME,
+  DEFAULT_AUTO_CHECK_INTERVAL_MINUTES,
   DEFAULT_RUNTIME_PKG_NAME,
   defaultRuntimeComponentAppName,
   formatByteSize,
   getMissingRuntimeComponents,
+  normalizeCheckIntervalMinutes,
   RUNTIME_COMPONENT_IDS,
   RUNTIME_COMPONENT_LABELS,
   type RuntimeComponentId,
@@ -54,6 +57,9 @@ export function UpdatesSettings(): ReactNode {
   const config = update?.config;
   const [baseUrl, setBaseUrl] = useState(config?.baseUrl ?? "");
   const [autoCheck, setAutoCheck] = useState(config?.autoCheck !== false);
+  const [checkIntervalMinutes, setCheckIntervalMinutes] = useState<number>(
+    normalizeCheckIntervalMinutes(config?.checkIntervalMinutes) ?? DEFAULT_AUTO_CHECK_INTERVAL_MINUTES
+  );
   const [appName, setAppName] = useState(config?.appName ?? "");
   const [runtimeAppName, setRuntimeAppName] = useState(config?.runtimeAppName ?? "");
 
@@ -61,9 +67,12 @@ export function UpdatesSettings(): ReactNode {
   useEffect(() => {
     setBaseUrl(config?.baseUrl ?? "");
     setAutoCheck(config?.autoCheck !== false);
+    setCheckIntervalMinutes(
+      normalizeCheckIntervalMinutes(config?.checkIntervalMinutes) ?? DEFAULT_AUTO_CHECK_INTERVAL_MINUTES
+    );
     setAppName(config?.appName ?? "");
     setRuntimeAppName(config?.runtimeAppName ?? "");
-  }, [config?.baseUrl, config?.autoCheck, config?.appName, config?.runtimeAppName]);
+  }, [config?.baseUrl, config?.autoCheck, config?.checkIntervalMinutes, config?.appName, config?.runtimeAppName]);
 
   // 每次进入该设置页时静默刷新一次环境体检，避免用户刚在系统装了 Git/Python 页面仍显旧态
   useEffect(() => {
@@ -83,6 +92,7 @@ export function UpdatesSettings(): ReactNode {
       config: {
         baseUrl: baseUrl.trim() || undefined,
         autoCheck,
+        checkIntervalMinutes,
         appName: appName.trim() || undefined,
         runtimeAppName: runtimeAppName.trim() || undefined
       }
@@ -260,14 +270,29 @@ export function UpdatesSettings(): ReactNode {
                   onKeyDown={(event) => { if (event.key === "Enter") saveConfig(); }}
                 />
               </label>
-              <label className="checkbox-setting updates-inline-checkbox">
-                <input
-                  type="checkbox"
-                  checked={autoCheck}
-                  onChange={(event) => setAutoCheck(event.target.checked)}
-                />
-                <span>启动软件后自动静默检查主程序与扩展包更新（不打断对话）</span>
-              </label>
+              <div className="updates-autocheck-row">
+                <label className="checkbox-setting updates-inline-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={autoCheck}
+                    onChange={(event) => setAutoCheck(event.target.checked)}
+                  />
+                  <span>启动后与后台定时静默检查主程序及扩展包更新</span>
+                </label>
+                <label className="updates-interval-field">
+                  <span>检查频率</span>
+                  <select
+                    aria-label="定时检查频率"
+                    disabled={!autoCheck}
+                    value={checkIntervalMinutes}
+                    onChange={(event) => setCheckIntervalMinutes(Number(event.target.value))}
+                  >
+                    {AUTO_CHECK_INTERVAL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
               <details className="intranet-store-help updates-advanced">
                 <summary>高级选项（包名匹配与扩展包目录）</summary>
                 <div className="updates-advanced-grid">

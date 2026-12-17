@@ -1321,8 +1321,10 @@ function ensureIntranetUpdater(): IntranetUpdaterController {
     },
     scheduleInstallOnQuit: (plan) => {
       pendingAppInstaller = plan;
+      if (quitting) return;
       quitting = true;
-      app.quit();
+      // 留短窗口让渲染端的自定义安装过渡界面完成绘制，再优雅退出并由 will-quit 拉起一键覆盖安装。
+      setTimeout(() => app.quit(), 320);
     },
     chooseLocalZip: async () => {
       const options: Electron.OpenDialogOptions = {

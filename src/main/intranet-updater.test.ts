@@ -2,8 +2,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import type { IntranetUpdateSettings, IntranetUpdateState, RuntimePackRuntimeBridge } from "../shared/intranet-update.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  normalizeIntranetUpdateSettings,
+  resolveAutoCheckIntervalMs,
+  type IntranetUpdateSettings,
+  type IntranetUpdateState,
+  type RuntimePackRuntimeBridge
+} from "../shared/intranet-update.js";
 import {
   buildNsisUpgradeArgs,
   IntranetUpdaterController,
@@ -384,5 +390,79 @@ describe("IntranetUpdaterController", () => {
     expect(controller.getState().runtime.env.tools.python.source).toBe("missing");
 
     controller.dispose();
+  });
+
+  it("支持后台定时自动检查更新，并在配置变更或 dispose 时热同步定时器", async () => {
+    vi.useFakeTimers();
+    try {
+      expect(resolveAutoCheckIntervalMs({ baseUrl: "http://10.0.0.9:9000" })).toBe(240 * 60 * 1000);
+      expect(resolveAutoCheckIntervalMs({ baseUrl: "http://10.0.0.9:9000", checkIntervalMinutes: 60 })).toBe(60 * 60 * 1000);
+      expect(resolveAutoCheckIntervalMs({ baseUrl: "http://10.0.0.9:9000", checkIntervalMinutes: 0 })).toBeUndefined();
+      expect(resolveAutoCheckIntervalMs({ baseUrl: "http://10.0.0.9:9000", autoCheck: false, checkIntervalMinutes: 30 })).toBeUndefined();
+      expect(normalizeIntranetUpdateSettings({ baseUrl: "http://10.0.0.9:9000", checkIntervalMinutes: 5 })?.checkIntervalMinutes).toBe(15);
+      expect(normalizeIntranetUpdateSettings({ baseUrl: "http://10.0.0.9:9000", checkIntervalMinutes: 240 })?.checkIntervalMinutes).toBeUndefined();
+
+      const userDataDir = makeTempDir();
+      let config: IntranetUpdateSettings | undefined = {
+        baseUrl: "http://10.0.0.9:9000",
+        autoCheck: true,
+        checkIntervalMinutes: 30
+      };
+      let listCalls = 0;
+
+      const fetchImpl: FetchLike = async (url) => {
+        if (String(url).endsWith("/api/list")) {
+          listCalls += 1;
+          return new Response(JSON.stringify({ ok: true, items: [], count: 0, total_size: 0, categories: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" }
+          });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const controller = new IntranetUpdaterController({
+        appVersion: "3.5.0",
+        userDataDir,
+        platform: "win32",
+        arch: "x64",
+        startupCheckDelayMs: 1_000,
+        periodicCheckIntervalMsOverride: 5_000,
+        getConfig: () => config,
+        saveConfig: (next) => { config = next; },
+        pushState: () => undefined,
+        onRuntimeBridgeChanged: () => undefined,
+        scheduleInstallOnQuit: () => undefined,
+        fetchImpl,
+        probeRunner: async () => ({ ok: false, stdout: "", stderr: "" })
+      });
+
+      controller.scheduleBackgroundTasks();
+
+      // 启动后 1s 触发首次静默检查
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(listCalls).toBe(1);
+
+      // 每 5s 触发一次后台定时巡检
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(listCalls).toBe(2);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(listCalls).toBe(3);
+
+      // 热修改配置为「仅启动时检查（0）」：立即停掉后台定时器
+      controller.handleCommand({
+        type: "intranet-update.config.save",
+        requestId: "cfg-0",
+        config: { baseUrl: "http://10.0.0.9:9000", autoCheck: true, checkIntervalMinutes: 0 }
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      const afterSaveCalls = listCalls; // saveConfig 会立即触发一次检查
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(listCalls).toBe(afterSaveCalls);
+
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

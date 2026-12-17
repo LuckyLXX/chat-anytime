@@ -186,7 +186,7 @@ button, input, select, textarea, summary, label {
 .ui-presence { display: contents; }
 .ui-presence.is-exiting { pointer-events: none; }
 .ui-presence.is-exiting > .modal-backdrop { animation: backdrop-out .14s ease both; }
-.ui-presence.is-exiting .settings-dialog, .ui-presence.is-exiting .onboarding-dialog, .ui-presence.is-exiting .permission-dialog,
+.ui-presence.is-exiting .settings-dialog, .ui-presence.is-exiting .onboarding-dialog, .ui-presence.is-exiting .update-install-dialog, .ui-presence.is-exiting .permission-dialog,
 .ui-presence.is-exiting .automation-dialog, .ui-presence.is-exiting .delegation-transcript-dialog { animation: dialog-out .16s ease both; }
 .ui-presence.is-exiting .image-lightbox-content { animation: soft-fade .16s ease both; }
 .ui-presence.is-exiting > .content-preview-panel { animation: preview-panel-out .18s ease both; }
@@ -199,7 +199,7 @@ button, input, select, textarea, summary, label {
   .message, .message[data-revealed] .message-body, .panel-dock, .question-panel, .context-menu, .preview-open-menu,
   .access-mode-menu, .composer-select-menu, .model-menu-panel, .slash-menu, .turn-thumb-pop,
   .context-usage-popover,
-  .modal-backdrop, .settings-dialog, .onboarding-dialog, .theme-store-dialog, .permission-dialog, .automation-dialog,
+  .modal-backdrop, .settings-dialog, .onboarding-dialog, .update-install-dialog, .theme-store-dialog, .permission-dialog, .automation-dialog,
   .delegation-transcript-dialog, .image-lightbox-content, .content-preview-panel,
   .panel-dock-fab, .error-toast, .settings-content, .agent-list, .session-list,
   .workspace-tree, .empty-workspace, .empty-conversation, .gallery-wall,
@@ -221,7 +221,7 @@ html[data-ui-motion="off"] .preview-open-menu, html[data-ui-motion="off"] .acces
 html[data-ui-motion="off"] .context-usage-popover,
 html[data-ui-motion="off"] .composer-select-menu, html[data-ui-motion="off"] .model-menu-panel, html[data-ui-motion="off"] .slash-menu,
 html[data-ui-motion="off"] .turn-thumb-pop, html[data-ui-motion="off"] .modal-backdrop,
-html[data-ui-motion="off"] .settings-dialog, html[data-ui-motion="off"] .onboarding-dialog, html[data-ui-motion="off"] .theme-store-dialog, html[data-ui-motion="off"] .permission-dialog,
+html[data-ui-motion="off"] .settings-dialog, html[data-ui-motion="off"] .onboarding-dialog, html[data-ui-motion="off"] .update-install-dialog, html[data-ui-motion="off"] .theme-store-dialog, html[data-ui-motion="off"] .permission-dialog,
 html[data-ui-motion="off"] .automation-dialog, html[data-ui-motion="off"] .delegation-transcript-dialog,
 html[data-ui-motion="off"] .image-lightbox-content, html[data-ui-motion="off"] .content-preview-panel,
 html[data-ui-motion="off"] .panel-dock-fab, html[data-ui-motion="off"] .error-toast,
@@ -6742,11 +6742,21 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .updates-source-badge.system { background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
 .updates-source-badge.runtime-pack { background: var(--accent-soft); color: var(--accent); }
 .updates-source-badge.missing { background: color-mix(in srgb, var(--warning, #d97706) 16%, transparent); color: var(--warning, #d97706); }
-.sidebar-update-pill { display: flex; align-items: center; gap: 4px; margin: 4px 0 6px; padding: 5px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--accent); font-size: 11.5px; }
+.updates-autocheck-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.updates-interval-field { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-muted); }
+.updates-interval-field select { height: 28px; padding: 0 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 12px; }
+.updates-interval-field select:disabled { opacity: .55; cursor: not-allowed; }
+.sidebar-update-pill { display: flex; flex-direction: column; gap: 5px; margin: 4px 0 6px; padding: 6px 8px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); color: var(--accent); font-size: 11.5px; }
+.sidebar-update-pill.is-error { border-color: var(--danger-border); background: var(--danger-soft); color: var(--danger-text); }
+.sidebar-update-pill-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .sidebar-update-pill-main { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 auto; min-width: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: 500; text-align: left; cursor: pointer; padding: 0; }
-.sidebar-update-pill-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-update-pill-close { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: inherit; opacity: .7; cursor: pointer; padding: 2px; border-radius: 4px; }
+.sidebar-update-pill-main span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sidebar-update-pill-close { display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: inherit; opacity: .7; cursor: pointer; padding: 2px; border-radius: 4px; flex-shrink: 0; }
 .sidebar-update-pill-close:hover { opacity: 1; background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.sidebar-update-progress-track { position: relative; width: 100%; height: 3px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 22%, transparent); overflow: hidden; }
+.sidebar-update-progress-fill { height: 100%; border-radius: 99px; background: var(--accent); transition: width .18s ease; }
+.sidebar-update-progress-track.is-verifying .sidebar-update-progress-fill { animation: update-verify-pulse 1.1s ease-in-out infinite; }
+@keyframes update-verify-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 .sidebar-settings-update-dot { display: inline-block; width: 6px; height: 6px; margin-left: 4px; border-radius: 50%; background: var(--accent); }
 
 /* —— 设置页「消息通道」（IM 通道 P1，2026-11-12）——
@@ -9628,6 +9638,274 @@ html[data-theme-effective="dark"] .personal-run-card {
   .onboarding-models-btn,
   .onboarding-start-btn {
     justify-content: center;
+  }
+}
+
+/* —— 自定义应用更新安装界面（UpdateInstallDialog） —— */
+.modal-backdrop.update-install-backdrop {
+  z-index: 66;
+  backdrop-filter: blur(8px);
+}
+.update-install-dialog {
+  width: min(500px, 100%);
+  max-height: min(560px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  animation: dialog-in .2s var(--motion-ease);
+}
+.update-install-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 20px 22px 16px;
+  border-bottom: 1px solid var(--border);
+  background: linear-gradient(135deg, var(--accent-soft) 0%, var(--surface) 60%);
+}
+.update-install-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+.update-install-brand-copy {
+  min-width: 0;
+}
+.update-install-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.update-install-title-row h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.update-install-version-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.update-install-brand-copy p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.update-install-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.update-install-close:hover {
+  background: var(--surface-button-hover);
+  color: var(--text);
+  border-color: var(--border);
+}
+.update-install-body {
+  padding: 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+.update-install-verified-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--success-border);
+  background: var(--success-soft);
+}
+.update-install-verified-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--success) 16%, transparent);
+  color: var(--success);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.update-install-verified-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.update-install-verified-copy strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.update-install-verified-copy strong svg {
+  color: var(--success);
+  flex-shrink: 0;
+}
+.update-install-verified-copy small {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.update-install-notes {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+.update-install-notes-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 6px;
+}
+.update-install-notes p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+.update-install-error-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--danger-border);
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.update-install-error-box strong {
+  display: block;
+  margin-bottom: 4px;
+}
+.update-install-error-box p {
+  margin: 0;
+  opacity: .9;
+}
+.update-install-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-muted);
+}
+.update-install-details-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.update-install-details-link:hover {
+  color: var(--text);
+  background: var(--surface-button-hover);
+}
+.update-install-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.update-install-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.update-install-progress-stage {
+  padding: 36px 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.update-install-brand-halo {
+  padding: 10px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  margin-bottom: 4px;
+}
+.update-install-progress-stage h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.update-install-stage-desc {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  max-width: 340px;
+}
+.update-install-indeterminate-track {
+  position: relative;
+  width: min(320px, 100%);
+  height: 5px;
+  margin-top: 10px;
+  border-radius: 99px;
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+.update-install-indeterminate-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 42%;
+  border-radius: 99px;
+  background: linear-gradient(90deg, #2F80F7, #2BD48F);
+  animation: update-install-slide 1.25s ease-in-out infinite;
+}
+@keyframes update-install-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
+.update-install-stage-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 540px) {
+  .update-install-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .update-install-footer-actions {
+    justify-content: flex-end;
   }
 }
 

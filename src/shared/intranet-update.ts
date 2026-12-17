@@ -13,6 +13,18 @@
 export const DEFAULT_APP_PKG_NAME = "ChatAnyTime";
 export const DEFAULT_RUNTIME_PKG_NAME = "ChatAnyTime-Runtime";
 export const RUNTIME_MANIFEST_SCHEMA_VERSION = 1;
+export const DEFAULT_AUTO_CHECK_INTERVAL_MINUTES = 240;
+export const MIN_AUTO_CHECK_INTERVAL_MINUTES = 15;
+export const MAX_AUTO_CHECK_INTERVAL_MINUTES = 1440;
+
+export const AUTO_CHECK_INTERVAL_OPTIONS: readonly { value: number; label: string }[] = [
+  { value: 0, label: "仅启动时检查" },
+  { value: 30, label: "每 30 分钟" },
+  { value: 60, label: "每 1 小时" },
+  { value: 240, label: "每 4 小时（推荐）" },
+  { value: 720, label: "每 12 小时" },
+  { value: 1440, label: "每 24 小时" }
+];
 
 /** 可独立拆分、按需下载安装的运行环境组件标识。 */
 export type RuntimeComponentId = "git" | "python" | "node";
@@ -44,8 +56,10 @@ export type RuntimePlatform = "win32" | "darwin" | "linux" | (string & {});
 export interface IntranetUpdateSettings {
   /** PkgStore 服务地址，例如 `http://10.0.0.10:9000`（去尾部斜杠，拒绝 query/hash）。 */
   baseUrl?: string;
-  /** 启动后是否静默自动检查更新（缺省 true，仅在配置了 baseUrl 时生效）。 */
+  /** 启动后及后台是否静默自动检查更新（缺省 true，仅在配置了 baseUrl 时生效）。 */
   autoCheck?: boolean;
+  /** 后台定时检查间隔（分钟；缺省 240 = 每 4 小时；0 = 仅启动时检查；合法范围 15–1440）。 */
+  checkIntervalMinutes?: number;
   /** PkgStore 里主程序对应的 `app` 名称（大小写不敏感，缺省 "ChatAnyTime"）。 */
   appName?: string;
   /** PkgStore 里运行时扩展包对应的 `app` 名称（大小写不敏感，缺省 "ChatAnyTime-Runtime"）。 */
@@ -242,12 +256,29 @@ export function normalizePkgStoreBaseUrl(raw: unknown): string | undefined {
   }
 }
 
+/** 规范化后台定时检查间隔（分钟）：0 表示仅启动时，正数钳在 15–1440；非法或未传返回 undefined。 */
+export function normalizeCheckIntervalMinutes(raw: unknown): number | undefined {
+  if (typeof raw !== "number" || !Number.isFinite(raw)) return undefined;
+  const rounded = Math.round(raw);
+  if (rounded <= 0) return 0;
+  return Math.min(MAX_AUTO_CHECK_INTERVAL_MINUTES, Math.max(MIN_AUTO_CHECK_INTERVAL_MINUTES, rounded));
+}
+
+/** 计算有效的后台定时检查周期（毫秒）；未配置源、关闭自动检查或设为仅启动时返回 undefined。 */
+export function resolveAutoCheckIntervalMs(config?: IntranetUpdateSettings): number | undefined {
+  if (!config?.baseUrl?.trim() || config.autoCheck === false) return undefined;
+  const minutes = normalizeCheckIntervalMinutes(config.checkIntervalMinutes) ?? DEFAULT_AUTO_CHECK_INTERVAL_MINUTES;
+  if (minutes <= 0) return undefined;
+  return minutes * 60 * 1000;
+}
+
 /** 规范化 `settings.intranetUpdate`（`migrateSettings` 与保存命令共用唯一口径）。 */
 export function normalizeIntranetUpdateSettings(value: unknown): IntranetUpdateSettings | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   const baseUrl = normalizePkgStoreBaseUrl(raw.baseUrl);
   const autoCheck = typeof raw.autoCheck === "boolean" ? raw.autoCheck : undefined;
+  const checkIntervalMinutes = normalizeCheckIntervalMinutes(raw.checkIntervalMinutes);
   const appName = typeof raw.appName === "string" && raw.appName.trim() ? raw.appName.trim().slice(0, 80) : undefined;
   const runtimeAppName = typeof raw.runtimeAppName === "string" && raw.runtimeAppName.trim() ? raw.runtimeAppName.trim().slice(0, 80) : undefined;
   const runtimeInstallDir = typeof raw.runtimeInstallDir === "string" && raw.runtimeInstallDir.trim() ? raw.runtimeInstallDir.trim().slice(0, 260) : undefined;
@@ -255,6 +286,7 @@ export function normalizeIntranetUpdateSettings(value: unknown): IntranetUpdateS
   const result: IntranetUpdateSettings = {
     ...(baseUrl ? { baseUrl } : {}),
     ...(autoCheck !== undefined ? { autoCheck } : {}),
+    ...(checkIntervalMinutes !== undefined && checkIntervalMinutes !== DEFAULT_AUTO_CHECK_INTERVAL_MINUTES ? { checkIntervalMinutes } : {}),
     ...(appName && appName !== DEFAULT_APP_PKG_NAME ? { appName } : {}),
     ...(runtimeAppName && runtimeAppName !== DEFAULT_RUNTIME_PKG_NAME ? { runtimeAppName } : {}),
     ...(runtimeInstallDir ? { runtimeInstallDir } : {})

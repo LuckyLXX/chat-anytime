@@ -125,6 +125,7 @@ import {
   readOnboardingCompleted,
   shouldShowFirstRunOnboarding
 } from "./components/FirstRunOnboarding";
+import { UpdateInstallDialog } from "./components/UpdateInstallDialog";
 import { SessionSearchResults } from "./components/SessionSearchResults";
 import { AutomationCenter, type AutomationCenterTab } from "./AutomationCenter";
 import { partitionWorkbenchRuns } from "../../shared/automation";
@@ -722,15 +723,43 @@ export function App(): ReactNode {
   const sshBatchOpenSignal = useDesktopStore((state) => state.sshBatchOpenSignal);
   const sshBatchPromptSignal = useDesktopStore((state) => state.sshBatchPromptSignal);
   const imStatus = useDesktopStore((state) => state.imStatus);
+  const appUpdateState = useDesktopStore((state) => state.intranetUpdate?.app);
+  const appUpdateStatus = appUpdateState?.status ?? "idle";
+  const appUpdateActive = appUpdateStatus === "downloading" || appUpdateStatus === "verifying" || appUpdateStatus === "installing";
+  const appUpdateReady = appUpdateStatus === "ready";
+  const appUpdateBadgeVersion =
+    appUpdateState && (appUpdateState.hasUpdate || appUpdateReady || appUpdateActive)
+      ? (appUpdateState.readyVersion ?? appUpdateState.latest?.version ?? "")
+      : "";
+  const appUpdatePercent =
+    appUpdateStatus === "verifying" || appUpdateStatus === "installing"
+      ? 100
+      : appUpdateState && appUpdateState.totalBytes > 0
+        ? Math.max(0, Math.min(100, Math.round((appUpdateState.downloadedBytes / appUpdateState.totalBytes) * 100)))
+        : 0;
   const appVersion = useDesktopStore((state) => state.appVersion);
   const firstRun = useDesktopStore((state) => state.firstRun);
-  const appUpdateBadgeVersion = useDesktopStore((state) =>
-    state.intranetUpdate?.app.hasUpdate || state.intranetUpdate?.app.status === "ready"
-      ? (state.intranetUpdate.app.readyVersion ?? state.intranetUpdate.app.latest?.version ?? "")
-      : ""
-  );
-  const appUpdateReady = useDesktopStore((state) => state.intranetUpdate?.app.status === "ready");
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState("");
+  const [updateInstallDialogOpen, setUpdateInstallDialogOpen] = useState(false);
+  const pendingAutoOpenInstallRef = useRef(false);
+  const prevAppUpdateStatusRef = useRef(appUpdateStatus);
+  useEffect(() => {
+    const prev = prevAppUpdateStatusRef.current;
+    prevAppUpdateStatusRef.current = appUpdateStatus;
+    if ((prev === "downloading" || prev === "verifying") && appUpdateStatus === "ready" && pendingAutoOpenInstallRef.current) {
+      pendingAutoOpenInstallRef.current = false;
+      setUpdateInstallDialogOpen(true);
+      return;
+    }
+    if (appUpdateStatus === "installing") {
+      pendingAutoOpenInstallRef.current = false;
+      setUpdateInstallDialogOpen(true);
+      return;
+    }
+    if (appUpdateStatus === "idle" || appUpdateStatus === "error") {
+      pendingAutoOpenInstallRef.current = false;
+    }
+  }, [appUpdateStatus]);
   const initialize = useDesktopStore((state) => state.initialize);
   const clearError = useDesktopStore((state) => state.clearError);
   // snapshot 字段级订阅。sessions/recentWorkspaces 在 store 合并层做了身份保留
@@ -1171,6 +1200,7 @@ export function App(): ReactNode {
   // 退场动画；时长与 styles.css「界面动效基建」注释的对照表一致）——
   const settingsPresence = useExitPresence(settingsOpen, 160);
   const onboardingPresence = useExitPresence(onboardingOpen, 160);
+  const updateInstallPresence = useExitPresence(updateInstallDialogOpen, 160);
   const automationCenterPresence = useExitPresence(automationCenterOpen, 180);
   const memoryCenterPresence = useExitPresence(memoryCenterOpen, 160);
   const contextCenterPresence = useExitPresence(contextCenterOpen, 160);
@@ -3624,20 +3654,83 @@ export function App(): ReactNode {
       <button className={`automation-nav-button${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={15} /><span>记忆</span></button>
       <button className={`automation-nav-button${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={15} /><span>上下文</span></button>
       <button className="automation-nav-button" data-control="ssh-open" type="button" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={15} /><span>SSH</span></button>
-      {appUpdateBadgeVersion && dismissedUpdateVersion !== appUpdateBadgeVersion && (
-        <div className="sidebar-update-pill" role="status">
-          <button type="button" className="sidebar-update-pill-main" onClick={() => openSettings("updates")}>
-            <Download size={13} />
-            <span>{appUpdateReady ? `v${appUpdateBadgeVersion} 已就绪 · 重启更新` : `发现新版本 v${appUpdateBadgeVersion}`}</span>
-          </button>
-          <button
-            type="button"
-            className="sidebar-update-pill-close"
-            aria-label="忽略此次更新提示"
-            onClick={() => setDismissedUpdateVersion(appUpdateBadgeVersion)}
-          >
-            <X size={12} />
-          </button>
+      {appUpdateBadgeVersion && (appUpdateActive || dismissedUpdateVersion !== appUpdateBadgeVersion) && (
+        <div
+          className={`sidebar-update-pill${appUpdateActive ? " is-progress" : ""}${appUpdateStatus === "error" ? " is-error" : ""}`}
+          role="status"
+        >
+          <div className="sidebar-update-pill-row">
+            <button
+              type="button"
+              className="sidebar-update-pill-main"
+              onClick={() => {
+                if (appUpdateReady || appUpdateStatus === "installing") {
+                  setUpdateInstallDialogOpen(true);
+                  return;
+                }
+                if (appUpdateStatus === "downloading" || appUpdateStatus === "verifying") {
+                  openSettings("updates");
+                  return;
+                }
+                pendingAutoOpenInstallRef.current = true;
+                setDismissedUpdateVersion("");
+                void window.piDesktop.send({
+                  type: "intranet-update.app.download",
+                  requestId: `sidebar-appdl-${Date.now()}`
+                });
+              }}
+            >
+              {appUpdateActive ? <LoaderCircle size={13} className="spinning" /> : <Download size={13} />}
+              <span>
+                {appUpdateStatus === "downloading"
+                  ? `更新 v${appUpdateBadgeVersion} · ${appUpdatePercent}%`
+                  : appUpdateStatus === "verifying"
+                    ? `校验安装包 v${appUpdateBadgeVersion}…`
+                    : appUpdateStatus === "installing"
+                      ? `正在安装 v${appUpdateBadgeVersion}…`
+                      : appUpdateReady
+                        ? `v${appUpdateBadgeVersion} 已就绪 · 点击安装`
+                        : appUpdateStatus === "error"
+                          ? `更新失败 · 点击重试 v${appUpdateBadgeVersion}`
+                          : `发现新版本 v${appUpdateBadgeVersion} · 更新`}
+              </span>
+            </button>
+            {appUpdateStatus === "downloading" ? (
+              <button
+                type="button"
+                className="sidebar-update-pill-close"
+                aria-label="暂停下载更新"
+                title="暂停下载更新"
+                onClick={() => {
+                  pendingAutoOpenInstallRef.current = false;
+                  void window.piDesktop.send({ type: "intranet-update.app.cancel" });
+                }}
+              >
+                <X size={12} />
+              </button>
+            ) : !appUpdateActive ? (
+              <button
+                type="button"
+                className="sidebar-update-pill-close"
+                aria-label="忽略此次更新提示"
+                onClick={() => setDismissedUpdateVersion(appUpdateBadgeVersion)}
+              >
+                <X size={12} />
+              </button>
+            ) : null}
+          </div>
+          {(appUpdateStatus === "downloading" || appUpdateStatus === "verifying") && (
+            <div
+              className={`sidebar-update-progress-track${appUpdateStatus === "verifying" ? " is-verifying" : ""}`}
+              role="progressbar"
+              aria-valuenow={appUpdatePercent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label="更新下载进度"
+            >
+              <div className="sidebar-update-progress-fill" style={{ width: `${appUpdatePercent}%` }} />
+            </div>
+          )}
         </div>
       )}
       <div className="sidebar-footer">
@@ -3713,7 +3806,7 @@ export function App(): ReactNode {
   // 有对话框/全屏预览时直接动作一律不触发：用户在权限卡、提问面板或作品墙里按 Ctrl+N，
   // 不该在背后开一个话题。设置是开关语义，戴着设置窗再按 Ctrl+, 应该把它收起。
   const shortcutBlockedRef = useRef(false);
-  shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || Boolean(galleryEditingApp) || Boolean(galleryRemovingApp) || previewFullscreen || onboardingPresence.rendered || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
+  shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || Boolean(galleryEditingApp) || Boolean(galleryRemovingApp) || previewFullscreen || onboardingPresence.rendered || updateInstallPresence.rendered || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
   const shortcutActionsRef = useRef({ newSession: (): void => undefined, browser: (): void => undefined, openSettings: (): void => undefined });
@@ -4491,6 +4584,30 @@ export function App(): ReactNode {
         </div>
       </main>
 
+      {updateInstallPresence.rendered && appUpdateState && (
+        <ExitWrap exiting={updateInstallPresence.exiting}>
+          <UpdateInstallDialog
+            appState={appUpdateState}
+            currentVersion={appUpdateState.currentVersion || appVersion || "dev"}
+            onInstall={() => {
+              void window.piDesktop.send({ type: "intranet-update.app.install", silent: true });
+            }}
+            onRetryDownload={() => {
+              pendingAutoOpenInstallRef.current = true;
+              setUpdateInstallDialogOpen(false);
+              void window.piDesktop.send({
+                type: "intranet-update.app.download",
+                requestId: `sidebar-appdl-${Date.now()}`
+              });
+            }}
+            onLater={() => setUpdateInstallDialogOpen(false)}
+            onOpenDetails={() => {
+              setUpdateInstallDialogOpen(false);
+              openSettings("updates");
+            }}
+          />
+        </ExitWrap>
+      )}
       {onboardingPresence.rendered && (
         <ExitWrap exiting={onboardingPresence.exiting}>
           <FirstRunOnboarding

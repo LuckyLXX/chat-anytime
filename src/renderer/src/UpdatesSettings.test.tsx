@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { IntranetUpdateState, RuntimeCommand } from "../../shared/protocol";
+import { UpdateInstallDialog } from "./components/UpdateInstallDialog";
+import { overlayLayersOpen } from "./lib/overlay-layers";
 import { UpdatesSettings } from "./UpdatesSettings";
 import { useDesktopStore } from "./store";
 
@@ -222,5 +224,115 @@ describe("UpdatesSettings", () => {
       pyRemoveBtn?.click();
     });
     expect(sends).toContainEqual(expect.objectContaining({ type: "intranet-update.runtime.remove", component: "python" }));
+  });
+
+  it("支持调整后台定时检查频率并在保存配置时持久化", () => {
+    act(() => {
+      root.render(<UpdatesSettings />);
+    });
+
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="定时检查频率"]');
+    expect(select).toBeTruthy();
+    expect(select?.value).toBe("240");
+
+    act(() => {
+      if (select) {
+        select.value = "60";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+
+    const saveBtn = container.querySelector<HTMLButtonElement>('[data-control="updates-save"]');
+    act(() => {
+      saveBtn?.click();
+    });
+
+    expect(sends).toContainEqual(
+      expect.objectContaining({
+        type: "intranet-update.config.save",
+        config: expect.objectContaining({ autoCheck: true, checkIntervalMinutes: 60 })
+      })
+    );
+  });
+});
+
+describe("UpdateInstallDialog 自定义更新安装界面", () => {
+  it("就绪态展示版本与更新内容、登记原生遮罩，点击按钮触发安装或稍后关闭", () => {
+    const onInstall = vi.fn();
+    const onLater = vi.fn();
+    const onOpenDetails = vi.fn();
+    const state = makeState({
+      app: {
+        currentVersion: "3.5.0",
+        hasUpdate: true,
+        status: "ready",
+        readyVersion: "3.6.0",
+        readyFilePath: "C:\\updates\\ChatAnyTime Setup 3.6.0.exe",
+        downloadedBytes: 120 * 1024 * 1024,
+        totalBytes: 120 * 1024 * 1024,
+        latest: {
+          id: "app360",
+          name: "ChatAnyTime Setup 3.6.0.exe",
+          size: 120 * 1024 * 1024,
+          sha256: "c".repeat(64),
+          category: "客户端",
+          app: "ChatAnyTime",
+          version: "3.6.0",
+          note: "升级定时检查更新与自定义安装体验"
+        }
+      }
+    });
+
+    act(() => {
+      root.render(
+        <UpdateInstallDialog
+          appState={state.app}
+          currentVersion="3.5.0"
+          onInstall={onInstall}
+          onRetryDownload={vi.fn()}
+          onLater={onLater}
+          onOpenDetails={onOpenDetails}
+        />
+      );
+    });
+
+    expect(overlayLayersOpen()).toBe(true);
+    expect(container.textContent).toContain("v3.5.0 → v3.6.0");
+    expect(container.textContent).toContain("升级定时检查更新与自定义安装体验");
+
+    const installBtn = container.querySelector<HTMLButtonElement>(".update-install-primary-btn");
+    expect(installBtn?.textContent).toContain("立即安装并重启");
+    act(() => {
+      installBtn?.click();
+    });
+    expect(onInstall).toHaveBeenCalledTimes(1);
+
+    const detailsBtn = container.querySelector<HTMLButtonElement>(".update-install-details-link");
+    act(() => {
+      detailsBtn?.click();
+    });
+    expect(onOpenDetails).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root.render(
+        <UpdateInstallDialog
+          appState={{ ...state.app, status: "installing" }}
+          currentVersion="3.5.0"
+          onInstall={onInstall}
+          onRetryDownload={vi.fn()}
+          onLater={onLater}
+          onOpenDetails={onOpenDetails}
+        />
+      );
+    });
+
+    expect(container.textContent).toContain("正在安装 ChatAnyTime v3.6.0");
+    expect(container.querySelector(".update-install-close")).toBeNull();
+    expect(container.querySelector('[role="progressbar"]')).toBeTruthy();
+
+    act(() => {
+      root.unmount();
+    });
+    expect(overlayLayersOpen()).toBe(false);
   });
 });

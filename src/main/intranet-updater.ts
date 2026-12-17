@@ -5,6 +5,7 @@ import {
   getMissingRuntimeComponents,
   normalizeIntranetUpdateSettings,
   normalizePkgStoreBaseUrl,
+  resolveAutoCheckIntervalMs,
   RUNTIME_COMPONENT_IDS,
   RUNTIME_COMPONENT_LABELS,
   selectLatestAppRelease,
@@ -71,6 +72,8 @@ export interface IntranetUpdaterDeps {
   arch?: string;
   targetEnv?: NodeJS.ProcessEnv;
   startupCheckDelayMs?: number;
+  /** 测试专用：覆盖定时检查间隔（毫秒），省略时由 `config.checkIntervalMinutes` 决定。 */
+  periodicCheckIntervalMsOverride?: number;
   getConfig(): IntranetUpdateSettings | undefined;
   saveConfig(next: IntranetUpdateSettings | undefined): void;
   pushState(state: IntranetUpdateState, requestId?: string, notice?: IntranetUpdateNotice): void;
@@ -150,6 +153,7 @@ export class IntranetUpdaterController {
   private appAbort: AbortController | undefined;
   private runtimeAbort: AbortController | undefined;
   private startupTimer: ReturnType<typeof setTimeout> | undefined;
+  private periodicTimer: ReturnType<typeof setInterval> | undefined;
   private disposed = false;
 
   constructor(private readonly deps: IntranetUpdaterDeps) {
@@ -200,7 +204,7 @@ export class IntranetUpdaterController {
     return this.refreshActiveRuntimeSync(false);
   }
 
-  /** 启动后异步执行环境体检与（若已配置更新源）延迟静默检查更新。 */
+  /** 启动后异步执行环境体检、延迟静默检查更新，并按配置挂载后台定时巡检。 */
   scheduleBackgroundTasks(): void {
     void this.probeEnvironment();
     const config = this.deps.getConfig() ?? {};
@@ -214,6 +218,28 @@ export class IntranetUpdaterController {
       }, delay);
       this.startupTimer.unref?.();
     }
+    this.syncPeriodicTimer();
+  }
+
+  /** 根据当前配置热同步后台定时检查定时器（保存/清除配置或启动时调用）。 */
+  private syncPeriodicTimer(): void {
+    if (this.periodicTimer) {
+      clearInterval(this.periodicTimer);
+      this.periodicTimer = undefined;
+    }
+    if (this.disposed) return;
+    const config = this.deps.getConfig() ?? {};
+    const resolved = resolveAutoCheckIntervalMs(config);
+    if (!resolved) return;
+    const intervalMs = this.deps.periodicCheckIntervalMsOverride ?? resolved;
+    if (intervalMs <= 0) return;
+    this.periodicTimer = setInterval(() => {
+      if (this.disposed || this.state.checking) return;
+      const appStatus = this.state.app.status;
+      if (appStatus === "downloading" || appStatus === "verifying" || appStatus === "installing") return;
+      void this.checkForUpdates({ silent: true });
+    }, intervalMs);
+    this.periodicTimer.unref?.();
   }
 
   getBridge(): RuntimePackRuntimeBridge {
@@ -229,6 +255,10 @@ export class IntranetUpdaterController {
     if (this.startupTimer) {
       clearTimeout(this.startupTimer);
       this.startupTimer = undefined;
+    }
+    if (this.periodicTimer) {
+      clearInterval(this.periodicTimer);
+      this.periodicTimer = undefined;
     }
     this.appAbort?.abort();
     this.runtimeAbort?.abort();
@@ -413,6 +443,7 @@ export class IntranetUpdaterController {
     this.deps.saveConfig(merged);
     this.state.config = { ...(merged ?? {}) };
     this.state.checkError = undefined;
+    this.syncPeriodicTimer();
     if (merged?.runtimeInstallDir !== prevDir) {
       this.refreshActiveRuntimeSync(true);
       await this.probeEnvironment();
@@ -439,6 +470,7 @@ export class IntranetUpdaterController {
       : undefined;
     this.deps.saveConfig(preserved);
     this.state.config = { ...(preserved ?? {}) };
+    this.syncPeriodicTimer();
     this.state.connectionOk = undefined;
     this.state.checkError = undefined;
     this.state.app.latest = undefined;
