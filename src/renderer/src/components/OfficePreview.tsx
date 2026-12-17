@@ -1,8 +1,22 @@
-import { AlertCircle, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, FileText, FolderOpen, Layers, LoaderCircle, Lock, Search, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Copy, ExternalLink, FileText, FolderOpen, LayoutGrid, LoaderCircle, Lock, Maximize2, PanelLeft, Presentation, Rows3, Search, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type WheelEvent } from "react";
 import type { OfficeFileFormat, OfficePdfConvertResult, WorkspaceFilePreview } from "../../../shared/protocol";
 import { workspaceFilePreviewUrl } from "../../../shared/protocol";
+import {
+  clampSlideIndex,
+  cloneSlideElementForThumb,
+  computeBoxFitScale,
+  computePptxGridColumns,
+  computePptxSlideMetrics,
+  computeThumbRailPlacement,
+  PPTX_MAX_ZOOM,
+  PPTX_MIN_ZOOM,
+  stepPptxZoom,
+  type PptxViewMode,
+  type PptxZoomMode
+} from "../lib/office-pptx";
 import { cellAddress, cellCoordKey, columnLabel, parseSpreadsheetBuffer, type ParsedWorkbookData } from "../lib/office-sheet";
+import type { PptxPreviewerInstance } from "../types/pptx-preview";
 
 const ENGINE_LABELS: Record<"libreoffice" | "ms-office" | "wps", string> = {
   libreoffice: "LibreOffice",
@@ -148,43 +162,167 @@ function DocxLightViewer({ fileUrl, zoom, workspace, relativePath, onSwitchPdf }
   );
 }
 
-/** PowerPoint (.pptx) 纯前端渲染器（pptx-preview）。 */
+interface LoadedPptxDeck {
+  previewer: PptxPreviewerInstance;
+  naturalWidth: number;
+  naturalHeight: number;
+  slideCount: number;
+  ensureSlide(index: number): HTMLElement | undefined;
+  parkSlide(element: HTMLElement): void;
+}
+
+/** 单个幻灯片缩放容器：负责按需渲染并复用同一份原生尺寸 DOM，避免缩放与切模式重复解码。 */
+function PptxSlideCanvas({
+  deck,
+  index,
+  mode,
+  width,
+  height,
+  scale,
+  lazyRoot,
+  lazyMargin = "320px"
+}: {
+  deck: LoadedPptxDeck;
+  index: number;
+  mode: "live" | "clone";
+  width: number;
+  height: number;
+  scale: number;
+  lazyRoot?: HTMLElement | null;
+  lazyMargin?: string;
+}): ReactNode {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const slotRef = useRef<HTMLDivElement>(null);
+  const [activated, setActivated] = useState(lazyRoot === undefined);
+
+  useEffect(() => {
+    if (lazyRoot === undefined || activated) return;
+    const node = frameRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      setActivated(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setActivated(true);
+          observer.disconnect();
+        }
+      },
+      { root: lazyRoot, rootMargin: lazyMargin }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [activated, lazyMargin, lazyRoot]);
+
+  useEffect(() => {
+    if (!activated) return;
+    const slot = slotRef.current;
+    if (!slot) return;
+    const slideEl = deck.ensureSlide(index);
+    if (!slideEl) return;
+
+    if (mode === "live") {
+      slot.replaceChildren(slideEl);
+      return () => {
+        if (slideEl.parentElement === slot) {
+          deck.parkSlide(slideEl);
+        }
+      };
+    }
+
+    const applyClone = (): void => {
+      slot.replaceChildren(cloneSlideElementForThumb(slideEl));
+    };
+    applyClone();
+    // pptx-preview 的图表通过 setTimeout(0) 挂载 SVG，稍后补刷一次让缩略图也能呈现图表。
+    const refreshTimer = window.setTimeout(applyClone, 45);
+    return () => {
+      window.clearTimeout(refreshTimer);
+      slot.replaceChildren();
+    };
+  }, [activated, deck, index, mode]);
+
+  return (
+    <div ref={frameRef} className="office-pptx-slide-frame" style={{ width, height }}>
+      <div
+        ref={slotRef}
+        className="office-pptx-slide-scale"
+        style={{
+          width: deck.naturalWidth,
+          height: deck.naturalHeight,
+          transform: `scale(${scale})`
+        }}
+      />
+    </div>
+  );
+}
+
+/** PowerPoint (.pptx) 纯前端阅读器：支持单页 + 可折叠缩略图栏、满幅连续滚动、网格总览、自适应缩放与键盘翻页。 */
 function PptxLightViewer({
   fileUrl,
-  mode,
+  viewMode,
+  zoomMode,
+  customZoom,
+  showThumbRail,
   slideIndex,
+  scrollRequestToken,
   onSlideCountChange,
   onSlideIndexChange,
+  onViewModeChange,
+  onZoomStep,
+  onZoomReset,
+  onEffectivePercentChange,
   workspace,
   relativePath,
   onSwitchPdf
 }: {
   fileUrl: string;
-  mode: "list" | "slide";
+  viewMode: PptxViewMode;
+  zoomMode: PptxZoomMode;
+  customZoom: number;
+  showThumbRail: boolean;
   slideIndex: number;
+  scrollRequestToken: number;
   onSlideCountChange(count: number): void;
   onSlideIndexChange(index: number): void;
+  onViewModeChange(mode: PptxViewMode): void;
+  onZoomStep(delta: -1 | 1): void;
+  onZoomReset(): void;
+  onEffectivePercentChange(percent: number): void;
   workspace?: string;
   relativePath: string;
   onSwitchPdf(): void;
 }): ReactNode {
+  const rootRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
-  const hostRef = useRef<HTMLDivElement>(null);
-  const previewerRef = useRef<{ renderSingleSlide(index: number): void; destroy(): void; slideCount: number } | null>(null);
+  const thumbRailRef = useRef<HTMLDivElement>(null);
+  const stagingRef = useRef<HTMLDivElement>(null);
+  const listItemRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const thumbItemRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
+  const wheelLockUntilRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
   const bufferCacheRef = useRef<{ key: string; buffer: ArrayBuffer } | undefined>(undefined);
+  const [deck, setDeck] = useState<LoadedPptxDeck>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
+  const [rootWidth, setRootWidth] = useState(960);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 920, height: 560 });
 
   useEffect(() => () => {
     bufferCacheRef.current = undefined;
   }, []);
 
+  // 解析 PPTX 一次并保留可复用的原生尺寸幻灯片缓存。
   useEffect(() => {
     let cancelled = false;
+    let activePreviewer: PptxPreviewerInstance | undefined;
     setLoading(true);
     setError(undefined);
+    setDeck(undefined);
     onSlideCountChange(0);
     const cacheKey = `${fileUrl}\0${workspace ?? ""}\0${relativePath}`;
+
     void (async () => {
       try {
         let buffer = bufferCacheRef.current?.key === cacheKey ? bufferCacheRef.current.buffer : undefined;
@@ -194,19 +332,55 @@ function PptxLightViewer({
           bufferCacheRef.current = { key: cacheKey, buffer };
         }
         const { init } = await import("pptx-preview");
-        if (cancelled || !hostRef.current) return;
-        previewerRef.current?.destroy();
-        hostRef.current.innerHTML = "";
-        const availableWidth = Math.max(420, Math.min(960, (stageRef.current?.clientWidth ?? 720) - 36));
-        const height = Math.round(availableWidth * 9 / 16);
-        const previewer = init(hostRef.current, { width: availableWidth, height, mode });
-        previewerRef.current = previewer;
-        await previewer.preview(buffer);
+        if (cancelled || !stagingRef.current) return;
+        stagingRef.current.innerHTML = "";
+        const previewer = init(stagingRef.current, { width: 960, mode: "list" });
+        activePreviewer = previewer;
+        await previewer.load(buffer);
         if (cancelled) {
           previewer.destroy();
           return;
         }
-        onSlideCountChange(previewer.slideCount ?? 0);
+        const naturalWidth = Math.max(1, Math.round(previewer.pptx?.width || 960));
+        const naturalHeight = Math.max(1, Math.round(previewer.pptx?.height || 540));
+        const slideCount = previewer.slideCount ?? previewer.pptx?.slides?.length ?? 0;
+        if (previewer.htmlRender) {
+          previewer.htmlRender.scale = 1;
+          previewer.htmlRender.renderPort = { width: naturalWidth, height: naturalHeight, left: 0, top: 0 };
+        }
+        const slideCache = new Map<number, HTMLElement>();
+        const loaded: LoadedPptxDeck = {
+          previewer,
+          naturalWidth,
+          naturalHeight,
+          slideCount,
+          ensureSlide(idx: number) {
+            if (idx < 0 || idx >= slideCount) return undefined;
+            const cached = slideCache.get(idx);
+            if (cached) return cached;
+            const renderer = previewer.htmlRender;
+            const wrapper = previewer.wrapper ?? renderer?.wrapper;
+            if (!renderer || !wrapper) return undefined;
+            renderer.renderSlide(idx);
+            const slideEl = wrapper.querySelector<HTMLElement>(`.pptx-preview-slide-wrapper-${idx}`)
+              ?? (wrapper.lastElementChild as HTMLElement | null);
+            if (!slideEl) return undefined;
+            slideEl.style.margin = "0";
+            slideEl.style.position = "relative";
+            slideEl.style.top = "0";
+            slideEl.style.left = "0";
+            slideCache.set(idx, slideEl);
+            return slideEl;
+          },
+          parkSlide(element: HTMLElement) {
+            const wrapper = previewer.wrapper ?? previewer.htmlRender?.wrapper;
+            if (wrapper && element.parentElement !== wrapper) {
+              wrapper.appendChild(element);
+            }
+          }
+        };
+        setDeck(loaded);
+        onSlideCountChange(slideCount);
         onSlideIndexChange(0);
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : "PowerPoint 解析失败");
@@ -214,24 +388,189 @@ function PptxLightViewer({
         if (!cancelled) setLoading(false);
       }
     })();
+
     return () => {
       cancelled = true;
-      previewerRef.current?.destroy();
-      previewerRef.current = null;
+      activePreviewer?.destroy();
+      if (stagingRef.current) stagingRef.current.innerHTML = "";
     };
-  }, [fileUrl, workspace, relativePath, mode, onSlideCountChange, onSlideIndexChange]);
+  }, [fileUrl, workspace, relativePath, onSlideCountChange, onSlideIndexChange]);
+
+  // 监听主容器与画布尺寸，拖拽分栏或切换全屏时实时重算缩放，不重解析文件。
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const syncRoot = (): void => {
+      const nextWidth = Math.round(root.clientWidth);
+      if (nextWidth > 0) setRootWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+    };
+    syncRoot();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncRoot);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
-    if (mode !== "slide") return;
-    const previewer = previewerRef.current;
-    if (!previewer || previewer.slideCount <= 0) return;
-    const clamped = Math.max(0, Math.min(slideIndex, previewer.slideCount - 1));
-    try {
-      previewer.renderSingleSlide(clamped);
-    } catch {
-      // 忽略切页时的偶发 DOM 竞态。
+    const stage = stageRef.current;
+    if (!stage) return;
+    const syncStage = (): void => {
+      const width = Math.round(stage.clientWidth);
+      const height = Math.round(stage.clientHeight);
+      if (width > 0 && height > 0) {
+        setStageSize((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+      }
+    };
+    syncStage();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncStage);
+    observer.observe(stage);
+    return () => observer.disconnect();
+  }, [viewMode, showThumbRail, deck]);
+
+  const slideCount = deck?.slideCount ?? 0;
+  const activeIndex = clampSlideIndex(slideIndex, slideCount);
+  const railPlacement = computeThumbRailPlacement(rootWidth);
+  const railVisible = viewMode === "slide" && showThumbRail && slideCount > 1;
+
+  const slideMetrics = useMemo(() => {
+    if (!deck || viewMode === "grid") return undefined;
+    return computePptxSlideMetrics({
+      naturalWidth: deck.naturalWidth,
+      naturalHeight: deck.naturalHeight,
+      viewportWidth: stageSize.width,
+      viewportHeight: stageSize.height,
+      viewMode,
+      zoomMode,
+      customZoom,
+      paddingX: viewMode === "slide" ? 16 : 20,
+      paddingY: viewMode === "slide" ? 16 : 20
+    });
+  }, [deck, viewMode, stageSize.width, stageSize.height, zoomMode, customZoom]);
+
+  useEffect(() => {
+    if (slideMetrics) onEffectivePercentChange(slideMetrics.percent);
+  }, [slideMetrics, onEffectivePercentChange]);
+
+  const gridLayout = useMemo(() => {
+    if (!deck || viewMode !== "grid") return undefined;
+    const columns = computePptxGridColumns(stageSize.width);
+    const gap = 12;
+    const padding = 24;
+    const cardWidth = Math.max(120, Math.floor((stageSize.width - padding - gap * (columns - 1)) / columns) - 2);
+    const box = computeBoxFitScale(deck.naturalWidth, deck.naturalHeight, cardWidth);
+    return { columns, box };
+  }, [deck, viewMode, stageSize.width]);
+
+  const thumbBox = useMemo(() => {
+    if (!deck) return { scale: 0.14, width: 124, height: 70 };
+    if (railPlacement === "left") {
+      return computeBoxFitScale(deck.naturalWidth, deck.naturalHeight, 124);
     }
-  }, [mode, slideIndex]);
+    const targetHeight = 64;
+    const targetWidth = Math.max(64, Math.min(140, Math.round((deck.naturalWidth / deck.naturalHeight) * targetHeight)));
+    return computeBoxFitScale(deck.naturalWidth, deck.naturalHeight, targetWidth);
+  }, [deck, railPlacement]);
+
+  // 单页模式下切换页码时，自动滚动当前缩略图到可视区域。
+  useEffect(() => {
+    if (!railVisible) return;
+    const target = thumbItemRefs.current.get(activeIndex);
+    target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activeIndex, railVisible]);
+
+  // 连续滚动模式下点击顶部翻页或从其他模式切入时，滚动到对应幻灯片。
+  useEffect(() => {
+    if (viewMode !== "list" || slideCount <= 0) return;
+    const target = listItemRefs.current.get(activeIndex);
+    if (!target) return;
+    programmaticScrollUntilRef.current = Date.now() + 450;
+    target.scrollIntoView({ block: "start", behavior: scrollRequestToken > 0 ? "smooth" : "auto" });
+  }, [viewMode, scrollRequestToken, slideCount]);
+
+  // 连续滚动模式下同步当前可见页码到顶部工具栏。
+  const handleListScroll = useCallback(() => {
+    if (viewMode !== "list" || Date.now() < programmaticScrollUntilRef.current) return;
+    const stage = stageRef.current;
+    if (!stage || slideCount <= 0) return;
+    const viewportMid = stage.scrollTop + stage.clientHeight * 0.42;
+    let bestIndex = activeIndex;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    listItemRefs.current.forEach((node, idx) => {
+      const center = node.offsetTop + node.offsetHeight / 2;
+      const dist = Math.abs(center - viewportMid);
+      if (dist < bestDistance) {
+        bestDistance = dist;
+        bestIndex = idx;
+      }
+    });
+    if (bestIndex !== activeIndex) onSlideIndexChange(bestIndex);
+  }, [viewMode, slideCount, activeIndex, onSlideIndexChange]);
+
+  const goSlide = useCallback((nextIndex: number) => {
+    if (slideCount <= 0) return;
+    const clamped = clampSlideIndex(nextIndex, slideCount);
+    onSlideIndexChange(clamped);
+    if (viewMode === "list") {
+      const target = listItemRefs.current.get(clamped);
+      if (target) {
+        programmaticScrollUntilRef.current = Date.now() + 450;
+        target.scrollIntoView({ block: "start", behavior: "smooth" });
+      }
+    }
+  }, [slideCount, onSlideIndexChange, viewMode]);
+
+  const handleKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (slideCount <= 0) return;
+    if (event.ctrlKey || event.metaKey) {
+      if (event.key === "=" || event.key === "+") {
+        event.preventDefault();
+        onZoomStep(1);
+      } else if (event.key === "-") {
+        event.preventDefault();
+        onZoomStep(-1);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        onZoomReset();
+      }
+      return;
+    }
+    if (viewMode === "grid") return;
+    if (event.key === "ArrowRight" || event.key === "PageDown" || (viewMode === "slide" && (event.key === "ArrowDown" || event.key === " "))) {
+      event.preventDefault();
+      goSlide(activeIndex + 1);
+    } else if (event.key === "ArrowLeft" || event.key === "PageUp" || (viewMode === "slide" && event.key === "ArrowUp")) {
+      event.preventDefault();
+      goSlide(activeIndex - 1);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      goSlide(0);
+    } else if (event.key === "End") {
+      event.preventDefault();
+      goSlide(slideCount - 1);
+    }
+  }, [slideCount, viewMode, activeIndex, goSlide, onZoomStep, onZoomReset]);
+
+  const handleStageWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey) {
+      if (viewMode !== "grid") {
+        event.preventDefault();
+        onZoomStep(event.deltaY < 0 ? 1 : -1);
+      }
+      return;
+    }
+    if (viewMode !== "slide" || slideCount <= 1) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+    const hasScrollOverflow = stage.scrollHeight > stage.clientHeight + 2 || stage.scrollWidth > stage.clientWidth + 2;
+    if (hasScrollOverflow || Math.abs(event.deltaY) < 18) return;
+    const now = Date.now();
+    if (now < wheelLockUntilRef.current) return;
+    wheelLockUntilRef.current = now + 220;
+    goSlide(activeIndex + (event.deltaY > 0 ? 1 : -1));
+  }, [viewMode, slideCount, activeIndex, goSlide, onZoomStep]);
+
+  const slideIndices = useMemo(() => Array.from({ length: slideCount }, (_, idx) => idx), [slideCount]);
 
   if (error) {
     return (
@@ -247,14 +586,192 @@ function PptxLightViewer({
   }
 
   return (
-    <div className="office-pptx-stage" ref={stageRef}>
+    <div
+      ref={rootRef}
+      className={`office-pptx-root mode-${viewMode}${railVisible ? ` rail-${railPlacement}` : ""}`}
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+    >
+      <div className="office-pptx-staging" aria-hidden="true" ref={stagingRef} />
+
       {loading && (
         <div className="office-loading-overlay">
           <LoaderCircle size={20} className="spinning" />
-          <span>正在渲染幻灯片…</span>
+          <span>正在解析幻灯片…</span>
         </div>
       )}
-      <div className="office-pptx-host" ref={hostRef} />
+
+      {!loading && deck && slideCount === 0 && (
+        <div className="preview-empty">
+          <Presentation size={26} />
+          <strong>演示文稿为空</strong>
+          <span>未检测到可渲染的幻灯片页面</span>
+        </div>
+      )}
+
+      {deck && slideCount > 0 && viewMode === "slide" && slideMetrics && (
+        <>
+          {railVisible && (
+            <div ref={thumbRailRef} className={`office-pptx-thumb-rail placement-${railPlacement}`} aria-label="幻灯片缩略图导航">
+              {slideIndices.map((idx) => (
+                <button
+                  key={idx}
+                  ref={(node) => {
+                    if (node) thumbItemRefs.current.set(idx, node);
+                    else thumbItemRefs.current.delete(idx);
+                  }}
+                  type="button"
+                  className={`office-pptx-thumb-item${idx === activeIndex ? " active" : ""}`}
+                  aria-current={idx === activeIndex ? "page" : undefined}
+                  title={`第 ${idx + 1} 页`}
+                  onClick={() => {
+                    onSlideIndexChange(idx);
+                    rootRef.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  <span className="office-pptx-thumb-num">{idx + 1}</span>
+                  <div className="office-pptx-thumb-card">
+                    <PptxSlideCanvas
+                      deck={deck}
+                      index={idx}
+                      mode="clone"
+                      width={thumbBox.width}
+                      height={thumbBox.height}
+                      scale={thumbBox.scale}
+                      lazyRoot={thumbRailRef.current}
+                      lazyMargin="240px"
+                    />
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className="office-pptx-stage-wrap">
+            <div
+              ref={stageRef}
+              className="office-pptx-stage mode-slide"
+              onWheel={handleStageWheel}
+              onClick={() => rootRef.current?.focus({ preventScroll: true })}
+            >
+              <div className="office-pptx-slide-center">
+                <div className="office-pptx-slide-card">
+                  <PptxSlideCanvas
+                    deck={deck}
+                    index={activeIndex}
+                    mode="live"
+                    width={slideMetrics.width}
+                    height={slideMetrics.height}
+                    scale={slideMetrics.scale}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {slideCount > 1 && (
+              <>
+                <button
+                  type="button"
+                  className="office-pptx-edge-nav prev"
+                  aria-label="上一页"
+                  title="上一页 (←)"
+                  disabled={activeIndex <= 0}
+                  onClick={() => goSlide(activeIndex - 1)}
+                >
+                  <ChevronLeft size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="office-pptx-edge-nav next"
+                  aria-label="下一页"
+                  title="下一页 (→)"
+                  disabled={activeIndex >= slideCount - 1}
+                  onClick={() => goSlide(activeIndex + 1)}
+                >
+                  <ChevronRight size={18} />
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
+
+      {deck && slideCount > 0 && viewMode === "list" && slideMetrics && (
+        <div
+          ref={stageRef}
+          className="office-pptx-stage mode-list"
+          onScroll={handleListScroll}
+          onWheel={handleStageWheel}
+          onClick={() => rootRef.current?.focus({ preventScroll: true })}
+        >
+          <div className="office-pptx-list">
+            {slideIndices.map((idx) => (
+              <div
+                key={idx}
+                ref={(node) => {
+                  if (node) listItemRefs.current.set(idx, node);
+                  else listItemRefs.current.delete(idx);
+                }}
+                className={`office-pptx-list-item${idx === activeIndex ? " active" : ""}`}
+                onDoubleClick={() => {
+                  onSlideIndexChange(idx);
+                  onViewModeChange("slide");
+                }}
+              >
+                <div className="office-pptx-slide-card">
+                  <PptxSlideCanvas
+                    deck={deck}
+                    index={idx}
+                    mode="live"
+                    width={slideMetrics.width}
+                    height={slideMetrics.height}
+                    scale={slideMetrics.scale}
+                    lazyRoot={stageRef.current}
+                    lazyMargin="500px 0px"
+                  />
+                  <span className="office-pptx-page-badge">{idx + 1} / {slideCount}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {deck && slideCount > 0 && viewMode === "grid" && gridLayout && (
+        <div ref={stageRef} className="office-pptx-stage mode-grid">
+          <div
+            className="office-pptx-grid"
+            style={{ gridTemplateColumns: `repeat(${gridLayout.columns}, minmax(0, 1fr))` }}
+          >
+            {slideIndices.map((idx) => (
+              <button
+                key={idx}
+                type="button"
+                className={`office-pptx-grid-item${idx === activeIndex ? " active" : ""}`}
+                title={`点击进入第 ${idx + 1} 页`}
+                onClick={() => {
+                  onSlideIndexChange(idx);
+                  onViewModeChange("slide");
+                }}
+              >
+                <div className="office-pptx-grid-canvas">
+                  <PptxSlideCanvas
+                    deck={deck}
+                    index={idx}
+                    mode="live"
+                    width={gridLayout.box.width}
+                    height={gridLayout.box.height}
+                    scale={gridLayout.box.scale}
+                    lazyRoot={stageRef.current}
+                    lazyMargin="360px 0px"
+                  />
+                </div>
+                <span className="office-pptx-grid-label">第 {idx + 1} 页</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -665,9 +1182,14 @@ export function OfficePreview({ file, workspace }: { file: WorkspaceFilePreview;
   const [pdfMode, setPdfMode] = useState(forcePdf);
   const [pdfEngine, setPdfEngine] = useState<"libreoffice" | "ms-office" | "wps" | undefined>();
   const [zoom, setZoom] = useState(100);
-  const [pptMode, setPptMode] = useState<"list" | "slide">("list");
+  const [pptMode, setPptMode] = useState<PptxViewMode>("slide");
+  const [pptZoomMode, setPptZoomMode] = useState<PptxZoomMode>("fit");
+  const [pptCustomZoom, setPptCustomZoom] = useState(100);
+  const [pptEffectivePercent, setPptEffectivePercent] = useState(100);
+  const [showThumbRail, setShowThumbRail] = useState(true);
   const [slideCount, setSlideCount] = useState(0);
   const [slideIndex, setSlideIndex] = useState(0);
+  const [scrollRequestToken, setScrollRequestToken] = useState(0);
   const [freezeHeader, setFreezeHeader] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -676,11 +1198,37 @@ export function OfficePreview({ file, workspace }: { file: WorkspaceFilePreview;
     setPdfMode(requiresPdfFidelity(format));
     setPdfEngine(undefined);
     setZoom(100);
-    setPptMode("list");
+    setPptMode("slide");
+    setPptZoomMode("fit");
+    setPptCustomZoom(100);
+    setPptEffectivePercent(100);
+    setShowThumbRail(true);
     setSlideCount(0);
     setSlideIndex(0);
+    setScrollRequestToken(0);
     setSearchQuery("");
   }, [file.relativePath, format]);
+
+  const stepPptZoom = useCallback((delta: -1 | 1): void => {
+    const next = stepPptxZoom(pptEffectivePercent, delta);
+    setPptCustomZoom(next);
+    setPptZoomMode("custom");
+  }, [pptEffectivePercent]);
+
+  const resetPptZoom = useCallback((): void => {
+    setPptZoomMode("fit");
+  }, []);
+
+  const togglePptFitMode = useCallback((): void => {
+    setPptZoomMode((current) => (current === "fit" ? "fit-width" : "fit"));
+  }, []);
+
+  const stepPptSlide = useCallback((delta: -1 | 1): void => {
+    setSlideIndex((current) => clampSlideIndex(current + delta, slideCount));
+    if (pptMode === "list") {
+      setScrollRequestToken((token) => token + 1);
+    }
+  }, [slideCount, pptMode]);
 
   if (!root) {
     return <div className="preview-empty preview-error"><FileText size={28} /><strong>Office 预览需要有效工作区路径</strong><span>{file.name}</span></div>;
@@ -726,20 +1274,53 @@ export function OfficePreview({ file, workspace }: { file: WorkspaceFilePreview;
           )}
           {!pdfMode && format === "pptx" && (
             <>
-              <button
-                type="button"
-                className={`office-chip-btn${pptMode === "slide" ? " active" : ""}`}
-                title={pptMode === "list" ? "切换为单页翻页模式" : "切换为全页滚动列表"}
-                onClick={() => setPptMode((current) => (current === "list" ? "slide" : "list"))}
-              >
-                <Layers size={13} />{pptMode === "list" ? "单页模式" : "列表模式"}
-              </button>
-              {pptMode === "slide" && slideCount > 0 && (
+              <div className="office-segmented" role="group" aria-label="幻灯片视图模式">
+                <button
+                  type="button"
+                  className={`office-segmented-btn${pptMode === "slide" ? " active" : ""}`}
+                  title="单页演示视图"
+                  onClick={() => setPptMode("slide")}
+                >
+                  <Presentation size={12} />单页
+                </button>
+                <button
+                  type="button"
+                  className={`office-segmented-btn${pptMode === "list" ? " active" : ""}`}
+                  title="满幅连续滚动视图"
+                  onClick={() => setPptMode("list")}
+                >
+                  <Rows3 size={12} />连续
+                </button>
+                <button
+                  type="button"
+                  className={`office-segmented-btn${pptMode === "grid" ? " active" : ""}`}
+                  title="多页网格总览"
+                  onClick={() => setPptMode("grid")}
+                >
+                  <LayoutGrid size={12} />网格
+                </button>
+              </div>
+              {pptMode === "slide" && slideCount > 1 && (
+                <button
+                  type="button"
+                  className={`office-icon-btn${showThumbRail ? " active" : ""}`}
+                  title={showThumbRail ? "隐藏缩略图栏" : "显示缩略图栏"}
+                  aria-label={showThumbRail ? "隐藏缩略图栏" : "显示缩略图栏"}
+                  aria-pressed={showThumbRail}
+                  onClick={() => setShowThumbRail((current) => !current)}
+                >
+                  <PanelLeft size={14} />
+                </button>
+              )}
+              {slideCount > 0 && pptMode !== "grid" && (
                 <div className="office-zoom-controls">
-                  <button type="button" className="office-icon-btn" aria-label="上一页" disabled={slideIndex <= 0} onClick={() => setSlideIndex((i) => Math.max(0, i - 1))}><ChevronLeft size={14} /></button>
+                  <button type="button" className="office-icon-btn" aria-label="上一页" title="上一页" disabled={slideIndex <= 0} onClick={() => stepPptSlide(-1)}><ChevronLeft size={14} /></button>
                   <span className="office-zoom-label">{slideIndex + 1} / {slideCount}</span>
-                  <button type="button" className="office-icon-btn" aria-label="下一页" disabled={slideIndex >= slideCount - 1} onClick={() => setSlideIndex((i) => Math.min(slideCount - 1, i + 1))}><ChevronRight size={14} /></button>
+                  <button type="button" className="office-icon-btn" aria-label="下一页" title="下一页" disabled={slideIndex >= slideCount - 1} onClick={() => stepPptSlide(1)}><ChevronRight size={14} /></button>
                 </div>
+              )}
+              {slideCount > 0 && pptMode === "grid" && (
+                <span className="office-engine-pill">共 {slideCount} 页</span>
               )}
             </>
           )}
@@ -767,6 +1348,48 @@ export function OfficePreview({ file, workspace }: { file: WorkspaceFilePreview;
           )}
         </div>
         <div className="office-toolbar-group">
+          {!pdfMode && format === "pptx" && slideCount > 0 && pptMode !== "grid" && (
+            <>
+              <div className="office-zoom-controls">
+                <button
+                  type="button"
+                  className="office-icon-btn"
+                  title="缩小 (Ctrl+-)"
+                  aria-label="缩小"
+                  disabled={pptZoomMode === "custom" && pptCustomZoom <= PPTX_MIN_ZOOM}
+                  onClick={() => stepPptZoom(-1)}
+                >
+                  <ZoomOut size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="office-zoom-reset-btn"
+                  title="点击重置为适应窗口 (Ctrl+0)"
+                  onClick={resetPptZoom}
+                >
+                  {pptEffectivePercent}%
+                </button>
+                <button
+                  type="button"
+                  className="office-icon-btn"
+                  title="放大 (Ctrl+=)"
+                  aria-label="放大"
+                  disabled={pptZoomMode === "custom" && pptCustomZoom >= PPTX_MAX_ZOOM}
+                  onClick={() => stepPptZoom(1)}
+                >
+                  <ZoomIn size={14} />
+                </button>
+              </div>
+              <button
+                type="button"
+                className={`office-chip-btn${pptZoomMode !== "custom" ? " active" : ""}`}
+                title={pptZoomMode === "fit" ? "当前适应窗口，点击切换为适应宽度" : "切换为适应窗口"}
+                onClick={togglePptFitMode}
+              >
+                <Maximize2 size={11} />{pptZoomMode === "fit-width" ? "适宽" : "适应"}
+              </button>
+            </>
+          )}
           {canUsePdf && !forcePdf && (
             <button
               type="button"
@@ -807,10 +1430,18 @@ export function OfficePreview({ file, workspace }: { file: WorkspaceFilePreview;
         ) : format === "pptx" ? (
           <PptxLightViewer
             fileUrl={fileUrl}
-            mode={pptMode}
+            viewMode={pptMode}
+            zoomMode={pptZoomMode}
+            customZoom={pptCustomZoom}
+            showThumbRail={showThumbRail}
             slideIndex={slideIndex}
+            scrollRequestToken={scrollRequestToken}
             onSlideCountChange={setSlideCount}
             onSlideIndexChange={setSlideIndex}
+            onViewModeChange={setPptMode}
+            onZoomStep={stepPptZoom}
+            onZoomReset={resetPptZoom}
+            onEffectivePercentChange={setPptEffectivePercent}
             workspace={root}
             relativePath={file.relativePath}
             onSwitchPdf={() => setPdfMode(true)}
