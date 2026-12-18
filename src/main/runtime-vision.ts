@@ -18,6 +18,7 @@ import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Api, Context, ImageContent, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { formatVisionBlock, recognizeImages, writeFieldTextOnce } from "./vision.js";
+import { stripPiImageHints } from "../shared/user-message-display.js";
 
 // 文本助手（Jev 通路用）与视觉识别共用同一个 completeSimple 通道，转发在此处，
 // 让 pi-runtime 只需要一个 runtimeVision 入口。
@@ -157,7 +158,7 @@ export function currentTurnUserImages(messages: readonly VisionTranscriptMessage
         .map((part) => (part as { text?: unknown }).text)
         .filter((text): text is string => typeof text === "string")
         .join("");
-      question = stripVisionHint(text);
+      question = stripVisionHint(stripPiImageHints(text));
     }
   }
   return images.length ? { images, question } : undefined;

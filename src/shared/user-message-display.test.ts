@@ -6,7 +6,8 @@ import {
   IMAGE_ATTACHMENTS_HEADER,
   isImageOnlyQueuePlaceholder,
   parseBrowserPickText,
-  parsePreviewSelectionText
+  parsePreviewSelectionText,
+  stripPiImageHints
 } from "./user-message-display.js";
 
 describe("user-message-display", () => {
@@ -71,6 +72,39 @@ describe("user-message-display", () => {
       fileCount: 0,
       invocationNames: []
     });
+  });
+
+  it("尾部带 Pi 图片缩放/转换/视觉识别提示词时仍完整剥离并还原文件附件", () => {
+    const raw = [
+      "这是25 26年的重点工作，我觉得我们的研究应该结合架构运维工作的演进来写",
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- .pidesktop/attachments/2f6e23a3663afd9f-个人产品研发部2025年架构运维重点工作.pdf",
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/48a38566c8a60ce4-image.png",
+      "",
+      "【附带 1 张图片，请调用 recognize_images 工具识别后再回答。】",
+      "",
+      "[Image converted from image/bmp to image/png.]",
+      "[Image: original 5124x1681, displayed at 2000x656. Multiply coordinates by 2.56 to map to original image.]"
+    ].join("\n");
+    const result = extractFileAttachmentsBlock(raw);
+    expect(result.text).toBe("这是25 26年的重点工作，我觉得我们的研究应该结合架构运维工作的演进来写");
+    expect(result.attachments).toEqual([
+      {
+        kind: "file",
+        name: "个人产品研发部2025年架构运维重点工作.pdf",
+        relativePath: ".pidesktop/attachments/2f6e23a3663afd9f-个人产品研发部2025年架构运维重点工作.pdf"
+      }
+    ]);
+    expect(result.imagePaths).toEqual([".pidesktop/attachments/48a38566c8a60ce4-image.png"]);
+  });
+
+  it("stripPiImageHints 只剥离尾部提示，不误删正文中间引用的同类文本", () => {
+    expect(stripPiImageHints("\n\n[Image: original 4000x3000, displayed at 2000x1500. Multiply coordinates by 2.00 to map to original image.]")).toBe("");
+    const quoted = "你看这行日志：\n\n[Image: original 5124x1681, displayed at 2000x656. Multiply coordinates by 2.56 to map to original image.]\n\n怎么回事？";
+    expect(stripPiImageHints(quoted)).toBe(quoted);
   });
 
   it("识别纯图片排队占位文本", () => {

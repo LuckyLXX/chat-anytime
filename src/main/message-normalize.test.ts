@@ -215,4 +215,36 @@ describe("normalizeMessages 斜杠调用徽标", () => {
     ]);
     expect(result[0]?.attachments).toBeUndefined();
   });
+
+  it("带超大图缩放提示词时，仍能剥离图片路径与视觉提示并把文件附件提成卡片", () => {
+    const prompt = [
+      "结合这两份材料一起写",
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- .pidesktop/attachments/2f6e23a3663afd9f-重点工作.pdf",
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/48a38566c8a60ce4-image.png",
+      "",
+      "【附带 1 张图片，请调用 recognize_images 工具识别后再回答。】",
+      "",
+      "[Image: original 5124x1681, displayed at 2000x656. Multiply coordinates by 2.56 to map to original image.]"
+    ].join("\n");
+    const withImage = {
+      role: "user",
+      content: [
+        { type: "text", text: prompt },
+        { type: "image", data: "YWJj", mimeType: "image/png" }
+      ],
+      timestamp: 6
+    } as unknown as AgentMessage;
+    const result = normalizeMessages([withImage]);
+    expect(result[0]?.blocks).toEqual([
+      { type: "text", text: "结合这两份材料一起写" },
+      { type: "image", data: "YWJj", mimeType: "image/png" }
+    ]);
+    expect(result[0]?.attachments).toEqual([
+      { kind: "file", name: "重点工作.pdf", relativePath: ".pidesktop/attachments/2f6e23a3663afd9f-重点工作.pdf" }
+    ]);
+  });
 });

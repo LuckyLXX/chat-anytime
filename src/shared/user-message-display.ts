@@ -36,7 +36,29 @@ const PREVIEW_SELECTION_PATTERN = /^【预览选区修改】\r?\n来源：([^\r\
 const MULTI_INVOKE_MARKER_PATTERN = /^<!-- pidesktop-invoke-display:([A-Za-z0-9_-]+) -->\r?\n([\s\S]*)$/u;
 const LEGACY_SKILL_MARKER_PATTERN = /^<!-- pidesktop-skill-display:([^\n]+?) -->\r?\n([\s\S]*)$/u;
 const LEGACY_COMMAND_MARKER_PATTERN = /^<!-- pidesktop-command-display:([^\n]+?) -->\r?\n([\s\S]*)$/u;
-const VISION_HINT_SUFFIX_PATTERN = /\n\n【附带 \d+ 张图片，请调用 recognize_images 工具识别后再回答。】$/u;
+const VISION_HINT_SUFFIX_PATTERN = /(?:^|(?:\r?\n){2,})【附带 \d+ 张图片，请调用 recognize_images 工具识别后再回答。】\s*$/u;
+// Pi SDK (_normalizePromptImages) 在超大图缩放、格式转换或超限省略后，会把下列英文元信息拼到用户消息文本末尾。
+const PI_IMAGE_HINT_LINE_SOURCE = [
+  "\\[Image: original \\d+x\\d+, displayed at \\d+x\\d+\\. Multiply coordinates by \\d+(?:\\.\\d+)? to map to original image\\.\\]",
+  "\\[Image converted from [^\\r\\n\\]]+ to [^\\r\\n\\]]+\\.\\]",
+  "\\[Image omitted: could not be (?:converted to a supported inline image format|resized below the inline image size limit)\\.\\]"
+].join("|");
+const PI_IMAGE_HINTS_BLOCK_PATTERN = new RegExp(
+  `(?:^|(?:\\r?\\n){2,})(?:${PI_IMAGE_HINT_LINE_SOURCE})(?:\\r?\\n(?:${PI_IMAGE_HINT_LINE_SOURCE}))*\\s*$`,
+  "u"
+);
+
+/** 剥离 Pi SDK 在用户消息尾部追加的图片缩放/格式转换/省略提示，保留正文与中间出现的内容。 */
+export function stripPiImageHints(text: string): string {
+  if (!text) return text;
+  let remaining = text;
+  while (remaining) {
+    const match = PI_IMAGE_HINTS_BLOCK_PATTERN.exec(remaining);
+    if (!match) break;
+    remaining = remaining.slice(0, match.index).replace(/\s+$/u, "");
+  }
+  return remaining;
+}
 
 export function cleanAttachmentDisplayName(relativePath: string): string {
   const normalized = relativePath.trim().replaceAll("\\", "/");
@@ -71,8 +93,20 @@ export function extractFileAttachmentsBlock(text: string): {
   const seenImages = new Set<string>();
   const imagePaths: string[] = [];
 
-  // 尾部可能同时存在「项目文件附件」与「图片附件本地路径」两块（任意顺序），循环剥离干净。
+  // 尾部可能依次存在「项目文件附件」「图片附件本地路径」「视觉识别提示」「Pi 图片缩放/转换提示」等块，循环剥离干净。
   while (remaining) {
+    const piImageHintMatch = PI_IMAGE_HINTS_BLOCK_PATTERN.exec(remaining);
+    if (piImageHintMatch) {
+      remaining = remaining.slice(0, piImageHintMatch.index).replace(/\s+$/u, "");
+      continue;
+    }
+
+    const visionHintMatch = VISION_HINT_SUFFIX_PATTERN.exec(remaining);
+    if (visionHintMatch) {
+      remaining = remaining.slice(0, visionHintMatch.index).replace(/\s+$/u, "");
+      continue;
+    }
+
     const imageMatch = IMAGE_ATTACHMENTS_BLOCK_PATTERN.exec(remaining);
     if (imageMatch) {
       const parsed = parseBulletPaths(imageMatch[1] ?? "");
@@ -197,7 +231,7 @@ function decodeBase64UrlUtf8(encoded: string): string | undefined {
 }
 
 export function formatQueuedMessageDisplay(rawText: string): QueuedMessageDisplay {
-  let working = rawText.replace(VISION_HINT_SUFFIX_PATTERN, "");
+  let working = stripPiImageHints(rawText).replace(VISION_HINT_SUFFIX_PATTERN, "");
   const invocationNames: string[] = [];
 
   const multiMatch = MULTI_INVOKE_MARKER_PATTERN.exec(working);

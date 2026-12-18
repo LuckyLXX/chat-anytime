@@ -162,6 +162,21 @@ describe("currentTurnUserImages", () => {
     expect(pending?.question).toBe("");
   });
 
+  it("strips Pi resize hints appended after the vision hint from the question", () => {
+    const messages: VisionTranscriptMessage[] = [
+      userMessage([
+        {
+          type: "text",
+          text: "看下这张大图" + visionHintText(1) + "\n\n[Image: original 5124x1681, displayed at 2000x656. Multiply coordinates by 2.56 to map to original image.]"
+        },
+        { type: "image", data: "aaa", mimeType: "image/png" }
+      ])
+    ];
+    const pending = currentTurnUserImages(messages);
+    expect(pending?.images).toHaveLength(1);
+    expect(pending?.question).toBe("看下这张大图");
+  });
+
   it("returns undefined when the current turn has no attached images", () => {
     expect(currentTurnUserImages([userMessage([{ type: "text", text: "没有图" }])])).toBeUndefined();
     expect(currentTurnUserImages([])).toBeUndefined();

@@ -82,6 +82,41 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     expect(onOpenFile).toHaveBeenCalledWith(".pidesktop/attachments/0123456789abcdef-架构方案.md", "D:/repo");
   });
 
+  it("历史消息尾部含 Pi 图片缩放提示词时仍剥离系统提示并渲染附件卡片", () => {
+    const message: ChatMessage = {
+      id: "u-file-resized-img",
+      uuid: "u-file-resized-img",
+      role: "user",
+      timestamp: 1001,
+      blocks: [
+        {
+          type: "text",
+          text: [
+            "这是25 26年的重点工作",
+            "",
+            "项目文件附件（请使用 read 工具按需读取）：",
+            "- .pidesktop/attachments/2f6e23a3663afd9f-重点工作.pdf",
+            "",
+            "图片附件本地路径（已附带图片内容，如需写入文档或脚本引用可直接使用以下工作区路径）：",
+            "- .pidesktop/attachments/48a38566c8a60ce4-image.png",
+            "",
+            "[Image: original 5124x1681, displayed at 2000x656. Multiply coordinates by 2.56 to map to original image.]"
+          ].join("\n")
+        },
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" }
+      ]
+    };
+    renderMessage(message, { workspace: "D:/repo" });
+
+    expect(container.textContent).not.toContain("项目文件附件");
+    expect(container.textContent).not.toContain("图片附件本地路径");
+    expect(container.textContent).not.toContain("Multiply coordinates");
+    expect(container.querySelector(".user-text")?.textContent).toBe("这是25 26年的重点工作");
+    const cards = [...container.querySelectorAll<HTMLButtonElement>(".message-attachment-card")];
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.textContent).toContain("重点工作.pdf");
+  });
+
   it("纯图片排队消息的「（图片）」占位符不裸露在气泡正文中", () => {
     const message: ChatMessage = {
       id: "u-img",

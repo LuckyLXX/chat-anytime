@@ -17,7 +17,7 @@ import { messageUuid } from "./message-identity.js";
 import { isAbortedOutcome } from "./run-outcome.js";
 import { parseInvocationPrompt, type InvocationDisplay } from "./invocation-prompt.js";
 import { stripVisionHint } from "./runtime-vision.js";
-import { extractFileAttachmentsBlock, isImageOnlyQueuePlaceholder, type NormalizedFileAttachment } from "../shared/user-message-display.js";
+import { extractFileAttachmentsBlock, isImageOnlyQueuePlaceholder, stripPiImageHints, type NormalizedFileAttachment } from "../shared/user-message-display.js";
 import type { ChatMessage, MessageBlock } from "../shared/protocol.js";
 
 interface RuntimeCustomMessage {
@@ -40,9 +40,9 @@ function cloneProtocolValue(value: unknown): unknown {
 export function userMessageText(message: AgentMessage): string {
   if (message.role !== "user") return "";
   const text = typeof message.content === "string" ? message.content : message.content.filter((block) => block.type === "text").map((block) => block.text).join("");
-  // The vision hint is model-directed transport, not user content: display and
-  // regenerate matching see the original text without it.
-  return stripVisionHint(text);
+  // The vision hint and Pi's image-resize/conversion notes are model-directed
+  // transport, not user content: display and regenerate matching see the original text without them.
+  return stripVisionHint(stripPiImageHints(text));
 }
 
 function mergeFileAttachments(
