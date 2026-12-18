@@ -65,6 +65,7 @@ const FULL_PERSISTED_SETTINGS: Record<string, unknown> = {
   jev: { enabled: true },
   intranetStore: { baseUrl: "http://127.0.0.1:8788" },
   galleryMarket: { baseUrl: "http://127.0.0.1:8789" },
+  themeMarket: { baseUrl: "http://127.0.0.1:8789/themes" },
   intranetUpdate: { baseUrl: "http://127.0.0.1:9000", autoCheck: true },
   im: { enabled: true, channels: [] },
   remote: { enabled: true, lanPort: 18765, deviceId: "dev-test-1", e2ee: true, relayUrl: "wss://relay.example.com" },

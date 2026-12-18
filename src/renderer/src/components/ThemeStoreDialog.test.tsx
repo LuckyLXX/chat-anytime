@@ -211,4 +211,66 @@ describe("ThemeStoreDialog", () => {
     expect(useDesktopStore.getState().settings.appearance.customCssThemeId).toBeUndefined();
     expect(sendMock).not.toHaveBeenCalled();
   });
+
+  it("supports Online Store tab: displays online themes, live previews with HTTP assets, and opens local theme publish dialog", () => {
+    useDesktopStore.setState({
+      settings: createBaseSettings(),
+      themeMarketSource: {
+        saving: false,
+        config: { baseUrl: "http://market.local:8788/themes", name: "团队主题商店" }
+      },
+      themeMarket: {
+        listLoading: false,
+        listTotal: 1,
+        storeName: "团队主题商店",
+        detailLoading: false,
+        listThemes: [
+          {
+            slug: "frost-ember",
+            name: "霜焰",
+            description: "雪雾冷蓝 / 余烬火光双模式主题",
+            version: "1.0.0",
+            author: "Bob",
+            tags: ["双模式", "壁纸"],
+            modes: ["light", "dark"],
+            hasWallpaper: true,
+            lightWallpaperUrl: "http://market.local:8788/themes/api/v1/themes/frost-ember/assets/wallpaper-light.webp",
+            darkWallpaperUrl: "http://market.local:8788/themes/api/v1/themes/frost-ember/assets/wallpaper-dark.webp",
+            assetCount: 2,
+            downloads: 5
+          }
+        ]
+      }
+    });
+
+    act(() => {
+      root.render(<Harness open={true} onApplied={() => undefined} onClose={() => undefined} />);
+    });
+
+    // 本地自定义主题卡片提供「发布到主题商店」入口，点击弹出发布对话框并自动预填
+    const publishBtn = document.body.querySelector<HTMLButtonElement>('[data-theme-item="custom-ocean"] .custom-theme-publish');
+    expect(publishBtn).not.toBeNull();
+    act(() => { publishBtn!.click(); });
+    const pubDialog = document.body.querySelector(".theme-market-publish-dialog");
+    expect(pubDialog).not.toBeNull();
+    expect((pubDialog!.querySelector<HTMLInputElement>("#theme-pub-name"))!.value).toBe("深海雾蓝");
+
+    // 按 Escape 只关发布弹窗，不关外层主题商店
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    expect(document.body.querySelector(".theme-market-publish-dialog")).toBeNull();
+    expect(document.body.querySelector('[data-pane="theme-store"]')).not.toBeNull();
+
+    // 切换到「在线商店」标签页，展示统一风格的壁纸 + 气泡主题卡片
+    const tabs = [...document.body.querySelectorAll<HTMLButtonElement>(".theme-store-tab")];
+    const marketTab = tabs.find((tab) => tab.textContent?.includes("在线商店"));
+    expect(marketTab).not.toBeNull();
+    act(() => { marketTab!.click(); });
+
+    const onlineCard = document.body.querySelector('[data-theme-market-slug="frost-ember"]');
+    expect(onlineCard).not.toBeNull();
+    expect(onlineCard!.querySelectorAll(".theme-store-wallpaper-shot").length).toBe(2);
+    expect(onlineCard!.querySelectorAll(".theme-store-bubble-strip").length).toBe(2);
+  });
 });

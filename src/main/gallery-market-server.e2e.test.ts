@@ -17,6 +17,15 @@ import {
   marketPing,
   marketUploadPackage
 } from "./gallery-market-client.js";
+import {
+  themeMarketDetail,
+  themeMarketDownloadPackage,
+  themeMarketList,
+  themeMarketPing,
+  themeMarketUploadPackage
+} from "./theme-market-client.js";
+import { installCatthemeBufferToDisk, packageLocalThemeToCattheme } from "./theme-package.js";
+import { rewriteThemeCssAssetUrlsToHttp } from "../shared/theme-market.js";
 import { galleryAppsDirFor, galleryThumbsDirFor, writeGalleryThumb } from "./gallery-store.js";
 
 // 直接导入独立服务端模块做真 HTTP 闭环验证
@@ -288,5 +297,133 @@ describe("自托管作品市场服务端 ↔ 桌面端真实 HTTP 端到端闭�
     expect(compressed.length).toBeLessThan(8 * 1024);
     // 给 verifyCatappBuffer 设 16KB 总上限：包体仅 ~1KB 可过压缩上限，但解压流在 16KB 处立即截停拒绝
     await expect(verifyCatappBuffer(compressed, 16 * 1024)).rejects.toThrow("超过上限");
+  });
+
+  it("共用同一服务端按 URL 区分主题商店（/themes 与 /api/v1/themes/*）：本地打包发布 → 预览资产直出 → 下载安装 → 原始 zip 上传 → 升级下架", async () => {
+    const { baseUrl } = await startTestMarket({
+      uploadToken: "theme-secret",
+      marketName: "研发部作品市场"
+    });
+    const themeStoreUrl = `${baseUrl}/themes`;
+
+    // 1. 同一服务端不同 URL 的 Web 门户均可访问且包含互相切换导航
+    const worksWeb = await (await fetch(`${baseUrl}/`)).text();
+    const themesWeb = await (await fetch(themeStoreUrl)).text();
+    expect(worksWeb).toContain("研发部作品市场");
+    expect(worksWeb).toContain("/themes");
+    expect(themesWeb).toContain("研发部主题商店");
+    expect(themesWeb).toContain("/api/v1/themes");
+
+    // 2. 主题商店 ping 同时支持根地址与 /themes 子路径
+    const pingSub = await themeMarketPing(themeStoreUrl);
+    const pingRoot = await themeMarketPing(baseUrl);
+    expect(pingSub.mode).toBe("api");
+    expect(pingSub.themeCount).toBe(0);
+    expect(pingSub.requiresToken).toBe(true);
+    expect(pingRoot.name).toBe("研发部主题商店");
+
+    // 3. 本地自定义主题打包（带浅色 / 深色壁纸资产）
+    const authorThemesDir = tempDir("author-themes-");
+    mkdirSync(join(authorThemesDir, "custom-aurora", "assets"), { recursive: true });
+    const lightWpBytes = Buffer.from("light-aurora-webp");
+    const darkWpBytes = Buffer.from("dark-aurora-webp");
+    writeFileSync(join(authorThemesDir, "custom-aurora", "wallpaper-light.webp"), lightWpBytes);
+    writeFileSync(join(authorThemesDir, "custom-aurora", "assets", "wallpaper-dark.webp"), darkWpBytes);
+    const cssV1 = `/* Theme Name: 极光森林
+ * 双模式壁纸主题
+ */
+:root[data-theme-effective="light"] {
+  --chat-bg-image: url("wallpaper-light.webp");
+  --surface: #f4faf7;
+  --user-bubble: #dcfce7;
+  --accent: #16a34a;
+}
+:root[data-theme-effective="dark"] {
+  --chat-bg-image: url("assets/wallpaper-dark.webp");
+  --surface: #071a14;
+  --user-bubble: #0d2b22;
+  --accent: #34d399;
+}`;
+
+    const pkgV1 = await packageLocalThemeToCattheme({
+      theme: { id: "custom-aurora", name: "极光森林", css: cssV1 },
+      themesDir: authorThemesDir,
+      meta: { slug: "aurora-forest", version: "1.0.0", name: "极光森林", author: "Alice", tags: ["双模式", "壁纸"] },
+      readme: "# 极光森林\n支持浅色与深色双壁纸。"
+    });
+
+    // 未带 Token 被 401 拒绝
+    await expect(themeMarketUploadPackage(themeStoreUrl, pkgV1.buffer)).rejects.toThrow("401");
+
+    // 带 Token 发布 v1.0.0 成功；重复同版本被 409 拒绝
+    const up1 = await themeMarketUploadPackage(themeStoreUrl, pkgV1.buffer, { token: "theme-secret", changelog: "首发版本" });
+    expect(up1.slug).toBe("aurora-forest");
+    expect(up1.version).toBe("1.0.0");
+    await expect(themeMarketUploadPackage(themeStoreUrl, pkgV1.buffer, { token: "theme-secret" })).rejects.toThrow("409");
+
+    // 4. 列表查询返回壁纸 URL 与色板，且不影响作品市场计数
+    const worksPingAfter = await marketPing(baseUrl);
+    expect(worksPingAfter.workCount).toBe(0);
+    const list = await themeMarketList(themeStoreUrl, { mode: "dual", hasWallpaper: true, sortBy: "updated_at", order: "desc", page: 1, pageSize: 24 });
+    expect(list.total).toBe(1);
+    const item = list.themes[0]!;
+    expect(item.slug).toBe("aurora-forest");
+    expect(item.hasWallpaper).toBe(true);
+    expect(item.palette?.dark.accent).toBe("#34d399");
+    expect(item.lightWallpaperUrl).toBeTruthy();
+    expect(item.darkWallpaperUrl).toBeTruthy();
+
+    // 5. 实时预览链路：详情返回 CSS + assetBaseUrl，且资产直出接口返回真实字节
+    const detail = await themeMarketDetail(themeStoreUrl, "aurora-forest", "1.0.0");
+    expect(detail.readme).toContain("极光森林");
+    const previewCss = rewriteThemeCssAssetUrlsToHttp(detail.css, detail.assetBaseUrl, detail.version);
+    expect(previewCss).toContain("/api/v1/themes/aurora-forest/assets/wallpaper-light.webp?v=1.0.0");
+
+    const lightResp = await fetch(item.lightWallpaperUrl!);
+    expect(lightResp.status).toBe(200);
+    expect(lightResp.headers.get("content-type")).toBe("image/webp");
+    expect(Buffer.from(await lightResp.arrayBuffer()).equals(lightWpBytes)).toBe(true);
+
+    const darkResp = await fetch(item.darkWallpaperUrl!);
+    expect(darkResp.status).toBe(200);
+    expect(Buffer.from(await darkResp.arrayBuffer()).equals(darkWpBytes)).toBe(true);
+
+    // 6. 下载 .cattheme（sha256 强校验）并安装到新机器的 themesDir
+    const downloaded = await themeMarketDownloadPackage(themeStoreUrl, "aurora-forest", "1.0.0");
+    const userThemesDir = tempDir("user-themes-");
+    const installed = await installCatthemeBufferToDisk({
+      archiveBytes: downloaded.bytes,
+      themesDir: userThemesDir,
+      themeId: "custom-installed-aurora"
+    });
+    expect(installed.manifest.slug).toBe("aurora-forest");
+    expect(installed.assetCount).toBe(2);
+    expect(readFileSync(join(userThemesDir, "custom-installed-aurora", "assets", "wallpaper-dark.webp")).equals(darkWpBytes)).toBe(true);
+
+    // 7. Web 表单 multipart 上传原始主题目录 .zip（无 pidesktop-theme.json），服务端自动校验封装为标准 .cattheme
+    const rawZip = new JSZip();
+    rawZip.file("ocean/theme.css", '/* Theme Name: 晴海蓝 */\n:root { --surface: #f0f9ff; --accent: #0284c7; }');
+    const rawZipBytes = await rawZip.generateAsync({ type: "nodebuffer" });
+    const fd = new FormData();
+    fd.append("file", new Blob([new Uint8Array(rawZipBytes)], { type: "application/zip" }), "ocean.zip");
+    fd.append("author", "WebUser");
+    const rawRes = await fetch(`${baseUrl}/api/v1/themes`, {
+      method: "POST",
+      headers: { Authorization: "Bearer theme-secret" },
+      body: fd
+    });
+    expect(rawRes.status).toBe(201);
+    const rawJson = await rawRes.json() as { ok: boolean; data: { slug: string; version: string } };
+    expect(rawJson.ok).toBe(true);
+    expect(rawJson.data.slug).toBe("ocean");
+
+    // 8. 下架主题
+    const delRes = await fetch(`${baseUrl}/api/v1/themes/ocean`, {
+      method: "DELETE",
+      headers: { Authorization: "Bearer theme-secret" }
+    });
+    expect(delRes.status).toBe(200);
+    const listAfter = await themeMarketList(themeStoreUrl, { sortBy: "updated_at", order: "desc", page: 1, pageSize: 24 });
+    expect(listAfter.total).toBe(1);
   });
 });

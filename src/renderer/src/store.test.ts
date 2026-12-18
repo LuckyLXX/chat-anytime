@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { ChatMessage, PermissionRequest, QuestionRequest, RuntimeCommand, RuntimeSnapshot, SessionPaneSnapshot, SessionSearchHit, ToolExecution, Todo, UsageStats } from "../../shared/protocol.js";
-import { applyGalleryMarketMessage, currentPermissionRequest, currentQuestionRequest, dropPaneStates, EMPTY_GALLERY_MARKET_STATE, mergeQuestionRequests, mergeRecentWorkspacesPreservingIdentity, mergeSessionsPreservingIdentity, pruneParkedPanels, resetActiveSessionBaselines, useDesktopStore } from "./store.js";
+import { applyGalleryMarketMessage, applyThemeMarketMessage, currentPermissionRequest, currentQuestionRequest, dropPaneStates, EMPTY_GALLERY_MARKET_STATE, EMPTY_THEME_MARKET_STATE, mergeQuestionRequests, mergeRecentWorkspacesPreservingIdentity, mergeSessionsPreservingIdentity, pruneParkedPanels, resetActiveSessionBaselines, useDesktopStore } from "./store.js";
 
 function permission(id: string, sessionId: string): PermissionRequest {
   return {
@@ -1297,6 +1297,44 @@ describe("作品市场状态归约（applyGalleryMarketMessage）", () => {
     );
     expect(switched.galleryMarketSource?.config?.baseUrl).toBe("http://new.local");
     expect(switched.galleryMarket?.listWorks).toEqual([]);
+  });
+});
+
+describe("主题商店状态归约（applyThemeMarketMessage）", () => {
+  it("按 requestId 丢弃过期列表结果，并在切换商店源时重置浏览态", () => {
+    const baseState = {
+      themeMarket: { ...EMPTY_THEME_MARKET_STATE, listLoading: true, listRequestId: "req-new" },
+      themeMarketSource: { saving: true }
+    };
+
+    expect(applyThemeMarketMessage(baseState, {
+      kind: "list",
+      requestId: "req-old",
+      ok: true,
+      query: { sortBy: "updated_at", order: "desc", page: 1, pageSize: 24 },
+      total: 1,
+      themes: []
+    })).toEqual({});
+
+    const next = applyThemeMarketMessage(baseState, {
+      kind: "list",
+      requestId: "req-new",
+      ok: true,
+      query: { sortBy: "updated_at", order: "desc", page: 1, pageSize: 24 },
+      total: 1,
+      storeName: "团队主题商店",
+      themes: [{ slug: "frost", name: "霜焰", version: "1.0.0", tags: [], modes: ["light", "dark"], hasWallpaper: true, assetCount: 2, downloads: 5 }]
+    });
+    expect(next.themeMarket?.listLoading).toBe(false);
+    expect(next.themeMarket?.listThemes).toHaveLength(1);
+    expect(next.themeMarket?.storeName).toBe("团队主题商店");
+
+    const switched = applyThemeMarketMessage(
+      { themeMarket: next.themeMarket!, themeMarketSource: { saving: true } },
+      { kind: "source", requestId: "req-3", ok: true, config: { baseUrl: "http://new.local/themes" } }
+    );
+    expect(switched.themeMarketSource?.config?.baseUrl).toBe("http://new.local/themes");
+    expect(switched.themeMarket?.listThemes).toEqual([]);
   });
 });
 

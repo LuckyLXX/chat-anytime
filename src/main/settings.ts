@@ -28,6 +28,7 @@ import type {
   CheckpointSettings,
   ComputerSettings,
   CustomThemeDefinition,
+  CustomThemeMarketMeta,
   DesktopSettings,
   ProviderApiMode,
   DivBubbleMode,
@@ -38,6 +39,7 @@ import type {
   ImSettings,
   SkillStoreIntranetSettings,
   GalleryMarketSettings,
+  ThemeMarketSettings,
   IntranetUpdateSettings,
   SshSettings,
   ProviderModelSettings,
@@ -169,6 +171,32 @@ export function normalizeWallpaperOpacity(value: unknown): WallpaperOpacityOverr
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+function normalizeCustomThemeMarketMeta(value: unknown): CustomThemeMarketMeta | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const slug = typeof raw.slug === "string" && raw.slug.trim() ? raw.slug.trim().toLowerCase().slice(0, 64) : undefined;
+  const version = typeof raw.version === "string" && raw.version.trim() ? raw.version.trim().slice(0, 32) : undefined;
+  if (!slug || !version) return undefined;
+  const author = typeof raw.author === "string" && raw.author.trim() ? raw.author.trim().slice(0, 80) : undefined;
+  const description = typeof raw.description === "string" && raw.description.trim() ? raw.description.trim().slice(0, 500) : undefined;
+  const tags = Array.isArray(raw.tags)
+    ? [...new Set(raw.tags.map((item) => (typeof item === "string" ? item.trim() : "")).filter(Boolean))].slice(0, 8)
+    : undefined;
+  const marketBaseUrl = typeof raw.marketBaseUrl === "string" && /^https?:\/\//iu.test(raw.marketBaseUrl.trim())
+    ? raw.marketBaseUrl.trim().replace(/\/+$/u, "")
+    : undefined;
+  const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : undefined;
+  return {
+    slug,
+    version,
+    ...(author ? { author } : {}),
+    ...(description ? { description } : {}),
+    ...(tags && tags.length > 0 ? { tags } : {}),
+    ...(marketBaseUrl ? { marketBaseUrl } : {}),
+    ...(updatedAt !== undefined ? { updatedAt } : {})
+  };
+}
+
 export function normalizeCustomThemes(value: unknown): CustomThemeDefinition[] {
   if (!Array.isArray(value)) return [];
   const usedIds = new Set<string>();
@@ -180,11 +208,12 @@ export function normalizeCustomThemes(value: unknown): CustomThemeDefinition[] {
     const name = typeof source.name === "string" && source.name.trim() ? source.name.trim() : `自定义主题 ${index + 1}`;
     const baseId = typeof source.id === "string" && source.id.trim() ? source.id.trim() : `custom-${index + 1}`;
     const assets = normalizeThemeAssets(source.assets);
+    const market = normalizeCustomThemeMarketMeta(source.market);
     let id = baseId;
     let suffix = 2;
     while (usedIds.has(id)) id = `${baseId}-${suffix++}`;
     usedIds.add(id);
-    return [{ id, name, css, ...(Object.keys(assets).length > 0 ? { assets } : {}) }];
+    return [{ id, name, css, ...(Object.keys(assets).length > 0 ? { assets } : {}), ...(market ? { market } : {}) }];
   });
 }
 
@@ -523,6 +552,15 @@ export function normalizeGalleryMarket(value: unknown): GalleryMarketSettings | 
 }
 
 /**
+ * 自定义主题商店配置规范化（`settings.themeMarket`）：
+ * 与作品市场共用同一套地址规则（http/https，可带 `/themes` 路径前缀或以 `.json` 结尾）；
+ * `migrateSettings` 必须读回，否则会被任意设置写入抹掉。
+ */
+export function normalizeThemeMarket(value: unknown): ThemeMarketSettings | undefined {
+  return normalizeGalleryMarket(value);
+}
+
+/**
  * 内网自动更新与运行时扩展包配置规范化（`settings.intranetUpdate`）：
  * `migrateSettings` 必须读回，否则会被任意设置写入抹掉。
  */
@@ -759,6 +797,7 @@ export function migrateSettings(raw: unknown): { settings: DesktopSettings; lega
     antigravity: normalizeAntigravityCliSettings(source.antigravity),
     intranetStore: normalizeIntranetStore(source.intranetStore),
     galleryMarket: normalizeGalleryMarket(source.galleryMarket),
+    themeMarket: normalizeThemeMarket(source.themeMarket),
     intranetUpdate: normalizeIntranetUpdate(source.intranetUpdate),
     im: normalizeIm(source.im),
     personal: normalizePersonalSettings(source.personal),

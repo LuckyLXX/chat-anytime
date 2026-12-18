@@ -354,6 +354,8 @@ export interface CustomThemeDefinition {
    * 资产就在 `<agentDir>/pidesktop-themes/<id>/` 目录里，不进设置 JSON。
    */
   assets?: ThemeAssetMap;
+  /** 主题商店关联信息（从主题商店安装或发布后写入，用于版本比对、升级与续发新版）。 */
+  market?: CustomThemeMarketMeta;
 }
 
 export type ThemeMode = "light" | "dark";
@@ -766,6 +768,11 @@ export interface DesktopSettings {
    * `baseUrl` 由主进程在转发 `gallery-market.*` 时注入 utility。
    */
   galleryMarket?: GalleryMarketSettings;
+  /**
+   * 自定义主题商店连接配置：`{baseUrl, name?}`，与作品市场共用同一服务端（用 `/themes` URL 区分），亦支持静态 `.json` 索引。
+   * 由独立的 `theme-market.source.save/clear` 命令维护（不进 settings.save 的 Pick）；主进程独占读写。
+   */
+  themeMarket?: ThemeMarketSettings;
   /**
    * 内网自动更新（PkgStore）与独立运行时扩展包配置：
    * 由独立的 `intranet-update.config.save/clear` 与 `intranet-update.runtime.choose-dir` 维护
@@ -1905,9 +1912,11 @@ export interface ComputerSettings {
 import type { GalleryApp as GalleryAppModel, GalleryAppSource, GalleryCapability, GalleryDataClearResult, GalleryDataResult, GalleryDraft as GalleryDraftModel, GalleryPackageMeta, GalleryPanelOptions, GalleryServiceFailure, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GallerySetupRuntime, GallerySetupStatus, GalleryWorkSetup } from "./gallery.js";
 import type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportInspectResult, GalleryPackageProgress, GalleryPackageProgressStage, GallerySetupRunResult, GalleryWorkManifest } from "./gallery-package.js";
 import type { GalleryMarketCommand, GalleryMarketPingInfo, GalleryMarketQuery, GalleryMarketResult, GalleryMarketSettings, GalleryMarketSort, GalleryMarketVersion, GalleryMarketWork, GalleryMarketWorkDetail } from "./gallery-market.js";
+import type { CustomThemeMarketMeta, ThemeMarketCommand, ThemeMarketInstallOutcome, ThemeMarketModeFilter, ThemeMarketModePalette, ThemeMarketPalettePair, ThemeMarketPingInfo, ThemeMarketPublishMeta, ThemeMarketQuery, ThemeMarketResult, ThemeMarketSettings, ThemeMarketSort, ThemeMarketTheme, ThemeMarketThemeDetail, ThemeMarketVersion } from "./theme-market.js";
 export type { GalleryApp, GalleryAppSource, GalleryCapability, GalleryDraft, GalleryKind, GalleryPackageMeta, GalleryPanelOptions, GalleryRunMode, GalleryRunTarget, GalleryServiceRecord, GalleryServiceStartRequest, GalleryServiceStartResult, GalleryServiceStatus, GallerySetupRuntime, GallerySetupStatus, GalleryWorkSetup } from "./gallery.js";
 export type { GalleryExportOptions, GalleryExportPreview, GalleryExportResult, GalleryExportRootMode, GalleryForkResult, GalleryImportCommitOptions, GalleryImportCommitResult, GalleryImportConflict, GalleryImportConflictMode, GalleryImportInspectResult, GalleryImportSecurityLevel, GalleryPackageProgress, GalleryPackageProgressStage, GallerySetupRunResult, GalleryWorkManifest } from "./gallery-package.js";
 export type { GalleryMarketCommand, GalleryMarketPingInfo, GalleryMarketQuery, GalleryMarketResult, GalleryMarketSettings, GalleryMarketSort, GalleryMarketVersion, GalleryMarketWork, GalleryMarketWorkDetail } from "./gallery-market.js";
+export type { CustomThemeMarketMeta, ThemeMarketCommand, ThemeMarketInstallOutcome, ThemeMarketModeFilter, ThemeMarketModePalette, ThemeMarketPalettePair, ThemeMarketPingInfo, ThemeMarketPublishMeta, ThemeMarketQuery, ThemeMarketResult, ThemeMarketSettings, ThemeMarketSort, ThemeMarketTheme, ThemeMarketThemeDetail, ThemeMarketVersion } from "./theme-market.js";
 import type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
 export type { PanelAiRequest, PanelAiStreamEvent, PanelMemoryRequest, PanelPushRecord, PanelPushSnapshot, PanelSessionDispatchRequest } from "./panel.js";
 
@@ -4160,6 +4169,8 @@ export type RuntimeCommand =
   | { type: "gallery.fork"; requestId: string; appId: string; targetParentDir: string }
   // —— 自定义作品市场（内网/外网通用，与内网 Skill 商店同构）——
   | GalleryMarketCommand
+  // —— 自定义主题商店（与作品市场共用服务端，以 /themes 与 /api/v1/themes/* 区分）——
+  | ThemeMarketCommand
   // —— 面板作品 AI / 记忆底座桥接（main → utility，不入会话串行队列）——
   | { type: "panel.ai.request"; requestId: string; appId: string; request: PanelAiRequest }
   | { type: "panel.ai.cancel"; requestId: string }
@@ -4382,6 +4393,8 @@ export type RuntimeMessage =
     }
   /** 自定义作品市场响应（配置保存/清除由主进程回推，浏览/详情/下载预检由 utility 回推）。 */
   | { type: "gallery-market-result"; result: GalleryMarketResult }
+  /** 自定义主题商店响应（由主进程统一处理配置、浏览、预览详情、下载安装与上传发布后回推）。 */
+  | { type: "theme-market-result"; result: ThemeMarketResult }
   /**
    * 后台服务看板的全量快照（启动 / 就绪 / 退出 / 日志 / 停止后推送，主进程侧节流）。
    *
@@ -4543,6 +4556,8 @@ export interface DesktopApi {
    * 晚归位会让这中间的主题资产 404。失败不抛错（主题列表照旧保存）。
    */
   themePromote(themeId: string): Promise<void>;
+  /** 主题商店上传选择框：选取本地 `.cattheme`/`.zip` 包或主题目录（供上传发布到主题商店）。 */
+  themeChooseUpload(kind: "file" | "dir"): Promise<string | undefined>;
   browserPreview(command: BrowserPreviewCommand): Promise<BrowserPreviewState>;
   browserAutomationCancel(tabId: string): Promise<void>;
   terminal(command: TerminalCommand): Promise<void>;

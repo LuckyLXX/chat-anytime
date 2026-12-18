@@ -993,6 +993,9 @@ export function createDemoApi(): DesktopApi {
     async themePromote(): Promise<void> {
       // 演示环境没有磁盘上的主题资产可归位。
     },
+    async themeChooseUpload(): Promise<string | undefined> {
+      return undefined;
+    },
     async browserPreview(command: BrowserPreviewCommand): Promise<BrowserPreviewState> {
       if (command.type === "close") {
         return emitBrowserPreview({ attached: false, url: "", title: "", loading: false, canGoBack: false, canGoForward: false, error: undefined });
@@ -1687,6 +1690,44 @@ export function createDemoApi(): DesktopApi {
           emit({
             type: "gallery-market-result",
             result: { kind: "publish", requestId: command.requestId, ok: false, error: "演示环境不支持发布作品到作品市场；请在桌面应用里使用。" }
+          });
+          break;
+        case "theme-market.source.save":
+        case "theme-market.source.clear":
+          emit({
+            type: "theme-market-result",
+            result: { kind: "source", requestId: command.requestId, ok: false, error: "演示环境不支持配置主题商店地址；请在桌面应用里使用。" }
+          });
+          break;
+        case "theme-market.source.test":
+          emit({
+            type: "theme-market-result",
+            result: { kind: "source-test", requestId: command.requestId, ok: false, error: "演示环境不支持连接外部主题商店；请在桌面应用里使用。" }
+          });
+          break;
+        case "theme-market.list":
+          emit({
+            type: "theme-market-result",
+            result: { kind: "list", requestId: command.requestId, ok: false, error: "演示环境不支持浏览在线主题商店；请在桌面应用里使用。" }
+          });
+          break;
+        case "theme-market.detail":
+          emit({
+            type: "theme-market-result",
+            result: { kind: "detail", requestId: command.requestId, ok: false, error: "演示环境不支持加载在线主题详情；请在桌面应用里使用。" }
+          });
+          break;
+        case "theme-market.install":
+          emit({
+            type: "theme-market-result",
+            result: { kind: "install", requestId: command.requestId, ok: false, slug: command.slug, error: "演示环境不支持安装在线主题；请在桌面应用里使用。" }
+          });
+          break;
+        case "theme-market.publish-local":
+        case "theme-market.upload-package":
+          emit({
+            type: "theme-market-result",
+            result: { kind: "publish", requestId: command.requestId, ok: false, error: "演示环境不支持上传或发布主题；请在桌面应用里使用。" }
           });
           break;
         case "command.save": {

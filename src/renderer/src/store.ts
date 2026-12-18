@@ -20,6 +20,11 @@ import type {
   GalleryMarketSettings,
   GalleryMarketWork,
   GalleryMarketWorkDetail,
+  ThemeMarketPingInfo,
+  ThemeMarketResult,
+  ThemeMarketSettings,
+  ThemeMarketTheme,
+  ThemeMarketThemeDetail,
   GalleryServiceRecord,
   HookEventName,
   ImStatus,
@@ -720,6 +725,134 @@ export function applyGalleryMarketMessage(
   return {};
 }
 
+/** 自定义主题商店连接配置与测试状态。 */
+export interface ThemeMarketSourceState {
+  config?: ThemeMarketSettings;
+  saving: boolean;
+  error?: string;
+  test?: { requestId: string; ok: boolean; message: string; info?: ThemeMarketPingInfo; at: number };
+}
+
+/** 主题商店浏览/详情/安装/发布的状态切片。 */
+export interface ThemeMarketState {
+  listLoading: boolean;
+  listRequestId?: string;
+  listError?: string;
+  listThemes: ThemeMarketTheme[];
+  listTotal: number;
+  storeName?: string;
+  detailLoading: boolean;
+  detailRequestId?: string;
+  detailError?: string;
+  detailTheme?: ThemeMarketThemeDetail;
+  installingSlug?: string;
+  installRequestId?: string;
+  installError?: string;
+  installEvent?: (Extract<ThemeMarketResult, { kind: "install" }> & { at: number });
+  publishEvent?: (Extract<ThemeMarketResult, { kind: "publish" }> & { at: number });
+}
+
+export const EMPTY_THEME_MARKET_STATE: ThemeMarketState = {
+  listLoading: false,
+  listThemes: [],
+  listTotal: 0,
+  detailLoading: false
+};
+
+/** 主题商店结果归约纯函数（按 requestId 丢弃过期结果）。 */
+export function applyThemeMarketMessage(
+  state: Pick<DesktopState, "themeMarket" | "themeMarketSource">,
+  result: ThemeMarketResult
+): Partial<Pick<DesktopState, "themeMarket" | "themeMarketSource">> {
+  if (result.kind === "source") {
+    if (!result.ok) {
+      return { themeMarketSource: { ...state.themeMarketSource, saving: false, error: result.error } };
+    }
+    return {
+      themeMarketSource: {
+        ...state.themeMarketSource,
+        saving: false,
+        error: undefined,
+        ...(result.config ? { config: result.config } : { config: undefined }),
+        test: undefined
+      },
+      themeMarket: { ...EMPTY_THEME_MARKET_STATE }
+    };
+  }
+  if (result.kind === "source-test") {
+    return {
+      themeMarketSource: {
+        ...state.themeMarketSource,
+        saving: false,
+        error: undefined,
+        test: result.ok
+          ? { requestId: result.requestId, ok: true, message: result.message, info: result.info, at: Date.now() }
+          : { requestId: result.requestId, ok: false, message: result.error, at: Date.now() }
+      }
+    };
+  }
+  if (result.kind === "list") {
+    if (state.themeMarket.listRequestId && result.requestId !== state.themeMarket.listRequestId) return {};
+    if (!result.ok) {
+      return { themeMarket: { ...state.themeMarket, listLoading: false, listError: result.error } };
+    }
+    return {
+      themeMarket: {
+        ...state.themeMarket,
+        listLoading: false,
+        listError: undefined,
+        listThemes: result.themes,
+        listTotal: result.total,
+        ...(result.storeName ? { storeName: result.storeName } : {})
+      }
+    };
+  }
+  if (result.kind === "detail") {
+    if (state.themeMarket.detailRequestId && result.requestId !== state.themeMarket.detailRequestId) return {};
+    if (!result.ok) {
+      return { themeMarket: { ...state.themeMarket, detailLoading: false, detailError: result.error } };
+    }
+    return {
+      themeMarket: {
+        ...state.themeMarket,
+        detailLoading: false,
+        detailError: undefined,
+        detailTheme: result.detail
+      }
+    };
+  }
+  if (result.kind === "install") {
+    if (state.themeMarket.installRequestId && result.requestId !== state.themeMarket.installRequestId) return {};
+    if (!result.ok) {
+      return {
+        themeMarket: {
+          ...state.themeMarket,
+          installingSlug: undefined,
+          installError: result.error,
+          installEvent: { ...result, at: Date.now() }
+        }
+      };
+    }
+    return {
+      themeMarket: {
+        ...state.themeMarket,
+        installingSlug: undefined,
+        installError: undefined,
+        installEvent: { ...result, at: Date.now() }
+      }
+    };
+  }
+  if (result.kind === "publish") {
+    return {
+      themeMarket: {
+        ...state.themeMarket,
+        publishEvent: { ...result, at: Date.now() }
+      }
+    };
+  }
+  return {};
+}
+
 interface DesktopState {
   ready: boolean;
   /** 正在运行的版本（来自主进程 bootstrap 的 `app.getVersion()`）：设置弹窗左栏底部常驻展示。 */
@@ -867,6 +1000,10 @@ interface DesktopState {
   galleryMarket: GalleryMarketState;
   /** 自定义作品市场连接配置与测试状态。 */
   galleryMarketSource: GalleryMarketSourceState;
+  /** 自定义主题商店浏览、详情、安装与发布状态。 */
+  themeMarket: ThemeMarketState;
+  /** 自定义主题商店连接配置与测试状态。 */
+  themeMarketSource: ThemeMarketSourceState;
   /** 内网自动更新（PkgStore）与运行环境扩展包快照（主进程推送）。 */
   intranetUpdate?: IntranetUpdateState;
   intranetUpdateNotice?: IntranetUpdateNotice & { at: number };
@@ -1168,6 +1305,8 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   intranetSource: { saving: false },
   galleryMarket: { ...EMPTY_GALLERY_MARKET_STATE },
   galleryMarketSource: { saving: false },
+  themeMarket: { ...EMPTY_THEME_MARKET_STATE },
+  themeMarketSource: { saving: false },
   galleryPackageEvent: undefined,
   galleryPackageProgress: undefined,
   imStatus: undefined,
@@ -1228,6 +1367,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       jevKeyConfigured: Boolean(bootstrap.settings.jevKeyConfigured),
       intranetSource: { saving: false, ...(bootstrap.settings.intranetStore ? { config: bootstrap.settings.intranetStore } : {}) },
       galleryMarketSource: { saving: false, ...(bootstrap.settings.galleryMarket ? { config: bootstrap.settings.galleryMarket } : {}) },
+      themeMarketSource: { saving: false, ...(bootstrap.settings.themeMarket ? { config: bootstrap.settings.themeMarket } : {}) },
       ...(bootstrap.intranetUpdate ? { intranetUpdate: bootstrap.intranetUpdate } : {}),
       imStatus: bootstrap.imStatus ?? get().imStatus,
       remoteStatus: bootstrap.remoteStatus ?? get().remoteStatus,
@@ -1731,6 +1871,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "gallery-market-result":
         set((state) => applyGalleryMarketMessage(state, message.result));
+        break;
+      case "theme-market-result":
+        set((state) => applyThemeMarketMessage(state, message.result));
         break;
       case "intranet-update.state":
         set((state) => ({

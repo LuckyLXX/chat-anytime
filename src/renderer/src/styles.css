@@ -2945,9 +2945,31 @@ html[data-ui-motion="off"] .resource-split-page .resource-switch input, html[dat
 .theme-store-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
 .theme-store-card-title-row strong { overflow: hidden; color: var(--text); font-size: 12.5px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
 .theme-store-mode-pill { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--text-muted); font-size: 9.5px; font-weight: 600; }
-.theme-store-card-info small { color: var(--text-muted); font-size: 10.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; padding-right: 28px; }
+.theme-store-card-info small { color: var(--text-muted); font-size: 10.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden; padding-right: 54px; }
 .theme-store-card-actions { position: absolute; right: 8px; bottom: 8px; display: flex; gap: 3px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: color-mix(in srgb, var(--surface) 92%, transparent); }
 .theme-store-card-actions .icon-button { width: 24px; height: 24px; }
+
+/* 在线主题商店扩展样式（复用 .theme-store-card / .gallery-market-* / .gallery-package-dialog 统一视觉） */
+.modal-backdrop.theme-market-modal-backdrop { z-index: 65; }
+.theme-market-pane { padding-bottom: 4px; }
+.theme-market-quick-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border: 1px solid var(--accent-border); border-radius: 8px; background: var(--accent-soft); color: var(--text); font-size: 11.5px; line-height: 1.45; }
+.theme-market-card-info small { padding-right: 0; }
+.theme-market-card-footer { display: flex; align-items: center; gap: 6px; padding: 0 12px 11px; }
+.theme-market-card-footer > button { flex: 1 1 0; min-height: 28px; padding: 0 8px; font-size: 11px; }
+.theme-market-card-footer > button:last-child { flex: 0 0 auto; }
+.theme-market-detail-preview, .theme-market-mini-preview { overflow: hidden; border: 1px solid var(--border); border-radius: 10px; }
+.theme-market-mini-preview .theme-store-wallpaper-shot { height: 92px; }
+.theme-market-mini-preview .theme-store-bubble-strip { min-height: 54px; padding: 7px 9px; }
+.theme-market-publish-dialog { width: min(640px, 94vw); }
+.theme-market-target-bar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.theme-market-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 560px) { .theme-market-form-grid { grid-template-columns: 1fr; } }
+.theme-market-field-err { color: var(--danger); font-size: 10.5px; font-weight: 400; }
+.theme-market-checkbox { display: inline-flex; align-items: center; gap: 7px; align-self: end; min-height: 32px; color: var(--text); font-size: 11.5px; cursor: pointer; }
+.theme-market-pick-box { display: grid; gap: 8px; padding: 10px 12px; border: 1px dashed var(--border-strong); border-radius: 9px; background: var(--surface-raised); }
+.theme-market-pick-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.theme-market-picked-path { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 11px; }
+.theme-market-picked-path code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 空状态 */
 .theme-store-empty { display: grid; place-items: center; gap: 8px; padding: 56px 24px; text-align: center; color: var(--text-muted); }

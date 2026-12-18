@@ -10,7 +10,7 @@ import appIconPath from "./assets/icon.ico?asset";
 import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledThemesDir, resolveBundledToolsDir } from "./bundled-skills.js";
 import { BUNDLED_GALLERY_THUMB_PREFIX, readBundledGalleryThumb } from "./bundled-gallery.js";
 import { isDrawioAssetUrl, serveDrawioAsset } from "./drawio-protocol.js";
-import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
+import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeThemeMarket, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeCompactionSettings } from "../shared/compaction.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
@@ -28,6 +28,8 @@ import { createMainSnapshotCache } from "./snapshot-baselines.js";
 import { isThemeAssetUrl, parseThemeAssetUrl } from "../shared/theme-assets.js";
 import type { ThemeImportOutcome } from "../shared/theme-assets.js";
 import { serveThemeAsset, setBundledThemesDir, migrateInlineThemeAssets, reconcileThemeAssetDirs, themeAssetsDirFor, resolveThemeAgentDir, importThemeCssFile, importThemeDirectory, promoteThemeScope } from "./theme-assets.js";
+import * as themeMarketClient from "./theme-market-client.js";
+import { installCatthemeBufferToDisk, packageDirectoryToCattheme, packageLocalThemeToCattheme } from "./theme-package.js";
 import { createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, listWorkspaceDirectory, previewFileMimeType, previewFileResponse, readWorkspaceFileBytes, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, safeRelativePath, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
 import { readWorkspaceFileGitDiff } from "./automation-deliverables.js";
 import { isProviderEnabled, pruneDisabledModelRefs } from "./model-catalog.js";
@@ -1422,6 +1424,256 @@ function handleGalleryMarketCommand(command: RuntimeCommand): boolean {
   return true;
 }
 
+/**
+ * 自定义主题商店命令由主进程统一处理（主进程独占 `settings.themeMarket`、`settings.appearance` 与 `pidesktop-themes/` 资产目录）：
+ * - `source.save/clear` 落 `settings.themeMarket`；
+ * - `source.test/list/detail` 直连主题商店 REST API（或静态 `.json` 索引）；
+ * - `install` 下载 `.cattheme` → 校验 sha256 与清单 → 原子落盘到 `<themesDir>/<themeId>/` → 写入 `customThemes`；
+ * - `publish-local` / `upload-package` 打包本地自定义主题或目录/压缩包并上传至主题商店。
+ */
+function handleThemeMarketCommand(command: RuntimeCommand): boolean {
+  if (!command.type.startsWith("theme-market.")) return false;
+
+  if (command.type === "theme-market.source.save" || command.type === "theme-market.source.clear") {
+    const settings = loadSettings();
+    const previous = { ...settings };
+    if (command.type === "theme-market.source.save") {
+      const config = normalizeThemeMarket({ baseUrl: command.baseUrl, ...(command.name ? { name: command.name } : {}) });
+      if (!config) {
+        pushRuntimeMessage({
+          type: "theme-market-result",
+          result: { kind: "source", requestId: command.requestId, ok: false, error: "主题商店地址不合法：必须是 http:// 或 https:// 开头的绝对地址（如 http://host:8788/themes，不要带查询参数）" }
+        });
+        return true;
+      }
+      settings.themeMarket = config;
+      pushRuntimeMessage({ type: "theme-market-result", result: { kind: "source", requestId: command.requestId, ok: true, config } });
+    } else {
+      delete settings.themeMarket;
+      pushRuntimeMessage({ type: "theme-market-result", result: { kind: "source", requestId: command.requestId, ok: true } });
+    }
+    persistSettings().schedule(diffSettings(previous, settings));
+    return true;
+  }
+
+  void (async () => {
+    const resolveBaseUrl = (override?: string): string => {
+      const url = override?.trim() || loadSettings().themeMarket?.baseUrl;
+      if (!url) throw new Error("尚未配置主题商店地址，请先填写主题商店地址");
+      return url;
+    };
+
+    switch (command.type) {
+      case "theme-market.source.test": {
+        try {
+          const baseUrl = resolveBaseUrl(command.baseUrl);
+          const info = await themeMarketClient.themeMarketPing(baseUrl);
+          const modeLabel = info.mode === "static" ? "静态索引源" : "主题商店服务";
+          const countLabel = info.themeCount !== undefined ? `，共 ${info.themeCount} 套主题` : "";
+          const message = `连接成功（${info.name ?? modeLabel}${countLabel}，延迟 ${info.latencyMs}ms）`;
+          pushRuntimeMessage({ type: "theme-market-result", result: { kind: "source-test", requestId: command.requestId, ok: true, info, message } });
+        } catch (error) {
+          pushRuntimeMessage({ type: "theme-market-result", result: { kind: "source-test", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+        }
+        break;
+      }
+      case "theme-market.list": {
+        try {
+          const baseUrl = resolveBaseUrl(command.baseUrl);
+          const { total, themes, storeName } = await themeMarketClient.themeMarketList(baseUrl, command.query);
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: { kind: "list", requestId: command.requestId, ok: true, query: command.query, total, themes, ...(storeName ? { storeName } : {}) }
+          });
+        } catch (error) {
+          pushRuntimeMessage({ type: "theme-market-result", result: { kind: "list", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+        }
+        break;
+      }
+      case "theme-market.detail": {
+        try {
+          const baseUrl = resolveBaseUrl(command.baseUrl);
+          const detail = await themeMarketClient.themeMarketDetail(baseUrl, command.slug, command.version);
+          pushRuntimeMessage({ type: "theme-market-result", result: { kind: "detail", requestId: command.requestId, ok: true, detail } });
+        } catch (error) {
+          pushRuntimeMessage({ type: "theme-market-result", result: { kind: "detail", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) } });
+        }
+        break;
+      }
+      case "theme-market.install": {
+        try {
+          const baseUrl = resolveBaseUrl(command.baseUrl);
+          const downloaded = await themeMarketClient.themeMarketDownloadPackage(baseUrl, command.slug, command.version);
+          const settings = loadSettings();
+          const previous = structuredClone(settings);
+          const existing = settings.appearance.customThemes.find(
+            (item) => item.market?.slug?.toLowerCase() === command.slug.toLowerCase()
+          );
+          const themeId = existing?.id ?? `custom-${randomUUID()}`;
+          const themesDir = themeAssetsDirFor(resolveThemeAgentDir());
+          const installed = await installCatthemeBufferToDisk({ archiveBytes: downloaded.bytes, themesDir, themeId });
+          const marketMeta = {
+            slug: installed.manifest.slug,
+            version: installed.manifest.version,
+            ...(installed.manifest.author ? { author: installed.manifest.author } : {}),
+            ...(installed.manifest.description ? { description: installed.manifest.description } : {}),
+            ...(installed.manifest.tags.length > 0 ? { tags: installed.manifest.tags } : {}),
+            marketBaseUrl: downloaded.storeBaseUrl,
+            updatedAt: Date.now()
+          };
+          const nextEntry = { id: themeId, name: installed.manifest.name, css: installed.css, market: marketMeta };
+          const nextCustomThemes = existing
+            ? settings.appearance.customThemes.map((item) => (item.id === themeId ? nextEntry : item))
+            : [...settings.appearance.customThemes, nextEntry];
+          settings.appearance = {
+            ...settings.appearance,
+            customThemes: nextCustomThemes,
+            ...(command.applyImmediately ? { customCss: installed.css, customCssThemeId: themeId } : {})
+          };
+          persistSettings().schedule(diffSettings(previous, settings));
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: {
+              kind: "install",
+              requestId: command.requestId,
+              ok: true,
+              outcome: {
+                themeId,
+                name: installed.manifest.name,
+                css: installed.css,
+                slug: installed.manifest.slug,
+                version: installed.manifest.version,
+                assetCount: installed.assetCount,
+                bytes: installed.bytes,
+                updatedExisting: Boolean(existing),
+                market: marketMeta
+              }
+            }
+          });
+        } catch (error) {
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: { kind: "install", requestId: command.requestId, ok: false, slug: command.slug, error: error instanceof Error ? error.message : String(error) }
+          });
+        }
+        break;
+      }
+      case "theme-market.publish-local": {
+        try {
+          const baseUrl = resolveBaseUrl(command.baseUrl);
+          const settings = loadSettings();
+          const localTheme = settings.appearance.customThemes.find((item) => item.id === command.themeId);
+          if (!localTheme) throw new Error("找不到要发布的本地主题，请先保存后再试");
+          const themesDir = themeAssetsDirFor(resolveThemeAgentDir());
+          const packaged = await packageLocalThemeToCattheme({
+            theme: localTheme,
+            themesDir,
+            meta: command.meta,
+            readme: command.readme
+          });
+          const uploaded = await themeMarketClient.themeMarketUploadPackage(baseUrl, packaged.buffer, {
+            ...(command.changelog ? { changelog: command.changelog } : {}),
+            ...(command.token ? { token: command.token } : {}),
+            ...(command.overwrite ? { overwrite: true } : {})
+          });
+          const marketMeta = {
+            slug: uploaded.slug,
+            version: uploaded.version,
+            ...(command.meta.author?.trim() ? { author: command.meta.author.trim() } : {}),
+            ...(command.meta.description?.trim() ? { description: command.meta.description.trim() } : {}),
+            ...(command.meta.tags && command.meta.tags.length > 0 ? { tags: command.meta.tags } : {}),
+            marketBaseUrl: uploaded.storeBaseUrl,
+            updatedAt: Date.now()
+          };
+          const previous = structuredClone(settings);
+          settings.appearance = {
+            ...settings.appearance,
+            customThemes: settings.appearance.customThemes.map((item) =>
+              item.id === command.themeId ? { ...item, market: marketMeta } : item
+            )
+          };
+          persistSettings().schedule(diffSettings(previous, settings));
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: {
+              kind: "publish",
+              requestId: command.requestId,
+              ok: true,
+              slug: uploaded.slug,
+              version: uploaded.version,
+              storeBaseUrl: uploaded.storeBaseUrl,
+              ...(uploaded.replaced ? { replaced: true } : {}),
+              assetCount: packaged.assetCount,
+              archiveBytes: packaged.buffer.length,
+              themeId: command.themeId,
+              market: marketMeta
+            }
+          });
+        } catch (error) {
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: { kind: "publish", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }
+          });
+        }
+        break;
+      }
+      case "theme-market.upload-package": {
+        try {
+          const baseUrl = resolveBaseUrl(command.baseUrl);
+          let archiveBuffer: Buffer;
+          let assetCount = 0;
+          if (command.sourceKind === "dir") {
+            const packaged = await packageDirectoryToCattheme({
+              dirPath: command.sourcePath,
+              meta: command.meta,
+              readme: command.readme
+            });
+            archiveBuffer = packaged.buffer;
+            assetCount = packaged.assetCount;
+          } else {
+            archiveBuffer = readFileSync(command.sourcePath);
+          }
+          const uploaded = await themeMarketClient.themeMarketUploadPackage(baseUrl, archiveBuffer, {
+            ...(command.changelog ? { changelog: command.changelog } : {}),
+            ...(command.token ? { token: command.token } : {}),
+            ...(command.overwrite ? { overwrite: true } : {}),
+            ...(command.sourceKind === "file" && command.meta ? {
+              slug: command.meta.slug,
+              version: command.meta.version,
+              name: command.meta.name,
+              author: command.meta.author,
+              description: command.meta.description,
+              tags: command.meta.tags
+            } : {})
+          });
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: {
+              kind: "publish",
+              requestId: command.requestId,
+              ok: true,
+              slug: uploaded.slug,
+              version: uploaded.version,
+              storeBaseUrl: uploaded.storeBaseUrl,
+              ...(uploaded.replaced ? { replaced: true } : {}),
+              assetCount,
+              archiveBytes: archiveBuffer.length
+            }
+          });
+        } catch (error) {
+          pushRuntimeMessage({
+            type: "theme-market-result",
+            result: { kind: "publish", requestId: command.requestId, ok: false, error: error instanceof Error ? error.message : String(error) }
+          });
+        }
+        break;
+      }
+    }
+  })();
+
+  return true;
+}
+
 function enrichGalleryMarketCommand(command: RuntimeCommand): RuntimeCommand {
   switch (command.type) {
     case "gallery-market.list":
@@ -2379,6 +2631,15 @@ function registerIpc(): void {
     if (typeof themeId !== "string") return;
     promoteThemeScope(themeAssetsDirFor(resolveThemeAgentDir()), themeId);
   });
+  // 主题商店上传选择框：选取本地 .cattheme / .zip 包或主题目录。
+  ipcMain.handle("appearance:theme-choose-upload", async (_event, kind: unknown): Promise<string | undefined> => {
+    if (kind !== "file" && kind !== "dir") return undefined;
+    const options: Electron.OpenDialogOptions = kind === "dir"
+      ? { title: "选择要发布的主题目录", properties: ["openDirectory"] }
+      : { title: "选择要上传的主题包 (.cattheme / .zip)", properties: ["openFile"], filters: [{ name: "主题包", extensions: ["cattheme", "zip"] }] };
+    const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+    return result.canceled ? undefined : result.filePaths[0];
+  });
   // Windows 一体化标题栏：跟随渲染端主题深浅与背景底色实时同步系统控制按钮配色。
   ipcMain.handle("desktop:set-titlebar-overlay", (_event, options: unknown): void => {
     if (process.platform !== "win32" || !mainWindow || mainWindow.isDestroyed()) return;
@@ -2764,6 +3025,8 @@ function registerIpc(): void {
     if (handleIntranetStoreCommand(command)) return;
     // 作品市场地址配置只由主进程落盘/回推，不转发 utility。
     if (handleGalleryMarketCommand(command)) return;
+    // 主题商店命令由主进程统一处理（配置、浏览、详情、安装与本地主题发布）。
+    if (handleThemeMarketCommand(command)) return;
     // 内网自动更新（PkgStore）与独立运行时扩展包命令只由主进程消费。
     if (ensureIntranetUpdater().handleCommand(command)) return;
     // 删除作品前先关闭其活跃面板窗口并停掉关联后台服务（按 appId 覆盖非面板后台服务），避免 Windows 删除托管目录时遇到文件句柄占用。

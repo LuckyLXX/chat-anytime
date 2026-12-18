@@ -1,5 +1,5 @@
-import { Check, FileCode2, FolderInput, Palette, Sparkles, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, FileCode2, FolderInput, Palette, Sparkles, Store, Trash2, Upload, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type {
   AppearanceSettings as AppearanceSettingsValue,
@@ -8,6 +8,12 @@ import type {
   ThemeMode
 } from "../../../shared/protocol";
 import type { ThemeImportOutcome } from "../../../shared/theme-assets";
+import {
+  rewriteThemeCssAssetUrlsToHttp,
+  type CustomThemeMarketMeta,
+  type ThemeMarketTheme,
+  type ThemeMarketThemeDetail
+} from "../../../shared/theme-market";
 import { useOverlayLayer } from "../lib/overlay-layers";
 import {
   STORE_BUILTIN_THEMES,
@@ -18,15 +24,18 @@ import {
   type ThemeStoreItem
 } from "../lib/theme-store";
 import { useDesktopStore } from "../store";
+import { ThemeMarketPane } from "./ThemeMarketPane";
+import { ThemeMarketPublishDialog } from "./ThemeMarketPublishDialog";
+import { BubblePreviewStrip, WallpaperShot, marketThemeModePalette } from "./ThemePreviewParts";
 
 /**
- * 主题商店弹窗（2026-12-06）。
+ * 主题商店弹窗（2026-12-06；扩展在线商店：浏览/实时预览/安装/上传与本地主题发布）。
  *
  * 布局与交互：
  * 1. 每张主题卡片上方并排展示浅色 / 深色两张壁纸预览（纯色单模式内置主题展示对应单幅底色）；
  * 2. 壁纸正下方直接展示对应的消息气泡配色预览（用户气泡 + AI 气泡），不额外堆叠色值文字；
- * 3. 点击卡片即刻切换整窗样式，点「应用」走 `appearance.save` 落盘，点「取消」/ 遮罩 / Esc 回滚；
- * 4. 顶部提供「导入 CSS」「导入主题目录」一键导入并自动收进「我的主题」，不内置多余的 CSS 编辑器页。
+ * 3. 点击本地卡片即刻切换整窗样式，点击在线商店卡片可免安装实时预览整窗样式；
+ * 4. 顶部提供「导入 CSS」「导入主题目录」，本地自定义主题卡片支持一键发布到在线主题商店。
  */
 
 export interface ThemeStoreDialogProps {
@@ -40,7 +49,11 @@ export interface ThemeStoreDialogProps {
   onClose(): void;
 }
 
-type StoreTab = "all" | "builtin" | "custom";
+type StoreTab = "all" | "builtin" | "custom" | "market";
+
+function nextReqId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
 
 export function ThemeStoreDialog({
   open,
@@ -60,6 +73,21 @@ export function ThemeStoreDialog({
   const [applyError, setApplyError] = useState<string>();
   const [applying, setApplying] = useState(false);
 
+  // 在线主题实时预览 & 本地主题发布状态
+  const [onlinePreview, setOnlinePreview] = useState<{ theme: ThemeMarketTheme; version: string } | undefined>();
+  const [loadingPreviewSlug, setLoadingPreviewSlug] = useState<string | undefined>();
+  const [publishTarget, setPublishTarget] = useState<CustomThemeDefinition | undefined>();
+  const previewDetailCacheRef = useRef<Map<string, ThemeMarketThemeDetail>>(new Map());
+  const pendingPreviewRef = useRef<{ requestId: string; theme: ThemeMarketTheme; version: string } | undefined>(undefined);
+  const pendingInstallRef = useRef<{ requestId: string; applyAfterInstall: boolean } | undefined>(undefined);
+  const consumedInstallRef = useRef<string>("");
+
+  const marketDetailTheme = useDesktopStore((state) => state.themeMarket.detailTheme);
+  const marketDetailError = useDesktopStore((state) => state.themeMarket.detailError);
+  const marketDetailReqId = useDesktopStore((state) => state.themeMarket.detailRequestId);
+  const marketInstallEvent = useDesktopStore((state) => state.themeMarket.installEvent);
+  const marketInstallingSlug = useDesktopStore((state) => state.themeMarket.installingSlug);
+
   // 打开商店时冻结入口外观快照（取消时精准回滚）；关闭时清理临时提示。
   useEffect(() => {
     if (open) {
@@ -69,10 +97,17 @@ export function ThemeStoreDialog({
       setThemeImportError(undefined);
       setThemeImportNote(undefined);
       setApplyError(undefined);
+      setOnlinePreview(undefined);
+      setLoadingPreviewSlug(undefined);
+      setPublishTarget(undefined);
+      pendingPreviewRef.current = undefined;
+      pendingInstallRef.current = undefined;
       setActiveTab("all");
     } else {
       entryAppearanceRef.current = undefined;
       setEntryAppearance(undefined);
+      setOnlinePreview(undefined);
+      setPublishTarget(undefined);
     }
   }, [open]);
 
@@ -89,11 +124,12 @@ export function ThemeStoreDialog({
   }
   cancelAndCloseRef.current = cancelAndClose;
 
-  // Esc 只关闭主题商店并回滚预览，不穿透关闭底层的设置弹窗。
+  // Esc 只关闭主题商店并回滚预览，不穿透关闭底层的设置弹窗；若子弹窗（详情/发布）打开则让子弹窗先处理。
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== "Escape") return;
+      if (document.querySelector(".theme-market-modal-backdrop")) return;
       event.preventDefault();
       event.stopPropagation();
       cancelAndCloseRef.current();
@@ -101,6 +137,106 @@ export function ThemeStoreDialog({
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open]);
+
+  // 接收在线预览详情回执并立即注入整窗实时预览
+  useEffect(() => {
+    const pending = pendingPreviewRef.current;
+    if (!pending || marketDetailReqId !== pending.requestId) return;
+    if (marketDetailError) {
+      pendingPreviewRef.current = undefined;
+      setLoadingPreviewSlug(undefined);
+      setThemeImportError(`在线预览失败：${marketDetailError}`);
+      return;
+    }
+    if (!marketDetailTheme || marketDetailTheme.slug !== pending.theme.slug) return;
+    pendingPreviewRef.current = undefined;
+    setLoadingPreviewSlug(undefined);
+    const cacheKey = `${pending.theme.slug}@${pending.version}`;
+    previewDetailCacheRef.current.set(cacheKey, marketDetailTheme);
+    const previewCss = rewriteThemeCssAssetUrlsToHttp(
+      marketDetailTheme.css,
+      marketDetailTheme.assetBaseUrl,
+      marketDetailTheme.version
+    );
+    const live = useDesktopStore.getState().settings;
+    useDesktopStore.setState({
+      settings: {
+        ...live,
+        appearance: {
+          ...live.appearance,
+          customCss: previewCss,
+          customCssThemeId: undefined
+        }
+      }
+    });
+    setOnlinePreview({ theme: pending.theme, version: pending.version });
+    setThemeImportError(undefined);
+    setApplyError(undefined);
+  }, [marketDetailTheme, marketDetailError, marketDetailReqId]);
+
+  // 接收在线主题安装结果：同步到本地 customThemes、推进入口基线中的主题池，并按需直接应用关闭
+  useEffect(() => {
+    if (!open || !marketInstallEvent || marketInstallEvent.requestId === consumedInstallRef.current) return;
+    const pending = pendingInstallRef.current;
+    if (!pending || pending.requestId !== marketInstallEvent.requestId) return;
+    consumedInstallRef.current = marketInstallEvent.requestId;
+    pendingInstallRef.current = undefined;
+
+    if (!marketInstallEvent.ok) {
+      setApplying(false);
+      setApplyError(marketInstallEvent.error);
+      return;
+    }
+
+    const { outcome } = marketInstallEvent;
+    const nextEntry: CustomThemeDefinition = {
+      id: outcome.themeId,
+      name: outcome.name,
+      css: outcome.css,
+      market: outcome.market
+    };
+    const upsertTheme = (list: CustomThemeDefinition[]): CustomThemeDefinition[] => (
+      list.some((item) => item.id === outcome.themeId)
+        ? list.map((item) => (item.id === outcome.themeId ? nextEntry : item))
+        : [...list, nextEntry]
+    );
+
+    const live = useDesktopStore.getState().settings;
+    const nextCustomThemes = upsertTheme(live.appearance.customThemes);
+    const nextAppearance: AppearanceSettingsValue = {
+      ...live.appearance,
+      customThemes: nextCustomThemes,
+      customCss: outcome.css,
+      customCssThemeId: outcome.themeId
+    };
+    const nextSettings: DesktopSettings = { ...live, appearance: nextAppearance };
+    useDesktopStore.setState({ settings: nextSettings });
+
+    // 同步入口快照中的 customThemes，保证即便后续点「取消」也不会把刚安装的主题回滚丢掉
+    if (entryAppearanceRef.current) {
+      const updatedEntry: AppearanceSettingsValue = {
+        ...entryAppearanceRef.current,
+        customThemes: upsertTheme(entryAppearanceRef.current.customThemes),
+        ...(pending.applyAfterInstall ? { customCss: outcome.css, customCssThemeId: outcome.themeId } : {})
+      };
+      entryAppearanceRef.current = updatedEntry;
+      setEntryAppearance(updatedEntry);
+    }
+
+    setOnlinePreview(undefined);
+    setThemeImportError(undefined);
+    setApplyError(undefined);
+
+    if (pending.applyAfterInstall) {
+      setApplying(false);
+      onApplied(nextSettings);
+      onClose();
+    } else {
+      setThemeImportNote(
+        `${outcome.updatedExisting ? "已更新" : "已安装"}「${outcome.name}」v${outcome.version}（${outcome.assetCount} 个资产 · ${formatBytes(outcome.bytes)}），已切换预览，点击右下角「应用」保存生效`
+      );
+    }
+  }, [open, marketInstallEvent, onApplied, onClose]);
 
   const appearance = settings.appearance;
   const liveEffectiveMode: ThemeMode = appearance.theme === "light"
@@ -145,6 +281,83 @@ export function ThemeStoreDialog({
     return JSON.stringify(entryAppearance) !== JSON.stringify(appearance);
   }, [entryAppearance, appearance]);
 
+  const handlePreviewOnlineTheme = useCallback((theme: ThemeMarketTheme, version?: string): void => {
+    const ver = version || theme.version;
+    const cacheKey = `${theme.slug}@${ver}`;
+    const cached = previewDetailCacheRef.current.get(cacheKey);
+    if (cached) {
+      const previewCss = rewriteThemeCssAssetUrlsToHttp(cached.css, cached.assetBaseUrl, cached.version);
+      const live = useDesktopStore.getState().settings;
+      useDesktopStore.setState({
+        settings: {
+          ...live,
+          appearance: { ...live.appearance, customCss: previewCss, customCssThemeId: undefined }
+        }
+      });
+      setOnlinePreview({ theme, version: ver });
+      setThemeImportError(undefined);
+      setApplyError(undefined);
+      return;
+    }
+    const reqId = nextReqId("theme-market-preview");
+    pendingPreviewRef.current = { requestId: reqId, theme, version: ver };
+    setLoadingPreviewSlug(theme.slug);
+    setThemeImportError(undefined);
+    useDesktopStore.setState((state) => ({
+      themeMarket: { ...state.themeMarket, detailLoading: true, detailRequestId: reqId, detailError: undefined }
+    }));
+    void window.piDesktop.send({ type: "theme-market.detail", requestId: reqId, slug: theme.slug, version: ver }).catch((error) => {
+      if (pendingPreviewRef.current?.requestId !== reqId) return;
+      pendingPreviewRef.current = undefined;
+      setLoadingPreviewSlug(undefined);
+      setThemeImportError(`在线预览失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+  }, []);
+
+  const handleInstallOnlineTheme = useCallback((slug: string, version?: string, applyAfterInstall = false): void => {
+    const reqId = nextReqId("theme-market-install");
+    pendingInstallRef.current = { requestId: reqId, applyAfterInstall };
+    if (applyAfterInstall) setApplying(true);
+    setApplyError(undefined);
+    setThemeImportError(undefined);
+    useDesktopStore.setState((state) => ({
+      themeMarket: { ...state.themeMarket, installingSlug: slug, installRequestId: reqId, installError: undefined }
+    }));
+    void window.piDesktop.send({
+      type: "theme-market.install",
+      requestId: reqId,
+      slug,
+      ...(version ? { version } : {}),
+      ...(applyAfterInstall ? { applyImmediately: true } : {})
+    }).catch((error) => {
+      if (pendingInstallRef.current?.requestId !== reqId) return;
+      pendingInstallRef.current = undefined;
+      setApplying(false);
+      setApplyError(error instanceof Error ? error.message : String(error));
+    });
+  }, []);
+
+  const handlePublishedSync = useCallback((info: { slug: string; version: string; themeId?: string; market?: CustomThemeMarketMeta }): void => {
+    if (!info.themeId || !info.market) return;
+    const patchThemes = (list: CustomThemeDefinition[]): CustomThemeDefinition[] =>
+      list.map((item) => (item.id === info.themeId ? { ...item, market: info.market } : item));
+    const live = useDesktopStore.getState().settings;
+    useDesktopStore.setState({
+      settings: {
+        ...live,
+        appearance: { ...live.appearance, customThemes: patchThemes(live.appearance.customThemes) }
+      }
+    });
+    if (entryAppearanceRef.current) {
+      const nextEntry = {
+        ...entryAppearanceRef.current,
+        customThemes: patchThemes(entryAppearanceRef.current.customThemes)
+      };
+      entryAppearanceRef.current = nextEntry;
+      setEntryAppearance(nextEntry);
+    }
+  }, []);
+
   if (!open) return null;
 
   function updateAppearance(patch: Partial<AppearanceSettingsValue>): void {
@@ -156,6 +369,7 @@ export function ThemeStoreDialog({
   function selectStoreTheme(item: ThemeStoreItem): void {
     setApplyError(undefined);
     setThemeImportNote(undefined);
+    setOnlinePreview(undefined);
     if (item.source === "custom" && item.customTheme) {
       applyCustomTheme(item.customTheme);
       return;
@@ -169,6 +383,7 @@ export function ThemeStoreDialog({
 
   function applyCustomTheme(theme: CustomThemeDefinition): void {
     setThemeImportNote(undefined);
+    setOnlinePreview(undefined);
     updateAppearance({ customCss: theme.css, customCssThemeId: theme.id });
   }
 
@@ -180,6 +395,7 @@ export function ThemeStoreDialog({
     setThemeImportError(undefined);
     setThemeImportNote(undefined);
     setApplyError(undefined);
+    setOnlinePreview(undefined);
     setThemeImporting(true);
     try {
       const result = await window.piDesktop.themeImport(kind);
@@ -200,7 +416,7 @@ export function ThemeStoreDialog({
       await window.piDesktop.themePromote(nextTheme.id).catch(() => undefined);
       updateAppearance({ customThemes: nextThemes, customCss: nextTheme.css, customCssThemeId: nextTheme.id });
       setThemeImportNote(importSummary(nextTheme.name, result));
-      if (activeTab === "builtin") setActiveTab("all");
+      if (activeTab === "builtin" || activeTab === "market") setActiveTab("all");
     } catch (error) {
       setThemeImportError(error instanceof Error ? error.message : "主题导入失败");
     } finally {
@@ -222,6 +438,10 @@ export function ThemeStoreDialog({
 
   async function applyAndSave(): Promise<void> {
     if (applying) return;
+    if (onlinePreview) {
+      handleInstallOnlineTheme(onlinePreview.theme.slug, onlinePreview.version, true);
+      return;
+    }
     const nextSettings = structuredClone(useDesktopStore.getState().settings);
     setApplying(true);
     setApplyError(undefined);
@@ -239,13 +459,17 @@ export function ThemeStoreDialog({
     }
   }
 
-  const activeName = activeMatch
-    ? `${activeMatch.item.name}${activeMatch.modified ? "（已修改）" : ""}`
-    : "未保存的自定义主题";
+  const activeName = onlinePreview
+    ? `${onlinePreview.theme.name} v${onlinePreview.version}（在线预览）`
+    : activeMatch
+      ? `${activeMatch.item.name}${activeMatch.modified ? "（已修改）" : ""}`
+      : "未保存的自定义主题";
   const activePalettePair = activeMatch ? palettesById.get(activeMatch.item.id) : undefined;
-  const activeFooterPalette = activePalettePair
-    ? activePalettePair[activeMatch?.item.fixedMode ?? liveEffectiveMode]
-    : extractThemePalette(appearance.customCss, liveEffectiveMode);
+  const activeFooterPalette = onlinePreview
+    ? marketThemeModePalette(onlinePreview.theme, liveEffectiveMode)
+    : activePalettePair
+      ? activePalettePair[activeMatch?.item.fixedMode ?? liveEffectiveMode]
+      : extractThemePalette(appearance.customCss, liveEffectiveMode);
 
   const customCount = appearance.customThemes.length;
   const builtinCount = STORE_BUILTIN_THEMES.length;
@@ -335,6 +559,15 @@ export function ThemeStoreDialog({
             >
               我的主题 <span>{customCount}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "market"}
+              className={`theme-store-tab${activeTab === "market" ? " active" : ""}`}
+              onClick={() => setActiveTab("market")}
+            >
+              <Store size={12} />在线商店
+            </button>
           </div>
         </div>
 
@@ -342,11 +575,20 @@ export function ThemeStoreDialog({
           {themeImportError && <p className="form-error theme-store-banner">{themeImportError}</p>}
           {themeImportNote && <p className="theme-store-note theme-store-banner">{themeImportNote}</p>}
 
-          {visibleItems.length === 0 ? (
+          {activeTab === "market" ? (
+            <ThemeMarketPane
+              customThemes={appearance.customThemes}
+              previewingSlug={onlinePreview?.theme.slug}
+              loadingPreviewSlug={loadingPreviewSlug}
+              onPreviewTheme={handlePreviewOnlineTheme}
+              onInstallTheme={(slug, ver) => handleInstallOnlineTheme(slug, ver, false)}
+              onPublished={handlePublishedSync}
+            />
+          ) : visibleItems.length === 0 ? (
             <div className="theme-store-empty">
               <Sparkles size={24} aria-hidden="true" />
               <strong>还没有导入的主题</strong>
-              <p>点击右上角「导入主题目录」或「导入 CSS」即可直接导入主题并预览壁纸与气泡配色。</p>
+              <p>点击右上角「导入主题目录」或「导入 CSS」，也可以切到「在线商店」预览并安装团队主题。</p>
               <div className="theme-store-empty-actions">
                 <button className="secondary-button compact-button" type="button" disabled={themeImporting} onClick={() => void importTheme("dir")}>
                   <FolderInput size={13} />导入主题目录
@@ -354,13 +596,16 @@ export function ThemeStoreDialog({
                 <button className="secondary-button compact-button" type="button" disabled={themeImporting} onClick={() => void importTheme("css")}>
                   <FileCode2 size={13} />导入 CSS
                 </button>
+                <button className="primary-button compact-button" type="button" onClick={() => setActiveTab("market")}>
+                  <Store size={13} />逛在线商店
+                </button>
               </div>
             </div>
           ) : (
             <div className="theme-store-grid" role="list" aria-label="可用主题列表">
               {visibleItems.map((item) => {
                 const pair = palettesById.get(item.id)!;
-                const isSelected = activeMatch?.item.id === item.id;
+                const isSelected = !onlinePreview && activeMatch?.item.id === item.id;
                 const isAppliedEntry = entryMatch?.item.id === item.id;
                 const modes: readonly ThemeMode[] = item.fixedMode ? [item.fixedMode] : ["light", "dark"];
                 return (
@@ -409,7 +654,13 @@ export function ThemeStoreDialog({
                       <div className="theme-store-card-info">
                         <div className="theme-store-card-title-row">
                           <strong>{item.name}</strong>
-                          <span className="theme-store-mode-pill">{item.source === "builtin" ? "内置" : "自定义"}</span>
+                          <span className="theme-store-mode-pill">
+                            {item.source === "builtin"
+                              ? "内置"
+                              : item.customTheme?.market
+                                ? `商店 v${item.customTheme.market.version}`
+                                : "自定义"}
+                          </span>
                         </div>
                         <small>{item.description}</small>
                       </div>
@@ -417,6 +668,15 @@ export function ThemeStoreDialog({
 
                     {item.source === "custom" && item.customTheme && (
                       <div className="theme-store-card-actions">
+                        <button
+                          type="button"
+                          className="icon-button custom-theme-publish"
+                          title={`发布主题「${item.name}」到主题商店`}
+                          aria-label={`发布主题 ${item.name} 到主题商店`}
+                          onClick={() => setPublishTarget(item.customTheme)}
+                        >
+                          <Upload size={13} />
+                        </button>
                         <button
                           type="button"
                           className="icon-button custom-theme-delete"
@@ -455,7 +715,13 @@ export function ThemeStoreDialog({
             </div>
             <div className="theme-store-selection-copy">
               <strong>当前选择：{activeName}</strong>
-              <small>{isDirty ? "样式已实时预览，点击右侧「应用」保存生效" : "与已保存的主题一致"}</small>
+              <small>
+                {onlinePreview
+                  ? "正在实时预览在线主题，点击右侧「安装并应用」自动下载并保存生效"
+                  : isDirty
+                    ? "样式已实时预览，点击右侧「应用」保存生效"
+                    : "与已保存的主题一致"}
+              </small>
             </div>
           </div>
           {applyError && <p className="form-error theme-store-apply-error" role="alert">{applyError}</p>}
@@ -465,73 +731,33 @@ export function ThemeStoreDialog({
               type="button"
               className="primary-button"
               data-control="theme-store-apply"
-              disabled={applying}
+              disabled={applying || Boolean(marketInstallingSlug)}
               onClick={() => void applyAndSave()}
             >
-              {applying ? "应用中…" : "应用"}
+              {applying
+                ? (onlinePreview ? "安装中…" : "应用中…")
+                : onlinePreview
+                  ? "安装并应用"
+                  : "应用"}
             </button>
           </div>
         </footer>
       </section>
+
+      {publishTarget && (
+        <ThemeMarketPublishDialog
+          initialLocalTheme={publishTarget}
+          customThemes={appearance.customThemes}
+          onPublished={(info) => {
+            handlePublishedSync(info);
+            setThemeImportNote(`已将本地主题「${publishTarget.name}」发布到主题商店（${info.slug} v${info.version}）`);
+          }}
+          onConfigureStore={() => setActiveTab("market")}
+          onClose={() => setPublishTarget(undefined)}
+        />
+      )}
     </div>,
     document.body
-  );
-}
-
-/** 卡片上方的单幅壁纸（或纯色主题底色）展示格。 */
-function WallpaperShot({ mode, palette }: { mode: ThemeMode; palette: ThemePreviewPalette }): ReactNode {
-  const label = mode === "light" ? "浅色" : "深色";
-  return (
-    <div
-      className="theme-store-wallpaper-shot"
-      data-wallpaper-mode={mode}
-      style={{
-        backgroundColor: palette.surface,
-        backgroundImage: palette.wallpaperImage
-          ? palette.wallpaperImage
-          : `linear-gradient(135deg, ${palette.sidebar} 0%, ${palette.surface} 58%, ${palette.accentSoft} 100%)`
-      }}
-    >
-      <span className="theme-store-wallpaper-label">{label}</span>
-    </div>
-  );
-}
-
-/** 壁纸正下方的消息气泡配色展示（用户气泡 + AI 气泡）。 */
-function BubblePreviewStrip({ mode, palette }: { mode: ThemeMode; palette: ThemePreviewPalette }): ReactNode {
-  return (
-    <div
-      className="theme-store-bubble-strip"
-      data-bubble-mode={mode}
-      style={{
-        backgroundColor: palette.surface,
-        borderColor: palette.border
-      }}
-      aria-hidden="true"
-    >
-      <div
-        className="theme-store-bubble-user"
-        style={{
-          backgroundColor: palette.userBubble,
-          borderColor: palette.userBubbleBorder
-        }}
-      >
-        <i style={{ backgroundColor: palette.textOnUserBubble, opacity: 0.78 }} />
-      </div>
-      <div className="theme-store-bubble-ai-row">
-        <span className="theme-store-bubble-avatar" style={{ backgroundColor: palette.accent }} />
-        <div
-          className="theme-store-bubble-ai"
-          style={{
-            backgroundColor: palette.aiBubble,
-            borderColor: palette.aiBubbleBorder
-          }}
-        >
-          <i style={{ backgroundColor: palette.text, opacity: 0.8 }} />
-          <i style={{ backgroundColor: palette.textMuted, opacity: 0.65 }} />
-        </div>
-      </div>
-    </div>
   );
 }
 

@@ -53,6 +53,7 @@ const api: DesktopApi = {
   galleryChooseForkDirectory: () => ipcRenderer.invoke("gallery:choose-fork-directory"),
   themeImport: (kind: "dir" | "css") => ipcRenderer.invoke("appearance:theme-import", kind),
   themePromote: (themeId: string) => ipcRenderer.invoke("appearance:theme-promote", themeId),
+  themeChooseUpload: (kind: "file" | "dir") => ipcRenderer.invoke("appearance:theme-choose-upload", kind),
   browserPreview: (command: BrowserPreviewCommand) => ipcRenderer.invoke("browser-preview:command", command),
   browserAutomationCancel: (tabId: string) => ipcRenderer.invoke("browser-automation:cancel", tabId),
   terminal: (command: TerminalCommand) => ipcRenderer.invoke("terminal:command", command),
