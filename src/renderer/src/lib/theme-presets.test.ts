@@ -132,12 +132,14 @@ describe("theme presets", () => {
   --pi-layer-backdrop: url(palace.webp) center / cover no-repeat;
   --pi-layer-mascot-10: url(m10.webp) bottom right / 220px no-repeat;
   --pi-layer-mascot-2: url(m2.webp) bottom right / 200px no-repeat;
+  --pi-video-portrait: url(loop.webm);
   --pi-overlay-frame: url(frame.webp) top / 600px repeat-x;
 }
 :root[data-theme-effective="dark"] { --pi-layer-backdrop: url(palace-dark.webp) center / cover no-repeat; }
 .x { background: var(--pi-layer-backdrop); }`;
 
     expect(collectThemeLayers(css)).toEqual([
+      { kind: "video", name: "portrait" },
       { kind: "layer", name: "backdrop" },
       { kind: "layer", name: "mascot-2" },
       { kind: "layer", name: "mascot-10" },
@@ -148,5 +150,6 @@ describe("theme presets", () => {
   it("collects no layers from ordinary theme CSS", () => {
     expect(collectThemeLayers(":root { --accent: red; } .x { background: var(--pi-layer-none-here); }")).toEqual([]);
     expect(collectThemeLayers("")).toEqual([]);
+    expect(collectThemeLayers(":root { --pi-videotape: url(a.webm); --pi-video-: url(b.webm); }")).toEqual([]);
   });
 });

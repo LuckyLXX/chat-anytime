@@ -59,6 +59,7 @@ description: 创建、审查与修复 CA 主题——明暗双模式语义 CSS �
 | `data-ui-*` | `<html>` 上的布尔状态：`settings-open` `workspace-open` `chat-empty` `generating` `preview-open` `preview-fullscreen` `permission-pending` `question-pending` `attachments` `split-open` `personal-mode` `sidebar-collapsed` `session-multiselect`（话题列表多选：批量归档 / 恢复 / 删除）；带值：`sidebar-view`（`topics` `files` `archived`）、`density`（`compact` `comfortable` `relaxed`）、`radius`（`square` `small` `medium` `round`）、`chat-style`（`editorial` `bubble`）、`motion="off"`（用户关闭界面动效，主题无需响应） |
 | `--pi-layer-<name>` | 视口 `background` 简写，画在壁纸之上、界面之下 |
 | `--pi-overlay-<name>` | 同上，画在界面之上、对话框/菜单之下 |
+| `--pi-video-<name>` | 壁纸之上、其余装饰层之下的原生循环视频：第一个 `url()` 作为 `<video>` 的 src（autoplay/muted/loop/playsinline，硬件解码）；`none` = 停用。支持 `.webm` `.mp4` `.m4v` `.ogv`（单文件 ≤32MB）；动效关闭 / 解码失败时整层隐藏，**必须同时提供静态壁纸降级** |
 
 装饰层名为小写 `[a-z0-9-]`，按自然数字顺序叠放（`a-2` 在 `a-10` 之下），渲染为 `pointer-events: none` 的图层，且经由 CSS 级联解析——按模式分别声明即可得到明暗两套画面。
 
@@ -78,7 +79,7 @@ description: 创建、审查与修复 CA 主题——明暗双模式语义 CSS �
 - `data-control="send"` 与 `data-control="stop"` 要一起重设计——它们占据同一位置、按生成状态互换。状态效果搭配 `[data-ui-generating]`，分屏下要打焦点格就再叠 `[data-pane-active]`。
 - 每个交互状态必须保持可辨：hover、`:focus-visible`、`disabled`、`aria-expanded` 的样式差异不能抹掉。移除 outline 前必须给出替代焦点指示（例如用 `--focus-ring` 画 `box-shadow` 光环）。
 - 控件命中目标不要缩到 28px 以下；重上色 accent 填充按钮时保证 `--text-on-accent` 可读。
-- 布局随意改（尺寸、圆角、边框、定位、动画、经 `@font-face` 的字体），行为不行：无脚本、不新增元素。装饰画面放进 `--pi-layer-*` / `--pi-overlay-*` 或钩子区域的伪元素。
+- 布局随意改（尺寸、圆角、边框、定位、动画、经 `@font-face` 的字体），行为不行：无脚本、不新增元素。装饰画面放进 `--pi-layer-*` / `--pi-overlay-*` 或钩子区域的伪元素；**持续动的画面（人物呼吸/飘带循环）用 `--pi-video-*` 原生视频层**，不要用动画 WebP/GIF（Chromium 对超预算动图一轮后冻帧）也不要 sprite sheet + `steps()`（逐帧全视口重绘，叠 backdrop-filter 严重卡顿）。
 - 动效包进 `@media (prefers-reduced-motion: no-preference)`，尊重系统的减少动态偏好。
 
 ## 无障碍规则

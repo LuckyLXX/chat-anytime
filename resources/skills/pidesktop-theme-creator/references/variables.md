@@ -76,7 +76,8 @@ CA 主题需要在两种生效模式下定义这些变量。值可以在有明�
 | 焦点格标记 | 分屏时焦点格的 `conversation` 区域上带布尔 `data-pane-active`（存在即真） | — |
 | `--pi-layer-<name>` | 完整 `background` 简写 | 壁纸之上、界面之下 |
 | `--pi-overlay-<name>` | 完整 `background` 简写 | 界面之上、对话框/菜单之下 |
-| 装饰层元素属性 | `data-theme-layer="<name>"` 与 `data-layer-kind="layer\|overlay"`，可加 `filter`/`opacity`/`transform`/`transition` | 层 div 本身 |
+| `--pi-video-<name>` | 第一个 `url()` = 原生 `<video>` 的 src（autoplay/muted/loop/playsinline）；`none` = 停用 | 壁纸之上、其余装饰层之下 |
+| 装饰层元素属性 | `data-theme-layer="<name>"` 与 `data-layer-kind="layer\|overlay\|video"`，可加 `filter`/`opacity`/`transform`/`transition` | 层元素本身 |
 | 布局量（公开量） | `--layout-sidebar-width`（侧栏列宽）、`--layout-sidebar-collapsed-width`（折叠窄条宽，48px） | — |
 | 输入框占位量（每格独立） | `--composer-space` / `--composer-height`：写在各自的 `conversation` 区域上，分屏时每格一份 | — |
 | 界面微调与分面圆角量（公开量） | `--ui-density-scale` / `--ui-control-radius` / `--ui-container-radius`；分面圆角 `--radius-composer` / `--radius-bubble-user` / `--radius-bubble-ai` / `--radius-code-block`（默认回落到 `--ui-container-radius`） | — |
@@ -85,10 +86,14 @@ CA 主题需要在两种生效模式下定义这些变量。值可以在有明�
 ```css
 :root { --pi-layer-backdrop: url(palace.webp) center / cover no-repeat; }
 :root[data-theme-effective="dark"] { --pi-layer-backdrop: url(palace-dark.webp) center / cover no-repeat; }
+:root { --pi-video-portrait: url("idle-loop.webm"); }
+:root[data-theme-effective="light"] { --pi-video-portrait: none; } /* 亮色降级到静态壁纸 */
 [data-ui-generating] [data-pane="composer"] { box-shadow: 0 0 12px var(--accent); }
 ```
 
 装饰层名必须是小写 `[a-z0-9-]`；按自然数字顺序叠放（`mascot-2` 在 `mascot-10` 之下），渲染为 `pointer-events: none` 的视口图层，绝不阻挡交互。层值经 CSS 级联解析，按模式分别声明即可自动切换。字体（`@font-face` 相对引用 CSS 旁的 `.woff` / `.woff2` / `.ttf` / `.otf`）与图片一起导入。
+
+视频层（`--pi-video-*`）是给「持续动的装饰」（人物微动作、飘带、粒子循环）准备的唯一正确载体：Chromium 媒体栈硬件解码，几乎零主线程开销；对比之下动画 WebP/GIF 会被 AnimatedImageMemoryReducer 在解码预算超限后冻帧，sprite sheet + `steps()` 则逐帧全视口重绘。可用扩展名 `.webm` `.mp4` `.m4v` `.ogv`，单文件 ≤32MB、单主题合计 ≤64MB；引用同样支持相对路径（随主题目录导入）与 https 外链。元素挂载/明暗切换时从级联值重读 src；用户关闭界面动效（`data-ui-motion="off"`）或系统 prefers-reduced-motion 时自动停播隐藏——所以**每个视频层都要配静态降级**（同位置 `--pi-layer-*` 或 `--chat-bg-image` 静图），且循环素材建议 2–8 秒 ping-pong（正放+倒放）避免跳帧。
 
 ### 陷阱清单（AI 创作与人工审查必读）
 

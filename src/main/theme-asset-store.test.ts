@@ -100,15 +100,17 @@ describe("importThemeDirectory：主进程读盘、按 CSS 引用落资产", () 
     const work = tempDir("pi-theme-import-missing-");
     const themesDir = themeAssetsDirFor(join(work, "agent"));
     const source = join(work, "t");
-    writeFile(source, "theme.css", ":root { --a: url(missing.png); --b: url(bg.png); --c: url(clip.mp4); }");
+    writeFile(source, "theme.css", ":root { --a: url(missing.png); --b: url(bg.png); --c: url(clip.avi); --d: url(loop.webm); }");
     writeFile(source, "nested/bg.png", PNG_BYTES);
-    writeFile(source, "clip.mp4", Buffer.from("video"));
+    writeFile(source, "clip.avi", Buffer.from("video"));
+    writeFile(source, "loop.webm", Buffer.from("webm-bytes"));
 
     const result = importThemeDirectory(themesDir, source);
     expect(result.ok).toBe(true);
     expect(result.missing).toEqual(["missing.png"]);
-    expect(result.skipped).toEqual(["clip.mp4"]);
-    expect(result.assetCount).toBe(1);
+    // avi 不在 Chromium 稳定解码集，刻意不进白名单；webm/mp4 则正常导入。
+    expect(result.skipped).toEqual(["clip.avi"]);
+    expect(result.assetCount).toBe(2);
     rmSync(work, { recursive: true, force: true });
   });
 

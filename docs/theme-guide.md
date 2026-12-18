@@ -222,7 +222,19 @@
 - 同名数字按自然顺序叠放（`mascot-2` 在 `mascot-10` 之下）；
 - 值经 CSS 级联解析，按明暗模式分别声明即可自动切换。
 
-**装饰层元素（公开契约）**：每个已声明变量有一个 `<div class="theme-layer">` 渲染节点，带 `data-theme-layer="<name>"` 与 `data-layer-kind="layer|overlay"` 属性。主题可定向访问为层施加 `filter` / `opacity` / `transform` / `transition`（例如暗色模式压暗立绘、`scaleX(-1)` 镜像角饰、状态切换位移）：
+**视频装饰层 `--pi-video-<name>`**：给「持续动的装饰」（人物微动作、飘带、粒子循环）准备的原生 `<video>` 图层，画在壁纸之上、其余 `--pi-layer-*` 装饰层之下（界面仍在最上）。值是普通背景简写，应用取其中第一个 `url()` 作为 src，渲染 `<video autoplay muted loop playsinline>`（硬件解码，几乎零主线程开销）：
+
+```css
+:root { --pi-video-portrait: url("idle-loop.webm"); }
+:root[data-theme-effective="light"] { --pi-video-portrait: none; } /* 亮色不用视频，降级到静态 */
+```
+
+- 可用格式 `webm` `mp4` `m4v` `ogv`，单个视频 ≤ 32 MB；服务端支持 HTTP Range（206/HEAD），可 seek；
+- 用户关闭界面动效（`data-ui-motion="off"`）或系统 `prefers-reduced-motion` 时自动停播隐藏；因此**每个视频层都要配静态降级**：同层 `--pi-layer-*` 静图或 `--chat-bg-image` 壁纸；
+- 素材建议 2–8 秒 ping-pong（正放 + 倒放）循环，避免首尾跳帧；
+- 不要用动画 WebP/GIF 做长循环（Chromium 对解码内存超限的动图一轮后冻帧），也不用 sprite sheet + `steps()`（逐帧全视口重绘，叠 `backdrop-filter` 严重卡顿）。
+
+**装饰层元素（公开契约）**：每个已声明变量有一个渲染节点（layer/overlay 为 `<div class="theme-layer">`，video 为 `<video class="theme-layer theme-video">`），带 `data-theme-layer="<name>"` 与 `data-layer-kind="layer|overlay|video"` 属性。主题可定向访问为层施加 `filter` / `opacity` / `transform` / `transition`（例如暗色模式压暗立绘、`scaleX(-1)` 镜像角饰、状态切换位移）：
 
 ```css
 :root[data-theme-effective="dark"] [data-theme-layer="maid-left"] { filter: brightness(0.84) saturate(0.92) drop-shadow(0 6px 12px rgb(0 0 0 / 0.3)); }
@@ -262,10 +274,10 @@
 
 | 项 | 限制 |
 | --- | --- |
-| 单个资产文件 | ≤ 8 MB |
-| 单套主题资产合计 | ≤ 32 MB |
+| 单个资产文件 | ≤ 8 MB（视频 ≤ 32 MB） |
+| 单套主题资产合计 | ≤ 64 MB |
 | 主题 CSS | ≤ 512 KB |
-| 允许的扩展名 | `png` `jpg` `jpeg` `webp` `gif` `avif` `svg` `woff2` `woff` `ttf` `otf` |
+| 允许的扩展名 | `png` `jpg` `jpeg` `webp` `gif` `avif` `svg` `woff2` `woff` `ttf` `otf` `webm` `mp4` `m4v` `ogv` |
 
 其它约定：
 

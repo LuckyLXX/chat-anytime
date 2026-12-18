@@ -1,8 +1,7 @@
-import { copyFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
-import { Readable } from "node:stream";
 import type { AppearanceSettings } from "../shared/protocol.js";
 import {
   THEME_ASSET_CURRENT_SCOPE,
@@ -13,7 +12,7 @@ import {
   themeAssetScopeName
 } from "../shared/theme-assets.js";
 import type { ThemeImportOutcome } from "../shared/theme-assets.js";
-import { safeRelativePath } from "./workspace-preview.js";
+import { safeRelativePath, previewFileResponse } from "./workspace-preview.js";
 
 /**
  * 主题资产的磁盘侧（2026-09-26 主题资产落磁盘）。
@@ -40,14 +39,31 @@ export const THEME_ASSETS_DIR_NAME = "pidesktop-themes";
 
 /** 单文件 / 单主题合计 / CSS 的体积上限：超限**报错中止**（不写半套）。 */
 export const THEME_ASSET_MAX_FILE_BYTES = 8 * 1024 * 1024;
-export const THEME_ASSET_MAX_SCOPE_BYTES = 32 * 1024 * 1024;
+/** 视频单文件上限：壁纸环视频（几秒 720p/1080p VP9）实测 2-16MB，留一倍余量。 */
+export const THEME_ASSET_MAX_VIDEO_BYTES = 32 * 1024 * 1024;
+export const THEME_ASSET_MAX_SCOPE_BYTES = 64 * 1024 * 1024;
 export const THEME_ASSET_MAX_CSS_BYTES = 512 * 1024;
 
-/** 允许落盘的扩展名白名单（图片 + 字体）。 */
+/** 按扩展名取单文件上限（视频走更宽的口）。 */
+export function themeAssetMaxBytes(filePath: string): number {
+  return THEME_ASSET_VIDEO_EXTENSIONS.has(extname(filePath).toLowerCase())
+    ? THEME_ASSET_MAX_VIDEO_BYTES
+    : THEME_ASSET_MAX_FILE_BYTES;
+}
+
+/** 允许落盘的扩展名白名单（图片 + 字体 + 视频）。 */
 export const THEME_ASSET_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".svg",
-  ".woff2", ".woff", ".ttf", ".otf"
+  ".woff2", ".woff", ".ttf", ".otf",
+  ".webm", ".mp4", ".m4v", ".ogv"
 ]);
+
+/**
+ * 视频扩展名（`--pi-video-*` 装饰层用）。Chromium 原生解码集合里稳定可用的四种：
+ * VP8/VP9/AV1-in-WebM、H.264-in-MP4、Theora-in-OGV。刻意不含 avi/mkv/mov——
+ * 它们要么解不了、要么 moov 位置玄学，主题作者踩坑的代价远大于覆盖面。
+ */
+export const THEME_ASSET_VIDEO_EXTENSIONS = new Set([".webm", ".mp4", ".m4v", ".ogv"]);
 
 /**
  * 协议服务用的 MIME 表。刻意与 `previewFileMimeTypes`（工作区预览）分开：那边
@@ -65,7 +81,11 @@ export const themeAssetMimeTypes: Record<string, string> = {
   ".woff2": "font/woff2",
   ".woff": "font/woff",
   ".ttf": "font/ttf",
-  ".otf": "font/otf"
+  ".otf": "font/otf",
+  ".webm": "video/webm",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".ogv": "video/ogg"
 };
 
 /** 协议可服务的主题资产类型；未知扩展名返回 undefined（handler 回 415）。 */
@@ -112,7 +132,8 @@ export function setBundledThemesDir(dir: string | undefined): void {
 export async function serveThemeAsset(
   parsed: { scope: string; relativePath: string },
   themesDir = themeAssetsDirFor(resolveThemeAgentDir()),
-  bundledThemesDir = configuredBundledThemesDir
+  bundledThemesDir = configuredBundledThemesDir,
+  request?: { rangeHeader?: string | null; method?: string }
 ): Promise<Response> {
   const builtinSlug = builtinThemeSlugFromScope(parsed.scope);
   const scopeDir = builtinSlug
@@ -133,8 +154,14 @@ export async function serveThemeAsset(
     if (!info.isFile()) return new Response("只能读取主题资产文件", { status: 404 });
     const mimeType = themeAssetMimeType(candidate);
     if (!mimeType) return new Response("该主题资产类型不支持", { status: 415 });
-    return new Response(Readable.toWeb(createReadStream(candidate)) as ReadableStream, {
-      headers: { "Content-Type": mimeType, "Content-Length": String(info.size), "Cache-Control": "no-cache" }
+    // 统一走 Range -capable 响应：图片/字体行为与旧实现一致（无 Range → 200 整份），
+    // 但 `<video>` 的媒体栈必须先拿到 206/HEAD 语义才能起播与 seek。
+    return previewFileResponse({
+      filePath: candidate,
+      size: info.size,
+      mimeType,
+      rangeHeader: request?.rangeHeader ?? null,
+      method: request?.method
     });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -310,8 +337,9 @@ function importThemeCss(themesDir: string, root: string, cssRelativePath: string
       missing.push(reference);
       continue;
     }
-    if (info.size > THEME_ASSET_MAX_FILE_BYTES) {
-      return { ok: false, message: `资产 ${reference} 超过单文件 ${Math.round(THEME_ASSET_MAX_FILE_BYTES / 1024 / 1024)} MB 上限` };
+    const cap = themeAssetMaxBytes(source);
+    if (info.size > cap) {
+      return { ok: false, message: `资产 ${reference} 超过单文件 ${Math.round(cap / 1024 / 1024)} MB 上限` };
     }
     total += info.size;
     if (total > THEME_ASSET_MAX_SCOPE_BYTES) {
@@ -406,7 +434,8 @@ function writeInlineAssets(
       allWritten = false;
       continue;
     }
-    if (bytes.length > THEME_ASSET_MAX_FILE_BYTES || scopeBytes + bytes.length > THEME_ASSET_MAX_SCOPE_BYTES) {
+    const cap = themeAssetMaxBytes(relativePath ?? key);
+    if (bytes.length > cap || scopeBytes + bytes.length > THEME_ASSET_MAX_SCOPE_BYTES) {
       report(key);
       allWritten = false;
       continue;
