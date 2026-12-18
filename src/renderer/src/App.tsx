@@ -89,6 +89,7 @@ import { AgentSettings } from "./AgentSettings";
 import type { EditorSaveStatus } from "./components/MarkdownEditor";
 import { WorkspaceTree } from "./components/WorkspaceTree";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
+import { ThemeVideoLayer } from "./components/ThemeVideoLayer";
 import { ExitWrap, useExitPresence, useExitPresenceValue } from "./components/Presence";
 import { PermissionDialog } from "./components/RuntimeDialogs";
 import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
@@ -3986,7 +3987,9 @@ export function App(): ReactNode {
 
   return (
     <div className={`desktop-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}${personalModeActive ? " personal-mode-shell" : ""}`}>
-      {themeLayers.map(({ kind, name }) => (
+      {themeLayers.map(({ kind, name }) => kind === "video" ? (
+        <ThemeVideoLayer key={`${kind}-${name}`} name={name} revision={settings.appearance.customCss} />
+      ) : (
         <div key={`${kind}-${name}`} className="theme-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
       ))}
       {personalModeActive ? (

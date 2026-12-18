@@ -448,29 +448,32 @@ export function scopeCustomThemeCssForPreview(css: string, scopeSelector = ".the
 }
 
 export interface ThemeLayerDeclaration {
-  kind: "layer" | "overlay";
+  kind: "layer" | "overlay" | "video";
   name: string;
 }
 
-const themeLayerDeclarationPattern = /--pi-(layer|overlay)-([a-z0-9][a-z0-9-]*)(?![\w-])\s*:/gu;
+const themeLayerDeclarationPattern = /--pi-(layer|overlay|video)-([a-z0-9][a-z0-9-]*)(?![\w-])\s*:/gu;
 
 /**
- * Find decoration-layer declarations (`--pi-layer-<name>` paints above the
- * wallpaper but below the UI, `--pi-overlay-<name>` above the UI but below
- * dialogs) in custom theme CSS. Only names are collected: values resolve via
- * `var()` on the rendered layer element, so the CSS cascade (including
- * light/dark mode scoping) decides what each layer shows — no JavaScript
- * re-parsing on mode switches.
+ * Find decoration-layer declarations in custom theme CSS. Only names are collected:
+ * `--pi-layer-*` / `--pi-overlay-*` paint via `background: var(...)` on a div, while
+ * `--pi-video-*` mounts a real `<video>` element (ThemeVideoLayer) that resolves its
+ * `src` from the inherited computed value at mount / mode switch. Layered stacking:
+ * wallpaper < video < layer < UI < overlay < dialogs. No JavaScript re-parsing is needed
+ * on mode switches for the div layers; the video component only reads the cascaded
+ * custom property so light/dark declarations keep working.
  */
 export function collectThemeLayers(css: string): ThemeLayerDeclaration[] {
   const found = new Map<string, ThemeLayerDeclaration>();
   for (const match of String(css || "").matchAll(themeLayerDeclarationPattern)) {
-    const kind: ThemeLayerDeclaration["kind"] = match[1] === "overlay" ? "overlay" : "layer";
+    const kind: ThemeLayerDeclaration["kind"] =
+      match[1] === "overlay" ? "overlay" : match[1] === "video" ? "video" : "layer";
     const name = match[2] ?? "";
     if (!name) continue;
     found.set(`${kind}:${name}`, { kind, name });
   }
-  return [...found.values()].sort((a, b) => a.kind === b.kind
+  const rank = { video: 0, layer: 1, overlay: 2 } as const;
+  return [...found.values()].sort((a, b) => rank[a.kind] === rank[b.kind]
     ? a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
-    : a.kind === "layer" ? -1 : 1);
+    : rank[a.kind] - rank[b.kind]);
 }

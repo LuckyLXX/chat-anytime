@@ -63,7 +63,8 @@ VAR_RE = re.compile(r"var\(\s*(--[-\w]+)(?:\s*,\s*([^)]*))?\)")
 HEX_RE = re.compile(r"#([\da-f]{3,8})\b", re.IGNORECASE)
 URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.IGNORECASE)
 STRUCTURAL_TYPE_RE = re.compile(r"theme\s+type\s*[:=]\s*structural", re.IGNORECASE)
-LAYER_NAME_RE = re.compile(r"^--pi-(?:layer|overlay)-([a-z0-9][a-z0-9-]*)$")
+LAYER_NAME_RE = re.compile(r"^--pi-(?:layer|overlay|video)-([a-z0-9][a-z0-9-]*)$")
+VIDEO_ASSET_EXTS = {".webm", ".mp4", ".m4v", ".ogv"}
 
 # Stable theme-hook contract mirrored from the PiDesktop renderer (see the
 # repository's AGENTS.md theme bullet and docs/theme-guide.md).
@@ -455,9 +456,17 @@ def declared_layer_names(css: str) -> set[str]:
 def check_layers(css: str) -> list[str]:
     errors: list[str] = []
     for match in RULE_RE.finditer(strip_comments(css)):
-        for name, _value in DECL_RE.findall(match.group(2)):
-            if name.startswith(("--pi-layer-", "--pi-overlay-")) and not LAYER_NAME_RE.match(name):
+        for name, value in DECL_RE.findall(match.group(2)):
+            if name.startswith(("--pi-layer-", "--pi-overlay-", "--pi-video-")) and not LAYER_NAME_RE.match(name):
                 errors.append(f"装饰层名必须为小写 [a-z0-9-]：{name}")
+            if name.startswith("--pi-video-"):
+                urls = [u.strip() for _, u in URL_RE.findall(value) if u.strip()]
+                if not urls:
+                    # 允许显式禁用（如亮色模式不用视频，降级到静态壁纸）。
+                    if value.strip().lower() not in {"none", ""}:
+                        errors.append(f"{name} 的值必须包含视频 url()（或显式 none 降级）")
+                elif not any(Path(u).suffix.lower() in VIDEO_ASSET_EXTS for u in urls):
+                    errors.append(f"{name} 的首个 url() 需指向应用可解码的视频（{', '.join(sorted(VIDEO_ASSET_EXTS))}）；当前：{urls[0]}")
     return errors
 
 
@@ -504,7 +513,7 @@ def check_hooks(css: str, layer_names: set[str]) -> list[str]:
             if not matcher or not value:
                 errors.append("[data-theme-layer] 钩子必须带取值（装饰层名）")
             elif value not in layer_names:
-                errors.append(f'data-theme-layer="{value}" 未声明对应的 --pi-layer-<name> / --pi-overlay-<name> 装饰层')
+                errors.append(f'data-theme-layer="{value}" 未声明对应的 --pi-layer-<name> / --pi-overlay-<name> / --pi-video-<name> 装饰层')
     return errors
 
 

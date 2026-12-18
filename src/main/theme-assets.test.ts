@@ -8,7 +8,9 @@ import {
   THEME_ASSET_EXTENSIONS,
   THEME_ASSET_MAX_FILE_BYTES,
   THEME_ASSET_MAX_SCOPE_BYTES,
+  THEME_ASSET_MAX_VIDEO_BYTES,
   serveThemeAsset,
+  themeAssetMaxBytes,
   themeAssetMimeType,
   themeAssetsDirFor,
   themeScopeDir
@@ -27,6 +29,7 @@ beforeAll(() => {
   themesDir = themeAssetsDirFor(root);
   mkdirSync(join(themesDir, "custom-a", "assets"), { recursive: true });
   writeFileSync(join(themesDir, "custom-a", "assets", "bg.webp"), Buffer.from([1, 2, 3, 4]));
+  writeFileSync(join(themesDir, "custom-a", "assets", "loop.webm"), Buffer.from("ABCDEFGHIJKLMNOP"));
   writeFileSync(join(themesDir, "custom-a", "theme.woff2"), Buffer.from([5, 6]));
   writeFileSync(join(themesDir, "custom-a", "note.txt"), Buffer.from("nope"));
   mkdirSync(join(themesDir, "current"), { recursive: true });
@@ -64,6 +67,38 @@ describe("serveThemeAsset", () => {
     expect((await serveThemeAsset({ scope: "custom-a", relativePath: "note.txt" }, themesDir)).status).toBe(415);
   });
 
+  it("视频资产走 Range 语义：206 分段、HEAD 不读盘、越界 416（<video> 媒体栈硬要求）", async () => {
+    const partial = await serveThemeAsset(
+      { scope: "custom-a", relativePath: "assets/loop.webm" },
+      themesDir,
+      undefined,
+      { rangeHeader: "bytes=0-7", method: "GET" }
+    );
+    expect(partial.status).toBe(206);
+    expect(partial.headers.get("content-type")).toBe("video/webm");
+    expect(partial.headers.get("content-range")).toBe("bytes 0-7/16");
+    expect(partial.headers.get("accept-ranges")).toBe("bytes");
+    expect(await partial.text()).toBe("ABCDEFGH");
+
+    const head = await serveThemeAsset(
+      { scope: "custom-a", relativePath: "assets/loop.webm" },
+      themesDir,
+      undefined,
+      { rangeHeader: null, method: "HEAD" }
+    );
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe("16");
+    expect(await head.text()).toBe("");
+
+    const bad = await serveThemeAsset(
+      { scope: "custom-a", relativePath: "assets/loop.webm" },
+      themesDir,
+      undefined,
+      { rangeHeader: "bytes=100-200", method: "GET" }
+    );
+    expect(bad.status).toBe(416);
+  });
+
   it("穿越与非法作用域一律拒绝（协议解析层挡不住的，handler 再挡一次）", async () => {
     expect((await serveThemeAsset({ scope: "custom-a", relativePath: "../../custom-b/secret.png" }, themesDir)).status).toBe(403);
     expect((await serveThemeAsset({ scope: "custom-a", relativePath: "../../../etc/passwd" }, themesDir)).status).toBe(403);
@@ -90,9 +125,12 @@ describe("目录与 MIME 口径", () => {
     expect(themeAssetMimeType("x.pdf")).toBeUndefined();
   });
 
-  it("体积上限：单文件 8MB / 单主题 32MB（比例刻意留出富余）", () => {
+  it("体积上限：图片字体单文件 8MB / 视频单文件 32MB / 单主题合计 64MB", () => {
     expect(THEME_ASSET_MAX_FILE_BYTES).toBe(8 * 1024 * 1024);
-    expect(THEME_ASSET_MAX_SCOPE_BYTES).toBe(THEME_ASSET_MAX_FILE_BYTES * 4);
+    expect(THEME_ASSET_MAX_VIDEO_BYTES).toBe(32 * 1024 * 1024);
+    expect(THEME_ASSET_MAX_SCOPE_BYTES).toBe(64 * 1024 * 1024);
+    expect(themeAssetMaxBytes("a.png")).toBe(THEME_ASSET_MAX_FILE_BYTES);
+    expect(themeAssetMaxBytes("loop.WEBM")).toBe(THEME_ASSET_MAX_VIDEO_BYTES);
   });
 });
 

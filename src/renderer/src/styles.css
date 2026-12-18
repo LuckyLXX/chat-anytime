@@ -4256,6 +4256,7 @@ html[data-theme-effective="dark"] .office-pptx-slide-card { box-shadow: 0 8px 28
 /* 主题装饰层在预览里的落点（公开主题 API 的 --pi-layer-* / --pi-overlay-*）：夹在壁纸（::before，z=0）与界面内容（z=2）之间，与真实外壳「壁纸之上、界面之下」的口径一致；overlay 画在界面之上。 */
 .theme-preview-pane > .theme-preview-layer { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .theme-preview-pane > .theme-preview-layer[data-layer-kind="overlay"] { z-index: 3; }
+.theme-preview-pane > .theme-preview-video { width: 100%; height: 100%; object-fit: cover; }
 .theme-preview-pane[data-theme-effective="dark"] { color-scheme: dark; }
 .theme-preview-pane-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); color: var(--text); background: var(--surface); }
 .theme-preview-pane-header strong { font-size: 10px; }.theme-preview-pane-header small { color: var(--text-muted); font-size: 8px; }
@@ -4562,9 +4563,13 @@ html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel 
 
 /* 主题装饰层（公开主题 API）：--pi-layer-* 画在壁纸之上、界面之下；
    --pi-overlay-* 画在界面之上、对话框/菜单之下。值是完整 background 简写，
-   由 var() 经 CSS 级联解析，主题可按明暗模式分别声明。 */
+   由 var() 经 CSS 级联解析，主题可按明暗模式分别声明。
+   --pi-video-* 是原生视频装饰层（硬件解码的循环 <video>，由 ThemeVideoLayer 挂载）：
+   与 layer 同层位（壁纸上、界面下），值里的第一个 url() 被用作 src；
+   动效关闭 / 解码失败时元素隐藏，露出底下静态 --chat-bg-image 壁纸作降级。 */
 .desktop-shell > .theme-layer { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
 .desktop-shell > .theme-layer[data-layer-kind="overlay"] { z-index: 45; }
+.desktop-shell > .theme-video { width: 100%; height: 100%; object-fit: cover; }
 
 @media (max-width: 760px) {
   /* 竖向堆叠：三行同样由 --preview-open 驱动（行数不变才能插值），面板贴底、

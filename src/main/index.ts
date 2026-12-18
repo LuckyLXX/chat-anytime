@@ -562,7 +562,7 @@ function registerPreviewFileProtocol(): void {
       });
     }
     const themeAsset = parseThemeAssetUrl(request.url);
-    if (themeAsset) return serveThemeAsset(themeAsset);
+    if (themeAsset) return serveThemeAsset(themeAsset, undefined, undefined, { rangeHeader: request.headers.get("range"), method: request.method });
     // host 是 theme 但解析不通过 = 穿越/绝对路径/非法编码：明确 403，不落回预览分支。
     if (isThemeAssetUrl(request.url)) return new Response("主题资产地址非法", { status: 403 });
     if (isDrawioAssetUrl(request.url)) {

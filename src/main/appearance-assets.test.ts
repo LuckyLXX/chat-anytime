@@ -143,6 +143,7 @@ describe("接线契约：两个下行通道都必须走投影", () => {
 
   it("资产协议与目录工作都在 shared/main 的主题资产模块（单一口径）", () => {
     expect(source).toContain("parseThemeAssetUrl(request.url)");
-    expect(source).toContain("serveThemeAsset(themeAsset)");
+    // Range/HEAD 透传给主题资产（--pi-video-* 的视频媒体栈靠 206 分段起播）。
+    expect(source).toMatch(/serveThemeAsset\(themeAsset, undefined, undefined, \{ rangeHeader: request\.headers\.get\("range"\), method: request\.method \}\)/u);
   });
 });

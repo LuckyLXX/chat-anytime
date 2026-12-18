@@ -10,6 +10,7 @@ import type {
 import { resolveThemeAssetUrls } from "../../shared/theme-assets";
 import { AgentAvatar } from "./components/AgentAvatar";
 import { RichContent } from "./components/RichContent";
+import { ThemeVideoLayer } from "./components/ThemeVideoLayer";
 import { ThemeStoreDialog } from "./components/ThemeStoreDialog";
 import { BUILTIN_THEMES, bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCssForPreview, themePreviewCss, themeWallpaperOpacity, wallpaperOpacityCss } from "./lib/theme-presets";
 import { customCssHasWallpaper, resolveEffectiveChatStyle } from "./lib/theme-runtime";
@@ -521,7 +522,9 @@ ${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
       <div className="theme-preview-modes">
         {panes.map((pane) => (
           <section className="theme-preview-pane theme-preview-scope" data-theme={pane.effective} data-theme-effective={pane.effective} data-theme-preset={appearance.themePreset} data-theme-custom="true" data-theme-wallpaper={hasWallpaper ? "true" : undefined} data-ui-chat-style={chatStyle} key={pane.id}>
-            {layers.map(({ kind, name }) => (
+            {layers.map(({ kind, name }) => kind === "video" ? (
+              <ThemeVideoLayer key={`${kind}:${name}`} name={name} revision={appearance.customCss} className="theme-preview-layer theme-preview-video" />
+            ) : (
               <div key={`${kind}:${name}`} className="theme-preview-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
             ))}
             <header className="theme-preview-pane-header"><strong>{pane.label}模式</strong><small>富内容输出</small></header>

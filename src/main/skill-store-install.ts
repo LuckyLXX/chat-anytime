@@ -22,7 +22,7 @@ import { storeSkillFileBytes } from "./skill-store-client.js";
 
 /** `/file` 接口的单文件硬限（超出返回 413）。含大文件的技能首版明确拒绝。 */
 export const SKILL_FILE_MAX_BYTES = 1024 * 1024;
-/** 合计体积上限（对齐 theme-assets 的单主题 32MB）。 */
+/** 合计体积上限（与主题资产同一量级的独立策略，不随 theme-assets 上限联动）。 */
 export const SKILL_TOTAL_MAX_BYTES = 32 * 1024 * 1024;
 /** 文件数上限。 */
 export const SKILL_FILE_COUNT_MAX = 200;
