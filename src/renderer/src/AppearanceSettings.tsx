@@ -509,6 +509,10 @@ ${panelOpacityCss(appearance.panelOpacity, ".theme-preview-scope[data-theme-cust
 ${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
   }, [appearance.themePreset, appearance.customCss, appearance.customThemes, appearance.customCssThemeId, appearance.wallpaperOpacity, appearance.bubbleOpacity, appearance.panelOpacity, appearance.tune?.chatStyle]);
   const layers = useMemo(() => collectThemeLayers(appearance.customCss), [appearance.customCss]);
+  const videoRevision = useMemo(
+    () => `${resolveActiveThemeAssetScope(appearance)}\0${appearance.themePreset}\0${appearance.customCss}`,
+    [appearance.customCss, appearance.customThemes, appearance.customCssThemeId, appearance.themePreset]
+  );
   const hasWallpaper = customCssHasWallpaper(appearance.customCss);
   const chatStyle = resolveEffectiveChatStyle(appearance);
   const panes = [
@@ -523,7 +527,7 @@ ${chatStyleOverrideCss(chatStyle, ".theme-preview-scope[data-theme-custom]")}`;
         {panes.map((pane) => (
           <section className="theme-preview-pane theme-preview-scope" data-theme={pane.effective} data-theme-effective={pane.effective} data-theme-preset={appearance.themePreset} data-theme-custom="true" data-theme-wallpaper={hasWallpaper ? "true" : undefined} data-ui-chat-style={chatStyle} key={pane.id}>
             {layers.map(({ kind, name }) => kind === "video" ? (
-              <ThemeVideoLayer key={`${kind}:${name}`} name={name} revision={appearance.customCss} className="theme-preview-layer theme-preview-video" />
+              <ThemeVideoLayer key={`${kind}:${name}`} name={name} revision={videoRevision} className="theme-preview-layer theme-preview-video" pauseWhenOffscreen />
             ) : (
               <div key={`${kind}:${name}`} className="theme-preview-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
             ))}

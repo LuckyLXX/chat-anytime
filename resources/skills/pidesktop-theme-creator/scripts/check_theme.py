@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Iterable
+from urllib.parse import urlsplit
 
 
 EXPECTED_VARIABLES = (
@@ -465,7 +466,7 @@ def check_layers(css: str) -> list[str]:
                     # 允许显式禁用（如亮色模式不用视频，降级到静态壁纸）。
                     if value.strip().lower() not in {"none", ""}:
                         errors.append(f"{name} 的值必须包含视频 url()（或显式 none 降级）")
-                elif not any(Path(u).suffix.lower() in VIDEO_ASSET_EXTS for u in urls):
+                elif Path(urlsplit(urls[0]).path).suffix.lower() not in VIDEO_ASSET_EXTS:
                     errors.append(f"{name} 的首个 url() 需指向应用可解码的视频（{', '.join(sorted(VIDEO_ASSET_EXTS))}）；当前：{urls[0]}")
     return errors
 

@@ -2002,6 +2002,10 @@ export function App(): ReactNode {
   // 选择集按当前视图过滤：会话被删/刷新后可能残留陈旧键，操作时必须只拿「还在列表里」的那些。
   const selectedPaths = useMemo(() => selectedPathsInView(selectedSessionPaths, sessionSummaries, sessionView, sessionViewOptions), [selectedSessionPaths, sessionSummaries, sessionView, sessionViewOptions]);
   const themeLayers = useMemo(() => collectThemeLayers(settings.appearance.customCss), [settings.appearance.customCss]);
+  const themeVideoRevision = useMemo(
+    () => `${resolveActiveThemeAssetScope(settings.appearance)}\0${settings.appearance.themePreset}\0${settings.appearance.customCss}`,
+    [settings.appearance.customCss, settings.appearance.customThemes, settings.appearance.customCssThemeId, settings.appearance.themePreset]
+  );
   const activePreviewTab = preview?.tabs.find((tab) => tab.id === preview.activeTabId);
 
   // Race-safe subscription: if the component unmounts before initialize()
@@ -3988,7 +3992,7 @@ export function App(): ReactNode {
   return (
     <div className={`desktop-shell${sidebarCollapsed ? " sidebar-collapsed" : ""}${personalModeActive ? " personal-mode-shell" : ""}`}>
       {themeLayers.map(({ kind, name }) => kind === "video" ? (
-        <ThemeVideoLayer key={`${kind}-${name}`} name={name} revision={settings.appearance.customCss} />
+        <ThemeVideoLayer key={`${kind}-${name}`} name={name} revision={themeVideoRevision} pauseWhenSettingsOpen />
       ) : (
         <div key={`${kind}-${name}`} className="theme-layer" data-theme-layer={name} data-layer-kind={kind} style={{ background: `var(--pi-${kind}-${name}, none)` }} />
       ))}
