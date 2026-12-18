@@ -148,35 +148,57 @@ function parseMultipartUpload(body, contentType, expectedExt = ".catapp") {
 /** 静态资产流式响应（支持 Range 请求以适配主题循环视频资产）。 */
 function streamAssetFile(req, res, asset) {
   const rangeHeader = String(req.headers.range ?? "").trim();
+  const total = Math.max(0, Number(asset.size) || 0);
   const baseHeaders = {
     "Content-Type": asset.mime,
     "Accept-Ranges": "bytes",
     "Cache-Control": "public, max-age=3600",
-    "Access-Control-Allow-Origin": "*"
+    "Access-Control-Allow-Origin": "*",
+    // 资产是上传主题里的任意文件（含可直接打开的同源 SVG 文档）：禁止嗅探并为 SVG 上沙箱，防脚本在商店同源执行。
+    "X-Content-Type-Options": "nosniff",
+    ...(asset.mime === "image/svg+xml" ? { "Content-Security-Policy": "default-src 'none'; sandbox" } : {})
   };
+
+  // 空文件直接结束：size=0 时 end=-1 会让 createReadStream 抛 ERR_OUT_OF_RANGE（写头后出错）
+  if (total === 0) {
+    baseHeaders["Content-Length"] = 0;
+    res.writeHead(200, baseHeaders);
+    res.end();
+    return;
+  }
+
   let start = 0;
-  let end = asset.size - 1;
+  let end = total - 1;
   let status = 200;
 
-  if (rangeHeader && /^bytes=/iu.test(rangeHeader) && asset.size > 0) {
+  if (rangeHeader && /^bytes=/iu.test(rangeHeader) && total > 0) {
     const [rawStart, rawEnd] = rangeHeader.replace(/^bytes=/iu, "").split("-", 2);
-    const parsedStart = rawStart ? Number(rawStart) : 0;
-    const parsedEnd = rawEnd ? Number(rawEnd) : asset.size - 1;
+    let parsedStart;
+    let parsedEnd;
+    if (!rawStart && rawEnd) {
+      // 后缀式 Range（bytes=-N 取末尾 N 字节）
+      const suffix = Number(rawEnd);
+      parsedStart = Number.isInteger(suffix) && suffix > 0 ? Math.max(0, total - suffix) : -1;
+      parsedEnd = total - 1;
+    } else {
+      parsedStart = rawStart ? Number(rawStart) : 0;
+      parsedEnd = rawEnd ? Number(rawEnd) : total - 1;
+    }
     if (
       Number.isInteger(parsedStart) &&
       Number.isInteger(parsedEnd) &&
       parsedStart >= 0 &&
       parsedStart <= parsedEnd &&
-      parsedEnd < asset.size
+      parsedEnd < total
     ) {
       start = parsedStart;
       end = parsedEnd;
       status = 206;
-      baseHeaders["Content-Range"] = `bytes ${start}-${end}/${asset.size}`;
+      baseHeaders["Content-Range"] = `bytes ${start}-${end}/${total}`;
     }
   }
 
-  baseHeaders["Content-Length"] = Math.max(0, end - start + 1);
+  baseHeaders["Content-Length"] = end - start + 1;
   res.writeHead(status, baseHeaders);
   if ((req.method ?? "GET").toUpperCase() === "HEAD") {
     res.end();
@@ -576,6 +598,11 @@ export function createMarketServer(options = {}) {
 
       sendError(res, 404, "NOT_FOUND", `未知接口：${method} ${pathname}`);
     } catch (error) {
+      // 响应头已发出后出错（如流中途失败）：不能再改状态码，直接断开连接，避免二次 writeHead 抛错打崩进程。
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
       const status = typeof error?.status === "number" ? error.status : 400;
       const message = error instanceof Error ? error.message : String(error);
       sendError(res, status, status === 409 ? "CONFLICT" : status === 413 ? "PAYLOAD_TOO_LARGE" : "BAD_REQUEST", message);
@@ -583,7 +610,17 @@ export function createMarketServer(options = {}) {
   };
 
   const server = createServer((req, res) => {
-    void handler(req, res);
+    handler(req, res).catch(() => {
+      // 兵兵保险：handler 已自行 try/catch，此处只兵意外异步异常，绝不把未处理拒绝留给进程。
+      if (res.headersSent) res.destroy();
+      else {
+        try {
+          sendError(res, 500, "INTERNAL_ERROR", "服务内部错误");
+        } catch {
+          res.destroy();
+        }
+      }
+    });
   });
   server.requestTimeout = 60_000;
   server.headersTimeout = 15_000;

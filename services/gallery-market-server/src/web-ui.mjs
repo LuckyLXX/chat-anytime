@@ -494,9 +494,19 @@ export function renderThemeStoreWebHtml({ themeStoreName, requiresToken, maxPack
       side.style.background = p.sidebar;
       side.style.color = p.text;
       side.style.borderColor = p.border;
-      side.innerHTML = '<div style="font-weight:700;font-size:12px;">ChatAnyTime</div>'
-        + '<div style="padding:6px 8px;border-radius:7px;font-size:11px;background:' + p.accent + ';color:#fff;">当前对话</div>'
-        + '<div style="font-size:11px;color:' + p.textMuted + ';">主题预览（' + (previewMode === "dark" ? "深色" : "浅色") + '）</div>';
+      // 色板来自上传主题的 CSS，必须走 DOM 属性赋值而非 innerHTML 拼接（防存储型 XSS）
+      const sideTitle = document.createElement("div");
+      sideTitle.style.cssText = "font-weight:700;font-size:12px;";
+      sideTitle.textContent = "ChatAnyTime";
+      const sideItem = document.createElement("div");
+      sideItem.style.cssText = "padding:6px 8px;border-radius:7px;font-size:11px;color:#fff;";
+      sideItem.style.background = p.accent;
+      sideItem.textContent = "当前对话";
+      const sideNote = document.createElement("div");
+      sideNote.style.cssText = "font-size:11px;";
+      sideNote.style.color = p.textMuted;
+      sideNote.textContent = "主题预览（" + (previewMode === "dark" ? "深色" : "浅色") + "）";
+      side.append(sideTitle, sideItem, sideNote);
       const main = document.createElement("div");
       main.className = "preview-stage-main";
       main.style.backgroundColor = p.surface;
@@ -505,10 +515,16 @@ export function renderThemeStoreWebHtml({ themeStoreName, requiresToken, maxPack
       const msgs = document.createElement("div");
       msgs.style.cssText = "display:grid;gap:10px;";
       const u = document.createElement("div");
-      u.style.cssText = "justify-self:end;max-width:72%;padding:9px 12px;border-radius:12px 12px 4px 12px;font-size:12px;border:1px solid " + p.userBubbleBorder + ";background:" + p.userBubble + ";color:" + p.textOnUserBubble + ";";
+      u.style.cssText = "justify-self:end;max-width:72%;padding:9px 12px;border-radius:12px 12px 4px 12px;font-size:12px;border:1px solid;";
+      u.style.borderColor = p.userBubbleBorder;
+      u.style.background = p.userBubble;
+      u.style.color = p.textOnUserBubble;
       u.textContent = "帮我看看这套主题的浅色与深色壁纸效果";
       const a = document.createElement("div");
-      a.style.cssText = "justify-self:start;max-width:78%;padding:9px 12px;border-radius:12px 12px 12px 4px;font-size:12px;border:1px solid " + p.aiBubbleBorder + ";background:" + p.aiBubble + ";color:" + p.text + ";";
+      a.style.cssText = "justify-self:start;max-width:78%;padding:9px 12px;border-radius:12px 12px 12px 4px;font-size:12px;border:1px solid;";
+      a.style.borderColor = p.aiBubbleBorder;
+      a.style.background = p.aiBubble;
+      a.style.color = p.text;
       a.textContent = "已应用主题配色、壁纸与气泡样式，在桌面端可一键安装并实时预览整窗效果。";
       msgs.append(u, a);
       main.appendChild(msgs);
@@ -576,9 +592,32 @@ export function renderThemeStoreWebHtml({ themeStoreName, requiresToken, maxPack
           const strip = document.createElement("div");
           strip.className = "bubble-strip";
           strip.style.backgroundColor = p.surface || (m === "dark" ? "#111114" : "#ffffff");
-          strip.innerHTML =
-            '<div class="b-user" style="background:' + (p.userBubble || "#1e1f26") + ';border-color:' + (p.userBubbleBorder || "transparent") + ';"><i style="background:' + (p.textOnUserBubble || "#fff") + ';opacity:.78;"></i></div>' +
-            '<div class="b-ai-row"><span class="b-avatar" style="background:' + (p.accent || "#38bdf8") + ';"></span><div class="b-ai" style="background:' + (p.aiBubble || "#111114") + ';border-color:' + (p.aiBubbleBorder || "transparent") + ';"><i style="background:' + (p.text || "#fff") + ';opacity:.8;"></i><i style="background:' + (p.textMuted || "#94a3b8") + ';opacity:.65;"></i></div></div>';
+          const stripUser = document.createElement("div");
+          stripUser.className = "b-user";
+          stripUser.style.background = p.userBubble || "#1e1f26";
+          stripUser.style.borderColor = p.userBubbleBorder || "transparent";
+          const stripUserLine = document.createElement("i");
+          stripUserLine.style.background = p.textOnUserBubble || "#fff";
+          stripUserLine.style.opacity = ".78";
+          stripUser.appendChild(stripUserLine);
+          const stripAiRow = document.createElement("div");
+          stripAiRow.className = "b-ai-row";
+          const stripAvatar = document.createElement("span");
+          stripAvatar.className = "b-avatar";
+          stripAvatar.style.background = p.accent || "#38bdf8";
+          const stripAi = document.createElement("div");
+          stripAi.className = "b-ai";
+          stripAi.style.background = p.aiBubble || "#111114";
+          stripAi.style.borderColor = p.aiBubbleBorder || "transparent";
+          const stripAiLine1 = document.createElement("i");
+          stripAiLine1.style.background = p.text || "#fff";
+          stripAiLine1.style.opacity = ".8";
+          const stripAiLine2 = document.createElement("i");
+          stripAiLine2.style.background = p.textMuted || "#94a3b8";
+          stripAiLine2.style.opacity = ".65";
+          stripAi.append(stripAiLine1, stripAiLine2);
+          stripAiRow.append(stripAvatar, stripAi);
+          strip.append(stripUser, stripAiRow);
           bPair.appendChild(strip);
         }
         card.append(wpPair, bPair);

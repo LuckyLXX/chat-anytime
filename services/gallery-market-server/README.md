@@ -49,7 +49,7 @@ PORT=8788 MARKET_NAME="团队作品市场" UPLOAD_TOKEN="your-secret" npm start
 | `THEME_STORE_NAME` | 由 `MARKET_NAME` 自动推导 | 主题商店显示名称（默认把「作品市场」替换为「主题商店」） |
 | `UPLOAD_TOKEN` | 空（开放上传） | 设置后，作品与主题的 `POST` / `DELETE` 接口须带 `Authorization: Bearer <token>` |
 | `BASE_PATH` | 空 | 挂在 Nginx 子路径下时填写，如 `/works` |
-| `MAX_PACKAGE_BYTES` | `52428800` (50MB) | 单个 `.catapp` 包及解压后体积上限 |
+| `MAX_PACKAGE_BYTES` | `52428800` (50MB) | 单个 `.catapp` 包及解压后体积上限；主题包（`.cattheme`）另有 64MB 下限（`MAX_PACKAGE_BYTES` 调小于 64MB 时主题仍按 64MB 收取） |
 
 ---
 

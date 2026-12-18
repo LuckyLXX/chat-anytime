@@ -1546,6 +1546,7 @@ function handleThemeMarketCommand(command: RuntimeCommand): boolean {
                 assetCount: installed.assetCount,
                 bytes: installed.bytes,
                 updatedExisting: Boolean(existing),
+                applied: Boolean(command.applyImmediately),
                 market: marketMeta
               }
             }

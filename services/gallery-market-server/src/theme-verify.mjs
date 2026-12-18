@@ -55,6 +55,19 @@ export const THEME_ASSET_MIME = {
 const CSS_URL_PATTERN = /url\(\s*(['"]?)([^'")]+)\1\s*\)/giu;
 const EXTERNAL_REF_PATTERN = /^(?:data:|https?:|file:|blob:|pidesktop-file:|var\(|#)/iu;
 
+/**
+ * 色板取值白名单：只接受 CSS 颜色字面量（#hex / 颜色函数 / 颜色关键字）。
+ * 主题 CSS 来自上传者，未经白名单的变量值会把任意字符串（含 HTML 片段）原样带进服务端下发的
+ * `palette`，进而被 Web 门户或客户端拼进属性/样式（存储型 XSS 面），因此一律在此收口。
+ */
+const PALETTE_COLOR_PATTERN = /^(?:#[0-9a-f]{3,8}|[a-z]{3,24}|(?:rgb|rgba|hsl|hsla|oklch|oklab|lab|lch|color|color-mix|light-dark)\([\s0-9a-z#%.,/()+-]{0,120}\))$/iu;
+
+function sanitizePaletteColor(value) {
+  const text = String(value ?? "").trim();
+  if (!text || text.length > 140) return undefined;
+  return PALETTE_COLOR_PATTERN.test(text) ? text : undefined;
+}
+
 const DEFAULT_LIGHT_VARS = {
   "--surface": "#ffffff",
   "--surface-muted": "#f4f4f5",
@@ -258,7 +271,9 @@ export function extractThemeMetadata(css, availableAssets = new Set()) {
     const pick = (...tokens) => {
       for (const token of tokens) {
         const value = resolveVar(token, merged);
-        if (value && value !== "none" && value !== "transparent") return value;
+        if (!value || value === "none" || value === "transparent") continue;
+        const safe = sanitizePaletteColor(value);
+        if (safe) return safe;
       }
       return base[tokens[tokens.length - 1]] ?? "#888888";
     };

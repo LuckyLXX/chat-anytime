@@ -179,6 +179,9 @@ export function ThemeMarketPublishDialog({
 
   const slugValid = mode === "local" ? Boolean(normalizeThemeSlug(slug)) : (!slug.trim() || Boolean(normalizeThemeSlug(slug)));
   const versionValid = mode === "local" ? Boolean(normalizeThemeVersion(version)) : (!version.trim() || Boolean(normalizeThemeVersion(version)));
+  // 标准 .cattheme 包（带 pidesktop-theme.json）以包内清单为准，服务端不会应用表单里的元数据覆盖
+  const isCanonicalPack = mode === "package" && sourceKind === "file" && /\.cattheme$/iu.test(sourcePath.trim());
+  const metaOverrideLabel = isCanonicalPack ? "（以包内清单为准）" : mode === "package" ? "（可选覆盖）" : " *";
   const canSubmit = !submitting
     && canSubmitTarget
     && slugValid
@@ -237,7 +240,7 @@ export function ThemeMarketPublishDialog({
       return;
     }
 
-    const partialMeta = {
+    const partialMeta = isCanonicalPack ? {} : {
       ...(slug.trim() ? { slug: normalizeThemeSlug(slug) } : {}),
       ...(version.trim() ? { version: normalizeThemeVersion(version) } : {}),
       ...(name.trim() ? { name: name.trim() } : {}),
@@ -411,29 +414,32 @@ export function ThemeMarketPublishDialog({
           {/* 元数据表单（与作品包弹窗同款 2 列网格） */}
           <div className="theme-market-form-grid">
             <div className="field">
-              <label htmlFor="theme-pub-name">主题名称{mode === "package" ? "（可选覆盖）" : " *"}</label>
+              <label htmlFor="theme-pub-name">主题名称{metaOverrideLabel}</label>
               <input
                 id="theme-pub-name"
                 value={name}
+                disabled={isCanonicalPack}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={mode === "package" ? "留空自动读取 Theme Name" : "例如 霜焰 · Frost Ember"}
               />
             </div>
             <div className="field">
-              <label htmlFor="theme-pub-slug">主题标识（slug）{mode === "package" ? "（可选覆盖）" : " *"}</label>
+              <label htmlFor="theme-pub-slug">主题标识（slug）{metaOverrideLabel}</label>
               <input
                 id="theme-pub-slug"
                 value={slug}
+                disabled={isCanonicalPack}
                 onChange={(e) => setSlug(e.target.value)}
                 placeholder="仅小写字母、数字、连字符，如 frost-ember"
               />
               {!slugValid && <small className="theme-market-field-err">仅允许小写字母、数字、点、下划线和连字符</small>}
             </div>
             <div className="field">
-              <label htmlFor="theme-pub-version">版本号（x.y.z）{mode === "package" ? "（可选）" : " *"}</label>
+              <label htmlFor="theme-pub-version">版本号（x.y.z）{isCanonicalPack ? "（以包内清单为准）" : mode === "package" ? "（可选）" : " *"}</label>
               <input
                 id="theme-pub-version"
                 value={version}
+                disabled={isCanonicalPack}
                 onChange={(e) => setVersion(e.target.value)}
                 placeholder="1.0.0"
               />
@@ -444,17 +450,22 @@ export function ThemeMarketPublishDialog({
               <input
                 id="theme-pub-author"
                 value={author}
+                disabled={isCanonicalPack}
                 onChange={(e) => setAuthor(e.target.value)}
                 placeholder="作者署名"
               />
             </div>
           </div>
+          {isCanonicalPack && (
+            <p className="gallery-package-hint">标准 `.cattheme` 包含 `pidesktop-theme.json` 清单，名称 / 标识 / 版本 / 作者 / 简介 / 标签以包内清单为准（更新日志、README 与口令照常生效）。</p>
+          )}
 
           <div className="field">
             <label htmlFor="theme-pub-desc">简介（可选）</label>
             <input
               id="theme-pub-desc"
               value={description}
+              disabled={isCanonicalPack}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="一句话介绍主题风格与壁纸特点"
             />
@@ -466,6 +477,7 @@ export function ThemeMarketPublishDialog({
               <input
                 id="theme-pub-tags"
                 value={tagsText}
+                disabled={isCanonicalPack}
                 onChange={(e) => setTagsText(e.target.value)}
                 placeholder="双模式, 壁纸, 磨砂"
               />

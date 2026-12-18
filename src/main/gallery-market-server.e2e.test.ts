@@ -426,4 +426,66 @@ describe("自托管作品市场服务端 ↔ 桌面端真实 HTTP 端到端闭�
     const listAfter = await themeMarketList(themeStoreUrl, { sortBy: "updated_at", order: "desc", page: 1, pageSize: 24 });
     expect(listAfter.total).toBe(1);
   });
+
+  it("主题商店安全回归：恶意色板值白名单清洗、空字节资产不崩服务、原型链键名 404、后缀 Range 与安全响应头", async () => {
+    const { baseUrl } = await startTestMarket({ uploadToken: "", marketName: "安全回归市场" });
+    const themeStoreUrl = `${baseUrl}/themes`;
+
+    // 1. 上传一个「色板里塞 HTML/表达式」的原始主题目录 zip：服务端必须把色板值洗成合法颜色
+    const evilZip = new JSZip();
+    evilZip.file("evil/theme.css", [
+      "/* Theme Name: 安全回归 */",
+      ":root {",
+      '  --chat-bg-image: url("wallpaper.png");',
+      '  --surface: "><img src=x onerror=alert(1)>;',
+      "  --accent: expression(alert(1));",
+      "  --text: #123456;",
+      "}",
+      ".extra { background-image: url(\"empty.png\"); }"
+    ].join("\n"));
+    evilZip.file("evil/wallpaper.png", Buffer.from("0123456789"));
+    evilZip.file("evil/empty.png", Buffer.alloc(0));
+    const evilZipBytes = await evilZip.generateAsync({ type: "nodebuffer" });
+    const fd = new FormData();
+    fd.append("file", new Blob([new Uint8Array(evilZipBytes)], { type: "application/zip" }), "evil.zip");
+    fd.append("slug", "safe-regression");
+    fd.append("version", "1.0.0");
+    fd.append("name", "安全回归");
+    const uploadRes = await fetch(`${baseUrl}/api/v1/themes`, { method: "POST", body: fd });
+    expect(uploadRes.status).toBe(201);
+
+    const detail = await themeMarketDetail(themeStoreUrl, "safe-regression", "1.0.0");
+    const light = detail.palette!.light;
+    expect(light.text).toBe("#123456");
+    expect(light.surface).not.toContain("<");
+    expect(light.surface).toMatch(/^#[0-9a-f]{3,8}$/iu);
+    expect(light.accent).not.toContain("expression");
+    expect(light.accent).toMatch(/^#[0-9a-f]{3,8}$/iu);
+    expect(JSON.stringify(detail.palette)).not.toContain("<img");
+    // Web 门户脚本不得再把色板值拼进 innerHTML（改走 DOM 属性赋值，防存储型 XSS）
+    const portalHtml = await (await fetch(themeStoreUrl)).text();
+    expect(portalHtml).not.toContain("side.innerHTML");
+    expect(portalHtml).not.toContain("strip.innerHTML");
+
+    // 2. 0 字节资产（manifest 合法且 sha256 匹配）直出不能把服务打崩，后续请求照常
+    const emptyResp = await fetch(`${baseUrl}/api/v1/themes/safe-regression/assets/empty.png`);
+    expect(emptyResp.status).toBe(200);
+    expect(emptyResp.headers.get("content-length")).toBe("0");
+    expect((await emptyResp.arrayBuffer()).byteLength).toBe(0);
+    const pingAfter = await themeMarketPing(themeStoreUrl);
+    expect(pingAfter.themeCount).toBe(1);
+
+    // 3. 原型链上的继承键名不能当主题命中
+    expect((await fetch(`${baseUrl}/api/v1/themes/constructor`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/api/v1/themes/constructor`, { method: "DELETE" })).status).toBe(404);
+
+    // 4. 后缀式 Range（bytes=-3）与资产安全响应头
+    const wifiResp = await fetch(`${baseUrl}/api/v1/themes/safe-regression/assets/wallpaper.png`, {
+      headers: { Range: "bytes=-3" }
+    });
+    expect(wifiResp.status).toBe(206);
+    expect(wifiResp.headers.get("content-range")).toBe("bytes 7-9/10");
+    expect(wifiResp.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(await wifiResp.text()).toBe("789");
+  });
 });

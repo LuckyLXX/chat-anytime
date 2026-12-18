@@ -1336,6 +1336,57 @@ describe("主题商店状态归约（applyThemeMarketMessage）", () => {
     expect(switched.themeMarketSource?.config?.baseUrl).toBe("http://new.local/themes");
     expect(switched.themeMarket?.listThemes).toEqual([]);
   });
+
+  it("安装成功回执把新主题合入渲染端 customThemes（弹窗已关 / 请求过期也要合并），主进程已应用时同步生效主题", () => {
+    const baseSettings = structuredClone(useDesktopStore.getState().settings);
+    const settings = {
+      ...baseSettings,
+      appearance: {
+        ...baseSettings.appearance,
+        customCss: "old-css",
+        customCssThemeId: "custom-old",
+        customThemes: [{ id: "custom-old", name: "旧主题", css: ":root{}" }]
+      }
+    };
+    const baseState = {
+      settings,
+      themeMarket: { ...EMPTY_THEME_MARKET_STATE, installRequestId: "req-new", installingSlug: "frost" },
+      themeMarketSource: { saving: false }
+    };
+    const outcome = {
+      themeId: "custom-new",
+      name: "霜焰",
+      css: ":root{--accent:#fff}",
+      slug: "frost",
+      version: "1.0.0",
+      assetCount: 2,
+      bytes: 1234,
+      updatedExisting: false,
+      applied: true,
+      market: { slug: "frost", version: "1.0.0", marketBaseUrl: "http://m.local/themes" }
+    };
+
+    // 过期 requestId：不动浏览态，但 customThemes 与主进程已生效的主题仍要合并到渲染端设置
+    const stale = applyThemeMarketMessage(baseState, { kind: "install", requestId: "req-old", ok: true, outcome });
+    expect(stale.themeMarket).toBeUndefined();
+    expect(stale.settings?.appearance.customThemes.map((item) => item.id)).toEqual(["custom-old", "custom-new"]);
+    expect(stale.settings?.appearance.customCss).toBe(":root{--accent:#fff}");
+    expect(stale.settings?.appearance.customCssThemeId).toBe("custom-new");
+
+    // 未要求立即应用（applied=false）：只新增主题池，不动当前生效主题
+    const previewOnly = applyThemeMarketMessage(baseState, { kind: "install", requestId: "req-old", ok: true, outcome: { ...outcome, applied: false } });
+    expect(previewOnly.settings?.appearance.customCss).toBe("old-css");
+    expect(previewOnly.settings?.appearance.customThemes).toHaveLength(2);
+
+    // 当前请求成功：同步浏览态，重复合并不产生重复条目
+    const fresh = applyThemeMarketMessage(
+      { ...baseState, settings: stale.settings! },
+      { kind: "install", requestId: "req-new", ok: true, outcome }
+    );
+    expect(fresh.themeMarket?.installingSlug).toBeUndefined();
+    expect(fresh.themeMarket?.installEvent?.ok).toBe(true);
+    expect(fresh.settings?.appearance.customThemes.map((item) => item.id)).toEqual(["custom-old", "custom-new"]);
+  });
 });
 
 describe("automationTranscripts 有界缓存", () => {

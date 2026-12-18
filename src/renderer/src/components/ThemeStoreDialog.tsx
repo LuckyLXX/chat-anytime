@@ -101,7 +101,6 @@ export function ThemeStoreDialog({
       setLoadingPreviewSlug(undefined);
       setPublishTarget(undefined);
       pendingPreviewRef.current = undefined;
-      pendingInstallRef.current = undefined;
       setActiveTab("all");
     } else {
       entryAppearanceRef.current = undefined;
@@ -174,21 +173,27 @@ export function ThemeStoreDialog({
     setApplyError(undefined);
   }, [marketDetailTheme, marketDetailError, marketDetailReqId]);
 
-  // 接收在线主题安装结果：同步到本地 customThemes、推进入口基线中的主题池，并按需直接应用关闭
+  // 接收在线主题安装结果：同步入口快照与本地预览，并按需直接应用关闭。
+  // 安装是异步下载，用户可能在途中关掉弹窗：pendingInstallRef 不随开关清空、回执也不因 open=false 丢弃
+  //（渲染端 settings 的 customThemes 合入由 store 归约统一完成，与弹窗开关无关）。
   useEffect(() => {
-    if (!open || !marketInstallEvent || marketInstallEvent.requestId === consumedInstallRef.current) return;
+    const event = marketInstallEvent;
+    if (!event || event.requestId === consumedInstallRef.current) return;
     const pending = pendingInstallRef.current;
-    if (!pending || pending.requestId !== marketInstallEvent.requestId) return;
-    consumedInstallRef.current = marketInstallEvent.requestId;
+    if (!pending || pending.requestId !== event.requestId) return;
+    consumedInstallRef.current = event.requestId;
     pendingInstallRef.current = undefined;
 
-    if (!marketInstallEvent.ok) {
-      setApplying(false);
-      setApplyError(marketInstallEvent.error);
+    if (!event.ok) {
+      if (open) {
+        setApplying(false);
+        setApplyError(event.error);
+      }
       return;
     }
+    if (!open) return;
 
-    const { outcome } = marketInstallEvent;
+    const { outcome } = event;
     const nextEntry: CustomThemeDefinition = {
       id: outcome.themeId,
       name: outcome.name,
@@ -201,17 +206,6 @@ export function ThemeStoreDialog({
         : [...list, nextEntry]
     );
 
-    const live = useDesktopStore.getState().settings;
-    const nextCustomThemes = upsertTheme(live.appearance.customThemes);
-    const nextAppearance: AppearanceSettingsValue = {
-      ...live.appearance,
-      customThemes: nextCustomThemes,
-      customCss: outcome.css,
-      customCssThemeId: outcome.themeId
-    };
-    const nextSettings: DesktopSettings = { ...live, appearance: nextAppearance };
-    useDesktopStore.setState({ settings: nextSettings });
-
     // 同步入口快照中的 customThemes，保证即便后续点「取消」也不会把刚安装的主题回滚丢掉
     if (entryAppearanceRef.current) {
       const updatedEntry: AppearanceSettingsValue = {
@@ -222,6 +216,16 @@ export function ThemeStoreDialog({
       entryAppearanceRef.current = updatedEntry;
       setEntryAppearance(updatedEntry);
     }
+
+    const live = useDesktopStore.getState().settings;
+    const nextAppearance: AppearanceSettingsValue = {
+      ...live.appearance,
+      customThemes: upsertTheme(live.appearance.customThemes),
+      customCss: outcome.css,
+      customCssThemeId: outcome.themeId
+    };
+    const nextSettings: DesktopSettings = { ...live, appearance: nextAppearance };
+    useDesktopStore.setState({ settings: nextSettings });
 
     setOnlinePreview(undefined);
     setThemeImportError(undefined);

@@ -132,6 +132,8 @@ export interface ThemeMarketInstallOutcome {
   assetCount: number;
   bytes: number;
   updatedExisting: boolean;
+  /** 主进程是否已把它写为当前生效主题（命令带 applyImmediately）。 */
+  applied: boolean;
   market: CustomThemeMarketMeta;
 }
 

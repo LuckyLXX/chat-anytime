@@ -12,6 +12,7 @@ import type {
   CheckpointRollbackResult,
   ContextInspection,
   CustomProviderModel,
+  CustomThemeDefinition,
   DesktopSettings,
   GalleryApp,
   GalleryImportInspectResult,
@@ -761,9 +762,9 @@ export const EMPTY_THEME_MARKET_STATE: ThemeMarketState = {
 
 /** 主题商店结果归约纯函数（按 requestId 丢弃过期结果）。 */
 export function applyThemeMarketMessage(
-  state: Pick<DesktopState, "themeMarket" | "themeMarketSource">,
+  state: Pick<DesktopState, "themeMarket" | "themeMarketSource"> & { settings?: DesktopSettings },
   result: ThemeMarketResult
-): Partial<Pick<DesktopState, "themeMarket" | "themeMarketSource">> {
+): Partial<Pick<DesktopState, "themeMarket" | "themeMarketSource" | "settings">> {
   if (result.kind === "source") {
     if (!result.ok) {
       return { themeMarketSource: { ...state.themeMarketSource, saving: false, error: result.error } };
@@ -822,8 +823,8 @@ export function applyThemeMarketMessage(
     };
   }
   if (result.kind === "install") {
-    if (state.themeMarket.installRequestId && result.requestId !== state.themeMarket.installRequestId) return {};
     if (!result.ok) {
+      if (state.themeMarket.installRequestId && result.requestId !== state.themeMarket.installRequestId) return {};
       return {
         themeMarket: {
           ...state.themeMarket,
@@ -833,13 +834,41 @@ export function applyThemeMarketMessage(
         }
       };
     }
+    // 安装成功的主题已由主进程落盘并写入 customThemes：即使回执属于过期请求或弹窗已关闭，
+    // 也必须把新条目合入渲染端设置；否则下一次「应用 / 保存外观」会提交旧列表，使主进程把刚装的主题抹掉。
+    const outcome = result.outcome;
+    const nextEntry: CustomThemeDefinition = {
+      id: outcome.themeId,
+      name: outcome.name,
+      css: outcome.css,
+      market: outcome.market
+    };
+    let settingsPatch: Partial<Pick<DesktopState, "settings">> = {};
+    if (state.settings) {
+      const current = state.settings.appearance.customThemes;
+      const customThemes = current.some((item) => item.id === outcome.themeId)
+        ? current.map((item) => (item.id === outcome.themeId ? nextEntry : item))
+        : [...current, nextEntry];
+      settingsPatch = {
+        settings: {
+          ...state.settings,
+          appearance: {
+            ...state.settings.appearance,
+            customThemes,
+            ...(outcome.applied ? { customCss: outcome.css, customCssThemeId: outcome.themeId } : {})
+          }
+        }
+      };
+    }
+    if (state.themeMarket.installRequestId && result.requestId !== state.themeMarket.installRequestId) return settingsPatch;
     return {
       themeMarket: {
         ...state.themeMarket,
         installingSlug: undefined,
         installError: undefined,
         installEvent: { ...result, at: Date.now() }
-      }
+      },
+      ...settingsPatch
     };
   }
   if (result.kind === "publish") {

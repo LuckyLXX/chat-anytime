@@ -251,7 +251,8 @@ export function ThemeMarketPane({
     if (source.config) {
       setUrlInput(source.config.baseUrl);
       setNameInput(source.config.name ?? "");
-      if (!prevConfigRef.current || prevConfigRef.current.baseUrl !== source.config.baseUrl) {
+      // 保存成功会换一个新的 config 对象：按对象身份判断，同名/同地址再次保存也能退出连接表单
+      if (!prevConfigRef.current || prevConfigRef.current !== source.config) {
         setEditingSource(false);
       }
     } else {

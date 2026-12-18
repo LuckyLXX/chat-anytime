@@ -67,6 +67,12 @@ export class ThemeStore {
     return Object.keys(this.db.themes).length;
   }
 
+  /** 只读自有属性：slug 允许 `constructor` / `toString` 等标识符，直接下标会命中 Object.prototype。 */
+  #themeEntry(slug) {
+    if (!slug || !Object.prototype.hasOwnProperty.call(this.db.themes, slug)) return undefined;
+    return this.db.themes[slug];
+  }
+
   /** 按关键词、模式（all/dual/light/dark）、壁纸、标签、排序与分页检索主题。 */
   list(query = {}) {
     const keyword = String(query.keyword ?? "").trim().toLowerCase();
@@ -110,7 +116,7 @@ export class ThemeStore {
   getDetail(rawSlug, requestedVersion) {
     const slug = normalizeSlug(rawSlug);
     if (!slug) return undefined;
-    const theme = this.db.themes[slug];
+    const theme = this.#themeEntry(slug);
     if (!theme) return undefined;
     const versions = [...(theme.versions ?? [])].sort((a, b) => compareSemver(b.version, a.version));
     const activeVersion = requestedVersion ? versions.find((v) => v.version === requestedVersion) : versions[0];
@@ -147,7 +153,7 @@ export class ThemeStore {
     const slug = normalizeSlug(rawSlug);
     const rel = normalizeThemeAssetPath(rawRelPath);
     if (!slug || !rel) return undefined;
-    const theme = this.db.themes[slug];
+    const theme = this.#themeEntry(slug);
     if (!theme) return undefined;
     const ext = extname(rel).toLowerCase();
     const mime = THEME_ASSET_MIME[ext];
@@ -169,7 +175,7 @@ export class ThemeStore {
   openPackageDownload(rawSlug, rawVersion) {
     const slug = normalizeSlug(rawSlug);
     if (!slug) return undefined;
-    const theme = this.db.themes[slug];
+    const theme = this.#themeEntry(slug);
     if (!theme) return undefined;
     const targetVersion = rawVersion ? normalizeVersion(rawVersion) : theme.version;
     if (!targetVersion) return undefined;
@@ -201,7 +207,7 @@ export class ThemeStore {
     const version = manifest.version;
     const now = Date.now();
 
-    const existing = this.db.themes[slug];
+    const existing = this.#themeEntry(slug);
     const existingVersions = existing ? [...(existing.versions ?? [])] : [];
     const existingVerIdx = existingVersions.findIndex((item) => item.version === version);
     if (existingVerIdx >= 0 && !overwrite) {
@@ -293,7 +299,7 @@ export class ThemeStore {
   remove(rawSlug, rawVersion) {
     const slug = normalizeSlug(rawSlug);
     if (!slug) return { removed: false };
-    const theme = this.db.themes[slug];
+    const theme = this.#themeEntry(slug);
     if (!theme) return { removed: false };
 
     if (rawVersion) {
