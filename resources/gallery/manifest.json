@@ -3,7 +3,7 @@
     {
       "id": "builtin-chatanytime-docs",
       "title": "ChatAnyTime 使用手册",
-      "description": "随软件内置的完整产品说明文档（v3.5.1）：5 分钟快速开始、全模块使用指南（含作品市场、Webhook 审查、离线运行环境、自动压缩与 SSH/桌面控制）、配置目录地图与常见问题。",
+      "description": "随软件内置的完整产品说明文档（v3.6.0）：5 分钟快速开始、全模块使用指南（含作品市场、Webhook 审查、离线运行环境、自动压缩与 SSH/桌面控制）、配置目录地图与常见问题。",
       "kind": "panel",
       "dir": "chatanytime-docs",
       "entry": "index.html",
