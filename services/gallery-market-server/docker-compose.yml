@@ -7,7 +7,8 @@ services:
       - "8788:8788"
     environment:
       MARKET_NAME: "团队作品市场"
-      # 设置后，上传与下架需要携带 Bearer Token；留空则内网开放上传
+      THEME_STORE_NAME: "团队主题商店"
+      # 设置后，作品与主题的上传/下架均需要携带 Bearer Token；留空则内网开放上传
       UPLOAD_TOKEN: ""
       # 可选：挂载在反向代理子路径下（如 /works）
       BASE_PATH: ""
