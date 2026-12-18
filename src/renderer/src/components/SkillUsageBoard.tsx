@@ -1,6 +1,6 @@
 import { BarChart3, History, PowerOff, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { resourceScopeLabels } from "../../../shared/locale";
+import { resourceScopeLabels, skillScopeLabel } from "../../../shared/locale";
 import type { SkillSummary, SkillUsageEntry, SkillUsageStats } from "../../../shared/protocol";
 import { formatDayLabel, formatLastUsed, todayLocalDate } from "../lib/usage-format";
 
@@ -12,6 +12,7 @@ interface SkillUsageBoardProps {
   agents: ReadonlyArray<{ id: string; name: string }>;
   controlsBusy: boolean;
   skills: readonly SkillSummary[];
+  activeWorkspace?: string;
   onChangeDays(days: number): void;
   onChangeAgent(agentId: string): void;
   onRefresh(): void;
@@ -57,6 +58,7 @@ export function SkillUsageBoard({
   agents,
   controlsBusy,
   skills,
+  activeWorkspace,
   onChangeDays,
   onChangeAgent,
   onRefresh,
@@ -103,7 +105,7 @@ export function SkillUsageBoard({
               ? <button type="button" className="skill-usage-link" onClick={() => onSelectSkill(skill.id)}>{item.name}</button>
               : <strong>{item.name}</strong>}
             {item.installed && item.scope
-              ? <em className="skill-usage-scope">{resourceScopeLabels[item.scope]}</em>
+              ? <em className="skill-usage-scope" title={skill?.workspacePath}>{skill ? skillScopeLabel(skill, activeWorkspace) : resourceScopeLabels[item.scope]}</em>
               : <em className="skill-usage-scope removed">已移除</em>}
             {needsTriggerTune && <span className="skill-usage-hint-pill">全为手动，可优化描述</span>}
           </span>
@@ -234,7 +236,7 @@ export function SkillUsageBoard({
                             {skill
                               ? <button type="button" className="skill-usage-link" onClick={() => onSelectSkill(skill.id)}>{item.name}</button>
                               : <strong>{item.name}</strong>}
-                            {item.scope && <em className="skill-usage-scope">{resourceScopeLabels[item.scope]}</em>}
+                            {item.scope && <em className="skill-usage-scope" title={skill?.workspacePath}>{skill ? skillScopeLabel(skill, activeWorkspace) : resourceScopeLabels[item.scope]}</em>}
                             {item.disableModelInvocation && <em className="skill-usage-scope">仅手动</em>}
                           </span>
                           <small>

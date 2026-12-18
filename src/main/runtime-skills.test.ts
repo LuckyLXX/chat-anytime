@@ -1,8 +1,9 @@
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { SkillSummary } from "../shared/protocol.js";
 import { BUNDLED_SKILL_SOURCE, GLOBAL_SKILL_SOURCE, PROJECT_SKILL_SOURCE, SHARED_SKILL_SOURCE, buildSkillsSystemPromptBlock, discoverSkills, parseSkillFrontmatter, toSkillSummaries } from "./skill-catalog.js";
-import { buildRuntimeSkillBody, buildRuntimeSkillPrompt, detectSkillMutationScope, skillPathsFor } from "./runtime-skills.js";
+import { buildRuntimeSkillBody, buildRuntimeSkillPrompt, collectAllKnownSkills, detectSkillMutationScope, resolveSkillsForWorkspace, skillPathsFor } from "./runtime-skills.js";
 import { parseSkillPrompt } from "./skill-prompt.js";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -216,5 +217,81 @@ describe("detectSkillMutationScope", () => {
     expect(detectSkillMutationScope("write", { path: join(workspace, ".pidesktop-skills", "my-skill", "scripts", "run.py") }, workspace, agentDir)).toBe("project");
     expect(detectSkillMutationScope("write", { path: join(workspace, "README.md") }, workspace, agentDir)).toBeUndefined();
     expect(detectSkillMutationScope("read", { path: ".pidesktop-skills/my-skill/SKILL.md" }, workspace, agentDir)).toBeUndefined();
+  });
+});
+
+function makeSummary(id: string, name: string, scope: SkillSummary["scope"], workspacePath?: string): SkillSummary {
+  return {
+    id,
+    slug: name,
+    name,
+    description: `${name} 说明`,
+    source: scope === "project" ? "当前项目" : "用户资源",
+    scope,
+    ...(workspacePath ? { workspacePath } : {}),
+    defaultEnabled: true,
+    enabled: true,
+    toggleable: true,
+    disableModelInvocation: false
+  };
+}
+
+describe("resolveSkillsForWorkspace", () => {
+  it("优先按助手绑定工作区加载项目级 Skill，复用缓存并在异常时回落到总控主目录", () => {
+    const homeDir = join(tmpdir(), "pi-personal-home");
+    const repoA = join(tmpdir(), "pi-repo-a");
+    const brokenRepo = join(tmpdir(), "pi-repo-broken");
+    const homeSkill = makeSummary("skill:global", "全局技能", "global");
+    const repoASkill = makeSummary("skill:ca-release", "CA 发版", "project");
+
+    const loader = vi.fn((dir: string): readonly SkillSummary[] => {
+      if (resolve(dir) === resolve(homeDir)) return [homeSkill];
+      if (resolve(dir) === resolve(repoA)) return [homeSkill, repoASkill];
+      throw new Error("boom");
+    });
+    const cache = new Map<string, readonly SkillSummary[]>();
+
+    // 未绑定目录 → 用 homeDir
+    expect(resolveSkillsForWorkspace(undefined, homeDir, loader, cache)).toEqual([homeSkill]);
+    // 绑定到 repoA → 看见 repoA 的项目级 Skill
+    expect(resolveSkillsForWorkspace(repoA, homeDir, loader, cache)).toEqual([homeSkill, repoASkill]);
+    // 同目录再次查询命中缓存，不重复加载
+    expect(resolveSkillsForWorkspace(repoA, homeDir, loader, cache)).toEqual([homeSkill, repoASkill]);
+    expect(loader).toHaveBeenCalledTimes(2);
+    // 绑定目录加载失败 → 安全回落到 homeDir 基线
+    expect(resolveSkillsForWorkspace(brokenRepo, homeDir, loader, cache)).toEqual([homeSkill]);
+  });
+});
+
+describe("collectAllKnownSkills", () => {
+  it("汇总当前工作区技能与其它已知工作区的项目级 Skill，去重并标记 workspacePath", () => {
+    const activeWs = join(tmpdir(), "pi-ws-home");
+    const repoPi = join(tmpdir(), "pi-ws-pidesktop");
+    const emptyWs = join(tmpdir(), "pi-ws-empty");
+    const globalSkill = makeSummary("skill:global", "全局技能", "global");
+    const activeProj = makeSummary("skill:home-proj", "主目录项目技能", "project");
+    const piRelease = makeSummary("skill:ca-release", "CA 发版", "project");
+    const piIssue = makeSummary("skill:issue-watch", "GitHub Issue 值守", "project");
+
+    const loader = vi.fn((ws: string): readonly SkillSummary[] => {
+      if (resolve(ws) === resolve(repoPi)) return [globalSkill, piRelease, piIssue];
+      return [];
+    });
+    const hasDir = vi.fn((ws: string) => resolve(ws) === resolve(repoPi));
+
+    const all = collectAllKnownSkills(
+      [globalSkill, activeProj],
+      activeWs,
+      [activeWs, repoPi, repoPi, emptyWs, undefined],
+      loader,
+      hasDir
+    );
+
+    // 不扫描没有 .pidesktop-skills 的目录，也不重复扫描已见目录
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(all.map((s) => s.id)).toEqual(["skill:global", "skill:home-proj", "skill:ca-release", "skill:issue-watch"]);
+    expect(all.find((s) => s.id === "skill:home-proj")?.workspacePath).toBe(resolve(activeWs));
+    expect(all.find((s) => s.id === "skill:ca-release")?.workspacePath).toBe(resolve(repoPi));
+    expect(all.find((s) => s.id === "skill:issue-watch")?.workspacePath).toBe(resolve(repoPi));
   });
 });

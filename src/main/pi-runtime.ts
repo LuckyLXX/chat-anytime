@@ -716,6 +716,7 @@ let sessionGeneration = 0;
 const sessionNewClaims = new SessionNewClaims();
 const customProviderId = "chatanytime-openai-compatible";
 let nativeSkills: SkillSummary[] = [];
+let allKnownSkills: SkillSummary[] = [];
 let discoveredSkills: DiscoveredSkill[] = [];
 let nativeCommands: CommandSummary[] = [];
 let discoveredCommands: DiscoveredCommand[] = [];
@@ -1137,11 +1138,32 @@ function syncCommands(targetWorkspace: string | undefined = workspace): void {
   nativeCommands = resources.commands;
 }
 
+/** 已知工作区列表（助手绑定目录、最近工作区、总控路由、自动化任务），用于汇总跨项目 Skill。 */
+function knownSkillWorkspaces(): (string | undefined)[] {
+  return [
+    ...Object.values(settings?.agentWorkspaces ?? {}),
+    ...(settings?.personal?.routes ?? []).map((route) => route.workspace),
+    ...recentWorkspaces.map((item) => item.path),
+    ...automationTasks.map((task) => task.workspace)
+  ];
+}
+
+/** 按 id 在当前工作区与跨已知工作区 Skill 中定位目标（供查看/打开目录/复制/删除）。 */
+function findKnownSkillById(id: string): SkillSummary | undefined {
+  return nativeSkills.find((item) => item.id === id) ?? allKnownSkills.find((item) => item.id === id);
+}
+
 /** Scan skill dirs and refresh the published SkillSummary catalog（按目标工作区）。 */
 function syncSkills(targetWorkspace: string | undefined = workspace): void {
   const resources = workspaceResources.load(targetWorkspace);
   discoveredSkills = resources.discoveredSkills;
   nativeSkills = resources.skills;
+  allKnownSkills = runtimeSkills.collectAllKnownSkills(
+    nativeSkills,
+    targetWorkspace,
+    knownSkillWorkspaces(),
+    (ws) => workspaceResources.load(ws).skills
+  );
 }
 
 /**
@@ -1544,7 +1566,7 @@ function emitResourceCatalog(): void {
   const personalStatus = buildPersonalRuntimeStatus();
   post({
     type: "resources",
-    resources: buildResourceCatalog({ skills: nativeSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: visibleGalleryApps() })
+    resources: buildResourceCatalog({ skills: nativeSkills, allSkills: allKnownSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: visibleGalleryApps() })
   });
 }
 
@@ -2090,7 +2112,7 @@ async function collectAndPublishSkillUsage(options: { days?: number; agentId?: s
   const agentDir = getAgentDir();
   const { eventsPath, metaPath } = skillUsagePaths(agentDir);
   const loaded = workspaceResources.load(workspace);
-  const currentSkills = loaded.skills;
+  const currentSkills = allKnownSkills.length > 0 ? allKnownSkills : loaded.skills;
   let meta = readSkillUsageMeta(metaPath);
   let backfillResult: { scannedFiles: number; imported: number } | undefined;
 
@@ -3487,12 +3509,7 @@ function personalToolContextFor(
     allowedAgentIds: () => settings?.personal?.allowedAgentIds,
     listAgents: () => {
       const agents = filterPersonalDispatchAgents(settings?.agents ?? [], settings?.personal);
-      let skillSummaries: ReturnType<typeof workspaceResources.load>["skillSummaries"] = [];
-      try {
-        skillSummaries = workspaceResources.load(homeDir).skillSummaries;
-      } catch {
-        skillSummaries = [];
-      }
+      const skillsByWorkspace = new Map<string, readonly SkillSummary[]>();
       return agents.map((candidate) => {
         const recentRunForAgent = automationRuns.find(
           (run) => run.agentId === candidate.id && run.status !== "skipped" && run.workspace && normalizePersonalWorkspaceKey(run.workspace) !== homeKey
@@ -3504,8 +3521,14 @@ function personalToolContextFor(
           ?? recentRunForAgent?.workspace
           ?? recentSessionForAgent?.workspace;
         const capabilities = runtimePersonal.summarizeAgentCapabilities(candidate);
-        const skills = skillSummaries.length > 0
-          ? runtimeSkills.activeSkillsFor(skillSummaries, candidate).map((skill) => skill.name)
+        const candidateSkillSummaries = runtimeSkills.resolveSkillsForWorkspace(
+          boundWorkspace,
+          homeDir,
+          (ws) => workspaceResources.load(ws).skillSummaries,
+          skillsByWorkspace
+        );
+        const skills = candidateSkillSummaries.length > 0
+          ? runtimeSkills.activeSkillsFor(candidateSkillSummaries, candidate).map((skill) => skill.name)
           : [];
         const recentTasks: string[] = [];
         for (const run of automationRuns) {
@@ -11081,7 +11104,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "skill.inspect": {
       // 设置页选中条目时按需读：只认目录里已有的 id（不接受任意路径），读失败也走
       // 同一条推送（error 内联），渲染端只需要处理一种形态。
-      const skill = nativeSkills.find((item) => item.id === command.id);
+      const skill = findKnownSkillById(command.id);
       post({
         type: "skill-detail",
         detail: skill
@@ -11091,7 +11114,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "skill.inspect-file": {
-      const skill = nativeSkills.find((item) => item.id === command.id);
+      const skill = findKnownSkillById(command.id);
       post({
         type: "skill-file-preview",
         preview: skill
@@ -11101,13 +11124,13 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "skill.reveal": {
-      const skill = nativeSkills.find((item) => item.id === command.id);
+      const skill = findKnownSkillById(command.id);
       if (!skill?.filePath) throw new Error("找不到该 Skill 所在目录（请点「重载资源」刷新列表）");
       post({ type: "open-path", path: dirname(skill.filePath) });
       break;
     }
     case "skill.fork": {
-      const skill = nativeSkills.find((item) => item.id === command.id);
+      const skill = findKnownSkillById(command.id);
       if (!skill) throw new Error("找不到要复制的 Skill");
       await runResourceOperation("正在复制 Skill 到全局目录", async () => {
         forkSkillToGlobal(skill, join(getAgentDir(), "pidesktop-skills"));
@@ -11119,17 +11142,18 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "skill.delete": {
-      const skill = nativeSkills.find((item) => item.id === command.id);
+      const skill = findKnownSkillById(command.id);
       if (!skill) throw new Error("找不到要删除的 Skill");
       await runResourceOperation("正在删除 Skill", async () => {
+        const projectWorkspace = skill.workspacePath ?? workspace;
         const deleted = deleteLocalSkill(skill, {
           globalDir: join(getAgentDir(), "pidesktop-skills"),
-          ...(workspace ? { projectDir: resolve(workspace, ".pidesktop-skills") } : {})
+          ...(projectWorkspace ? { projectDir: resolve(projectWorkspace, ".pidesktop-skills") } : {})
         });
         // 若该目录曾由商店安装，一并清理账本记录，避免商店页残留「已安装」状态。
         removeInstallRecord(getAgentDir(), deleted.scope, deleted.deletedDir);
         if (deleted.scope === "global") workspaceResources.invalidate();
-        else workspaceResources.invalidate(workspace);
+        else workspaceResources.invalidate(projectWorkspace);
         syncSkills(workspace);
         emitResourceCatalog();
         await refreshActiveSessionForSkills();

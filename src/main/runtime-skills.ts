@@ -3,7 +3,7 @@
 // functions are pure over their inputs — pi-runtime keeps the discovered
 // catalog as module state and calls these with explicit arguments.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentProfile, SkillSummary } from "../shared/protocol.js";
@@ -52,6 +52,90 @@ export function activeSkillsFor(summaries: readonly SkillSummary[], agent: Agent
     const override = agent?.skillOverrides?.[skill.id];
     return override !== false;
   });
+}
+
+/**
+ * 总控 `listAgents()` 专用：按助手绑定的工作区加载 Skill 摘要（带同轮缓存）。
+ * 绑定目录存在且非总控主目录时优先按绑定目录加载，使总控能看见该助手的项目级 Skill；
+ * 缺绑定或读取失败时静默回落到总控主目录基线清单。
+ */
+export function resolveSkillsForWorkspace(
+  boundWorkspace: string | undefined,
+  homeDir: string,
+  loadWorkspaceSkills: (workspace: string) => readonly SkillSummary[],
+  cache: Map<string, readonly SkillSummary[]>
+): readonly SkillSummary[] {
+  const homeKey = normalizePathForCompare(homeDir);
+  const readCached = (dir: string, key: string): readonly SkillSummary[] | undefined => {
+    const existing = cache.get(key);
+    if (existing) return existing;
+    try {
+      const loaded = loadWorkspaceSkills(dir);
+      cache.set(key, loaded);
+      return loaded;
+    } catch {
+      return undefined;
+    }
+  };
+  const homeSkills = readCached(homeDir, homeKey) ?? [];
+  const trimmed = boundWorkspace?.trim();
+  if (!trimmed) return homeSkills;
+  const boundKey = normalizePathForCompare(trimmed);
+  if (boundKey === homeKey) return homeSkills;
+  return readCached(resolve(trimmed), boundKey) ?? homeSkills;
+}
+
+/**
+ * 汇总设置页展示用的「全工作区可见 Skill」清单：
+ * 1. 先保留当前工作区全量技能（其中 `scope === "project"` 补标 `workspacePath`）；
+ * 2. 再补充其它已知工作区（助手绑定目录、最近工作区、总控路由、自动化任务等）的
+ *    项目级 Skill（跳过不含 `.pidesktop-skills` 的目录，零多余 I/O；按 `id` 去重）。
+ * 不改变调用方的 `activeSkills` 数组，保证 `/` 菜单与当前会话上下文仍严格隔离。
+ */
+export function collectAllKnownSkills(
+  activeSkills: readonly SkillSummary[],
+  activeWorkspace: string | undefined,
+  extraWorkspaces: readonly (string | undefined)[],
+  loadWorkspaceSkills: (workspace: string) => readonly SkillSummary[],
+  hasProjectSkillsDir: (workspace: string) => boolean = (ws) => existsSync(resolve(ws, ".pidesktop-skills"))
+): SkillSummary[] {
+  const resolvedActive = activeWorkspace?.trim() ? resolve(activeWorkspace.trim()) : undefined;
+  const activeKey = resolvedActive ? normalizePathForCompare(resolvedActive) : undefined;
+  const result: SkillSummary[] = activeSkills.map((skill) => (
+    skill.scope === "project" && resolvedActive && !skill.workspacePath
+      ? { ...skill, workspacePath: resolvedActive }
+      : skill
+  ));
+  const seenSkillIds = new Set(result.map((skill) => skill.id));
+  const seenWorkspaces = new Set<string>(activeKey ? [activeKey] : []);
+
+  const extraProjectSkills: SkillSummary[] = [];
+  for (const raw of extraWorkspaces) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    const resolved = resolve(trimmed);
+    const key = normalizePathForCompare(resolved);
+    if (seenWorkspaces.has(key)) continue;
+    seenWorkspaces.add(key);
+    if (!hasProjectSkillsDir(resolved)) continue;
+    let loaded: readonly SkillSummary[];
+    try {
+      loaded = loadWorkspaceSkills(resolved);
+    } catch {
+      continue;
+    }
+    for (const skill of loaded) {
+      if (skill.scope !== "project" || seenSkillIds.has(skill.id)) continue;
+      seenSkillIds.add(skill.id);
+      extraProjectSkills.push({ ...skill, workspacePath: resolved });
+    }
+  }
+
+  extraProjectSkills.sort((left, right) => (
+    (left.workspacePath ?? "").localeCompare(right.workspacePath ?? "")
+    || left.name.localeCompare(right.name)
+  ));
+  return [...result, ...extraProjectSkills];
 }
 
 const MAX_INLINE_SKILL_CHARS = 64_000;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extensionCalloutTitle, thinkingLevelLabels, toolLabel } from "./locale.js";
+import { extensionCalloutTitle, skillScopeLabel, thinkingLevelLabels, toolLabel } from "./locale.js";
 
 describe("简体中文界面文案", () => {
   it("为 Pi 思考级别提供中文名称", () => {
@@ -20,5 +20,14 @@ describe("简体中文界面文案", () => {
     expect(extensionCalloutTitle("pidesktop-hook-context", { rule: "  " })).toBe("钩子上下文");
     expect(extensionCalloutTitle("some-other-extension", { rule: "x" })).toBe("some-other-extension");
     expect(extensionCalloutTitle(undefined, undefined)).toBe("扩展消息");
+  });
+
+  it("区分当前项目与跨工作区项目级 Skill 的作用域标签", () => {
+    expect(skillScopeLabel({ scope: "bundled" }, "D:/Utools插件/PiDesktop")).toBe("内置");
+    expect(skillScopeLabel({ scope: "project" }, "D:/Utools插件/PiDesktop")).toBe("当前项目");
+    expect(skillScopeLabel({ scope: "project", workspacePath: "d:\\Utools插件\\PiDesktop" }, "D:/Utools插件/PiDesktop/")).toBe("当前项目");
+    expect(skillScopeLabel({ scope: "project", workspacePath: "d:\\Utools插件\\PiDesktop" }, "C:/Users/demo/.pi/personal")).toBe("项目 · PiDesktop");
+    expect(skillScopeLabel({ scope: "project", workspacePath: "d:\\Utools插件\\PiDesktop" }, "d:/Utools插件/PiDesktop", { compactProject: true })).toBe("项目");
+    expect(skillScopeLabel({ scope: "project", workspacePath: "d:\\Utools插件\\PiDesktop" }, "C:/Users/demo/.pi/personal", { compactProject: true })).toBe("项目 · PiDesktop");
   });
 });

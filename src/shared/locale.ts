@@ -1,4 +1,4 @@
-import type { DelegationRole, ResourceScope, SessionRunStatus, ThinkingLevel } from "./protocol.js";
+import type { DelegationRole, ResourceScope, SessionRunStatus, SkillSummary, ThinkingLevel } from "./protocol.js";
 
 /** 资源作用域显示名（设置页各处共用；原先在 App.tsx 内联，抽到此处避免复制）。 */
 export const resourceScopeLabels: Record<ResourceScope, string> = {
@@ -9,6 +9,36 @@ export const resourceScopeLabels: Record<ResourceScope, string> = {
   temporary: "临时",
   unknown: "未知"
 };
+
+function normalizeWorkspaceKey(path: string): string {
+  return path.trim().replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+}
+
+function workspaceFolderName(path: string): string {
+  const cleaned = path.trim().replaceAll("\\", "/").replace(/\/+$/u, "");
+  const parts = cleaned.split("/").filter(Boolean);
+  return parts[parts.length - 1] ?? cleaned;
+}
+
+/**
+ * Skill 作用域展示标签：项目级 Skill 若属于当前激活工作区（或未标 `workspacePath`）
+ * 显示「当前项目」；若来自其它已知工作区则显示 `项目 · <目录名>`，避免跨项目展示时误导。
+ */
+export function skillScopeLabel(
+  skill: Pick<SkillSummary, "scope" | "workspacePath">,
+  activeWorkspace?: string,
+  options?: { compactProject?: boolean }
+): string {
+  if (skill.scope !== "project") return resourceScopeLabels[skill.scope];
+  const rawPath = skill.workspacePath?.trim();
+  const fallback = options?.compactProject ? "项目" : resourceScopeLabels.project;
+  if (!rawPath) return fallback;
+  if (activeWorkspace?.trim() && normalizeWorkspaceKey(rawPath) === normalizeWorkspaceKey(activeWorkspace)) {
+    return fallback;
+  }
+  const folder = workspaceFolderName(rawPath);
+  return folder ? `项目 · ${folder}` : fallback;
+}
 
 export const delegationRoleLabels: Record<DelegationRole, string> = {
   explore: "探索",

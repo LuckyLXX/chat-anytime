@@ -6,6 +6,7 @@ import { ArrowUpRight, ChevronDown, Clock, Cpu, Gauge, ListChecks, MessageSquare
 import { useMemo, useState, type ReactNode } from "react";
 import type { AccessMode, AutomationCompletionPolicy, AutomationSchedule, AutomationTask, DesktopSettings, ModelOption, ProviderOption } from "../../shared/protocol";
 import { formatAutomationDelay } from "../../shared/automation";
+import { skillScopeLabel } from "../../shared/locale";
 import { buildCron, describeCron, DEFAULT_SCHEDULE_PARTS, pad2, SCHEDULE_PRESETS, WEEKDAY_OPTIONS, type SchedulePreset } from "./lib/automation-schedule";
 import { selectableCatalogModels } from "./lib/model-list";
 import { workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
@@ -497,8 +498,19 @@ export function AutomationForm({ initial, models, providers, settings, workspace
                       <label>开场触发技能（可选）
                         <select value={skillName} onChange={(event) => setSkillName(event.target.value)}>
                           <option value="">自动（沿用助手已启用的技能）</option>
-                          {skillName && !resources.skills.some((skill) => skill.name === skillName) && <option value={skillName}>{skillName}（已保存）</option>}
-                          {resources.skills.map((skill) => <option key={skill.id} value={skill.name}>{skill.name}</option>)}
+                          {(() => {
+                            const availableSkills = resources.allSkills ?? resources.skills;
+                            return (
+                              <>
+                                {skillName && !availableSkills.some((skill) => skill.name === skillName) && <option value={skillName}>{skillName}（已保存）</option>}
+                                {availableSkills.map((skill) => (
+                                  <option key={skill.id} value={skill.name}>
+                                    {skill.scope === "project" ? `${skill.name}（${skillScopeLabel(skill, workspace)}）` : skill.name}
+                                  </option>
+                                ))}
+                              </>
+                            );
+                          })()}
                         </select>
                       </label>
                       <label>委派子智能体（可选）

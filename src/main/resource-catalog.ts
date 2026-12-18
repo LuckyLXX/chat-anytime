@@ -9,6 +9,8 @@ import type { AutomationConfig, AutomationQueueState, AutomationRunRecord, Autom
 
 export interface ResourceCatalogInput {
   skills?: SkillSummary[];
+  /** 跨已知工作区汇总的全量 Skill（供设置页展示与配置；不污染当前工作区 `/` 菜单）。 */
+  allSkills?: SkillSummary[];
   commands?: CommandSummary[];
   mcpServers?: McpServerSummary[];
   todos?: Todo[];
@@ -53,6 +55,7 @@ export const emptyResourceCatalog: ResourceCatalog = {
 export function buildResourceCatalog(input: ResourceCatalogInput): ResourceCatalog {
   return {
     skills: input.skills ? structuredClone(input.skills) : [],
+    ...(input.allSkills ? { allSkills: structuredClone(input.allSkills) } : {}),
     commands: input.commands ? structuredClone(input.commands) : [],
     mcpServers: input.mcpServers ? structuredClone(input.mcpServers) : [],
     todos: input.todos ? structuredClone(input.todos) : [],

@@ -67,6 +67,27 @@ describe("buildResourceCatalog", () => {
     expect(catalog.skills).toHaveLength(1);
   });
 
+  it("passes through and clones allSkills only when provided", () => {
+    const projectSkill: SkillSummary = {
+      id: "skill:proj",
+      name: "CA 发版",
+      description: "发版流程",
+      source: "当前项目",
+      scope: "project",
+      workspacePath: "D:/Utools插件/PiDesktop",
+      defaultEnabled: true,
+      enabled: true,
+      toggleable: true,
+      disableModelInvocation: false
+    };
+    const allSkills = [projectSkill];
+    const catalog = buildResourceCatalog({ skills: [], allSkills });
+    allSkills.push({ ...projectSkill, id: "skill:proj-2" });
+
+    expect(catalog.allSkills).toEqual([projectSkill]);
+    expect(buildResourceCatalog({}).allSkills).toBeUndefined();
+  });
+
   it("exposes an empty catalog constant", () => {
     expect(emptyResourceCatalog).toEqual({
       skills: [],

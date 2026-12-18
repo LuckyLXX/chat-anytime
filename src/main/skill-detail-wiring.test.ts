@@ -38,8 +38,11 @@ describe("Skill 详情接线", () => {
   });
 
   it("utility 只认目录里的 id（不接受任意路径），失败也走同一条推送", () => {
+    const lookup = sliceFrom(runtime, "function findKnownSkillById(", 220);
+    expect(lookup).toContain("nativeSkills.find((item) => item.id === id)");
+    expect(lookup).toContain("allKnownSkills.find((item) => item.id === id)");
     const body = sliceFrom(runtime, 'case "skill.inspect":', 900);
-    expect(body).toContain("nativeSkills.find((item) => item.id === command.id)");
+    expect(body).toContain("findKnownSkillById(command.id)");
     expect(body).toContain("inspectSkill(skill)");
     expect(body).toContain('type: "skill-detail"');
     expect(body).toContain("找不到该 Skill");

@@ -1,6 +1,6 @@
 import { AlertTriangle, BarChart3, Copy, File, FileCode2, FileText, FolderOpen, Image as ImageIcon, KeyRound, Paperclip, Pencil, Plus, Puzzle, RefreshCw, Search, Server, Sparkles, Trash2, Wrench, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
-import { resourceScopeLabels } from "../../shared/locale";
+import { resourceScopeLabels, skillScopeLabel } from "../../shared/locale";
 import type { CommandDraft, CommandSummary, McpServerConfigDraft, McpServerStatus, McpServerSummary, ResourceCatalog, RuntimeCommand, SkillSummary, SkillUsageEntry } from "../../shared/protocol";
 import { MarkdownPreviewContent } from "./components/RichContent";
 import { SkillUsageBoard } from "./components/SkillUsageBoard";
@@ -584,7 +584,8 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
   const [usageDays, setUsageDays] = useState<number>(30);
   const [usageAgentId, setUsageAgentId] = useState<string>("");
 
-  const skills = resources.skills;
+  const skills = resources.allSkills ?? resources.skills;
+  const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
   const agents = useDesktopStore((state) => state.settings.agents);
   const skillUsage = useDesktopStore((state) => state.skillUsage);
   const skillUsageLoading = useDesktopStore((state) => state.skillUsageLoading);
@@ -616,7 +617,7 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
   const visibleSkills = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     const filtered = skills.filter((skill) => {
-      if (keyword && !`${skill.name} ${skill.slug ?? ""} ${skill.description}`.toLowerCase().includes(keyword)) return false;
+      if (keyword && !`${skill.name} ${skill.slug ?? ""} ${skill.description} ${skill.workspacePath ?? ""}`.toLowerCase().includes(keyword)) return false;
       if (usageFilter === "all" || !skillUsage) return true;
       const stat = usageForSkill(skill);
       const count = stat?.total ?? 0;
@@ -673,7 +674,12 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
         badge={(
           <span className="skill-rail-badges">
             {skillUsage && <span className={count === 0 ? "skill-rail-count is-zero" : "skill-rail-count"}>{count}次</span>}
-            <em className={skill.enabled ? "resource-split-rail-badge scope" : "resource-split-rail-badge off"}>{skill.enabled ? resourceScopeLabels[skill.scope] : "停用"}</em>
+            <em
+              className={skill.enabled ? "resource-split-rail-badge scope" : "resource-split-rail-badge off"}
+              title={skill.workspacePath}
+            >
+              {skill.enabled ? skillScopeLabel(skill, activeWorkspace) : "停用"}
+            </em>
           </span>
         )}
         onClick={() => selectSkillDetail(skill.id)}
@@ -791,6 +797,7 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
         agents={agents}
         controlsBusy={controlsBusy}
         skills={skills}
+        activeWorkspace={activeWorkspace}
         onChangeDays={setUsageDays}
         onChangeAgent={setUsageAgentId}
         onRefresh={() => requestSkillUsage(usageDays, usageAgentId || undefined)}
@@ -809,7 +816,7 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
           <p className="skill-overview-text">{selected.description || "未填写说明"}</p>
           <div className="skill-meta">
             <span><em>来源</em>{selected.source}</span>
-            <span><em>作用域</em>{resourceScopeLabels[selected.scope]}</span>
+            <span title={selected.workspacePath}><em>作用域</em>{skillScopeLabel(selected, activeWorkspace)}</span>
             {selected.slug && selected.slug !== selected.name && <span><em>目录</em><code>{selected.slug}</code></span>}
             <span><em>调用</em><code>{`/skill:${selected.name}`}</code></span>
             {selected.disableModelInvocation && <span><em>模型调用</em>仅手动</span>}

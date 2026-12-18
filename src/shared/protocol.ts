@@ -2439,6 +2439,8 @@ export interface SkillSummary {
   description: string;
   source: string;
   scope: ResourceScope;
+  /** 项目级 Skill 所属的工作区绝对路径（仅 scope === "project" 时填充，用于跨工作区展示与删除定位）。 */
+  workspacePath?: string;
   /** Absolute path to the SKILL.md file, so the agent can `read` it on invocation. */
   filePath?: string;
   defaultEnabled: boolean;
@@ -3209,6 +3211,13 @@ export interface WebhookGatewayStatus {
 
 export interface ResourceCatalog {
   skills: SkillSummary[];
+  /**
+   * 全工作区可见 Skill 汇总（设置页「Skill」「Agent 角色」与自动化表单视图用）：
+   * 包含当前工作区全部技能 + 其它已知工作区（助手绑定目录、最近工作区、总控路由、自动化任务）
+   * 中的项目级 Skill（每条带 `workspacePath` 标记来源项目）。
+   * 对话 `/` 菜单与上下文中心仍只消费 `skills`（严格限定当前工作区）。
+   */
+  allSkills?: SkillSummary[];
   commands: CommandSummary[];
   mcpServers: McpServerSummary[];
   todos: Todo[];

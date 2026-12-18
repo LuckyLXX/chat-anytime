@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { agentAvatarColor } from "../../shared/avatar";
-import { resourceScopeLabels, thinkingLevelLabels, toolLabel } from "../../shared/locale";
+import { resourceScopeLabels, skillScopeLabel, thinkingLevelLabels, toolLabel } from "../../shared/locale";
 import type {
   AgentProfile,
   BuiltinToolName,
@@ -28,6 +28,7 @@ import type {
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
 import { AgentAvatar, readAvatarFileAsDataUrl } from "./components/AgentAvatar";
 import { ModelSelect } from "./components/ModelSelect";
+import { useDesktopStore } from "./store";
 
 /**
  * 角色页（设置页「Agent 角色」tab）。
@@ -136,10 +137,11 @@ export function AgentSettings({
   }, [agents, query]);
   const selectedAgent = agents.find((agent) => agent.id === selectedAgentId) ?? agents[0];
   const configuredModels = models.filter((model) => model.configured && model.enabled !== false && model.providerEnabled !== false);
-  const skills = resources.skills;
+  const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
+  const skills = resources.allSkills ?? resources.skills;
   const visibleSkills = useMemo(() => {
     const keyword = skillQuery.trim().toLowerCase();
-    return skills.filter((skill) => !keyword || `${skill.name} ${skill.slug ?? ""} ${skill.description}`.toLowerCase().includes(keyword));
+    return skills.filter((skill) => !keyword || `${skill.name} ${skill.slug ?? ""} ${skill.description} ${skill.workspacePath ?? ""}`.toLowerCase().includes(keyword));
   }, [skills, skillQuery]);
 
   if (!selectedAgent) {
@@ -314,17 +316,22 @@ export function AgentSettings({
                             const checked = agentSkillEnabled(selectedAgent, skill);
                             const globallyDisabled = !skill.enabled;
                             const toggleDisabled = !skill.toggleable || globallyDisabled;
+                            const scopeText = skill.scope === "project"
+                              ? skillScopeLabel(skill, activeWorkspace, { compactProject: true })
+                              : (SKILL_SCOPE_TAG[skill.scope] ?? resourceScopeLabels[skill.scope]);
                             const title = !skill.toggleable
                               ? "该 Skill 由运行时动态提供，不可关闭"
                               : globallyDisabled
                                 ? "该 Skill 已在「Skill」设置页全局停用；请先在 Skill 页启用"
-                                : skill.description;
+                                : skill.workspacePath
+                                  ? `${skill.description ? `${skill.description} · ` : ""}${skill.workspacePath}`
+                                  : skill.description;
                             return (
                               <label className={checked ? "agent-check on" : "agent-check"} key={skill.id} title={title}>
                                 <input type="checkbox" checked={checked} disabled={toggleDisabled} onChange={(event) => onUpdateSkillOverride(skill.id, event.target.checked)} />
                                 <span className="agent-check-box">{checked && <Check size={11} />}</span>
                                 <span className="agent-check-name">{skill.name}</span>
-                                <em>{globallyDisabled ? "全局停用" : (SKILL_SCOPE_TAG[skill.scope] ?? resourceScopeLabels[skill.scope])}</em>
+                                <em>{globallyDisabled ? "全局停用" : scopeText}</em>
                               </label>
                             );
                           })}

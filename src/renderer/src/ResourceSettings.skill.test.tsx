@@ -298,4 +298,46 @@ describe("Skill 页", () => {
     const railNames = [...container.querySelectorAll(".resource-split-rail-item strong")].map((el) => el.textContent);
     expect(railNames).toEqual(["project-notes"]);
   });
+
+  it("优先展示 resources.allSkills 并为跨工作区项目 Skill 标注来源项目名", async () => {
+    const send = vi.fn(async (_command: RuntimeCommand) => undefined);
+    vi.stubGlobal("window", { ...globalThis.window, matchMedia: vi.fn().mockReturnValue({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }), piDesktop: { send } });
+    useDesktopStore.setState((state) => ({ snapshot: { ...state.snapshot, workspace: "C:/Users/demo/.pi/personal" } }));
+    const remoteProjectSkill: SkillSummary = {
+      id: "skill:ca-release",
+      slug: "ca-release",
+      name: "CA 发版",
+      description: "ChatAnyTime 标准发版流程",
+      source: "当前项目",
+      scope: "project",
+      workspacePath: "D:/Utools插件/PiDesktop",
+      filePath: "D:/Utools插件/PiDesktop/.pidesktop-skills/ca-release/SKILL.md",
+      defaultEnabled: true,
+      enabled: true,
+      toggleable: true,
+      disableModelInvocation: false
+    };
+    const resources = {
+      mcpServers: [],
+      skills: [SKILLS[0]!],
+      allSkills: [SKILLS[0]!, remoteProjectSkill],
+      commands: [],
+      diagnostics: []
+    } as unknown as ResourceCatalog;
+
+    await act(async () => {
+      root.render(<SkillSettings resources={resources} />);
+    });
+
+    const rail = [...container.querySelectorAll<HTMLButtonElement>(".resource-split-rail-item")];
+    expect(rail).toHaveLength(2);
+    expect(rail[1]?.querySelector("strong")?.textContent).toBe("CA 发版");
+    expect(rail[1]?.querySelector(".resource-split-rail-badge")?.textContent).toBe("项目 · PiDesktop");
+
+    await act(async () => {
+      rail[1]?.click();
+    });
+    expect(send).toHaveBeenCalledWith({ type: "skill.inspect", id: "skill:ca-release" });
+    expect(container.querySelector(".skill-meta")?.textContent).toContain("项目 · PiDesktop");
+  });
 });
