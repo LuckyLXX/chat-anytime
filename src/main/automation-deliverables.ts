@@ -134,15 +134,45 @@ export async function snapshotWorkspaceGitState(workspace: string): Promise<Work
   return { head, entries };
 }
 
+export interface DiffWorkspaceDeliverablesOptions {
+  /**
+   * 仅归因本次运行显式触碰/声明的工作区相对路径（共享工作区防并发污染）：
+   * - 传入时（含空集合）：只从 Git 提交历史/工作树中为这些路径补充 status 与 +/- 行数，
+   *   绝不把同一工作区里其他会话并发编辑或 `git commit` 的无关文件算到本任务头上；
+   * - 省略时（例如独占 Worktree 隔离运行）：按整仓前后快照差分全量采集。
+   */
+  allowedPaths?: readonly string[] | ReadonlySet<string>;
+}
+
 /**
  * 任务结束后对比运行前快照，提取本次运行实际产生/修改/提交的交付文件清单（最多 20 条）。
- * 只归因「本次变化或新提交」的文件，避免把用户原本未提交的脏文件算到后台任务头上。
+ * - 独占工作区（未传 `allowedPaths`）：归因「本次变化或新提交」的全部文件，忽略运行前就脏且未动的旧文件；
+ * - 共享工作区（传入 `allowedPaths`）：严格收敛到本次会话自身触碰/声明的路径集合，避免并发会话的修改或 commit 串单。
  */
 export async function diffWorkspaceDeliverables(
   workspace: string,
-  before: WorkspaceGitSnapshot | undefined
+  before: WorkspaceGitSnapshot | undefined,
+  options?: DiffWorkspaceDeliverablesOptions
 ): Promise<AutomationDeliverableFile[]> {
   if (!before) return [];
+
+  let allowedLower: Set<string> | undefined;
+  if (options?.allowedPaths !== undefined) {
+    allowedLower = new Set<string>();
+    for (const rawPath of options.allowedPaths) {
+      const rel = normalizeWorkspacePathCandidate(workspace, rawPath);
+      if (rel) allowedLower.add(rel.toLowerCase());
+    }
+    // 共享工作区且本轮未触碰任何工作区内路径：直接返回空，避免白跑 git 子进程或误吞外部改动。
+    if (allowedLower.size === 0) return [];
+  }
+
+  const isAllowed = (filePath: string): boolean => {
+    if (!allowedLower) return true;
+    const normalized = safeRelativePath(workspace, filePath) ?? filePath.replace(/\\/gu, "/");
+    return allowedLower.has(normalized.toLowerCase());
+  };
+
   const porcelain = await runGit(workspace, ["status", "--porcelain=v1", "-uall"]);
   if (porcelain === undefined) return [];
   const currentHead = (await runGit(workspace, ["rev-parse", "HEAD"]))?.trim() || undefined;
@@ -160,7 +190,7 @@ export async function diffWorkspaceDeliverables(
         const parts = line.split("\t");
         const code = parts[0] ?? "";
         const filePath = unquoteGitPath(parts[parts.length - 1] ?? "");
-        if (!filePath) continue;
+        if (!filePath || !isAllowed(filePath)) continue;
         const status: AutomationDeliverableFile["status"] = code.startsWith("A")
           ? "added"
           : code.startsWith("D")
@@ -180,8 +210,9 @@ export async function diffWorkspaceDeliverables(
 
   // 2. 工作树里在本次运行期间新增或发生变化的未提交文件。
   for (const [filePath, info] of parsePorcelainStatus(porcelain)) {
+    if (!isAllowed(filePath)) continue;
     const fingerprint = fileFingerprint(workspace, filePath, info.code);
-    if (before.entries.get(filePath) === fingerprint) continue;
+    if (!allowedLower && before.entries.get(filePath) === fingerprint) continue;
     const stat = workingNumstat.get(filePath);
     deliverables.set(filePath, {
       path: filePath,

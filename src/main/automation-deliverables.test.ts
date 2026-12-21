@@ -96,6 +96,52 @@ describe("snapshotWorkspaceGitState & diffWorkspaceDeliverables", () => {
     expect(newDiff).toContain("+# Report");
   }, 15_000);
 
+  it("ignores concurrent commits and unrelated edits in shared workspaces when allowedPaths is provided", async () => {
+    execFileSync("git", ["init"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, stdio: "ignore" });
+    writeFileSync(join(repoDir, "other-session.ts"), "export const a = 1;\n", "utf8");
+    writeFileSync(join(repoDir, "other-dirty.ts"), "export const b = 1;\n", "utf8");
+    writeFileSync(join(repoDir, "own-task.ts"), "export const c = 1;\n", "utf8");
+    writeFileSync(join(repoDir, "own-committed.ts"), "export const d = 1;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "ignore" });
+
+    const before = await snapshotWorkspaceGitState(repoDir);
+    expect(before).toBeDefined();
+
+    // 模拟另一个会话在定时任务运行期间提交了一批无关代码，并继续修改了工作区其他文件
+    writeFileSync(join(repoDir, "other-session.ts"), "export const a = 2;\nexport const a2 = 3;\n", "utf8");
+    writeFileSync(join(repoDir, "own-committed.ts"), "export const d = 2;\n", "utf8");
+    execFileSync("git", ["add", "other-session.ts", "own-committed.ts"], { cwd: repoDir, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "concurrent session commit"], { cwd: repoDir, stdio: "ignore" });
+    writeFileSync(join(repoDir, "other-dirty.ts"), "export const b = 99;\n", "utf8");
+    writeFileSync(join(repoDir, "own-task.ts"), "export const c = 2;\nexport const c2 = 3;\n", "utf8");
+
+    // 场景 1：纯值守/巡检任务未触碰工作区内任何文件（含仅外部 URL 或工作区外状态文件）→ 返回空
+    expect(await diffWorkspaceDeliverables(repoDir, before, { allowedPaths: [] })).toEqual([]);
+    expect(await diffWorkspaceDeliverables(repoDir, before, {
+      allowedPaths: ["https://github.com/org/repo/issues/1", join(tmpdir(), "outside-state.json")]
+    })).toEqual([]);
+
+    // 场景 2：共享工作区任务仅修改/提交了自己的文件 → 只归因这些文件并保留 Git 状态与 +/- 统计，排除并发会话文件
+    const scoped = await diffWorkspaceDeliverables(repoDir, before, {
+      allowedPaths: ["OWN-TASK.ts", "own-committed.ts", "https://example.com/report"]
+    });
+    expect(scoped.map((item) => item.path).sort()).toEqual(["own-committed.ts", "own-task.ts"]);
+    expect(scoped.find((item) => item.path === "own-committed.ts")).toMatchObject({ status: "modified", added: 1, removed: 1 });
+    expect(scoped.find((item) => item.path === "own-task.ts")).toMatchObject({ status: "modified", added: 2, removed: 1 });
+
+    // 场景 3：独占 Worktree（不传 allowedPaths）仍全量捕获新提交与工作区变动
+    const full = await diffWorkspaceDeliverables(repoDir, before);
+    expect(full.map((item) => item.path).sort()).toEqual([
+      "other-dirty.ts",
+      "other-session.ts",
+      "own-committed.ts",
+      "own-task.ts"
+    ]);
+  }, 15_000);
+
   it("merges execution deliverables in non-git workspaces, prunes deleted temp files, and prioritizes featured deliverables", async () => {
     const nonGitDir = mkdtempSync(join(tmpdir(), "pi-nongit-deliverables-"));
     try {

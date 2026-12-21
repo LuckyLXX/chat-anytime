@@ -507,6 +507,8 @@ interface SessionRuntimeRecord {
   executions: Map<string, ToolExecution>;
   /** 回合级工作区文件系统产物追踪器（空闲态关闭，避免锁目录）。 */
   artifactTracker: WorkspaceArtifactTracker;
+  /** 后台自动化会话当前是否运行在独占 Worktree 内（共享工作区禁用被动全仓 fs.watch，防并发会话串单）。 */
+  isolatedWorktree?: boolean;
   /** 正在进行中的产物探测 Promise，供回合收口与自动化结算等待。 */
   pendingArtifactProbes: Set<Promise<void>>;
   displayHistory: ReturnType<typeof createSessionDisplay>;
@@ -2516,6 +2518,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   const timeoutMinutes = task.timeoutMinutes !== undefined ? task.timeoutMinutes : automationConfig.defaultTimeoutMinutes;
   const timeoutMs = timeoutMinutes > 0 ? timeoutMinutes * 60_000 : 0;
   const startedAt = Date.now();
+  const isolatedWorktree = Boolean(activeWorktree);
   const shouldCompleteOneShot = !rework && task.schedule.kind !== "cron" && (task.kind === "dispatch" || trigger === "cron");
   const beforeGit = await snapshotWorkspaceGitState(runWorkspace);
 
@@ -2579,6 +2582,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
 
   let finalOutcome: "ok" | "error" | "aborted" = "error";
   let finalSessionId = "";
+  const attemptSessionIds = new Set<string>();
   let finalPreview: string | undefined;
   let finalError: string | undefined;
   let finalAttempt = 1;
@@ -2649,7 +2653,9 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         if (task.teamMode === true && !record.teamMode.enabled) setTeamMode(record, true);
       }
 
+      record.isolatedWorktree = isolatedWorktree;
       finalSessionId = sessionId;
+      attemptSessionIds.add(sessionId);
       if (effectiveReplyTo) personalReliability?.updateActiveDispatchSession(recordTaskId, sessionId);
       if (!record.session.model) throw new Error("无法为任务解析模型，请检查该任务的模型配置");
       automationRunSessions.set(task.id, sessionId);
@@ -2753,12 +2759,18 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   automationSupersededContexts.delete(task.id);
   personalReliability?.deleteReworkContext(task.id);
   const liveRunRecord = finalSessionId ? liveSessions.get(finalSessionId) : undefined;
-  if (liveRunRecord && liveRunRecord.pendingArtifactProbes.size > 0) {
-    await Promise.allSettled([...liveRunRecord.pendingArtifactProbes]);
+  const runRecords = [...attemptSessionIds]
+    .map((id) => liveSessions.get(id))
+    .filter((entry): entry is SessionRuntimeRecord => Boolean(entry));
+  if (liveRunRecord && !runRecords.includes(liveRunRecord)) runRecords.push(liveRunRecord);
+  for (const runRecord of runRecords) {
+    if (runRecord.pendingArtifactProbes.size > 0) {
+      await Promise.allSettled([...runRecord.pendingArtifactProbes]);
+    }
   }
   const executionPaths: string[] = [];
-  if (liveRunRecord) {
-    for (const execution of liveRunRecord.executions.values()) {
+  for (const runRecord of runRecords) {
+    for (const execution of runRecord.executions.values()) {
       if (execution.status !== "completed") continue;
       if (execution.startedAt + 1_000 < startedAt) continue;
       if (execution.changedFile?.relativePath) executionPaths.push(execution.changedFile.relativePath);
@@ -2771,7 +2783,15 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       }
     }
   }
-  const gitDeliverables = await diffWorkspaceDeliverables(runWorkspace, beforeGit);
+  // 独占 Worktree 允许整仓 Git 快照差分；共享工作区严格按本轮会话工具触碰/显式声明的路径做 Git 信息补全，
+  // 防止同一工作区里其他并发会话或人工 git commit 的文件张冠李戴到当前定时/巡检任务。
+  const gitDeliverables = await diffWorkspaceDeliverables(
+    runWorkspace,
+    beforeGit,
+    isolatedWorktree
+      ? undefined
+      : { allowedPaths: [...executionPaths, ...(workerReport?.deliverables ?? [])] }
+  );
   const { files: changedFiles, urls: declaredDeliverableUrls } = await mergeRunDeliverables({
     workspace: runWorkspace,
     gitDeliverables,
@@ -6571,6 +6591,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
   // changes busy/status/executions must flush immediately so the UI never
   // lags on lifecycle transitions.
   let immediate = true;
+  const passiveWatchAllowed = record.origin?.kind !== "automation" || record.isolatedWorktree === true;
   // Lifecycle transitions (busy/runStatus) must also reach the renderer when
   // they happen on a parked background session — they drive the sidebar dot.
   let lifecycle = false;
@@ -6580,7 +6601,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       record.status = "CA 正在工作";
       record.abortRequested = false;
       record.runStatus = "running";
-      if (record.workspace) record.artifactTracker.start(record.workspace);
+      if (record.workspace && passiveWatchAllowed) record.artifactTracker.start(record.workspace);
       // 新回合开始：若计划模式仍开启且无待注入叙事，安排一段短提醒（完整
       // 指引只在进入时注入一次；regenerate/截断重放不携带注入，需重新提示）。
       if (record.planState.enabled && record.planState.narrate === undefined) {
@@ -6697,7 +6718,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       const startedAt = Date.now();
       const changedFile = changedWorkspaceFile(record.workspace, event.toolName, event.args);
       const changedFiles = changedWorkspaceFiles(record.workspace, event.toolName, event.args);
-      if (record.workspace) {
+      if (record.workspace && passiveWatchAllowed) {
         record.artifactTracker.start(record.workspace);
         if (changedFile?.relativePath) {
           record.artifactTracker.recordExplicitWrite(changedFile.relativePath, startedAt);
@@ -6796,7 +6817,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
         const toolCallId = event.toolCallId;
         const toolName = event.toolName;
         const probe = (async () => {
-          const watchedCandidates = !isNonArtifactShellCommand(toolName, toolArgs)
+          const watchedCandidates = passiveWatchAllowed && !isNonArtifactShellCommand(toolName, toolArgs)
             ? await record.artifactTracker.collectSince(toolStartedAt, { workspace: toolWorkspace })
             : undefined;
           const artifacts = await collectProducedArtifacts(toolWorkspace, toolName, toolArgs, output, toolStartedAt, { watchedCandidates });
