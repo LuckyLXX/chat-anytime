@@ -18,7 +18,7 @@
 ## 工程与提交纪律
 
 - 交付前 `npm test`（unit 层）与 `npm run build` 必须全绿；涉及 git / pty / MCP stdio / 子进程 / SSH 时加跑 `npm run test:integration`（CI 跑 `test:all`）。迭代中用 `npm run test:changed` 或 `npx vitest related <文件> --run`。打包发布仅走 GitHub Actions，不发本地包。
-- 聚焦改动：不顺手重构无关代码，不混入工作区无关未提交改动，不引入外部 ChatAnyTime 插件运行时或第三方 Pi 扩展 shim。
+- 聚焦改动：不顺手重构无关代码，不混入工作区无关未提交改动，不引入外部 ChatAnyTime 插件运行时或第三方 Pi 扩展 shim。代码修复并验证通过后默认提交本次改动。
 - 跨平台：Windows CI 检出 CRLF，跨行源码断言须归一化 `\r\n`。
 
 ## 测试纪律

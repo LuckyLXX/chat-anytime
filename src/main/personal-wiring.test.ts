@@ -370,4 +370,19 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(artifactPreview).toContain('type: "report"');
     expect(artifactPreview).toContain("onBackToDrawer");
   });
+
+  it("侧栏纵向滚动 flex 列表子项禁止收缩，防止非全屏溢出压扁行高导致文字压底错位", () => {
+    const styles = readFileSync(join(process.cwd(), "src/renderer/src/styles.css"), "utf8").replace(/\r\n?/gu, "\n");
+    const ruleBody = (selector: string): string => {
+      const start = styles.indexOf(`${selector} {`);
+      expect(start, `styles.css 应包含规则 ${selector}`).toBeGreaterThan(-1);
+      const open = styles.indexOf("{", start);
+      const close = styles.indexOf("}", open);
+      return styles.slice(open + 1, close);
+    };
+    expect(ruleBody(".session-list > *, .agent-list > *, .workspace-tree > *")).toMatch(/\bflex-shrink\s*:\s*0\s*;/u);
+    expect(ruleBody(".session-list button")).toMatch(/\bflex-shrink\s*:\s*0\s*;/u);
+    expect(ruleBody(".agent-list button")).toMatch(/\bflex-shrink\s*:\s*0\s*;/u);
+    expect(ruleBody(".workspace-tree-row")).toMatch(/\bflex-shrink\s*:\s*0\s*;/u);
+  });
 });
