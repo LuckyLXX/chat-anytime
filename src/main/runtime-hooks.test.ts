@@ -57,6 +57,19 @@ async function waitForHookRun(harness: Harness): Promise<RuntimeMessage | undefi
   return undefined;
 }
 
+/**
+ * 轮询等待条件成立（取代固定 sleep：命令执行 + 250ms 合并上报在 CI 满负载下会超过
+ * 固定等待而假红）。超时后返回最后一次判定，让原有断言照常失败（不假绿）。
+ */
+async function waitUntil(predicate: () => boolean, timeoutMs = 5000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return predicate();
+}
+
 /** 桦住 fetch 并捕获钩子推送的上下文 JSON（比断言 mock.calls 的元组类型稳）。 */
 function stubFetchCapture(): () => Record<string, unknown> {
   let captured: Record<string, unknown> | undefined;
@@ -508,7 +521,7 @@ describe("hook command output protocol (P4)", () => {
   it("injects additionalContext as a hidden hook-context message so it reaches the model without splitting the reply bubble", async () => {
     const harness = createHarness([run("上下文补充", "turn_end", 'echo {"additionalContext":"look-here"}')]);
     harness.handlers.get("turn_end")?.({ message: { usage: {} }, toolResults: [] } as never);
-    await wait(700);
+    await waitUntil(() => harness.sent.length === 1);
     expect(harness.sent).toHaveLength(1);
     expect(harness.sent[0]?.message).toMatchObject({
       customType: "pidesktop-hook-context",
@@ -530,7 +543,7 @@ describe("hook command output protocol (P4)", () => {
   it("warns instead of silently dropping additionalContext at session_end", async () => {
     const harness = createHarness([run("销毁补充", "session_end", 'echo {"additionalContext":"note"}')]);
     fireSessionEndHooks(harness.deps, "dispose");
-    await wait(700);
+    await waitUntil(() => harness.posts.some((message) => message.type === "log" && message.level === "warn" && message.message.includes("会话已销毁")));
     expect(harness.sent).toHaveLength(0);
     expect(harness.posts.some((message) => message.type === "log" && message.level === "warn" && message.message.includes("会话已销毁"))).toBe(true);
     expect(await lastRun(harness)).toMatchObject({ detail: expect.stringContaining("无法注入对话") });
