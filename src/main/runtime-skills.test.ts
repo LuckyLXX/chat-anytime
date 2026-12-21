@@ -41,7 +41,7 @@ describe("skillPathsFor", () => {
 describe("bundled skill assets (repo contract)", () => {
   const repoRoot = resolve(__dirname, "../..");
   const skillsRoot = join(repoRoot, "resources", "skills");
-  const bundledSlugs = ["automation", "chatanytime-config", "chatanytime-skill-creator", "computer-use", "drawio", "gallery-publish", "generative-ui", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
+  const bundledSlugs = ["automation", "chatanytime-config", "chatanytime-skill-creator", "computer-use", "drawio", "gallery-publish", "generative-ui", "humanize-report", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
 
   it("ships the bundled skill dirs with their runtime assets", () => {
     // 这些路径是发行契约：electron-builder 的 extraResources 把 resources/skills

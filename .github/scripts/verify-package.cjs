@@ -318,6 +318,7 @@ const REQUIRED_SKILLS = [
   'gallery-publish/SKILL.md',
   'generative-ui/SKILL.md',
   'generative-ui/assets/tailwindcss-browser.js',
+  'humanize-report/SKILL.md',
   'memory-organize/SKILL.md',
   'pidesktop-theme-creator/SKILL.md',
   'pidesktop-theme-creator/scripts/check_theme.py',
