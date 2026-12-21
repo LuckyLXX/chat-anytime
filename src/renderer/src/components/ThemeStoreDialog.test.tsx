@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act } from "react";
+import { act, type FormEvent } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSettings } from "../../../shared/protocol";
@@ -10,7 +10,7 @@ import {
   STORE_BUILTIN_THEMES,
   TUKA_WORKSHOP_STORE_THEME_ID
 } from "../lib/theme-store";
-import { useDesktopStore } from "../store";
+import { applyThemeMarketMessage, useDesktopStore } from "../store";
 import { ThemeStoreDialog } from "./ThemeStoreDialog";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -272,5 +272,128 @@ describe("ThemeStoreDialog", () => {
     expect(onlineCard).not.toBeNull();
     expect(onlineCard!.querySelectorAll(".theme-store-wallpaper-shot").length).toBe(2);
     expect(onlineCard!.querySelectorAll(".theme-store-bubble-strip").length).toBe(2);
+  });
+
+  it("publishes a local theme without infinite re-render crash or bubbling submit to outer AppearanceSettings form", async () => {
+    const outerSubmit = vi.fn((event: FormEvent) => event.preventDefault());
+    useDesktopStore.setState({
+      settings: createBaseSettings(),
+      themeMarketSource: {
+        saving: false,
+        config: { baseUrl: "http://market.local:8788/themes", name: "团队主题商店" }
+      }
+    });
+
+    act(() => {
+      root.render(
+        <form onSubmit={outerSubmit}>
+          <Harness open={true} onApplied={() => undefined} onClose={() => undefined} />
+        </form>
+      );
+    });
+
+    const publishBtn = document.body.querySelector<HTMLButtonElement>('[data-theme-item="custom-ocean"] .custom-theme-publish');
+    expect(publishBtn).not.toBeNull();
+    act(() => { publishBtn!.click(); });
+
+    const pubForm = document.body.querySelector<HTMLFormElement>(".theme-market-publish-dialog");
+    expect(pubForm).not.toBeNull();
+    const submitBtn = pubForm!.querySelector<HTMLButtonElement>('button[type="submit"]');
+    expect(submitBtn).not.toBeNull();
+    expect(submitBtn!.disabled).toBe(false);
+
+    await act(async () => { submitBtn!.click(); });
+
+    const publishCall = sendMock.mock.calls.find(([cmd]) => (cmd as { type?: string })?.type === "theme-market.publish-local");
+    expect(publishCall).toBeDefined();
+    const reqId = (publishCall![0] as { requestId: string }).requestId;
+
+    // 主进程回推发布成功：必须只消费一次，不能因内联 onPublished 触发无限循环崩溃（黑屏）
+    act(() => {
+      useDesktopStore.setState((state) => applyThemeMarketMessage(state, {
+        kind: "publish",
+        requestId: reqId,
+        ok: true,
+        slug: "theme-ocean",
+        version: "1.0.0",
+        storeBaseUrl: "http://market.local:8788/themes",
+        assetCount: 2,
+        archiveBytes: 2048,
+        themeId: "custom-ocean",
+        market: {
+          slug: "theme-ocean",
+          version: "1.0.0",
+          marketBaseUrl: "http://market.local:8788/themes",
+          updatedAt: 1700000000000
+        }
+      }));
+    });
+
+    // 提交发布表单不能穿透 Portal 触发外层 AppearanceSettings 的 <form onSubmit>
+    expect(outerSubmit).not.toHaveBeenCalled();
+
+    const successEl = document.body.querySelector(".theme-market-publish-dialog .gallery-package-success");
+    expect(successEl).not.toBeNull();
+    expect(successEl!.textContent).toContain("theme-ocean");
+    expect(useDesktopStore.getState().settings.appearance.customThemes[0]!.market?.version).toBe("1.0.0");
+  });
+
+  it("publishes from Online Store upload dialog without infinite loop or outer form submit", async () => {
+    const outerSubmit = vi.fn((event: FormEvent) => event.preventDefault());
+    useDesktopStore.setState({
+      settings: createBaseSettings(),
+      themeMarketSource: {
+        saving: false,
+        config: { baseUrl: "http://market.local:8788/themes", name: "团队主题商店" }
+      }
+    });
+
+    act(() => {
+      root.render(
+        <form onSubmit={outerSubmit}>
+          <Harness open={true} onApplied={() => undefined} onClose={() => undefined} />
+        </form>
+      );
+    });
+
+    const tabs = [...document.body.querySelectorAll<HTMLButtonElement>(".theme-store-tab")];
+    const marketTab = tabs.find((tab) => tab.textContent?.includes("在线商店"));
+    act(() => { marketTab!.click(); });
+
+    const uploadBtn = [...document.body.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.includes("上传主题"));
+    expect(uploadBtn).not.toBeNull();
+    act(() => { uploadBtn!.click(); });
+
+    const submitBtn = document.body.querySelector<HTMLButtonElement>('.theme-market-publish-dialog button[type="submit"]');
+    expect(submitBtn).not.toBeNull();
+    await act(async () => { submitBtn!.click(); });
+
+    const publishCall = sendMock.mock.calls.find(([cmd]) => (cmd as { type?: string })?.type === "theme-market.publish-local");
+    expect(publishCall).toBeDefined();
+    const reqId = (publishCall![0] as { requestId: string }).requestId;
+
+    act(() => {
+      useDesktopStore.setState((state) => applyThemeMarketMessage(state, {
+        kind: "publish",
+        requestId: reqId,
+        ok: true,
+        slug: "theme-ocean",
+        version: "1.0.0",
+        storeBaseUrl: "http://market.local:8788/themes",
+        assetCount: 2,
+        archiveBytes: 2048,
+        themeId: "custom-ocean",
+        market: {
+          slug: "theme-ocean",
+          version: "1.0.0",
+          marketBaseUrl: "http://market.local:8788/themes",
+          updatedAt: 1700000000000
+        }
+      }));
+    });
+
+    expect(outerSubmit).not.toHaveBeenCalled();
+
+    expect(document.body.querySelector(".theme-market-publish-dialog .gallery-package-success")).not.toBeNull();
   });
 });

@@ -108,6 +108,11 @@ export function ThemeMarketPublishDialog({
     archiveBytes: number;
   }>();
   const reqRef = useRef<string>("");
+  const consumedReqRef = useRef<string>("");
+  const onPublishedRef = useRef(onPublished);
+  onPublishedRef.current = onPublished;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   // 切换选中的本地主题时自动同步默认表单字段
   const prevThemeIdRef = useRef<string>(selectedThemeId);
@@ -130,14 +135,15 @@ export function ThemeMarketPublishDialog({
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
-      if (!submitting) onClose();
+      if (!submitting) onCloseRef.current();
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [submitting, onClose]);
+  }, [submitting]);
 
   useEffect(() => {
-    if (!publishEvent || publishEvent.requestId !== reqRef.current) return;
+    if (!publishEvent || publishEvent.requestId !== reqRef.current || publishEvent.requestId === consumedReqRef.current) return;
+    consumedReqRef.current = publishEvent.requestId;
     setSubmitting(false);
     if (publishEvent.ok) {
       setPublished({
@@ -149,7 +155,7 @@ export function ThemeMarketPublishDialog({
         archiveBytes: publishEvent.archiveBytes
       });
       setError(undefined);
-      onPublished?.({
+      onPublishedRef.current?.({
         slug: publishEvent.slug,
         version: publishEvent.version,
         themeId: publishEvent.themeId,
@@ -158,7 +164,7 @@ export function ThemeMarketPublishDialog({
     } else {
       setError(publishEvent.error);
     }
-  }, [publishEvent, onPublished]);
+  }, [publishEvent]);
 
   const suggestedFromGallery = useMemo(
     () => deriveThemeMarketUrlFromGallery(galleryMarketSource.config?.baseUrl),
@@ -198,6 +204,7 @@ export function ThemeMarketPublishDialog({
 
   function handleSubmit(event: FormEvent): void {
     event.preventDefault();
+    event.stopPropagation();
     if (!canSubmit || !effectiveBaseUrl) return;
     const reqId = nextReqId("theme-market-publish");
     reqRef.current = reqId;
@@ -211,7 +218,7 @@ export function ThemeMarketPublishDialog({
         type: "theme-market.source.save",
         requestId: nextReqId("theme-market-autosave"),
         baseUrl: suggestedFromGallery
-      });
+      }).catch(() => undefined);
     }
 
     if (mode === "local" && activeLocalTheme) {

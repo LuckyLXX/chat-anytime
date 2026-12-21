@@ -298,6 +298,7 @@ export function ThemeMarketPane({
 
   const handleSaveSource = (event: FormEvent): void => {
     event.preventDefault();
+    event.stopPropagation();
     const reqId = nextReqId("theme-market-save");
     useDesktopStore.setState((state) => ({
       themeMarketSource: { ...state.themeMarketSource, saving: true, error: undefined }

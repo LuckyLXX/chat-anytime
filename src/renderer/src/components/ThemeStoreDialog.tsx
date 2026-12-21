@@ -482,6 +482,7 @@ export function ThemeStoreDialog({
     <div
       className="modal-backdrop theme-store-backdrop"
       role="presentation"
+      onSubmit={(event) => event.stopPropagation()}
       onMouseDown={(event) => {
         event.stopPropagation();
         cancelAndClose();
