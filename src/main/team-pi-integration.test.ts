@@ -266,4 +266,37 @@ describe("team MVP over a real AgentSession", () => {
       lead.dispose();
     }
   }, 20_000);
+
+  it("wires lightweight todo_write on real Pi team members and surfaces checklist to Lead", async () => {
+    const { lead, faux, agentDir, root } = await makeLead();
+    const runtime = makeRuntime(lead, root, agentDir);
+    try {
+      faux.setResponses([
+        fauxAssistantMessage([
+          fauxToolCall("todo_write", {
+            todos: [
+              { content: "阅读现有实现", status: "completed" },
+              { content: "完成代码改造", status: "in_progress" },
+              { content: "跑单测验证", status: "pending" }
+            ]
+          })
+        ], { stopReason: "toolUse" }),
+        fauxAssistantMessage("已完成第一步，继续改造")
+      ]);
+      await runtime.spawn({ role: "lead", name: "lead" }, { name: "coder", description: "开发", prompt: "按步骤改造" });
+      await waitFor(() => settlements(lead).some((item) => item.memberName === "coder"));
+
+      const inspect = runtime.readReport({ role: "lead", name: "lead" }, "coder");
+      expect(inspect.todos).toEqual([
+        { content: "阅读现有实现", status: "completed" },
+        { content: "完成代码改造", status: "in_progress" },
+        { content: "跑单测验证", status: "pending" }
+      ]);
+      expect(inspect.recentSteps?.some((step) => step.tool === "todo_write" && step.status === "done" && step.detail === "1/3 · 完成代码改造")).toBe(true);
+    } finally {
+      runtime.dispose();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      lead.dispose();
+    }
+  }, 20_000);
 });

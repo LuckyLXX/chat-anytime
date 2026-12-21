@@ -95,7 +95,7 @@ class FakeChild implements TeamChildSession {
   stats: { toolCalls: number; tokens: { total: number }; cost: number } = { toolCalls: 0, tokens: { total: 0 }, cost: 0 };
   contextUsage: { percent: number | null } | undefined;
 
-  constructor(readonly sessionId: string, readonly sessionFile: string) {}
+  constructor(readonly sessionId: string, readonly sessionFile: string, readonly todoStore?: { replaceAll(items: readonly { content: string; status: "pending" | "in_progress" | "completed" }[]): void }) {}
 
   prompt(text: string, options?: { expandPromptTemplates?: boolean; preflightResult?: (disposition: "handled" | "queued" | "started") => void }): Promise<void> {
     this.prompts.push(text);
@@ -179,7 +179,7 @@ function harness(branch: PersistedSessionEntry[] = [], overrides: Partial<TeamRu
       // 首次创建：写入一条 user 消息，模拟「首条 prompt 已被接受」并让文件落盘。
       request.manager.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: Date.now() } as never);
     }
-    const child = new FakeChild(request.manager.getSessionId(), file);
+    const child = new FakeChild(request.manager.getSessionId(), file, request.todoStore);
     created.push(child);
     return { handle: child, sessionId: child.sessionId, sessionFile: file, dispose: () => child.dispose() } satisfies TeamChildCreated;
   };
@@ -406,7 +406,10 @@ describe("wait / interrupt / stopAll", () => {
     await h.runtime.spawn(leadMembership, { name: "reviewer", description: "x", prompt: "p" });
     const waiting = h.runtime.wait(leadMembership, 10_000, new AbortController().signal);
     await vi.advanceTimersByTimeAsync(10_001);
-    await expect(waiting).resolves.toEqual({ timedOut: true });
+    await expect(waiting).resolves.toEqual({
+      timedOut: true,
+      active: [{ memberName: "reviewer", status: "running", activity: { steps: 0 } }]
+    });
     const controller = new AbortController();
     const aborted = h.runtime.wait(leadMembership, 10_000, controller.signal);
     controller.abort(new Error("用户停止"));
@@ -950,7 +953,7 @@ describe("stop by task and stopping state", () => {
       createChildSession: async (request) => {
         configs.push({ model: request.config.model, accessModeCap: request.config.accessModeCap, mode: request.config.mode });
         const file = request.manager.getSessionFile()!;
-        const child = new FakeChild(request.manager.getSessionId(), file);
+        const child = new FakeChild(request.manager.getSessionId(), file, request.todoStore);
         return { handle: child, sessionId: child.sessionId, sessionFile: file, dispose: () => child.dispose() };
       }
     });
@@ -1035,5 +1038,231 @@ describe("stop by task and stopping state", () => {
     const earlyResult = await waitEarly;
     expect(earlyResult.timedOut).toBe(false);
     expect(earlyResult.settlements?.some((s) => s.memberName === "coder-a" && s.outcome === "failed")).toBe(true);
+  });
+
+  it("exposes live task, current command, recent steps with error summary, and running report isolation to Lead", async () => {
+    let clock = 1_000_000;
+    const h = harness([], { now: () => clock });
+    const t1 = await h.runtime.createTask(leadMembership, { subject: "修复超时问题", description: "排查并修掉超时" });
+    const t2 = await h.runtime.createTask(leadMembership, { subject: "补单测", description: "覆盖边界", blockedBy: [t1.id] });
+    const t3 = await h.runtime.createTask(leadMembership, { subject: "整理旧文档", description: "归档" });
+
+    await h.runtime.spawn(leadMembership, { name: "builder", description: "实现", prompt: "开始干活", taskId: t1.id });
+    const child = h.created[0]!;
+    // 再给 builder 挂一条已完成任务，验证 tasks 排序（in_progress 且 bound 在前，completed 在后）。
+    const claimedT3 = await h.runtime.updateTask({ role: "teammate", name: "builder" }, { taskId: t3.id, expectedRevision: t3.revision, action: "claim" });
+    await h.runtime.updateTask({ role: "teammate", name: "builder" }, { taskId: t3.id, expectedRevision: claimedT3.revision, action: "complete" });
+    // t2 依赖 t1，尚未认领，不会出现在 builder 的 tasks 中。
+    expect(t2.ready).toBe(false);
+
+    child.emit({ type: "agent_start" });
+    clock += 1_000;
+    const longCmd = `npm test -- --grep "${"very-long-filter-segment-".repeat(8)}"`;
+    child.emit({ type: "tool_execution_start", toolCallId: "c-1", toolName: "bash", args: { command: longCmd } } as never);
+    clock += 2_500;
+    child.emit({
+      type: "tool_execution_end",
+      toolCallId: "c-1",
+      toolName: "bash",
+      isError: true,
+      durationMs: 2_500,
+      result: {
+        content: [{
+          type: "text",
+          text: [
+            "Error: Command failed with exit code 1",
+            "  at noisyStackLine1 (src/foo.ts:10:1)",
+            "  ".repeat(60) + "middle noise",
+            "FAIL src/main/team-runtime.test.ts: expected 2 to be 3"
+          ].join("\n")
+        }]
+      }
+    } as never);
+
+    clock += 500;
+    child.emit({ type: "tool_execution_start", toolCallId: "c-2", toolName: "edit", args: { path: "src/main/team-runtime.ts" } } as never);
+    clock += 400;
+    child.emit({ type: "tool_execution_end", toolCallId: "c-2", toolName: "edit", isError: false, durationMs: 400 } as never);
+
+    clock += 600;
+    child.emit({ type: "tool_execution_start", toolCallId: "c-3", toolName: "bash", args: { command: "npm test" } } as never);
+    clock += 5_000;
+
+    // 1. team_list() 概览：带当前任务、已执行步数、回合耗时、静默时长与当前指令。
+    const row = h.runtime.list(leadMembership).find((member) => member.target === "builder")!;
+    expect(row.status).toBe("running");
+    expect(row.task).toEqual({ id: t1.id, subject: "修复超时问题", status: "in_progress" });
+    expect(row.activity).toEqual({
+      steps: 3,
+      elapsedMs: 10_000,
+      idleForMs: 5_000,
+      currentTool: "bash",
+      currentDetail: "npm test"
+    });
+
+    // 2. team_list(member) 详查：含共享任务清单、最近指令轨迹（失败短错 + 运行中 elapsedMs）、以及运行中空报告。
+    const midInspect = h.runtime.readReport(leadMembership, "builder");
+    expect(midInspect.tasks).toEqual([
+      { id: t1.id, subject: "修复超时问题", status: "in_progress", ready: false, blockedBy: [], bound: true },
+      { id: t3.id, subject: "整理旧文档", status: "completed", ready: false, blockedBy: [] }
+    ]);
+    expect(midInspect.recentSteps).toHaveLength(3);
+    expect(midInspect.recentSteps![0]).toMatchObject({
+      tool: "bash",
+      status: "error",
+      durationMs: 2_500
+    });
+    // 详查 detail 保留超过看板 120 字符限制的指令内容，同时受 240 字符上限约束。
+    expect(midInspect.recentSteps![0]!.detail!.length).toBeGreaterThan(120);
+    expect(midInspect.recentSteps![0]!.detail!.length).toBeLessThanOrEqual(240);
+    expect(midInspect.recentSteps![0]!.error).toContain("Error: Command failed");
+    expect(midInspect.recentSteps![0]!.error).toContain("expected 2 to be 3");
+    expect(midInspect.recentSteps![0]!.error!.length).toBeLessThanOrEqual(200);
+    expect(midInspect.recentSteps![2]).toEqual({
+      tool: "bash",
+      detail: "npm test",
+      status: "running",
+      elapsedMs: 5_000
+    });
+    expect(midInspect.report).toBe("");
+    expect(midInspect.reportPhase).toBeUndefined();
+
+    // 3. 本回合输出阶段性文字并挂起一条权限审批后，详查带上 reportPhase="in_progress" 与 pendingApprovals。
+    child.emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "已定位报错，正在重跑测试" }] } as never });
+    await h.runtime.memberPermissionRequest({ memberId: child.sessionId, memberName: "builder" }, "bash", { command: "npm test" }, "perm-1");
+    h.pendingHandler?.({ memberName: "builder", toolName: "bash", summary: "执行命令：npm test" }, "perm-1");
+    const withInterim = h.runtime.readReport(leadMembership, "builder");
+    expect(withInterim.report).toBe("已定位报错，正在重跑测试");
+    expect(withInterim.reportPhase).toBe("in_progress");
+    expect(withInterim.pendingApprovals).toEqual([{ memberName: "builder", toolName: "bash", summary: "执行命令：npm test" }]);
+    h.settledHandler?.({
+      id: "perm-1",
+      decision: "allow-once",
+      cause: "user",
+      request: { memberName: "builder", toolName: "bash", summary: "执行命令：npm test" }
+    });
+
+    // 4. 回合结束后：team_list() 空闲行不再带 activity；readReport 返回完整 final 报告并保留 recentSteps。
+    const turn1Long = `第一轮完整报告：${"内容".repeat(1_500)}`;
+    child.emit({ type: "tool_execution_end", toolCallId: "c-3", toolName: "bash", isError: false, durationMs: 5_000 } as never);
+    child.emit({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: turn1Long }] } as never });
+    child.isStreaming = false;
+    child.emit({ type: "agent_settled", aborted: false });
+
+    const idleRow = h.runtime.list(leadMembership).find((member) => member.target === "builder")!;
+    expect(idleRow.status).toBe("inactive");
+    expect(idleRow.activity).toBeUndefined();
+
+    const finalInspect = h.runtime.readReport(leadMembership, "builder");
+    expect(finalInspect.report).toBe(turn1Long);
+    expect(finalInspect.reportPhase).toBe("final");
+    expect(finalInspect.recentSteps).toHaveLength(3);
+
+    // 5. 第二轮刚启动、尚未输出本轮文本时，readReport 绝不把第一轮 3KB 旧报告重复灌回上下文。
+    await h.runtime.send(leadMembership, "builder", "继续优化");
+    child.emit({ type: "agent_start" });
+    const turn2Inspect = h.runtime.readReport(leadMembership, "builder");
+    expect(turn2Inspect.member.status).toBe("running");
+    expect(turn2Inspect.report).toBe("");
+    expect(turn2Inspect.reportPhase).toBeUndefined();
+  });
+
+  it("attaches active peer progress on team_wait timeout and keeps UI snapshot capped at 8 steps", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const task = await h.runtime.createTask(leadMembership, { subject: "构建前端", description: "运行 vite build" });
+    await h.runtime.spawn(leadMembership, { name: "builder", description: "构建", prompt: "build", taskId: task.id });
+    await h.runtime.spawn(leadMembership, { name: "done-peer", description: "收尾", prompt: "ok" });
+    const builder = h.created[0]!;
+    const donePeer = h.created[1]!;
+
+    donePeer.isStreaming = false;
+    donePeer.emit({ type: "agent_start" });
+    donePeer.emit({ type: "agent_settled", aborted: false });
+
+    builder.emit({ type: "agent_start" });
+    for (let i = 1; i <= 11; i += 1) {
+      builder.emit({ type: "tool_execution_start", toolCallId: `s-${i}`, toolName: "read", args: { path: `src/f${i}.ts` } } as never);
+      builder.emit({ type: "tool_execution_end", toolCallId: `s-${i}`, toolName: "read", isError: false, durationMs: 10 } as never);
+    }
+    builder.emit({ type: "tool_execution_start", toolCallId: "s-12", toolName: "bash", args: { command: "npm run build" } } as never);
+
+    // 详查保留 12 步（<=15），但渲染端快照保持最多 8 步且不泄漏内部字段。
+    expect(h.runtime.readReport(leadMembership, "builder").recentSteps).toHaveLength(12);
+    const uiSteps = h.runtime.snapshot().members.find((m) => m.name === "builder")?.activity?.recent ?? [];
+    expect(uiSteps).toHaveLength(8);
+    expect("fullDetail" in uiSteps[0]!).toBe(false);
+    expect("error" in uiSteps[0]!).toBe(false);
+
+    const wait = h.runtime.wait(leadMembership, 10_000, new AbortController().signal, { mode: "all" });
+    await vi.advanceTimersByTimeAsync(10_001);
+    const result = await wait;
+    expect(result.timedOut).toBe(true);
+    expect(result.active).toHaveLength(1);
+    expect(result.active![0]).toMatchObject({
+      memberName: "builder",
+      status: "running",
+      task: { id: task.id, subject: "构建前端", status: "in_progress" },
+      activity: {
+        steps: 12,
+        currentTool: "bash",
+        currentDetail: "npm run build"
+      }
+    });
+    expect(result.active![0]!.activity!.idleForMs).toBeGreaterThanOrEqual(10_000);
+  });
+
+  it("exposes Pi member todo_write checklist summary in list/wait and full todos in readReport (including cold restart)", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    await h.runtime.spawn(leadMembership, { name: "builder", description: "实现", prompt: "拆步实现" });
+    const builder = h.created[0]!;
+    const todoItems = [
+      { content: "梳理入口代码", status: "completed" as const },
+      { content: "编写核心逻辑", status: "in_progress" as const },
+      { content: "补充单元测试", status: "pending" as const }
+    ];
+
+    builder.emit({ type: "agent_start" });
+    builder.emit({
+      type: "tool_execution_start",
+      toolCallId: "todo-1",
+      toolName: "todo_write",
+      args: { todos: todoItems }
+    } as never);
+    builder.todoStore!.replaceAll(todoItems);
+    builder.emit({ type: "tool_execution_end", toolCallId: "todo-1", toolName: "todo_write", isError: false, durationMs: 5 } as never);
+
+    // 1. team_list() 概览带 todoSummary。
+    const row = h.runtime.list(leadMembership).find((member) => member.target === "builder")!;
+    expect(row.activity?.todoSummary).toEqual({
+      completed: 1,
+      total: 3,
+      current: "编写核心逻辑"
+    });
+
+    // 2. team_list(member) 详查带完整 todos 与格式化后的 todo_write 步骤摘要。
+    const inspect = h.runtime.readReport(leadMembership, "builder");
+    expect(inspect.todos).toEqual(todoItems);
+    expect(inspect.recentSteps?.[0]).toMatchObject({
+      tool: "todo_write",
+      detail: "1/3 · 编写核心逻辑",
+      status: "done"
+    });
+
+    // 3. team_wait 超时返回附带活跃成员的 todoSummary。
+    const wait = h.runtime.wait(leadMembership, 10_000, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(10_001);
+    const timedOut = await wait;
+    expect(timedOut.timedOut).toBe(true);
+    expect(timedOut.active?.[0]?.activity?.todoSummary).toEqual({
+      completed: 1,
+      total: 3,
+      current: "编写核心逻辑"
+    });
+
+    // 4. 冷重启后新 TeamRuntime（共享同一 agentDir/workspace）仍可从磁盘读取该 Pi 成员的清单。
+    const restored = harness(h.lead.entries, { agentDir: h.options.agentDir, workspace: h.options.workspace });
+    expect(restored.runtime.readReport(leadMembership, "builder").todos).toEqual(todoItems);
   });
 });

@@ -34,6 +34,8 @@ import { createChildPermissionExtension, parseModelId, resolveSubagentDefinition
 import { withCacheWarmingOff } from "./runtime-settings.js";
 import { buildKillableShellTools } from "./runtime-shell-kill.js";
 import { createTeamTools } from "./runtime-team.js";
+import { buildTodoTools, createTodoPaceTracker, type TodoPaceTracker } from "./runtime-todo-tools.js";
+import { createTodoStore, type TodoStore } from "./todo-store.js";
 import type { PersistedSessionEntry } from "./session-history.js";
 import {
   MAX_TEAM_MEMBERS,
@@ -51,7 +53,8 @@ import {
   restoreTeamState,
   type TeamMemberConfig,
   type TeamMemberRecord,
-  type TeamState
+  type TeamState,
+  type TeamTaskRecord
 } from "./team-store.js";
 import {
   createTask,
@@ -72,12 +75,19 @@ import {
   type TeamListTaskFilter,
   type TeamMembership,
   type TeamMemberIdentity,
+  type TeamMemberProgressView,
   type TeamMemberReportView,
+  type TeamMemberStepView,
+  type TeamMemberTaskItemView,
+  type TeamMemberTaskRef,
+  type TeamMemberTodoSummary,
+  type TeamMemberTodoView,
   type TeamMemberView,
   type TeamPermissionHooks,
   type TeamPermissionNotice,
   type TeamService,
   type TeamStopResult,
+  type TeamWaitActiveMember,
   type TeamWaitOptions,
   type TeamWaitResult
 } from "./team-contract.js";
@@ -130,6 +140,8 @@ export interface TeamChildFactoryRequest {
   manager: SessionManager;
   config: TeamMemberConfig;
   name: string;
+  /** Pi 成员的内部步骤清单存储（供 todo_write 写入与单测模拟）。 */
+  todoStore?: TodoStore;
   signal?: AbortSignal;
 }
 
@@ -241,6 +253,13 @@ export interface TeamRuntimeOptions {
   checkpoint?: Omit<CheckpointExtensionDeps, "toolCallIdOverride" | "onSnapshot">;
 }
 
+interface MemberStepRecord extends TeamMemberActivityStep {
+  /** 详查视图用的更完整指令/目标摘要（比看板 120 字符更充裕）。 */
+  fullDetail?: string;
+  /** 工具失败时提取的一行短错误摘要（有界截断，不塞整段 stdout）。 */
+  error?: string;
+}
+
 interface MemberRuntime {
   record: TeamMemberRecord;
   handle?: TeamChildSession;
@@ -255,7 +274,7 @@ interface MemberRuntime {
   lastActiveAt?: number;
   currentTool?: string;
   currentDetail?: string;
-  recent: TeamMemberActivityStep[];
+  recent: MemberStepRecord[];
   /** 最后一条 assistant 文本（「最新回报」，仅本次运行）。 */
   lastReport?: TeamMemberReport;
   /** 最近一条完整 assistant 输出（有界上限，供 team_list({ member }) 查阅完整报告）。 */
@@ -272,6 +291,10 @@ interface MemberRuntime {
   taskBinding?: string;
   /** 停止看门狗：settled 迟迟不来时兜底收口。 */
   stopTimer?: ReturnType<typeof setTimeout>;
+  /** Pi 成员的内部步骤清单持久化存储（懒加载，冷恢复可读）。 */
+  todoStore?: TodoStore;
+  /** Pi 成员 todo_write 的攒批软提醒计数器。 */
+  todoPace?: TodoPaceTracker;
 }
 
 /** 一个成员回合的记账：结算时一次性收口，平时只累计。 */
@@ -309,6 +332,21 @@ const SETTLEMENT_ARTIFACT_LIMIT = 8;
 const TEAM_STOP_SETTLE_TIMEOUT_MS = 30_000;
 /** 待被 Lead 消费的结算环形缓冲上限（超出丢最老；持久化副本仍在 Lead 日志里）。 */
 const SETTLEMENT_QUEUE_LIMIT = 50;
+/** 运行时保留的最近工具步骤条数（供 team_list(member) 详查最近指令轨迹）。 */
+const RECENT_STEPS_LIMIT = 15;
+/** 渲染端快照下发的最近工具步骤条数（保持看板紧凑）。 */
+const SNAPSHOT_RECENT_STEPS_LIMIT = 8;
+/** 看板与概览视图的指令/参数一行摘要上限（字符）。 */
+const ACTIVITY_DETAIL_LIMIT = 120;
+/** team_list(member) 详查视图的指令/参数一行摘要上限（字符）。 */
+const INSPECT_DETAIL_LIMIT = 240;
+/** 失败工具步骤的一行短错误摘要上限（字符）。 */
+const STEP_ERROR_LIMIT = 200;
+/** team_list(member) 返回的关联共享任务上限。 */
+const MEMBER_TASKS_INSPECT_LIMIT = 20;
+/** team_list(member) 返回的 Pi 成员内部步骤清单上限（条数 / 单条字符）。 */
+const MEMBER_TODOS_INSPECT_LIMIT = 30;
+const MEMBER_TODO_CONTENT_LIMIT = 200;
 
 /** 取 assistant 消息里的可读文本原文（保留换行，忽略 thinking / tool 块）。 */
 function rawAssistantText(message: unknown): string {
@@ -414,7 +452,14 @@ function enabledTools(agent: AgentProfile): string[] {
 }
 
 /** 把正在运行的最近步骤收口；只闭合同名/最后一条，避免乱序事件误关其他步骤。 */
-function closeRunningSteps(member: MemberRuntime, status: "done" | "error" | "aborted", now: number, toolCallId?: string, durationMs?: number): void {
+function closeRunningSteps(
+  member: MemberRuntime,
+  status: "done" | "error" | "aborted",
+  now: number,
+  toolCallId?: string,
+  durationMs?: number,
+  error?: string
+): void {
   for (let index = member.recent.length - 1; index >= 0; index -= 1) {
     const step = member.recent[index]!;
     if (step.status !== "running") continue;
@@ -423,7 +468,8 @@ function closeRunningSteps(member: MemberRuntime, status: "done" | "error" | "ab
       ...step,
       status,
       endedAt: now,
-      durationMs: durationMs ?? Math.max(0, now - step.startedAt)
+      durationMs: durationMs ?? Math.max(0, now - step.startedAt),
+      ...(status === "error" && error ? { error } : {})
     };
   }
   refreshCurrentTool(member);
@@ -436,25 +482,76 @@ function refreshCurrentTool(member: MemberRuntime): void {
   member.currentDetail = running?.detail;
 }
 
-/** 工具参数的一行摘要（看板时间线用；完整参数在完整记录里）。 */
-function activityDetail(args: unknown): string | undefined {
+/** 工具参数的一行摘要（看板时间线与 Lead 进度查询共用；完整参数在完整记录里）。 */
+function activityDetail(args: unknown, maxChars = ACTIVITY_DETAIL_LIMIT): string | undefined {
   if (!args || typeof args !== "object") return undefined;
   const record = args as Record<string, unknown>;
   const pick = (value: unknown): string | undefined => {
     if (typeof value !== "string") return undefined;
     const text = value.replace(/\s+/gu, " ").trim();
     if (!text) return undefined;
-    return text.length > 120 ? `${text.slice(0, 119)}…` : text;
+    return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
   };
-  const path = pick(record.path);
+  const path = pick(record.path) ?? pick(record.file_path) ?? pick(record.filePath);
   if (path) return path;
   const command = pick(record.command);
   if (command) return command;
   const pattern = pick(record.pattern) ?? pick(record.query);
   if (pattern) return pattern;
+  const url = pick(record.url);
+  if (url) return url;
   const goal = pick(record.goal);
   if (goal) return goal;
+  const taskId = pick(record.task_id);
+  if (taskId) return taskId;
+  const target = pick(record.target);
+  if (target) return target;
+  if (Array.isArray(record.todos) && record.todos.length > 0) {
+    const items = record.todos.filter((item): item is { content?: unknown; status?: unknown } => Boolean(item && typeof item === "object"));
+    if (items.length > 0) {
+      const done = items.filter((item) => item.status === "completed").length;
+      const active = items.find((item) => item.status === "in_progress");
+      const current = active ? pick(active.content) : undefined;
+      const summary = current ? `${done}/${items.length} · ${current}` : `${done}/${items.length} 项`;
+      return summary.length > maxChars ? `${summary.slice(0, maxChars - 1)}…` : summary;
+    }
+  }
   return undefined;
+}
+
+/** 从失败工具的 result 提取一行短错误摘要（保留首尾关键句，严防大段 stdout 灌入上下文）。 */
+function toolErrorSummary(result: unknown): string | undefined {
+  let raw = "";
+  if (typeof result === "string") {
+    raw = result;
+  } else if (result && typeof result === "object") {
+    const record = result as { content?: unknown; error?: unknown; message?: unknown };
+    if (Array.isArray(record.content)) {
+      raw = record.content
+        .map((block) => {
+          if (!block || typeof block !== "object") return "";
+          const item = block as { type?: unknown; text?: unknown };
+          return item.type === "text" && typeof item.text === "string" ? item.text : "";
+        })
+        .filter(Boolean)
+        .join("\n");
+    }
+    if (!raw && typeof record.error === "string") raw = record.error;
+    if (!raw && typeof record.message === "string") raw = record.message;
+  }
+  const lines = raw.split(/\r?\n/u).map((line) => line.replace(/\s+/gu, " ").trim()).filter(Boolean);
+  if (lines.length === 0) return undefined;
+  const compact = lines.join(" | ");
+  if (compact.length <= STEP_ERROR_LIMIT) return compact;
+  const first = lines[0]!;
+  const last = lines[lines.length - 1]!;
+  if (lines.length === 1 || first === last) {
+    return `${compact.slice(0, STEP_ERROR_LIMIT - 1)}…`;
+  }
+  const budget = Math.floor((STEP_ERROR_LIMIT - 3) / 2);
+  const head = first.length > budget ? `${first.slice(0, budget - 1)}…` : first;
+  const tail = last.length > budget ? `…${last.slice(-(budget - 1))}` : last;
+  return `${head} … ${tail}`;
 }
 
 function taskNumber(id: string): number {
@@ -595,15 +692,38 @@ export class TeamRuntime implements TeamService {
     const record = this.state.members.find((candidate) => candidate.name === name);
     if (!record) throw new Error(`找不到团队成员「${name}」；先用 team_list 查看成员`);
     const runtime = this.members.get(record.id);
-    const raw = runtime?.lastFullReport
-      ?? this.readLastAssistantFromFile(record.sessionFile)
-      ?? runtime?.settlement?.summary
-      ?? "";
-    const clipped = clipFullReport(raw);
+    const member = this.viewFor(record.id);
+    const tasks = this.tasksForMember(record, runtime);
+    const todos = this.todosForMember(record, runtime);
+    const recentSteps = this.recentStepsFor(runtime);
+    const pendingApprovals = this.pendingApprovalsFor(runtime);
+    const activeTurn = member.status === "running" || member.status === "stopping";
+    let report = "";
+    let truncated = false;
+    let reportPhase: "in_progress" | "final" | undefined;
+    if (activeTurn) {
+      report = runtime?.turn?.lastReport ?? "";
+      truncated = runtime?.turn?.reportTruncated === true;
+      if (report) reportPhase = "in_progress";
+    } else {
+      const raw = runtime?.lastFullReport
+        ?? this.readLastAssistantFromFile(record.sessionFile)
+        ?? runtime?.settlement?.summary
+        ?? "";
+      const clipped = clipFullReport(raw);
+      report = clipped.report;
+      truncated = clipped.truncated;
+      if (report) reportPhase = "final";
+    }
     return {
-      member: this.viewFor(record.id),
-      report: clipped.report,
-      ...(clipped.truncated ? { truncated: true } : {})
+      member,
+      ...(tasks.length > 0 ? { tasks } : {}),
+      ...(todos.length > 0 ? { todos } : {}),
+      ...(recentSteps.length > 0 ? { recentSteps } : {}),
+      ...(pendingApprovals.length > 0 ? { pendingApprovals } : {}),
+      report,
+      ...(reportPhase ? { reportPhase } : {}),
+      ...(truncated ? { truncated: true } : {})
     };
   }
 
@@ -702,11 +822,14 @@ export class TeamRuntime implements TeamService {
       const step = await this.waitOnce(timeoutMs, signal);
       const after = [...collected, ...this.drainSettlements(membership)];
       const stillPending = this.pendingApprovals();
+      const timedOut = !step.changed;
+      const active = timedOut ? this.activePeersFor(membership.name, targetSet) : [];
       return {
-        timedOut: !step.changed,
+        timedOut,
         ...(after.length > 0 ? { settlements: after } : {}),
         ...(stillPending.length > 0 ? { pendingApprovals: stillPending } : {}),
-        ...(step.userInput ? { userInput: true as const } : {})
+        ...(step.userInput ? { userInput: true as const } : {}),
+        ...(active.length > 0 ? { active } : {})
       };
     }
     // mode="all" 或指定 targets：循环等待直到目标全部完成（或任一目标产生事件），
@@ -742,11 +865,13 @@ export class TeamRuntime implements TeamService {
       if (!hasActiveCandidate()) break;
     }
     const stillPending = this.pendingApprovals();
+    const active = timedOut ? this.activePeersFor(membership.name, targetSet) : [];
     return {
       timedOut,
       ...(collected.length > 0 ? { settlements: collected } : {}),
       ...(stillPending.length > 0 ? { pendingApprovals: stillPending } : {}),
-      ...(userInput ? { userInput: true as const } : {})
+      ...(userInput ? { userInput: true as const } : {}),
+      ...(active.length > 0 ? { active } : {})
     };
   }
 
@@ -1065,7 +1190,7 @@ export class TeamRuntime implements TeamService {
     context: { percent: number | null } | undefined
   ): NonNullable<TeamMemberSummary["activity"]> | undefined {
     const steps = Math.max(stats?.toolCalls ?? 0, member.steps);
-    const recent = member.recent;
+    const recent = member.recent.slice(-SNAPSHOT_RECENT_STEPS_LIMIT);
     if (steps === 0 && recent.length === 0 && !member.startedAt && !member.currentTool) return undefined;
     return {
       steps,
@@ -1073,7 +1198,15 @@ export class TeamRuntime implements TeamService {
       ...(member.lastActiveAt === undefined ? {} : { lastActiveAt: member.lastActiveAt }),
       ...(member.currentTool === undefined ? {} : { currentTool: member.currentTool }),
       ...(member.currentDetail === undefined ? {} : { currentDetail: member.currentDetail }),
-      recent: recent.map((step) => ({ ...step })),
+      recent: recent.map(({ tool, detail, status, startedAt, endedAt, durationMs, toolCallId }) => ({
+        tool,
+        status,
+        startedAt,
+        ...(detail === undefined ? {} : { detail }),
+        ...(endedAt === undefined ? {} : { endedAt }),
+        ...(durationMs === undefined ? {} : { durationMs }),
+        ...(toolCallId === undefined ? {} : { toolCallId })
+      })),
       ...(stats ? { tokens: stats.tokens.total, cost: stats.cost } : {}),
       ...(context && context.percent !== null ? { contextPercent: context.percent } : {})
     };
@@ -1298,7 +1431,7 @@ export class TeamRuntime implements TeamService {
       this.replaceMember({ ...member.record, sessionFile: created.sessionFile });
     }
     member.unsubscribe = created.handle.subscribe((event) => {
-      const now = Date.now();
+      const now = this.now();
       // 窄失败契约（Codex 的 failed 终态）：按失败结算一次，并带上真实原因。
       if (event.type === "pidesktop_run_failed") {
         member.running = false;
@@ -1334,15 +1467,18 @@ export class TeamRuntime implements TeamService {
         return;
       }
       if (event.type === "tool_execution_start") {
-        const detail = activityDetail(event.args);
-        const step: TeamMemberActivityStep = {
+        member.todoPace?.record();
+        const detail = activityDetail(event.args, ACTIVITY_DETAIL_LIMIT);
+        const fullDetail = activityDetail(event.args, INSPECT_DETAIL_LIMIT);
+        const step: MemberStepRecord = {
           tool: event.toolName,
           status: "running",
           startedAt: now,
           toolCallId: event.toolCallId,
           ...(detail ? { detail } : {}),
+          ...(fullDetail && fullDetail !== detail ? { fullDetail } : {})
         };
-        member.recent = [...member.recent, step].slice(-8);
+        member.recent = [...member.recent, step].slice(-RECENT_STEPS_LIMIT);
         member.steps += 1;
         // artifacts 只收「写」：read/grep 的路径不算产物，否则结算里全是噪声。
         if (event.toolName === "write" || event.toolName === "edit") this.noteArtifact(member, event.args);
@@ -1363,7 +1499,8 @@ export class TeamRuntime implements TeamService {
             }
           }
         }
-        closeRunningSteps(member, event.isError ? "error" : "done", now, event.toolCallId, event.durationMs);
+        const stepError = event.isError ? toolErrorSummary(event.result) : undefined;
+        closeRunningSteps(member, event.isError ? "error" : "done", now, event.toolCallId, event.durationMs, stepError);
         member.lastActiveAt = now;
         this.notifyActivity();
         return;
@@ -1433,6 +1570,7 @@ export class TeamRuntime implements TeamService {
     if (!member) return;
     const hadTurn = member.turn !== undefined;
     member.running = false;
+    closeRunningSteps(member, "error", this.now(), undefined, undefined, error === undefined ? undefined : toolErrorSummary(errorText(error)));
     if (error !== undefined) member.lastError = errorText(error);
     // 失败与正常结算分开：outcome=failed 才带 error，且只在本回合真的跑过时结算
     // （首条 prompt 被 preflight 拦下这类「还没开跑」的失败由 spawn 自己的 failed 记账）。
@@ -1886,6 +2024,7 @@ export class TeamRuntime implements TeamService {
         manager,
         config: member.config,
         name: member.name,
+        todoStore: this.todoStoreFor(member.id),
         ...(signal === undefined ? {} : { signal })
       });
     }
@@ -2011,6 +2150,11 @@ export class TeamRuntime implements TeamService {
     });
     await resourceLoader.reload();
     const teamTools = createTeamTools(this, { role: "teammate", name: request.name });
+    const todoTools = buildTodoTools({
+      store: request.todoStore ?? this.todoStoreFor(memberId),
+      pace: this.todoPaceFor(memberId),
+      allowVerify: false
+    });
     const browserTools = request.config.browserTools && this.options.buildBrowserTools ? this.options.buildBrowserTools() : [];
     const memberShellTools = buildKillableShellTools({
       cwd: this.options.workspace,
@@ -2028,12 +2172,13 @@ export class TeamRuntime implements TeamService {
       sessionManager: request.manager,
       settingsManager,
       resourceLoader,
-      customTools: [...memberShellTools, ...teamTools, ...browserTools]
+      customTools: [...memberShellTools, ...teamTools, ...todoTools, ...browserTools]
     });
     await session.bindExtensions({ onError: () => { /* 权限扩展的错误已由 broker 记录 */ } });
     session.setActiveToolsByName([
       ...request.config.tools,
       ...teamTools.map((tool) => tool.name),
+      ...todoTools.map((tool) => tool.name),
       ...browserTools.map((tool) => tool.name)
     ]);
     return {
@@ -2058,17 +2203,176 @@ export class TeamRuntime implements TeamService {
     if (!record) throw new Error(`成员不存在：${memberId}`);
     const memberRuntime = this.members.get(memberId);
     const diagnostics = [record.error, memberRuntime?.lastError].filter((item): item is string => Boolean(item));
+    const status = this.statusOf(record, memberRuntime);
+    const task = this.currentTaskFor(record, memberRuntime);
+    const activity = this.progressFor(memberRuntime, status);
     return {
       target: record.name,
       role: "teammate",
-      status: this.statusOf(record, memberRuntime),
+      status,
       ...(record.description ? { description: record.description } : {}),
       ...(record.config.subagentName ? { subagent: record.config.subagentName } : {}),
       ...(this.modelLabel(record.config) ? { model: this.modelLabel(record.config) } : {}),
       ...(backendOfMemberConfig(record.config) !== "pi" ? { backend: backendOfMemberConfig(record.config) as "codex" | "antigravity" } : {}),
       diagnostics,
+      ...(task ? { task } : {}),
+      ...(activity ? { activity } : {}),
       ...(memberRuntime?.settlement ? { settlement: { ...memberRuntime.settlement } } : {})
     };
+  }
+
+  /** 成员当前执行中的共享任务（显式绑定 task_id 优先，其次任务板上 in_progress 认领）。 */
+  private currentTaskFor(record: TeamMemberRecord, member: MemberRuntime | undefined): TeamMemberTaskRef | undefined {
+    if (member?.taskBinding) {
+      const bound = this.state.tasks.find((candidate) => candidate.id === member.taskBinding);
+      if (bound && (bound.status === "pending" || bound.status === "in_progress")) {
+        return { id: bound.id, subject: bound.subject, status: bound.status };
+      }
+    }
+    const active = this.state.tasks.find((candidate) => candidate.ownerId === record.id && candidate.status === "in_progress");
+    if (!active || active.status !== "in_progress") return undefined;
+    return { id: active.id, subject: active.subject, status: active.status };
+  }
+
+  /** 模型可见的实时进度概览：仅在成员活跃（running/stopping）时返回，保持空闲行紧凑。 */
+  private progressFor(member: MemberRuntime | undefined, status: TeamMemberSummary["status"]): TeamMemberProgressView | undefined {
+    if (!member || (status !== "running" && status !== "stopping")) return undefined;
+    const now = this.now();
+    const stats = member.handle?.getSessionStats?.();
+    const steps = Math.max(stats?.toolCalls ?? 0, member.steps);
+    const turnStart = member.turn?.startedAt ?? member.startedAt;
+    const lastActive = member.lastActiveAt ?? turnStart;
+    const todoSummary = this.todoSummaryFor(member.record, member);
+    return {
+      steps,
+      ...(turnStart === undefined ? {} : { elapsedMs: Math.max(0, now - turnStart) }),
+      ...(lastActive === undefined ? {} : { idleForMs: Math.max(0, now - lastActive) }),
+      ...(member.currentTool === undefined ? {} : { currentTool: member.currentTool }),
+      ...(member.currentDetail === undefined ? {} : { currentDetail: member.currentDetail }),
+      ...(todoSummary ? { todoSummary } : {})
+    };
+  }
+
+  /** Pi 成员的内部步骤清单文件（落在 teamDir/todos 下，被侧栏排除且冷恢复可读）。 */
+  private memberTodoPath(memberId: string): string {
+    return join(this.teamDir, "todos", `${memberId}.json`);
+  }
+
+  /** 获取或懒创建 Pi 成员的 TodoStore（清单变更只刷活动帧，不唤醒 team_wait）。 */
+  private todoStoreFor(memberId: string): TodoStore {
+    const member = this.members.get(memberId);
+    if (member?.todoStore) return member.todoStore;
+    const store = createTodoStore(this.memberTodoPath(memberId), () => this.notifyActivity());
+    if (member) member.todoStore = store;
+    return store;
+  }
+
+  private todoPaceFor(memberId: string): TodoPaceTracker {
+    const member = this.members.get(memberId);
+    if (member?.todoPace) return member.todoPace;
+    const pace = createTodoPaceTracker();
+    if (member) member.todoPace = pace;
+    return pace;
+  }
+
+  /** 读取 Pi 成员内部步骤清单（外部 CLI 成员不启用，返回空）。 */
+  private todosForMember(record: TeamMemberRecord, member: MemberRuntime | undefined): TeamMemberTodoView[] {
+    if (backendOfMemberConfig(record.config) !== "pi") return [];
+    const store = member?.todoStore ?? this.todoStoreFor(record.id);
+    return store.list().slice(0, MEMBER_TODOS_INSPECT_LIMIT).map((item) => {
+      const content = item.content.replace(/\s+/gu, " ").trim();
+      return {
+        content: content.length > MEMBER_TODO_CONTENT_LIMIT ? `${content.slice(0, MEMBER_TODO_CONTENT_LIMIT - 1)}…` : content,
+        status: item.status
+      };
+    });
+  }
+
+  /** Pi 成员内部步骤清单的轻量进度摘要（无清单时返回 undefined）。 */
+  private todoSummaryFor(record: TeamMemberRecord, member: MemberRuntime | undefined): TeamMemberTodoSummary | undefined {
+    const todos = this.todosForMember(record, member);
+    if (todos.length === 0) return undefined;
+    const completed = todos.filter((item) => item.status === "completed").length;
+    const currentItem = todos.find((item) => item.status === "in_progress");
+    const current = currentItem
+      ? (currentItem.content.length > ACTIVITY_DETAIL_LIMIT ? `${currentItem.content.slice(0, ACTIVITY_DETAIL_LIMIT - 1)}…` : currentItem.content)
+      : undefined;
+    return {
+      completed,
+      total: todos.length,
+      ...(current ? { current } : {})
+    };
+  }
+
+  /** 成员关联的共享任务清单（用于 team_list(member) 详查：in_progress → pending → completed）。 */
+  private tasksForMember(record: TeamMemberRecord, member: MemberRuntime | undefined): TeamMemberTaskItemView[] {
+    const boundId = member?.taskBinding;
+    const statusOrder = (status: TeamTaskRecord["status"]): number => (
+      status === "in_progress" ? 0 : status === "pending" ? 1 : 2
+    );
+    return this.state.tasks
+      .filter((task) => task.status !== "deleted" && (task.ownerId === record.id || task.id === boundId))
+      .sort((left, right) => {
+        const order = statusOrder(left.status) - statusOrder(right.status);
+        if (order !== 0) return order;
+        const leftBound = left.id === boundId ? 0 : 1;
+        const rightBound = right.id === boundId ? 0 : 1;
+        if (leftBound !== rightBound) return leftBound - rightBound;
+        return taskNumber(left.id) - taskNumber(right.id);
+      })
+      .slice(0, MEMBER_TASKS_INSPECT_LIMIT)
+      .map((task) => ({
+        id: task.id,
+        subject: task.subject,
+        status: task.status as TeamMemberTaskItemView["status"],
+        ready: task.status === "pending" && taskReady(this.state, task),
+        blockedBy: [...task.blockedBy],
+        ...(task.id === boundId ? { bound: true as const } : {})
+      }));
+  }
+
+  /** 成员最近工具指令轨迹（供 team_list(member) 详查；含运行中步骤与失败短错）。 */
+  private recentStepsFor(member: MemberRuntime | undefined): TeamMemberStepView[] {
+    if (!member || member.recent.length === 0) return [];
+    const now = this.now();
+    return member.recent.map((step) => {
+      const detail = step.fullDetail ?? step.detail;
+      return {
+        tool: step.tool,
+        ...(detail ? { detail } : {}),
+        status: step.status,
+        ...(step.status === "running"
+          ? { elapsedMs: Math.max(0, now - step.startedAt) }
+          : step.durationMs === undefined ? {} : { durationMs: step.durationMs }),
+        ...(step.error ? { error: step.error } : {})
+      };
+    });
+  }
+
+  /** 单名成员当前待审批的权限请求（供 team_list(member) 详查）。 */
+  private pendingApprovalsFor(member: MemberRuntime | undefined): TeamPermissionNotice[] {
+    return [...(member?.turn?.pending.values() ?? [])].map((notice) => ({ ...notice }));
+  }
+
+  /** team_wait 超时返回时附带的仍在活跃的目标成员进度快照。 */
+  private activePeersFor(callerName: string, targetSet: Set<string> | undefined): TeamWaitActiveMember[] {
+    const active: TeamWaitActiveMember[] = [];
+    for (const record of this.state.members) {
+      if (record.name === callerName) continue;
+      if (targetSet && !targetSet.has(record.name)) continue;
+      const runtime = this.members.get(record.id);
+      const status = this.statusOf(record, runtime);
+      if (status !== "running" && status !== "provisioning" && status !== "stopping") continue;
+      const task = this.currentTaskFor(record, runtime);
+      const activity = this.progressFor(runtime, status);
+      active.push({
+        memberName: record.name,
+        status,
+        ...(task ? { task } : {}),
+        ...(activity ? { activity } : {})
+      });
+    }
+    return active;
   }
 
   private statusOf(record: TeamMemberRecord, member: MemberRuntime | undefined): TeamMemberSummary["status"] {

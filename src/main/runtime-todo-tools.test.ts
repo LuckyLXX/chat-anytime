@@ -281,4 +281,29 @@ describe("todo_write tool", () => {
 
     expect(run).toHaveBeenCalledWith("npm test", controller.signal);
   });
+
+  it("omits verify schema and ignores verify input when allowVerify is false", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pi-todo-light-"));
+    temporaryDirectories.push(dir);
+    const store = createTodoStore(join(dir, "todos.json"), () => {});
+    const pace = createTodoPaceTracker();
+    const tool = buildTodoTools({ store, pace, allowVerify: false })[0]!;
+
+    expect(tool.description).not.toContain("verify");
+    const itemProps = (tool.parameters as { properties: { todos: { items: { properties: Record<string, unknown> } } } }).properties.todos.items.properties;
+    expect("verify" in itemProps).toBe(false);
+
+    // 即使模型强行传了 verify 字段，轻量模式也直接忽略并正常完成，不会因未配置验收器而报错回滚。
+    const result = await runTool(tool, "call-1", {
+      todos: [
+        { content: "排查代码", status: "completed", verify: "npm test" },
+        { content: "修改实现", status: "in_progress" }
+      ]
+    });
+    expect(result.isError).toBeUndefined();
+    expect(store.list()).toEqual([
+      { content: "排查代码", status: "completed" },
+      { content: "修改实现", status: "in_progress" }
+    ]);
+  });
 });

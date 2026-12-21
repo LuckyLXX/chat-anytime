@@ -34,7 +34,7 @@ const TEAM_POLICY_GUIDELINES = [
   "团队成员共享同一工作区，文件改动对所有成员立即可见；把写入工作拆成互不重叠的范围，最终 diff 由 Team Lead 检查。",
   "只有 Team Lead 能创建或中断成员；成员名字永久占用，创建失败也不复用。需要限制某成员权限（如硬只读）时用 access_mode_cap。",
   "team_send 发给 running 成员会在其最近步骤边界送达；发给 inactive 成员会唤醒或冷恢复它。成功只代表投递到收件箱，不代表已处理。",
-  "先 team_list 再 team_wait；并行派发多名成员后可用 team_wait(mode=\"all\") 一次性等齐（失败/卡点/待审批/用户输入仍会立即唤醒），不要短超时轮询；结算摘要截断时用 team_list(member=\"<名>\") 读完整报告。",
+  "先 team_list 再 team_wait；并行派发多名成员后可用 team_wait(mode=\"all\") 一次性等齐（失败/卡点/待审批/用户输入仍会立即唤醒），不要短超时轮询；超时、准备纠偏/停止、或结算截断时用 team_list(member=\"<名>\") 查任务进度、近期指令与完整报告。",
   "任务板用 revision 做 compare-and-set：先 team_task_get，再用最新 revision 更新；write_scopes 只做重叠告警，不是文件锁。",
   "分派需要精确追踪的任务时，用 spawn/send 的 task_id 把任务板 id 与这次成员回合绑定；之后 team_interrupt 可按 name 或 task_id 停止（二选一）。",
   "一次性拿结果的独立子任务用 delegate_agent（支持 resumeSessionId 续聊返工）；需要跨轮续存、互发消息或共享任务板时用 team_*。"
@@ -134,11 +134,11 @@ export function createTeamTools(service: TeamService, membership: TeamMembership
   tools.push(defineTool({
     name: "team_list",
     label: "列出团队成员",
-    description: "列出团队成员状态、模型、外部运行时、诊断与最近结算；传 member 时返回该成员最近一轮的完整输出报告。",
-    promptSnippet: "team_list: 查看团队成员、状态与完整报告",
+    description: "列出成员状态、当前任务与实时进度；传 member 详查其任务清单、最近指令轨迹与报告。",
+    promptSnippet: "team_list: 查看团队成员进度、指令轨迹与完整报告",
     promptGuidelines: TEAM_POLICY_GUIDELINES,
     parameters: Type.Object({
-      member: Type.Optional(Type.String({ description: "可选：指定成员名以读取其最近完整报告" }))
+      member: Type.Optional(Type.String({ description: "可选：指定成员名以查看任务进度、近期指令与报告" }))
     }),
     execute: (_toolCallId, params) => {
       const args = (params ?? {}) as { member?: string };
@@ -153,7 +153,7 @@ export function createTeamTools(service: TeamService, membership: TeamMembership
   tools.push(defineTool({
     name: "team_wait",
     label: "等待团队变化",
-    description: "等待团队变化，返回结算 settlements、待审批 pendingApprovals 与 userInput。不唤醒 inactive 成员；无活跃目标时立刻返回 noProgress。",
+    description: "等待团队变化，返回 settlements、pendingApprovals、userInput；超时附带活跃成员进度 active。无活跃目标立刻返回 noProgress。",
     promptSnippet: "team_wait: 等团队变化或全部目标完成",
     parameters: Type.Object({
       timeout_ms: Type.Optional(Type.Integer({ minimum: 10_000, maximum: 3_600_000, description: "超时毫秒（10000–3600000，默认 180000）" })),

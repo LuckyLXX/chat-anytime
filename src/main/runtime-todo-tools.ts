@@ -34,6 +34,12 @@ export interface TodoToolContext {
   pace: TodoPaceTracker;
   /** 未注入时（单测 / 子代理）验收一律按「不可用」处理，不会静默放行。 */
   verify?: TodoVerifyDeps;
+  /**
+   * 是否在工具 schema 与说明里暴露 `verify` 字段（默认 true，保持主会话行为不变）。
+   * 团队 Pi 成员使用轻量清单模式（`allowVerify: false`）：只维护步骤状态，避免成员
+   * 误填 verify 后因未接入验收器而被阻塞或触发额外审批。
+   */
+  allowVerify?: boolean;
 }
 
 /**
@@ -150,7 +156,7 @@ export function todoWriteResultText(
  * `in_progress`（串行推进纪律，对齐 dsh allowParallelInProgress: false）,
  * and an optional verify command bounded in length.
  */
-function toTodoList(raw: readonly { content?: unknown; status?: unknown; verify?: unknown }[]): Todo[] {
+function toTodoList(raw: readonly { content?: unknown; status?: unknown; verify?: unknown }[], allowVerify = true): Todo[] {
   const todos: Todo[] = [];
   const seen = new Set<string>();
   let active = 0;
@@ -161,7 +167,7 @@ function toTodoList(raw: readonly { content?: unknown; status?: unknown; verify?
     seen.add(content);
     const status = item?.status as TodoStatus;
     if (status === "in_progress") active += 1;
-    const verify = typeof item?.verify === "string" ? item.verify.trim() : "";
+    const verify = allowVerify && typeof item?.verify === "string" ? item.verify.trim() : "";
     if (verify.length > TODO_VERIFY_MAX_CHARS) {
       throw new Error(`invalid todo：verify 最多 ${String(TODO_VERIFY_MAX_CHARS)} 字符（「${content}」）`);
     }
@@ -202,8 +208,18 @@ function inheritVerification(incoming: Todo[], previous: ReadonlyMap<string, Tod
   });
 }
 
-/** Build the Todo customTool（todo_write，整表替换 + 攒批软提醒 + 完成时验收）. */
-export function buildTodoTools({ store, pace, verify }: TodoToolContext): ToolDefinition[] {
+/** Build the Todo customTool（todo_write，整表替换 + 攒批软提醒 + 可选完成时验收）. */
+export function buildTodoTools({ store, pace, verify, allowVerify = true }: TodoToolContext): ToolDefinition[] {
+  const todoItemSchema = allowVerify
+    ? Type.Object({
+      content: Type.String({ description: "任务内容——一句简短的祈使句" }),
+      status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")], { description: "pending（未开始）| in_progress（进行中）| completed（已完成）" }),
+      verify: Type.Optional(Type.String({ description: `验收命令（可选）：标记 completed 时自动执行，退出码非 0 即失败（最多 ${String(TODO_VERIFY_MAX_CHARS)} 字符）` }))
+    })
+    : Type.Object({
+      content: Type.String({ description: "任务内容——一句简短的祈使句" }),
+      status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")], { description: "pending（未开始）| in_progress（进行中）| completed（已完成）" })
+    });
   return [
     defineTool({
       name: "todo_write",
@@ -212,25 +228,23 @@ export function buildTodoTools({ store, pace, verify }: TodoToolContext): ToolDe
         "记录并更新当前工作的结构化任务清单。每次调用发送完整清单，整体替换上一次（没有部分更新、没有单项编辑）。",
         "多步骤任务请在动手前用它拆出每个具体步骤；串行推进时保持恰好一项 in_progress；一项完成立即标记 completed，不要攒批；全部完成后才允许没有 in_progress 项。琐碎的单步任务不用建清单。",
         "status 三态：pending（未开始）/ in_progress（正在进行）/ completed（已完成）。",
-        "关键步骤请给 verify：一条真的能判定结果、且在当前工作区能跑完的 shell 命令（如 npm test、tsc --noEmit、curl -f http://localhost:3000）。条目从非完成转为 completed 时会自动执行；失败会把它退回未完成状态并把输出尾部返回给你。不要写 true / echo 这类空验证；读书、调研类步骤可以不给。verify 随条目一起发送，省略即视为没有。"
+        ...(allowVerify
+          ? ["关键步骤请给 verify：一条真的能判定结果、且在当前工作区能跑完的 shell 命令（如 npm test、tsc --noEmit、curl -f http://localhost:3000）。条目从非完成转为 completed 时会自动执行；失败会把它退回未完成状态并把输出尾部返回给你。不要写 true / echo 这类空验证；读书、调研类步骤可以不给。verify 随条目一起发送，省略即视为没有。"]
+          : [])
       ].join(""),
-      promptSnippet: "todo_write: 整表更新任务清单（可带验收命令）",
+      promptSnippet: allowVerify ? "todo_write: 整表更新任务清单（可带验收命令）" : "todo_write: 整表更新任务清单",
       // 本工具的 execute 会在 store.list() 与 replaceAll 之间等待验收命令/权限卡，
       // 而 Pi 默认让同批工具并行——两次并行 todo_write 会基于同一份快照互相覆盖，
       // 后完成者能把先完成者的失败回滚抹成「已完成」。声明串行让整批排队执行。
       executionMode: "sequential",
       parameters: Type.Object({
         todos: Type.Array(
-          Type.Object({
-            content: Type.String({ description: "任务内容——一句简短的祈使句" }),
-            status: Type.Union([Type.Literal("pending"), Type.Literal("in_progress"), Type.Literal("completed")], { description: "pending（未开始）| in_progress（进行中）| completed（已完成）" }),
-            verify: Type.Optional(Type.String({ description: `验收命令（可选）：标记 completed 时自动执行，退出码非 0 即失败（最多 ${String(TODO_VERIFY_MAX_CHARS)} 字符）` }))
-          }),
+          todoItemSchema,
           { description: "完整任务清单，整体替换之前的清单" }
         )
       }),
       execute: async (toolCallId, params, signal) => {
-        const incoming = toTodoList((params?.todos ?? []) as { content?: unknown; status?: unknown; verify?: unknown }[]);
+        const incoming = toTodoList((params?.todos ?? []) as { content?: unknown; status?: unknown; verify?: unknown }[], allowVerify);
         const previous = new Map(store.list().map((todo) => [todo.content, todo]));
         const list = inheritVerification(incoming, previous);
 

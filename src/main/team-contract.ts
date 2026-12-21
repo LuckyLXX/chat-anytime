@@ -15,6 +15,74 @@ export interface TeamMembership {
   name: string;
 }
 
+/** 成员当前关联的共享任务摘要（进 team_list 成员行与 team_wait 超时快照）。 */
+export interface TeamMemberTaskRef {
+  id: string;
+  subject: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+/** 成员内部步骤清单的轻量进度摘要（进 team_list 成员行与 team_wait 超时快照）。 */
+export interface TeamMemberTodoSummary {
+  completed: number;
+  total: number;
+  /** 当前正在进行的步骤内容（如有）。 */
+  current?: string;
+}
+
+/** 成员内部步骤清单单条（进 team_list(member) 详查）。 */
+export interface TeamMemberTodoView {
+  content: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+/** 模型可见的成员实时活动概览（有界、无冗余，用于判断在推进还是卡住）。 */
+export interface TeamMemberProgressView {
+  steps: number;
+  /** 本回合已运行毫秒数。 */
+  elapsedMs?: number;
+  /** 距最近一次工具/消息活动经过的毫秒数。 */
+  idleForMs?: number;
+  /** 当前正在执行的工具名（如 bash / edit / read）。 */
+  currentTool?: string;
+  /** 当前正在执行的指令/目标摘要（命令、路径、查询词等）。 */
+  currentDetail?: string;
+  /** Pi 成员通过 todo_write 维护的内部步骤进度摘要（无清单时缺省）。 */
+  todoSummary?: TeamMemberTodoSummary;
+}
+
+/** 模型可见的单步工具执行轨迹（用于 team_list(member) 详查）。 */
+export interface TeamMemberStepView {
+  tool: string;
+  detail?: string;
+  status: "running" | "done" | "error" | "aborted";
+  /** 已结束步骤的耗时（毫秒）。 */
+  durationMs?: number;
+  /** 仍在执行步骤的已运行时间（毫秒）。 */
+  elapsedMs?: number;
+  /** 失败步骤的一行短错误摘要（有界截断）。 */
+  error?: string;
+}
+
+/** 成员关联的共享任务板条目（用于 team_list(member) 详查）。 */
+export interface TeamMemberTaskItemView {
+  id: string;
+  subject: string;
+  status: "pending" | "in_progress" | "completed";
+  ready: boolean;
+  blockedBy: string[];
+  /** 是否是当前回合通过 spawn/send 的 task_id 显式绑定的任务。 */
+  bound?: true;
+}
+
+/** team_wait 超时时附带的活跃目标成员实时进度快照。 */
+export interface TeamWaitActiveMember {
+  memberName: string;
+  status: "running" | "provisioning" | "stopping";
+  task?: TeamMemberTaskRef;
+  activity?: TeamMemberProgressView;
+}
+
 /** 模型可见的成员行；`target` 是发给 `team_send` 的名字。 */
 export interface TeamMemberView {
   target: string;
@@ -26,6 +94,10 @@ export interface TeamMemberView {
   /** 运行来源：`codex` / `antigravity` = 外部 CLI 运行时（Pi 成员缺省不带）。 */
   backend?: "codex" | "antigravity";
   diagnostics: string[];
+  /** 当前正在执行或认领的共享任务（显式绑定优先，其次 in_progress 认领）。 */
+  task?: TeamMemberTaskRef;
+  /** 成员处于活跃执行态时的实时进度概览（步数、耗时、静默时长、当前指令）。 */
+  activity?: TeamMemberProgressView;
   /** 最近一个回合的结算（回合结果 / 短结论 / 任务 / 产物 / 卡点），旧会话缺省。 */
   settlement?: TeamMemberSettlement;
 }
@@ -66,6 +138,8 @@ export interface TeamWaitResult {
   pendingApprovals?: TeamPermissionNotice[];
   /** 用户在聊天里「立即发送」唤醒的等待：有新的用户指令要进模型。 */
   userInput?: true;
+  /** 超时返回时附带的活跃目标成员实时进度快照（减少 Lead 再补一轮 team_list）。 */
+  active?: TeamWaitActiveMember[];
 }
 
 export interface TeamListTaskFilter {
@@ -99,8 +173,21 @@ export interface TeamWaitOptions {
 
 export interface TeamMemberReportView {
   member: TeamMemberView;
-  /** 成员最近一条完整 assistant 输出（有界上限，内存优先，冷恢复回读 JSONL）。 */
+  /** 成员关联的共享任务清单（按进行中 → 待办 → 已完成排序，含显式绑定任务）。 */
+  tasks?: TeamMemberTaskItemView[];
+  /** Pi 成员通过 todo_write 维护的内部执行步骤清单（无清单时缺省）。 */
+  todos?: TeamMemberTodoView[];
+  /** 最近执行的工具指令轨迹（含正在执行的步骤；失败步骤附短错误摘要）。 */
+  recentSteps?: TeamMemberStepView[];
+  /** 该成员当前正在等待审批的权限请求（如有）。 */
+  pendingApprovals?: TeamPermissionNotice[];
+  /**
+   * 成员文本输出：已结束回合为最近完整报告（上限 16KB，内存优先，冷恢复回读 JSONL）；
+   * 运行中回合只带本回合最新阶段性文字（上限 2KB），避免把上一回合旧报告灌回上下文。
+   */
   report: string;
+  /** 非空 report 的阶段标识：进行中阶段文字 vs 已结束完整报告。 */
+  reportPhase?: "in_progress" | "final";
   truncated?: boolean;
 }
 
@@ -133,6 +220,7 @@ export function teamIdentityBlock(name: string): string {
   return [
     `你是智能体团队的成员「${name}」。Team Lead 的名字是 "lead"。`,
     "用 team_send 给 lead 或其他成员发消息；用 team_task_* 查看、认领与完成任务。",
+    "多步骤工作时用 todo_write 维护你的执行清单，便于 Team Lead 实时查看进度。",
     "你与 Lead 共享同一工作区，文件改动对所有成员立即可见；按任务拆分互不重叠的写入范围。"
   ].join("\n");
 }
