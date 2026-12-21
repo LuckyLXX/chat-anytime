@@ -85,7 +85,14 @@ import { useFileContextMenu } from "./lib/use-file-context-menu";
 import { compactPath, formatDuration, type Artifact } from "./lib/content";
 import { contextUsageCacheLabel, contextUsagePercentLabel, contextUsageTone, contextUsageTooltip, formatTokenCount } from "./lib/context-usage";
 import { speedStatsGroups } from "./lib/speed-stats-format";
-import { actionTimelineSegments, actionTimelineStats, formatProcessDuration, type ActionTimelineSegment } from "./lib/action-timeline";
+import {
+  actionTimelineSegments,
+  actionTimelineStats,
+  formatProcessDuration,
+  isActiveTurnAssistantMessage,
+  latestTurnAssistantIndex,
+  type ActionTimelineSegment
+} from "./lib/action-timeline";
 import { artifactKindForPath, changedFilesForMessage, type ReplyChangedFile } from "./lib/changed-files";
 import { createAssistantMessageGrouper } from "./lib/chat-layout";
 import { createMessageExecutionSubsetter, EMPTY_EXECUTIONS } from "./lib/message-executions";
@@ -1971,17 +1978,17 @@ export const ConversationPane = memo(function ConversationPane({
   const turnStartKeys = useMemo(() => new Set(turns.map((turn) => turn.key)), [turns]);
   // effect 只认内容签名：流式追加消息但轮次锚点没变时，不重挂监听、不重扫锚点。
   const turnKeyId = useMemo(() => turnKeySignature(turns), [turns]);
-  const latestAssistantMessageIndex = useMemo(() => {
-    for (let index = displayMessages.length - 1; index >= 0; index -= 1) {
-      if (displayMessages[index]?.role === "assistant") return index;
-    }
-    return -1;
-  }, [displayMessages]);
+  const currentTurnAssistantIndex = useMemo(() => latestTurnAssistantIndex(displayMessages), [displayMessages]);
   const paneSessionId = data.sessionId ?? sessionId;
   const localTiming = localTurnForPane(localTurn, paneSessionId);
   // 本格的发送失败提示（只显示归属本格的）：切会话自然隐藏。
   const failedSend = sendFailure !== undefined && sendFailure.sessionId === paneSessionId ? sendFailure : undefined;
   const localTurnPending = localTiming !== undefined && (data.turnTiming === undefined || data.turnTiming.startedAt < localTiming.startedAt);
+  // 新一轮刚发出、尚未收到本轮首条 assistant 消息（answerStartedAt 仍为空）期间，
+  // 时间线末尾如果仍是上一轮的 assistant 气泡，不能把它当成本轮活跃回复。
+  const awaitingTurnAnswer = localTurnPending || Boolean(
+    data.busy && data.turnTiming && data.turnTiming.completedAt === undefined && data.turnTiming.answerStartedAt === undefined
+  );
   const activeTurnTiming = localTurnPending ? localTiming : data.turnTiming;
   const isGenerating = localTurnPending || Boolean(data.busy && data.turnTiming && data.turnTiming.completedAt === undefined);
   // The avatar'd pending bubble shows from the moment a turn starts (including
@@ -1989,7 +1996,7 @@ export const ConversationPane = memo(function ConversationPane({
   // turn's assistant reply actually renders; afterwards the plain inline
   // progress row continues under the existing assistant bubble.
   const lastDisplayMessage = displayMessages[displayMessages.length - 1];
-  const assistantBubbleVisible = !localTurnPending && lastDisplayMessage?.role === "assistant" && !lastDisplayMessage.control;
+  const assistantBubbleVisible = !awaitingTurnAnswer && lastDisplayMessage?.role === "assistant" && !lastDisplayMessage.control;
   // 耗时元信息只在气泡外出现：回合进行中由底部行内进度（response-progress-inline
   // / PendingResponse 的 caption）展示实时耗时；回合结束后在最新一条回复的气泡
   // 下方展示定格值，不再嵌进气泡内容（用户反馈：气泡内不应出现回答耗时/总耗时）。
@@ -3320,8 +3327,8 @@ export const ConversationPane = memo(function ConversationPane({
           </div>
         ) : <>
           {displayMessages.map((message, index) => {
-            const timing = showTurnTimingOnLatest && index === latestAssistantMessageIndex && message.role === "assistant" ? data.turnTiming : undefined;
-            const turnActive = data.busy && index === latestAssistantMessageIndex && message.role === "assistant";
+            const timing = showTurnTimingOnLatest && index === currentTurnAssistantIndex && message.role === "assistant" ? data.turnTiming : undefined;
+            const turnActive = isActiveTurnAssistantMessage(displayMessages, index, data.busy, awaitingTurnAnswer);
             const turnKey = turnStartKeys.has(message.uuid ?? message.id) ? (message.uuid ?? message.id) : undefined;
             const entryKey = message.uuid ?? message.id;
             const cacheKey = timelineEntryCacheKey(sessionId, entryKey);
@@ -3610,6 +3617,22 @@ export const ConversationPane = memo(function ConversationPane({
                       {usage.tokens == null && <div className="context-usage-popover-note">压缩后暂无法估算，下一条回复后更新</div>}
                       {usage.cacheHitRate != null && <div className="context-usage-popover-note">会话累计缓存命中 {Math.round(usage.cacheHitRate * 10) / 10}%（越接近 100% 越省钱）</div>}
                       {breakdown && <div className="context-usage-popover-note">明细为本地估算（≈4 字符/token），加总不必等于实际占用</div>}
+                      {!data.busy && usage.tokens != null && ((usage.percent != null && usage.percent >= 60) || usage.tokens >= 120_000) && (
+                        <>
+                          <div className="context-usage-popover-note">上下文已较长，建议压缩以降低开销与保持专注</div>
+                          <button
+                            className="context-usage-popover-open context-usage-popover-action"
+                            type="button"
+                            aria-label="立即压缩上下文"
+                            onClick={() => {
+                              setContextUsageOpen(false);
+                              void window.piDesktop.send({ type: "session.compact", sessionId: data.sessionId });
+                            }}
+                          >
+                            <span>立即压缩上下文（/compact）</span>
+                          </button>
+                        </>
+                      )}
                       {onOpenContextCenter && (
                         <button
                           className="context-usage-popover-open"

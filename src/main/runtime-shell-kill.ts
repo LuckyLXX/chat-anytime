@@ -562,6 +562,36 @@ export function buildKillableShellTools(options: {
   };
 }
 
+/**
+ * Windows Git Bash 失败回执轻提示（零前缀开销，仅在命令失败且 guardWindowsBash=true 时追加）。
+ * 覆盖三类高频跨子系统陷阱：
+ * 1) `/tmp/` 与 Windows 原生 python/node 不互通（报 ENOENT: D:\tmp\...）；
+ * 2) CMD 的 `cd /d` 误用于 bash（报 cd: too many arguments）；
+ * 3) bash 双引号包裹 powershell 导致 `$变量` 提前展开为空报语法错误。
+ */
+export function appendWindowsBashErrorHint(command: string, errorMessage: string): string {
+  const hints: string[] = [];
+
+  const isMissingFile = /ENOENT|No such file or directory|FileNotFoundError/iu.test(errorMessage);
+  const hitsTmpDrive = /[A-Za-z]:\\tmp\\/iu.test(errorMessage) || (/(?:^|[\s'"<>:=])\/tmp\//u.test(command) && /\b(?:python3?|node)(?:\.exe)?\b/iu.test(command));
+  if (isMissingFile && hitsTmpDrive) {
+    hints.push("[Windows Git Bash 提示] Git Bash 的 /tmp 与 Windows 原生 python/node 不互通（原生程序会把 /tmp 当成当前盘符根目录如 D:\\tmp）。请改用工作区内 .pidesktop/tmp/、\"$TMPDIR\" 或 stdin 管道传数据。");
+  }
+
+  if (/cd:\s*too many arguments/iu.test(errorMessage) && /\bcd\s+\/d\b/iu.test(command)) {
+    hints.push("[Windows Git Bash 提示] Git Bash 的 cd 不支持 CMD 的 /d 参数，请直接用 cd \"/d/...\" 或 cd \"D:/...\"。");
+  }
+
+  const callsPowerShell = /\b(?:powershell|pwsh)(?:\.exe)?\b/iu.test(command);
+  const hasDoubleQuotedVar = /"[^"]*(?<!\\)\$[A-Za-z_{]/.test(command);
+  const looksLikePsSyntaxError = /ParserError|表达式中缺少|missing expression|if\s*\(\s*\)/iu.test(errorMessage);
+  if (callsPowerShell && hasDoubleQuotedVar && looksLikePsSyntaxError) {
+    hints.push("[Windows Git Bash 提示] bash 双引号会提前把 PowerShell 的 $变量 展开为空；请改用单引号包脚本、heredoc 或直接调用 powershell 工具。");
+  }
+
+  return hints.length > 0 ? `${errorMessage}\n\n${hints.join("\n")}` : errorMessage;
+}
+
 function wrapKillable(
   base: ToolDefinition<any, any, any>,
   pending: Map<string, () => void>,
@@ -571,8 +601,9 @@ function wrapKillable(
     ...base,
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const recordParams = params && typeof params === "object" ? (params as Record<string, unknown>) : undefined;
-      if (guard.guardWindowsBash && typeof recordParams?.command === "string") {
-        const hazard = findWindowsBashHazard(recordParams.command);
+      const rawCommand = typeof recordParams?.command === "string" ? recordParams.command : "";
+      if (guard.guardWindowsBash && rawCommand) {
+        const hazard = findWindowsBashHazard(rawCommand);
         if (hazard) throw new Error(formatWindowsBashHazardError(hazard));
       }
       const effectiveParams = recordParams && recordParams.timeout === undefined && guard.defaultTimeoutSec > 0
@@ -597,6 +628,10 @@ function wrapKillable(
         if (killedByUser && error instanceof Error && /(?:\n\n)?Command aborted$/u.test(error.message)) {
           const text = error.message.replace(/(?:\n\n)?Command aborted$/u, "");
           throw new Error(`${text ? `${text}\n\n` : ""}${USER_KILL_NOTICE}`);
+        }
+        if (guard.guardWindowsBash && rawCommand && error instanceof Error) {
+          const enriched = appendWindowsBashErrorHint(rawCommand, error.message);
+          if (enriched !== error.message) throw new Error(enriched);
         }
         throw error;
       } finally {

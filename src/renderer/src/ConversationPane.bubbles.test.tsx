@@ -552,4 +552,149 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
       text: "将  ，使用 Skill「design-taste」 进行编辑"
     }));
   });
+
+  it("多轮对话开始新一轮时，上一轮已折叠的输出过程气泡绝不会先展开再折回", () => {
+    const host = globalThis as unknown as { ResizeObserver?: unknown; IntersectionObserver?: unknown; window: unknown; piDesktop?: unknown };
+    host.ResizeObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} };
+    host.IntersectionObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} takeRecords(): unknown[] { return []; } };
+    host.window ??= host;
+    host.piDesktop = {
+      send: vi.fn().mockResolvedValue(undefined),
+      onRuntimeMessage: () => () => undefined,
+      searchWorkspaceFiles: vi.fn().mockResolvedValue({ entries: [] })
+    };
+
+    const user1: ChatMessage = {
+      id: "u1",
+      uuid: "u1",
+      role: "user",
+      timestamp: 1000,
+      blocks: [{ type: "text", text: "第一轮提问" }]
+    };
+    const assistant1: ChatMessage = {
+      id: "a1",
+      uuid: "a1",
+      role: "assistant",
+      timestamp: 1100,
+      streaming: false,
+      blocks: [
+        { type: "thinking", text: "第一轮思考过程" },
+        { type: "tool-call", id: "call-1", name: "read", arguments: { path: "src/a.ts" } },
+        { type: "text", text: "第一轮回答完成" }
+      ]
+    };
+    const user2: ChatMessage = {
+      id: "u2",
+      uuid: "u2",
+      role: "user",
+      timestamp: 2000,
+      blocks: [{ type: "text", text: "第二轮提问" }]
+    };
+    const assistant2: ChatMessage = {
+      id: "a2",
+      uuid: "a2",
+      role: "assistant",
+      timestamp: 2200,
+      streaming: true,
+      blocks: [
+        { type: "thinking", text: "第二轮正在思考" }
+      ]
+    };
+    const exec1: ToolExecution = {
+      id: "call-1",
+      name: "read",
+      args: { path: "src/a.ts" },
+      status: "completed",
+      startedAt: 1120,
+      completedAt: 1180,
+      output: "ok"
+    };
+
+    const baseSnapshot = (overrides: Partial<RuntimeSnapshot>): RuntimeSnapshot => ({
+      agentId: "default",
+      agentName: "默认助手",
+      thinkingLevel: "medium",
+      busy: false,
+      status: "",
+      sessionId: "s-multiturn",
+      workspace: "D:/repo",
+      model: { provider: "openai", id: "gpt-4o" },
+      messages: [user1, assistant1],
+      executions: [exec1],
+      queuedMessages: [],
+      backgroundProcesses: [],
+      sessions: [],
+      recentWorkspaces: [],
+      ...overrides
+    });
+
+    const renderPane = () => {
+      act(() => {
+        root.render(
+          <ConversationPane
+            sessionId="s-multiturn"
+            focused
+            onNewSession={noop}
+            onOpenArtifact={noop}
+            onOpenFile={noop}
+            onOpenDiff={noop}
+            onOpenPlanDetail={noop}
+            onOpenMemoryTopic={noop}
+            onActionError={noop}
+          />
+        );
+      });
+    };
+
+    // 阶段 1：第一轮已结束，第一轮过程气泡处于折叠态。
+    useDesktopStore.setState({
+      ready: true,
+      snapshot: baseSnapshot({ busy: false, turnTiming: { startedAt: 1000, answerStartedAt: 1100, completedAt: 1300 } }),
+      paneStates: {},
+      parkedPanels: {},
+      error: undefined,
+      commandError: undefined
+    });
+    renderPane();
+    const timelines1 = [...container.querySelectorAll<HTMLDetailsElement>("details.action-timeline")];
+    expect(timelines1).toHaveLength(1);
+    expect(timelines1[0]!.open).toBe(false);
+
+    // 阶段 2：第二轮刚开始（agent_start 使 busy=true、turnTiming 已开账且尚无 answerStartedAt，u2 尚未落地）。
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: baseSnapshot({ busy: true, messages: [user1, assistant1], turnTiming: { startedAt: 2000 } })
+      });
+    });
+    const timelines2 = [...container.querySelectorAll<HTMLDetailsElement>("details.action-timeline")];
+    expect(timelines2).toHaveLength(1);
+    expect(timelines2[0]!.open).toBe(false);
+    expect(timelines2[0]!.classList.contains("active")).toBe(false);
+
+    // 阶段 3：u2 已落地但第二轮 assistant 尚未返回首包（最容易触发旧气泡弹开的窗口）。
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: baseSnapshot({ busy: true, messages: [user1, assistant1, user2], turnTiming: { startedAt: 2000 } })
+      });
+    });
+    const timelines3 = [...container.querySelectorAll<HTMLDetailsElement>("details.action-timeline")];
+    expect(timelines3).toHaveLength(1);
+    expect(timelines3[0]!.open).toBe(false);
+    expect(timelines3[0]!.classList.contains("active")).toBe(false);
+
+    // 阶段 4：第二轮 assistant 开始流式输出——第一轮继续折叠，第二轮过程气泡展开。
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: baseSnapshot({
+          busy: true,
+          messages: [user1, assistant1, user2, assistant2],
+          turnTiming: { startedAt: 2000, answerStartedAt: 2200 }
+        })
+      });
+    });
+    const timelines4 = [...container.querySelectorAll<HTMLDetailsElement>("details.action-timeline")];
+    expect(timelines4).toHaveLength(2);
+    expect(timelines4[0]!.open).toBe(false);
+    expect(timelines4[1]!.open).toBe(true);
+  });
 });

@@ -27,8 +27,9 @@ describe("contextUsageTone", () => {
     expect(contextUsageTone({ tokens: 89_600, contextWindow: 128_000, percent: 70, cacheHitRate: null })).toBe("normal");
   });
 
-  it("warns above 70% and goes danger above 90%", () => {
+  it("warns above 70% or >= 120k tokens and goes danger above 90%", () => {
     expect(contextUsageTone({ tokens: 96_000, contextWindow: 128_000, percent: 75, cacheHitRate: null })).toBe("warn");
+    expect(contextUsageTone({ tokens: 125_000, contextWindow: 400_000, percent: 31.25, cacheHitRate: null })).toBe("warn");
     expect(contextUsageTone({ tokens: 90, contextWindow: 100, percent: 90.1, cacheHitRate: null })).toBe("danger");
   });
 

@@ -63,9 +63,8 @@ export const DIV_DYNAMIC_MODE_PROMPT = `
  */
 export const DIV_COLOR_PROMPT = `
 【气泡配色】
-- 画板自带背景与正文色并成对定义：正文对比度 ≥ 4.5:1、次要文字 ≥ 3:1；#999 一类浅灰不能当正文，浅底不写浅字、深底不写深字。
-- 优先引用主题变量（自动适配明暗与壁纸）：var(--surface) var(--surface-raised) var(--text) var(--text-muted) var(--border) var(--accent) var(--accent-soft) var(--success) var(--warning) var(--danger) var(--chart-1..6)。
-- 卡片底色用不透明或近不透明；硬编码颜色时写整套配色。`;
+- 背景与正文成对定义：正文对比度 ≥ 4.5:1、次要 ≥ 3:1；禁 #999 当正文，防浅底浅字或深底深字。
+- 容器底色、边框与正文一律用主题变量（适配明暗与壁纸）：var(--surface) var(--surface-raised) var(--text) var(--text-muted) var(--border) var(--accent) var(--accent-soft) var(--success) var(--warning) var(--danger) var(--chart-1..6)；禁硬编码深底/浅字（如 #152136/#edf4fc）。`;
 
 /** 调色板键顺序（即提示词里的书写顺序，测试与渲染端共用一份口径）。 */
 export const UI_THEME_PALETTE_ORDER: ReadonlyArray<readonly [keyof UiThemePalette, string]> = [

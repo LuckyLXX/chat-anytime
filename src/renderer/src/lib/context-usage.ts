@@ -14,11 +14,13 @@ export function formatTokenCount(tokens: number): string {
 
 export type ContextUsageTone = "normal" | "warn" | "danger";
 
+export const CONTEXT_USAGE_LONG_TOKENS_THRESHOLD = 120_000;
+
 export function contextUsageTone(usage: ContextUsage): ContextUsageTone {
   const percent = usage.percent;
-  if (percent == null) return "normal";
-  if (percent > 90) return "danger";
-  if (percent > 70) return "warn";
+  if (percent != null && percent > 90) return "danger";
+  if (percent != null && percent > 70) return "warn";
+  if (usage.tokens != null && usage.tokens >= CONTEXT_USAGE_LONG_TOKENS_THRESHOLD) return "warn";
   return "normal";
 }
 

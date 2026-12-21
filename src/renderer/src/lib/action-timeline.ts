@@ -66,3 +66,34 @@ export function formatProcessDuration(startedAt: number, completedAt: number): s
   const minuteRemainder = minutes % 60;
   return minuteRemainder ? `${hours} 小时 ${minuteRemainder} 分` : `${hours} 小时`;
 }
+
+/**
+ * 找出「当前最后一轮」里最新一条非控制 assistant 消息的下标。
+ * 遇到 user 消息即停：下一轮用户消息发出后，绝不把上一轮的 assistant 当成当前轮回复。
+ */
+export function latestTurnAssistantIndex(messages: readonly ChatMessage[]): number {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const candidate = messages[index];
+    if (!candidate) continue;
+    if (candidate.role === "user") return -1;
+    if (candidate.role === "assistant" && !candidate.control) return index;
+  }
+  return -1;
+}
+
+/**
+ * 判定时间线中某条消息是否属于「当前正在活跃输出的回合」。
+ * 必须同时满足：会话正忙、已进入本轮回复阶段（不是刚发出新消息等待首包的空窗）、
+ * 且该消息位于时间线最末尾的非控制 assistant 气泡——防止新一轮刚开始（新回复尚未
+ * 出现，甚至新 user 消息还没回传）时误把上一轮已折叠的「已处理」过程气泡顶开又折回。
+ */
+export function isActiveTurnAssistantMessage(
+  messages: readonly ChatMessage[],
+  index: number,
+  busy: boolean,
+  awaitingTurnAnswer: boolean
+): boolean {
+  if (!busy || awaitingTurnAnswer || index !== messages.length - 1) return false;
+  const candidate = messages[index];
+  return candidate?.role === "assistant" && !candidate.control;
+}

@@ -34,6 +34,7 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 }));
 
 import {
+  appendWindowsBashErrorHint,
   buildKillableShellTools,
   DEFAULT_SHELL_TIMEOUT_SEC,
   findWindowsBashHazard,
@@ -178,5 +179,27 @@ describe("findWindowsBashHazard", () => {
     "fd browser / -d 1"
   ])("放行安全命令：%s", (command) => {
     expect(findWindowsBashHazard(command)).toBeUndefined();
+  });
+
+  it("appends targeted hints for /tmp mismatch, cd /d, and bash-expanded powershell vars", () => {
+    const tmpHint = appendWindowsBashErrorHint(
+      "gh issue list > /tmp/issues.json && python -c \"open('/tmp/issues.json')\"",
+      "Error: ENOENT: no such file or directory, open 'D:\\tmp\\issues.json'"
+    );
+    expect(tmpHint).toContain(".pidesktop/tmp/");
+
+    const cdHint = appendWindowsBashErrorHint(
+      "cd /d D:\\work && ls",
+      "/usr/bin/bash: line 1: cd: too many arguments"
+    );
+    expect(cdHint).toContain("不支持 CMD 的 /d");
+
+    const psHint = appendWindowsBashErrorHint(
+      "powershell -Command \"$p = 1; if ($p) { 'ok' }\"",
+      "ParserError: if ()"
+    );
+    expect(psHint).toContain("提前把 PowerShell 的 $变量 展开为空");
+
+    expect(appendWindowsBashErrorHint("npm test", "AssertionError: 1 !== 2")).toBe("AssertionError: 1 !== 2");
   });
 });
