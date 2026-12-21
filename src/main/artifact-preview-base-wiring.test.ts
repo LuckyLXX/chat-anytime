@@ -19,13 +19,17 @@ describe("workspace html preview base-href wiring contract", () => {
     expect(preview).toContain("previewBaseHrefFromFileUrl(fileUrl)");
   });
 
-  it("base 真的传给了 srcDoc 构建器", () => {
-    expect(preview).toContain("srcDoc={buildArtifactPreviewSource(artifact, assetBase ? { baseHref: assetBase } : undefined)}");
+  it("base、主题与离线 Tailwind 运行时真的传给了 srcDoc 构建器", () => {
+    expect(preview).toContain("const effectiveBase = assetBase ?? artifact.baseHref;");
+    expect(preview).toContain("buildArtifactPreviewSource(artifact, {");
+    expect(preview).toContain("...(effectiveBase ? { baseHref: effectiveBase } : {})");
+    expect(preview).toContain("theme,");
+    expect(preview).toContain("tailwindUrl");
   });
 
-  it("等目录地址就绪再挂 iframe（否则整页资源白跑一趟）", () => {
+  it("等目录地址与离线运行时就绪再挂 iframe（否则整页资源白跑一趟）", () => {
     expect(preview).toContain("assetBasePending");
-    expect(preview).toMatch(/assetBasePending \? \(\s*<div className="preview-empty-state">/u);
+    expect(preview).toMatch(/assetBasePending(?:\s*\|\|\s*!tailwindResolved)? \? \(\s*<div className="preview-empty-state">/u);
   });
 
   it("沙箱口径不变：仍然不给 allow-same-origin", () => {

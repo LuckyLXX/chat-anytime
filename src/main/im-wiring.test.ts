@@ -154,9 +154,10 @@ describe("出站整形（手机端不显示 HTML）", () => {
     expect(gatewaySource).toContain("const text = toImMarkdown((message.text ?? \"\").trim() || (conversation.lastDelta ?? \"\").trim());");
     expect(gatewaySource).toContain("conversation.lastDelta = toImMarkdown(message.text);");
     const outbound = read("im-outbound.ts");
-    // 只在含气泡标记时动手：普通 markdown 必须逐字节不变。
+    // 只在含气泡或微件标记时动手：普通 markdown 必须逐字节不变。
     expect(outbound).toContain("const DIV_BUBBLE_MARK = /<assistant_html[\\s>]/iu;");
-    expect(outbound).toContain("if (!DIV_BUBBLE_MARK.test(text)) return text;");
+    expect(outbound).toContain("const WIDGET_EMBED_MARK = /<pidesktop-embed\\b/iu;");
+    expect(outbound).toContain("if (!hasBubble && !hasWidget) return text;");
   });
 });
 

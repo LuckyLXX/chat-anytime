@@ -20,10 +20,47 @@
 export const IM_DIV_FALLBACK = "（这条回复是富样式气泡，手机端显示不了排版；请在桌面端查看原样式。）";
 
 const DIV_BUBBLE_MARK = /<assistant_html[\s>]/iu;
+const WIDGET_EMBED_MARK = /<pidesktop-embed\b/iu;
+const WIDGET_FENCE_MARK = /^[ \t]*(?:`{3,}|~{3,})widget(?:\s+[^\r\n]*)?$/imu;
+
+const WIDGET_EMBED_PATTERN = /<pidesktop-embed\b([^>]*?)(?:\/>|>[\s\S]*?<\/pidesktop-embed>)/giu;
+const WIDGET_FENCE_PATTERN = /(^[ \t]*)(`{3,}|~{3,})widget([^\r\n]*)\r?\n([\s\S]*?)(?:^[ \t]*\2[ \t]*$|$)/gimu;
+
+function extractAttr(attrs: string, name: string): string | undefined {
+  const match = new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>]+))`, "iu").exec(attrs);
+  const value = (match?.[1] ?? match?.[2] ?? match?.[3] ?? "").trim();
+  return value || undefined;
+}
+
+function formatWidgetPlaceholder(title?: string): string {
+  const clean = title?.trim();
+  return clean
+    ? `> [交互可视化微件：${clean}] 手机端暂不支持内联渲染，请在桌面端查看。`
+    : "> [交互可视化微件] 手机端暂不支持内联渲染，请在桌面端查看。";
+}
+
+function replaceWidgetsForIm(text: string): string {
+  let out = text.replace(WIDGET_FENCE_PATTERN, (_match, _indent: string, _marker: string, rest: string) => {
+    const trimmed = rest.trim();
+    const title = trimmed ? (extractAttr(trimmed, "title") ?? trimmed.replace(/^["']|["']$/gu, "").trim()) : undefined;
+    return formatWidgetPlaceholder(title);
+  });
+  out = out.replace(WIDGET_EMBED_PATTERN, (_match, attrs: string) => {
+    const title = extractAttr(attrs, "title") ?? extractAttr(attrs, "src")?.replaceAll("\\", "/").split("/").at(-1);
+    return formatWidgetPlaceholder(title);
+  });
+  return out;
+}
 
 export function toImMarkdown(text: string): string {
-  if (!DIV_BUBBLE_MARK.test(text)) return text;
-  const stripped = text
+  const hasBubble = DIV_BUBBLE_MARK.test(text);
+  const hasWidget = WIDGET_EMBED_MARK.test(text) || WIDGET_FENCE_MARK.test(text);
+  if (!hasBubble && !hasWidget) return text;
+  const working = hasWidget ? replaceWidgetsForIm(text) : text;
+  if (!hasBubble) {
+    return working.replace(/\n{3,}/gu, "\n\n").trim();
+  }
+  const stripped = working
     // 非内容块整段丢弃（CSS 全文是最刺眼的部分）。
     .replace(/<(style|script|head)\b[^>]*>[\s\S]*?<\/\1>/giu, "")
     // 代码块先立围栏，后面通用拆标签时正文（已转义）才不会跟着消失。

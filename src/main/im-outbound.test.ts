@@ -60,4 +60,30 @@ describe("toImMarkdown", () => {
     expect(result).toContain("气泡正文");
     expect(result).toContain("再补一句。");
   });
+
+  it("内联 widget 围栏与 pidesktop-embed 标签降级为手机端可读提示，保留前后 Markdown", () => {
+    const fenced = "性能对比如下：\n\n```widget title=\"并发吞吐模拟\"\n<div class=\"p-3\"><canvas></canvas></div>\n```\n\n建议核数设为 8。";
+    const outFenced = toImMarkdown(fenced);
+    expect(outFenced).toContain("性能对比如下：");
+    expect(outFenced).toContain("> [交互可视化微件：并发吞吐模拟] 手机端暂不支持内联渲染，请在桌面端查看。");
+    expect(outFenced).toContain("建议核数设为 8。");
+    expect(outFenced).not.toContain("<canvas>");
+    expect(outFenced).not.toContain("```widget");
+
+    // 流式未闭合的 widget 围栏同样降级，不向手机端泄露半截 HTML
+    const streaming = "正在绘制：\n```widget title=\"实时延迟\"\n<div class=\"p-2\">loading";
+    expect(toImMarkdown(streaming)).toBe("正在绘制：\n> [交互可视化微件：实时延迟] 手机端暂不支持内联渲染，请在桌面端查看。");
+
+    // 文件嵌入标签（自闭合与成对标签）
+    const embedded = "图表：<pidesktop-embed src=\".pidesktop/widgets/qps.html\" title=\"QPS 曲线\" /> 以及 <pidesktop-embed src=\"outputs/latency.svg\"></pidesktop-embed>";
+    const outEmbed = toImMarkdown(embedded);
+    expect(outEmbed).toContain("[交互可视化微件：QPS 曲线]");
+    expect(outEmbed).toContain("[交互可视化微件：latency.svg]");
+    expect(outEmbed).not.toContain("<pidesktop-embed");
+  });
+
+  it("普通 html/ts 代码块不含微件或气泡时仍逐字节不变", () => {
+    const text = "示例代码：\n\n```html\n<div class=\"demo\">hi</div>\n```";
+    expect(toImMarkdown(text)).toBe(text);
+  });
 });

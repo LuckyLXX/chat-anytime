@@ -1,4 +1,4 @@
-import { Check, Code2, Copy, Expand, Eye, EyeOff, FileCode2, ExternalLink, LoaderCircle, Pause, Play, Sparkles, X } from "lucide-react";
+import { Check, Code2, Copy, Expand, Eye, EyeOff, FileCode2, ExternalLink, LoaderCircle, Pause, Play, RefreshCw, Sparkles, X } from "lucide-react";
 import { isValidElement, memo, useEffect, useId, useMemo, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -20,6 +20,7 @@ import remarkMath from "remark-math";
 import hljs from "highlight.js/lib/common";
 import { guessCodeLanguage, hasOverlongCodeLine, isPlainTextLabel, languageFromClassName, resolveCodeLanguage, splitCodeHighlightChunks } from "../lib/code-language";
 import { artifactSandbox, buildArtifactPreviewSource, buildWidgetPreviewSource, buildWidgetThemeCss, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, isFullArtifactDocument, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, WIDGET_ACTION_MESSAGE, WIDGET_THEME_MESSAGE, type Artifact, type DynamicPreviewAction, type WidgetThemeTokens } from "../lib/content";
+import { getWidgetRuntimeUrl, useThemeTokens } from "../lib/widget-theme";
 import { galleryAbsolutePath } from "../../../shared/gallery";
 import { alignSegmentHeadings, distributeHeadings, extractMarkdownHeadings, hasMathSyntax, matchHeadings, normalizeMermaidSource, parseRichContent, parseRichContentLocated, type MarkdownHeading, type RichContentSegment } from "../lib/content-pipeline";
 import { PREVIEW_WINDOW_MIN_CHARS, planMarkdownBlocks } from "../lib/markdown-blocks";
@@ -42,19 +43,6 @@ interface RichContentProps {
   markdownPath?: string;
 }
 
-interface ThemeTokens extends WidgetThemeTokens {
-  key: string;
-}
-
-let cachedWidgetRuntimeUrl: Promise<string | undefined> | undefined;
-function getWidgetRuntimeUrl(): Promise<string | undefined> {
-  if (cachedWidgetRuntimeUrl) return cachedWidgetRuntimeUrl;
-  const loader = typeof window !== "undefined" ? window.piDesktop?.widgetRuntimeUrl : undefined;
-  if (typeof loader !== "function") return Promise.resolve(undefined);
-  cachedWidgetRuntimeUrl = loader().catch(() => undefined);
-  return cachedWidgetRuntimeUrl;
-}
-
 /** 校验 <pidesktop-embed src="..."> 只允许工作区相对路径的 html/htm/svg 文件。 */
 function sanitizeEmbedRelativePath(src: string): string | undefined {
   const trimmed = src.trim();
@@ -66,8 +54,6 @@ function sanitizeEmbedRelativePath(src: string): string | undefined {
   return normalized;
 }
 
-type ThemeAnchorRef = { current: HTMLElement | null };
-
 // Mermaid is ~2.5MB unpacked; load it on first use instead of pulling the whole
 // diagram engine into the initial renderer bundle. Cached so concurrent
 // first-time renders share one dynamic import.
@@ -75,170 +61,6 @@ type MermaidApi = typeof import("mermaid").default;
 let mermaidLoader: Promise<MermaidApi> | null = null;
 function loadMermaid(): Promise<MermaidApi> {
   return mermaidLoader ??= import("mermaid").then((module) => module.default);
-}
-
-function resolveThemeSource(anchor: HTMLElement | null): HTMLElement {
-  return anchor?.closest<HTMLElement>("[data-theme-effective]") ?? document.documentElement;
-}
-
-function readThemeTokens(anchor?: HTMLElement | null): ThemeTokens {
-  // SSR/non-DOM guard: react-dom/server renders RichContent without a window,
-  // so getComputedStyle/matchMedia are unavailable. Return neutral defaults;
-  // the client re-reads real tokens once it mounts.
-  if (typeof window === "undefined" || typeof document === "undefined") {
-    const fallback: WidgetThemeTokens = {
-      dark: false,
-      surface: "#ffffff",
-      surfaceRaised: "#f7f7f8",
-      surfaceMuted: "#f4f4f5",
-      border: "#e4e4e7",
-      borderStrong: "#d1d1d6",
-      text: "#18181b",
-      muted: "#63636e",
-      accent: "#2563eb",
-      accentSoft: "#eff6ff",
-      accentText: "#1d4ed8",
-      accentBorder: "#bfdbfe",
-      codeSurface: "#16181d",
-      codeText: "#e6e8ee",
-      success: "#059669",
-      successSoft: "#ecfdf5",
-      successBorder: "#6ee7b7",
-      successText: "#047857",
-      warning: "#d97706",
-      warningSoft: "#fffbeb",
-      warningBorder: "#fcd34d",
-      warningText: "#b45309",
-      danger: "#dc2626",
-      dangerSoft: "#fef2f2",
-      dangerBorder: "#fca5a5",
-      dangerText: "#b91c1c",
-      chart1: "#2563eb",
-      chart2: "#059669",
-      chart3: "#d97706",
-      chart4: "#e11d48",
-      chart5: "#0891b2",
-      chart6: "#7c3aed"
-    };
-    return { ...fallback, key: JSON.stringify(fallback) };
-  }
-  const source = resolveThemeSource(anchor ?? null);
-  const computed = getComputedStyle(source);
-  const value = (name: string, fallback: string): string => computed.getPropertyValue(name).trim() || fallback;
-  const selected = source.dataset.theme;
-  const effective = source.dataset.themeEffective;
-  const dark = effective ? effective === "dark" : selected === "dark" || (selected !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-  const tokens: WidgetThemeTokens = {
-    dark,
-    surface: value("--surface", dark ? "#141418" : "#ffffff"),
-    surfaceRaised: value("--surface-raised", dark ? "#1b1c22" : "#f7f7f8"),
-    surfaceMuted: value("--surface-muted", dark ? "#101114" : "#f4f4f5"),
-    border: value("--border", dark ? "#2c2e38" : "#e4e4e7"),
-    borderStrong: value("--border-strong", dark ? "#3a3d4a" : "#d1d1d6"),
-    text: value("--text", dark ? "#f4f4f6" : "#18181b"),
-    muted: value("--text-muted", dark ? "#a1a1aa" : "#63636e"),
-    accent: value("--accent", dark ? "#60a5fa" : "#2563eb"),
-    accentSoft: value("--accent-soft", dark ? "#172554" : "#eff6ff"),
-    accentText: value("--accent-text", dark ? "#93c5fd" : "#1d4ed8"),
-    accentBorder: value("--accent-border", dark ? "#284577" : "#bfdbfe"),
-    codeSurface: value("--code-surface", "#16181d"),
-    codeText: value("--code-text", "#e6e8ee"),
-    success: value("--success", dark ? "#34d399" : "#059669"),
-    successSoft: value("--success-soft", dark ? "#0f2e24" : "#ecfdf5"),
-    successBorder: value("--success-border", dark ? "#10b981" : "#6ee7b7"),
-    successText: value("--success-text", dark ? "#6ee7b7" : "#047857"),
-    warning: value("--warning", dark ? "#fbbf24" : "#d97706"),
-    warningSoft: value("--warning-soft", dark ? "#36260b" : "#fffbeb"),
-    warningBorder: value("--warning-border", dark ? "#d97706" : "#fcd34d"),
-    warningText: value("--warning-text", dark ? "#fde68a" : "#b45309"),
-    danger: value("--danger", dark ? "#fb7185" : "#dc2626"),
-    dangerSoft: value("--danger-soft", dark ? "#3b1522" : "#fef2f2"),
-    dangerBorder: value("--danger-border", dark ? "#e11d48" : "#fca5a5"),
-    dangerText: value("--danger-text", dark ? "#fda4af" : "#b91c1c"),
-    chart1: value("--chart-1", dark ? "#60a5fa" : "#2563eb"),
-    chart2: value("--chart-2", dark ? "#34d399" : "#059669"),
-    chart3: value("--chart-3", dark ? "#fbbf24" : "#d97706"),
-    chart4: value("--chart-4", dark ? "#fb7185" : "#e11d48"),
-    chart5: value("--chart-5", dark ? "#22d3ee" : "#0891b2"),
-    chart6: value("--chart-6", dark ? "#a78bfa" : "#7c3aed")
-  };
-  return { ...tokens, key: JSON.stringify(tokens) };
-}
-
-// Shared observer for the document-level theme. Most RichContent surfaces
-// (chat-area Markdown/Mermaid) resolve against documentElement, so without
-// sharing each bubble would install its own MutationObserver over <html>/<head>
-// and re-read computed styles on every theme tweak — N bubbles → N observers.
-// This singleton collapses all document-scoped subscribers onto one observer.
-interface DocumentThemeState {
-  observer: MutationObserver;
-  media: MediaQueryList;
-  update: () => void;
-  subscribers: Set<(tokens: ThemeTokens) => void>;
-}
-let documentThemeState: DocumentThemeState | null = null;
-let documentThemeTokens: ThemeTokens | null = null;
-
-function subscribeDocumentTheme(onChange: (tokens: ThemeTokens) => void): () => void {
-  if (!documentThemeState) {
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const subscribers = new Set<(tokens: ThemeTokens) => void>();
-    const update = (): void => {
-      const next = readThemeTokens();
-      if (documentThemeTokens && next.key === documentThemeTokens.key) return;
-      documentThemeTokens = next;
-      subscribers.forEach((callback) => callback(next));
-    };
-    const observer = new MutationObserver(update);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-theme-effective", "data-theme-preset", "data-theme-custom"] });
-    observer.observe(document.head, { childList: true, characterData: true, subtree: true });
-    media.addEventListener("change", update);
-    documentThemeTokens = readThemeTokens();
-    documentThemeState = { observer, media, update, subscribers };
-  }
-  const state = documentThemeState;
-  state.subscribers.add(onChange);
-  return () => {
-    state.subscribers.delete(onChange);
-    if (state.subscribers.size === 0) {
-      state.observer.disconnect();
-      state.media.removeEventListener("change", state.update);
-      documentThemeState = null;
-      documentThemeTokens = null;
-    }
-  };
-}
-
-function useThemeTokens(anchorRef?: ThemeAnchorRef): ThemeTokens {
-  const [tokens, setTokens] = useState<ThemeTokens>(() => (
-    !anchorRef?.current && documentThemeTokens ? documentThemeTokens : readThemeTokens(anchorRef?.current)
-  ));
-  useEffect(() => {
-    const source = resolveThemeSource(anchorRef?.current ?? null);
-    // Document-scoped (the common chat-area case): reuse the shared singleton
-    // so hundreds of bubbles share one observer instead of one each.
-    if (source === document.documentElement) {
-      if (documentThemeTokens) setTokens((current) => current.key === documentThemeTokens!.key ? current : documentThemeTokens!);
-      return subscribeDocumentTheme((next) => setTokens((current) => current.key === next.key ? current : next));
-    }
-    // Preview-scoped (theme picker card): few of these exist, keep a private
-    // observer scoped to the preview root.
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const update = (): void => {
-      const next = readThemeTokens(anchorRef?.current);
-      setTokens((current) => current.key === next.key ? current : next);
-    };
-    update();
-    const observer = new MutationObserver(update);
-    const previewRoot = source.closest<HTMLElement>(".theme-preview");
-    observer.observe(previewRoot ?? source, { attributes: true, childList: true, characterData: true, subtree: true });
-    media.addEventListener("change", update);
-    return () => {
-      observer.disconnect();
-      media.removeEventListener("change", update);
-    };
-  }, [anchorRef]);
-  return tokens;
 }
 
 function CopyButton({ text }: { text: string }): ReactNode {
@@ -1363,7 +1185,9 @@ const MarkdownSurface = memo(function MarkdownSurface({ content, htmlBubble, art
 });
 
 const WIDGET_MIN_HEIGHT = 80;
-const WIDGET_MAX_HEIGHT = 720;
+const WIDGET_NARROW_WIDTH = 520;
+const WIDGET_NARROW_MAX_HEIGHT = 450;
+const WIDGET_WIDE_MAX_HEIGHT = 720;
 
 const InlineWidgetCard = memo(function InlineWidgetCard({
   id,
@@ -1392,8 +1216,12 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
   const [tailwindUrl, setTailwindUrl] = useState<string | undefined>(undefined);
   const [tailwindResolved, setTailwindResolved] = useState(() => typeof window === "undefined" || typeof window.piDesktop?.widgetRuntimeUrl !== "function");
   const [loadedEmbed, setLoadedEmbed] = useState<{ src: string; content?: string; language: string; baseHref?: string; error?: string } | undefined>(undefined);
-  const [frameHeight, setFrameHeight] = useState<number>(200);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [reloading, setReloading] = useState(false);
+  const [rawHeight, setRawHeight] = useState<number>(0);
+  const [narrowColumn, setNarrowColumn] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
 
   useEffect(() => {
     if (tailwindResolved) return;
@@ -1405,6 +1233,20 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
     });
     return () => { active = false; };
   }, [tailwindResolved]);
+
+  // 按聊天列宽弹性切换高度上限：窄列（<520px）封顶 450px，宽列封顶 720px。
+  useEffect(() => {
+    const el = cardRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const syncWidth = (): void => {
+      const width = el.getBoundingClientRect().width;
+      if (width > 0) setNarrowColumn(width < WIDGET_NARROW_WIDTH);
+    };
+    syncWidth();
+    const observer = new ResizeObserver(syncWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const safeEmbedPath = embedSrc ? sanitizeEmbedRelativePath(embedSrc) : undefined;
   useEffect(() => {
@@ -1418,12 +1260,14 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
       return;
     }
     let active = true;
+    setReloading(reloadNonce > 0);
     void (async () => {
       try {
         const preview = await window.piDesktop.readWorkspaceFile(safeEmbedPath, workspace);
         if (!active) return;
         if (!preview.content || (preview.kind !== "html" && preview.kind !== "svg")) {
           setLoadedEmbed({ src: embedSrc, language: "html", error: `无法预览微件文件：${safeEmbedPath}` });
+          setReloading(false);
           return;
         }
         let baseHref: string | undefined;
@@ -1435,14 +1279,16 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
         }
         if (!active) return;
         setLoadedEmbed({ src: embedSrc, content: preview.content, language: preview.kind, baseHref });
+        setReloading(false);
       } catch (reason) {
         if (!active) return;
         const message = reason instanceof Error ? reason.message : String(reason);
         setLoadedEmbed({ src: embedSrc, language: "html", error: `加载微件失败（${safeEmbedPath}）：${message}` });
+        setReloading(false);
       }
     })();
     return () => { active = false; };
-  }, [embedSrc, safeEmbedPath, workspace]);
+  }, [embedSrc, reloadNonce, safeEmbedPath, workspace]);
 
   const resolvedContent = embedSrc ? (loadedEmbed?.src === embedSrc ? loadedEmbed.content : undefined) : inlineContent;
   const resolvedLanguage = embedSrc ? (loadedEmbed?.language ?? "html") : (/^\s*<svg\b/iu.test(inlineContent ?? "") ? "svg" : "html");
@@ -1450,6 +1296,9 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
   const embedError = embedSrc && loadedEmbed?.src === embedSrc ? loadedEmbed.error : undefined;
   const displayTitle = title || (safeEmbedPath ? safeEmbedPath.split("/").at(-1) : undefined) || "交互微件";
   const dynamic = Boolean(resolvedContent && isDynamicArtifact({ language: resolvedLanguage, content: resolvedContent }));
+  const maxHeight = narrowColumn ? WIDGET_NARROW_MAX_HEIGHT : WIDGET_WIDE_MAX_HEIGHT;
+  const frameHeight = rawHeight > 0 ? Math.min(maxHeight, Math.max(WIDGET_MIN_HEIGHT, rawHeight)) : 200;
+  const overflowed = rawHeight > maxHeight + 4;
 
   const srcDoc = useMemo(() => {
     if (!closed || !resolvedContent || !tailwindResolved) return undefined;
@@ -1482,8 +1331,7 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
       if (data.type === PREVIEW_SIZE_MESSAGE) {
         const next = Math.ceil(Number(data.height));
         if (Number.isFinite(next) && next > 0) {
-          const clamped = Math.min(WIDGET_MAX_HEIGHT, Math.max(WIDGET_MIN_HEIGHT, next));
-          setFrameHeight((current) => Math.abs(current - clamped) < 1 ? current : clamped);
+          setRawHeight((current) => Math.abs(current - next) < 1 ? current : next);
         }
         return;
       }
@@ -1512,22 +1360,50 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
     frameRef.current?.contentWindow?.postMessage({ action: DYNAMIC_PREVIEW_ACTIONS.destroy }, "*");
   }, []);
 
+  function handleFrameLoad(event: SyntheticEvent<HTMLIFrameElement>): void {
+    try {
+      event.currentTarget.contentWindow?.postMessage({ type: WIDGET_THEME_MESSAGE, dark: tokens.dark, css: buildWidgetThemeCss(tokens) }, "*");
+    } catch {
+      // ignore
+    }
+  }
+
   function openInPreviewPane(): void {
     if (!resolvedContent) return;
-    onOpenArtifact({ id, title: displayTitle, language: resolvedLanguage, content: resolvedContent, dynamic: dynamic || undefined });
+    onOpenArtifact({
+      id,
+      title: displayTitle,
+      language: resolvedLanguage,
+      content: resolvedContent,
+      dynamic: dynamic || undefined,
+      baseHref: resolvedBaseHref,
+      widget: true
+    });
   }
 
   return (
-    <article className="inline-widget" data-inline-widget="true" ref={cardRef}>
+    <article className="inline-widget is-flush" data-inline-widget="true" ref={cardRef}>
       <header className="inline-widget-toolbar">
         <span className="inline-widget-title">
-          <Sparkles size={13} />
+          <Sparkles size={12} />
           <span>{displayTitle}</span>
           {safeEmbedPath && <small>{safeEmbedPath}</small>}
         </span>
-        {closed && resolvedContent && (
+        {closed && (resolvedContent || embedError) && (
           <div className="inline-widget-actions">
-            {dynamic && (
+            {embedSrc && safeEmbedPath && workspace && (
+              <button
+                className="inline-widget-btn"
+                type="button"
+                title="重新读取工作区微件文件"
+                aria-label="刷新微件"
+                onClick={() => setReloadNonce((n) => n + 1)}
+              >
+                <RefreshCw size={12} className={reloading ? "spinning" : undefined} />
+                刷新
+              </button>
+            )}
+            {resolvedContent && dynamic && (
               <button
                 className="inline-widget-btn"
                 type="button"
@@ -1542,10 +1418,24 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
                 {paused ? "继续" : "暂停"}
               </button>
             )}
-            <button className="inline-widget-btn" type="button" onClick={openInPreviewPane}>
-              <ExternalLink size={12} />
-              右侧打开
-            </button>
+            {resolvedContent && (
+              <button
+                className="inline-widget-btn"
+                type="button"
+                aria-pressed={sourceOpen}
+                title={sourceOpen ? "收起微件源码" : "查看微件源码"}
+                onClick={() => setSourceOpen((open) => !open)}
+              >
+                <Code2 size={12} />
+                {sourceOpen ? "收起源码" : "源码"}
+              </button>
+            )}
+            {resolvedContent && (
+              <button className="inline-widget-btn" type="button" onClick={openInPreviewPane}>
+                <ExternalLink size={12} />
+                右侧打开
+              </button>
+            )}
           </div>
         )}
       </header>
@@ -1562,8 +1452,9 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
           <span>正在加载微件…</span>
         </div>
       ) : (
-        <div className="inline-widget-frame-wrap">
+        <div className={`inline-widget-frame-wrap${overflowed ? " is-overflowed" : ""}`}>
           <iframe
+            key={reloadNonce}
             ref={frameRef}
             className="inline-widget-frame"
             style={{ height: `${frameHeight}px` }}
@@ -1571,14 +1462,23 @@ const InlineWidgetCard = memo(function InlineWidgetCard({
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             srcDoc={srcDoc}
+            onLoad={handleFrameLoad}
           />
+          {overflowed && (
+            <div className="inline-widget-overflow-bar">
+              <span>内容超出内联高度上限</span>
+              <button className="inline-widget-btn" type="button" onClick={openInPreviewPane}>
+                <ExternalLink size={12} />
+                在右侧完整展开
+              </button>
+            </div>
+          )}
         </div>
       )}
-      {closed && resolvedContent && (
-        <details className="inline-widget-source">
-          <summary>查看微件源码</summary>
+      {closed && resolvedContent && sourceOpen && (
+        <div className="inline-widget-source">
           <pre><code>{resolvedContent}</code></pre>
-        </details>
+        </div>
       )}
     </article>
   );

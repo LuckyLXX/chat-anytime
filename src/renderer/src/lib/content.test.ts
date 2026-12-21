@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { artifactSandbox, buildArtifactPreviewSource, buildWidgetPreviewSource, buildWidgetThemeCss, extractArtifacts, extractMentionTokens, injectBaseHref, isDynamicArtifact, formatDuration, previewBaseHrefFromFileUrl, type WidgetThemeTokens } from "./content";
+import { artifactSandbox, buildArtifactPreviewSource, buildWidgetCsp, buildWidgetPreviewSource, buildWidgetThemeCss, extractArtifacts, extractMentionTokens, injectBaseHref, isDynamicArtifact, formatDuration, previewBaseHrefFromFileUrl, type WidgetThemeTokens } from "./content";
 
 describe("rich content helpers", () => {
   it("extracts HTML and SVG artifacts without treating ordinary code as an artifact", () => {
@@ -187,6 +187,12 @@ describe("rich content helpers", () => {
       expect(css).toContain("--chart-1: #60a5fa;");
       expect(css).toContain("--surface-raised: #1b1c22;");
       expect(css).toContain("--card: var(--surface-raised);");
+      expect(css).toContain("--sidebar: var(--surface-muted);");
+      expect(css).toContain("--placeholder: var(--text-muted);");
+      expect(css).toContain("--code-foreground: var(--code-text);");
+      expect(css).toContain("--secondary: var(--surface-raised);");
+      expect(css).toContain("--secondary-foreground: var(--text);");
+      expect(css).toContain("--link: var(--accent-text);");
 
       const doc = buildWidgetPreviewSource('<div class="p-3">hello</div>', {
         theme: darkTheme,
@@ -194,6 +200,9 @@ describe("rich content helpers", () => {
         baseHref: "http://127.0.0.1:43210/w/deadbeef01234567/1/outputs/"
       });
       expect(doc).toContain('<base href="http://127.0.0.1:43210/w/deadbeef01234567/1/outputs/">');
+      expect(doc).toContain('<meta http-equiv="Content-Security-Policy"');
+      expect(doc).toContain("default-src 'none'");
+      expect(doc).toContain("http://127.0.0.1:43210");
       expect(doc).toContain('<script src="http://127.0.0.1:43210/a/deadbeef01234567/tailwind.js"></script>');
       expect(doc).toContain("pidesktop-tw-pending");
       expect(doc).toContain("pidesktop-widget-theme");
@@ -204,12 +213,55 @@ describe("rich content helpers", () => {
       expect(doc).toContain("themechange");
     });
 
+    it("buildWidgetCsp 只放行本机 loopback 与本地媒体，封锁外网 origin", () => {
+      const csp = buildWidgetCsp({
+        tailwindUrl: "http://127.0.0.1:43210/a/token/tailwind.js",
+        baseHref: "https://evil.example.com/app/"
+      });
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("script-src 'unsafe-inline' http://127.0.0.1:43210");
+      expect(csp).toContain("connect-src http://127.0.0.1:43210");
+      expect(csp).not.toContain("evil.example.com");
+      expect(buildWidgetCsp()).toContain("connect-src 'none'");
+    });
+
     it("将模型习惯写的外网 Tailwind CDN 脚本自动改写为本地离线地址（不重复注入）", () => {
       const html = '<!doctype html><html><head><script src="https://cdn.tailwindcss.com"></script></head><body><div class="p-2">ok</div></body></html>';
       const localUrl = "http://127.0.0.1:43210/a/deadbeef01234567/tailwind.js";
       const doc = buildWidgetPreviewSource(html, { theme: darkTheme, tailwindUrl: localUrl });
       expect(doc).not.toContain("cdn.tailwindcss.com");
       expect(doc.match(/tailwind\.js/gu)).toHaveLength(1);
+    });
+
+    it("右侧独立预览支持微件模式（CSP + 实底主题 + 离线 Tailwind + 继承 baseHref）与独立 Tailwind 页", () => {
+      const localUrl = "http://127.0.0.1:43210/a/deadbeef01234567/tailwind.js";
+      const base = "http://127.0.0.1:43210/w/deadbeef01234567/1/.pidesktop/widgets/";
+      const widgetArtifact = {
+        language: "html",
+        content: '<div class="p-3 bg-[var(--card)] text-[var(--foreground)]">panel</div>',
+        baseHref: base,
+        widget: true
+      };
+      expect(artifactSandbox(widgetArtifact)).toBe("allow-scripts");
+      const standaloneWidget = buildArtifactPreviewSource(widgetArtifact, { theme: darkTheme, tailwindUrl: localUrl });
+      expect(standaloneWidget).toContain(`<base href="${base}">`);
+      expect(standaloneWidget).toContain("Content-Security-Policy");
+      expect(standaloneWidget).toContain("background: var(--surface);");
+      expect(standaloneWidget).toContain(localUrl);
+      expect(standaloneWidget).toContain("themechange");
+      expect(standaloneWidget).toContain("piWidgetAction");
+
+      const standaloneDashboard = buildArtifactPreviewSource(
+        {
+          language: "html",
+          content: '<!doctype html><html><head><meta charset="utf-8"></head><body class="bg-[var(--background)] text-[var(--foreground)]"><div class="grid grid-cols-2 gap-4">ok</div></body></html>'
+        },
+        { theme: darkTheme, tailwindUrl: localUrl }
+      );
+      expect(standaloneDashboard).toContain(localUrl);
+      expect(standaloneDashboard).toContain("--card: var(--surface-raised);");
+      expect(standaloneDashboard).toContain("themechange");
+      expect(standaloneDashboard).not.toContain("Content-Security-Policy");
     });
   });
 });

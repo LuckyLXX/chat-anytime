@@ -4,7 +4,8 @@ import { createPortal } from "react-dom";
 import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, DelegationProgress, WorkspaceFilePreview } from "../../../shared/protocol";
 import { IMAGE_PREVIEW_LIMIT_BYTES, workspaceFilePreviewUrl } from "../../../shared/protocol";
 import { delegationRoleLabels } from "../../../shared/locale";
-import { artifactSandbox, buildArtifactPreviewSource, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, type Artifact, type DynamicPreviewAction } from "../lib/content";
+import { artifactSandbox, buildArtifactPreviewSource, buildWidgetThemeCss, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, WIDGET_ACTION_MESSAGE, WIDGET_THEME_MESSAGE, type Artifact, type DynamicPreviewAction, type WidgetThemeTokens } from "../lib/content";
+import { getWidgetRuntimeUrl, useThemeTokens } from "../lib/widget-theme";
 import { galleryAbsolutePath } from "../../../shared/gallery";
 import { extractMarkdownHeadings, type MarkdownHeading } from "../lib/content-pipeline";
 import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
@@ -40,21 +41,34 @@ function PreviewPaneFallback({ label }: { label: string }): ReactNode {
 const ArtifactPreviewIframe = memo(function ArtifactPreviewIframe({
   artifact,
   assetBase,
+  theme,
+  tailwindUrl,
   frameRef,
   onLoad
 }: {
   artifact: Artifact;
   assetBase: string | null | undefined;
+  theme: WidgetThemeTokens;
+  tailwindUrl?: string;
   frameRef: { current: HTMLIFrameElement | null };
   onLoad(event: SyntheticEvent<HTMLIFrameElement>): void;
 }): ReactNode {
+  const effectiveBase = assetBase ?? artifact.baseHref;
+  const srcDoc = useMemo(
+    () => buildArtifactPreviewSource(artifact, {
+      ...(effectiveBase ? { baseHref: effectiveBase } : {}),
+      theme,
+      tailwindUrl
+    }),
+    [artifact, effectiveBase, tailwindUrl, theme]
+  );
   return (
     <iframe
       ref={frameRef}
       title={artifact.title}
       sandbox={artifactSandbox(artifact)}
       referrerPolicy="no-referrer"
-      srcDoc={buildArtifactPreviewSource(artifact, assetBase ? { baseHref: assetBase } : undefined)}
+      srcDoc={srcDoc}
       onLoad={onLoad}
     />
   );
@@ -281,7 +295,7 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
-export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number }): ReactNode {
+export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onWidgetAction, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 右侧独立预览微件点击 data-send / piWidgetAction 按钮时回填对话。 */ onWidgetAction?(text: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number }): ReactNode {
   const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   if (!active) {
     return (
@@ -343,6 +357,25 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const stageRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const fragmentTimersRef = useRef<number[]>([]);
+  const themeTokens = useThemeTokens();
+  // 首帧冻结进 srcDoc 的主题快照（按标签页缓存）：后续切主题走 postMessage 热同步，绝不重载右侧 iframe 丢状态。
+  const tabInitialThemesRef = useRef<Record<string, WidgetThemeTokens>>({});
+  if (!tabInitialThemesRef.current[activeTabId]) {
+    tabInitialThemesRef.current[activeTabId] = themeTokens;
+  }
+  const initialTheme = tabInitialThemesRef.current[activeTabId]!;
+  const [tailwindUrl, setTailwindUrl] = useState<string | undefined>(undefined);
+  const [tailwindResolved, setTailwindResolved] = useState(() => typeof window === "undefined" || typeof window.piDesktop?.widgetRuntimeUrl !== "function");
+  useEffect(() => {
+    if (tailwindResolved) return;
+    let active = true;
+    void getWidgetRuntimeUrl().then((url) => {
+      if (!active) return;
+      setTailwindUrl(url);
+      setTailwindResolved(true);
+    });
+    return () => { active = false; };
+  }, [tailwindResolved]);
   const { fileMenu, closeFileMenu, openFileMenu } = useFileContextMenu();
   const closeTabMenu = useCallback((): void => setTabMenu(null), []);
   const tabIds = tabs.map((tab) => tab.id);
@@ -556,24 +589,41 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
     if (dynamic) postPreviewAction(DYNAMIC_PREVIEW_ACTIONS.destroy);
   }, [dynamic]);
 
-  // 完整 HTML 文档（allow-scripts）由注入脚本 postMessage 上报内容尺寸；
+  // 实时同步宿主主题变更到右侧沙箱 iframe（触发 themechange 事件，Canvas/SVG 原地重绘不重载）。
+  useEffect(() => {
+    const win = frameRef.current?.contentWindow;
+    if (!win || !artifact || showSource) return;
+    try {
+      win.postMessage({ type: WIDGET_THEME_MESSAGE, dark: themeTokens.dark, css: buildWidgetThemeCss(themeTokens) }, "*");
+    } catch {
+      // 忽略尚未就绪的 iframe。
+    }
+  }, [artifact, showSource, themeTokens, themeTokens.key]);
+
+  // 完整 HTML 文档（allow-scripts）由注入脚本 postMessage 上报内容尺寸与受控动作；
   // 校验 event.source 防止页面伪造/串台。
   useEffect(() => {
     function onMessage(event: MessageEvent): void {
-      const data = event.data as { type?: string; width?: unknown; height?: unknown } | null;
-      if (!data || data.type !== PREVIEW_SIZE_MESSAGE) return;
       if (event.source !== frameRef.current?.contentWindow) return;
-      const width = Number(data.width);
-      const height = Number(data.height);
-      if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height)) return;
-      setContentSizes((prev) => {
-        const cur = prev[activeTabId];
-        return cur && Math.abs(cur.width - width) < 1 && Math.abs(cur.height - height) < 1 ? prev : { ...prev, [activeTabId]: { width, height } };
-      });
+      const data = event.data as { type?: string; width?: unknown; height?: unknown; text?: unknown } | null;
+      if (!data) return;
+      if (data.type === PREVIEW_SIZE_MESSAGE) {
+        const width = Number(data.width);
+        const height = Number(data.height);
+        if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height)) return;
+        setContentSizes((prev) => {
+          const cur = prev[activeTabId];
+          return cur && Math.abs(cur.width - width) < 1 && Math.abs(cur.height - height) < 1 ? prev : { ...prev, [activeTabId]: { width, height } };
+        });
+        return;
+      }
+      if (data.type === WIDGET_ACTION_MESSAGE && typeof data.text === "string" && data.text.trim()) {
+        (onWidgetAction ?? onSendSshBatchToChat)?.(data.text.trim().slice(0, 500));
+      }
     }
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [activeTabId]);
+  }, [activeTabId, onSendSshBatchToChat, onWidgetAction]);
 
   useEffect(() => () => {
     for (const timer of fragmentTimersRef.current) window.clearTimeout(timer);
@@ -627,6 +677,11 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   function handleLoad(event: SyntheticEvent<HTMLIFrameElement>): void {
     frameRef.current = event.currentTarget;
     if (paused) postPreviewAction(DYNAMIC_PREVIEW_ACTIONS.pause);
+    try {
+      event.currentTarget.contentWindow?.postMessage({ type: WIDGET_THEME_MESSAGE, dark: themeTokens.dark, css: buildWidgetThemeCss(themeTokens) }, "*");
+    } catch {
+      // ignore
+    }
     measureFragmentSize(event.currentTarget, activeTabId, 3);
   }
   const handleLoadRef = useRef(handleLoad);
@@ -744,10 +799,10 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
         {!showSource && artifact && (
           <div className={`artifact-device-stage${deviceActive ? " device-mode" : ""}${deviceActive && !fit ? " device-overflow" : ""}`} ref={stageRef}>
             <div className="artifact-device-frame" style={frameStyle}>
-              {assetBasePending ? (
+              {assetBasePending || !tailwindResolved ? (
                 <div className="preview-empty-state"><LoaderCircle size={18} className="spinning" /><span>正在准备预览资源…</span></div>
               ) : (
-                <ArtifactPreviewIframe artifact={artifact} assetBase={assetBase} frameRef={frameRef} onLoad={onIframeLoad} />
+                <ArtifactPreviewIframe artifact={artifact} assetBase={assetBase} theme={initialTheme} tailwindUrl={tailwindUrl} frameRef={frameRef} onLoad={onIframeLoad} />
               )}
             </div>
           </div>

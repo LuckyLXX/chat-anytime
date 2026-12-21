@@ -4,6 +4,10 @@ export interface Artifact {
   language: string;
   content: string;
   dynamic?: boolean;
+  /** 工作区微件/文件目录 base URL：从内联微件「右侧打开」时继承，确保相对资源不 404。 */
+  baseHref?: string;
+  /** 标记来自交互微件（widget / pidesktop-embed）：右侧预览按独立微件口径注入 CSP、主题与离线 Tailwind。 */
+  widget?: boolean;
 }
 
 export const DYNAMIC_PREVIEW_ACTIONS = {
@@ -387,23 +391,119 @@ export function isFullArtifactDocument(artifact: Pick<Artifact, "language" | "co
   return /^<!doctype\s/i.test(content) || /^<html\b/i.test(content) || /^<body\b/i.test(content);
 }
 
-export function buildArtifactPreviewSource(artifact: Pick<Artifact, "language" | "content">, options: { baseHref?: string } = {}): string {
+export interface ArtifactPreviewOptions {
+  baseHref?: string;
+  theme?: WidgetThemeTokens;
+  /** 本地 loopback 离线 Tailwind 运行时 URL（由主进程强缓存托管）。 */
+  tailwindUrl?: string;
+}
+
+/**
+ * 探测独立 HTML 文档是否使用了 Tailwind 工具类或宿主语义微件变量：
+ * 命中时在右侧独立预览里按需注入离线 Tailwind 运行时，避免对普通无样式旧网页引入不必要的 Preflight。
+ */
+const STANDALONE_TAILWIND_SIGNAL_PATTERN = /\bclass\s*=\s*["'][^"']*(?:\b(?:bg|text|border|ring|accent|fill|stroke)-\[var\(--|\b(?:sm|md|lg|xl|dark|hover|focus):|\b(?:space-[xy]-\d|grid-cols-\d|tabular-nums|rounded-(?:lg|xl|2xl|full)|backdrop-blur|antialiased)\b)/iu;
+
+/** 判断源码是否显式引用了宿主语义变量（便于独立页未设背景时自动匹配明暗主题底色）。 */
+const HOST_THEME_VAR_PATTERN = /var\(\s*--(?:surface|background|card|foreground|text|border|accent|primary|chart-[1-6])\b/iu;
+
+function extractAllowedLocalOrigin(url?: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    if ((parsed.protocol === "http:" || parsed.protocol === "https:") && (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")) {
+      return parsed.origin;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+/**
+ * 为沙箱微件生成严格 CSP：封锁所有外网 CDN 与任意外链请求（防内网卡死超时与数据外带），
+ * 仅放行内联脚本/样式、`data:`/`blob:` 本地媒体与主进程 loopback 静态资源（离线 Tailwind 与工作区相对资源）。
+ */
+export function buildWidgetCsp(options: { tailwindUrl?: string; baseHref?: string } = {}): string {
+  const origins = new Set<string>();
+  const twOrigin = extractAllowedLocalOrigin(options.tailwindUrl);
+  const baseOrigin = extractAllowedLocalOrigin(options.baseHref);
+  if (twOrigin) origins.add(twOrigin);
+  if (baseOrigin) origins.add(baseOrigin);
+  const local = origins.size > 0 ? ` ${[...origins].join(" ")}` : "";
+  return [
+    "default-src 'none'",
+    `script-src 'unsafe-inline'${local}`,
+    `style-src 'unsafe-inline'${local}`,
+    `img-src data: blob:${local}`,
+    `font-src data:${local}`,
+    `media-src data: blob:${local}`,
+    `connect-src ${origins.size > 0 ? [...origins].join(" ") : "'none'"}`
+  ].join("; ");
+}
+
+export function buildArtifactPreviewSource(artifact: Pick<Artifact, "language" | "content" | "baseHref" | "widget">, options: ArtifactPreviewOptions = {}): string {
+  const effectiveBaseHref = options.baseHref ?? artifact.baseHref;
+  const { theme, tailwindUrl } = options;
+  const isSvg = artifact.language.toLowerCase() === "svg";
+  const isWidget = artifact.widget === true;
+  const isFullDoc = isFullArtifactDocument(artifact);
   let source: string;
-  if (artifact.language === "svg") {
-    source = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;display:grid;place-items:center;min-height:100vh;font-family:sans-serif;background:#fff">${artifact.content}</body></html>`;
-  } else if (isFullArtifactDocument(artifact)) {
+  if (isSvg) {
+    const svgBg = theme ? "var(--surface)" : "#fff";
+    source = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;display:grid;place-items:center;min-height:100vh;font-family:sans-serif;background:${svgBg}">${artifact.content}</body></html>`;
+  } else if (isFullDoc) {
     source = artifact.content;
+  } else if (isWidget) {
+    source = `<!doctype html><html><head><meta charset="utf-8"></head><body><div class="pidesktop-widget-root" style="padding:16px">${artifact.content}</div></body></html>`;
   } else {
     source = `<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:20px;font-family:Inter,Segoe UI,Microsoft YaHei,sans-serif">${artifact.content}</body></html>`;
   }
-  if (artifact.language !== "svg") source = injectHeadRuntime(source, previewSizeRuntime);
-  if (isDynamicArtifact(artifact)) source = injectDynamicPreviewRuntime(source);
+
+  let hasTailwindTag = false;
+  if (tailwindUrl && !isSvg) {
+    source = source.replace(EXTERNAL_TAILWIND_SCRIPT_PATTERN, () => {
+      hasTailwindTag = true;
+      return `<script src="${escapeAttribute(tailwindUrl)}"></script>`;
+    });
+  }
+
+  const wantsTailwind = Boolean(tailwindUrl) && !isSvg && (
+    isWidget || hasTailwindTag || STANDALONE_TAILWIND_SIGNAL_PATTERN.test(source)
+  );
+  const hasThemeBridge = Boolean(theme) || isWidget;
+  const headInjections: string[] = [];
+
+  if (isWidget) {
+    headInjections.push(`<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(buildWidgetCsp({ tailwindUrl, baseHref: effectiveBaseHref }))}">`);
+  }
+  if (theme) {
+    headInjections.push(`<style id="pidesktop-widget-theme">${buildWidgetThemeCss(theme)}</style>`);
+  }
+  if (isWidget) {
+    headInjections.push(`<style id="pidesktop-widget-base">${WIDGET_STANDALONE_BASE_CSS}</style>`);
+  } else if (theme && !isSvg && HOST_THEME_VAR_PATTERN.test(source)) {
+    headInjections.push(`<style id="pidesktop-widget-base">html { background: var(--surface); color: var(--text); } html.pidesktop-tw-pending body { visibility: hidden; }</style>`);
+  } else if (wantsTailwind) {
+    headInjections.push(`<style id="pidesktop-widget-base">html.pidesktop-tw-pending body { visibility: hidden; }</style>`);
+  }
+  if (wantsTailwind && !hasTailwindTag) {
+    headInjections.push(`<script src="${escapeAttribute(tailwindUrl!)}"></script>`);
+  }
+  if (hasThemeBridge && !isSvg) {
+    headInjections.push(`<script>${buildWidgetBridgeRuntime(Boolean(theme?.dark), wantsTailwind)}</script>`);
+  }
+  if (headInjections.length > 0) {
+    source = injectHeadTag(source, headInjections.join("\n"));
+  }
+  if (!isSvg) source = injectHeadRuntime(source, previewSizeRuntime);
+  if (isDynamicArtifact(artifact) || isWidget || wantsTailwind) source = injectDynamicPreviewRuntime(source);
   // base 最后注入 → 落在 head 的最前面，先于任何一个相对引用生效。
-  return options.baseHref ? injectBaseHref(source, options.baseHref) : source;
+  return effectiveBaseHref ? injectBaseHref(source, effectiveBaseHref) : source;
 }
 
-export function artifactSandbox(artifact: Pick<Artifact, "language" | "content">): string {
-  return isDynamicArtifact(artifact) || isFullArtifactDocument(artifact) ? "allow-scripts" : "allow-same-origin";
+export function artifactSandbox(artifact: Pick<Artifact, "language" | "content" | "widget">): string {
+  return artifact.widget || isDynamicArtifact(artifact) || isFullArtifactDocument(artifact) ? "allow-scripts" : "allow-same-origin";
 }
 
 /** 构造注入沙箱微件的语义 CSS 变量声明（兼顾 PiDesktop 原生变量名与通用别名）。 */
@@ -446,11 +546,17 @@ export function buildWidgetThemeCss(tokens: WidgetThemeTokens): string {
   --background: var(--surface);
   --content: var(--surface);
   --card: var(--surface-raised);
+  --sidebar: var(--surface-muted);
   --card-border: var(--border);
   --foreground: var(--text);
   --muted-foreground: var(--text-muted);
+  --placeholder: var(--text-muted);
+  --code-foreground: var(--code-text);
   --primary: var(--accent);
   --primary-foreground: #ffffff;
+  --secondary: var(--surface-raised);
+  --secondary-foreground: var(--text);
+  --link: var(--accent-text);
   --error: var(--danger);
   --font-sans: "Inter Variable", "Inter", "Segoe UI Variable Text", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, ui-monospace, monospace;
@@ -458,10 +564,8 @@ export function buildWidgetThemeCss(tokens: WidgetThemeTokens): string {
 }
 
 /** 离线基础样式：即使没有加载 Tailwind 也能呈现整洁的 Flush 内联微件，且不覆盖用户显式类。 */
-const WIDGET_BASE_CSS = `
+const WIDGET_SHARED_UTILITY_CSS = `
 *, *::before, *::after { box-sizing: border-box; }
-html { margin: 0; padding: 0; background: transparent; }
-body { display: flow-root; margin: 0; padding: 0; background: transparent; color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
 html.pidesktop-tw-pending body { visibility: hidden; }
 img, svg, canvas, video { max-width: 100%; }
 .w-stack { display: flex; flex-direction: column; gap: 12px; }
@@ -478,6 +582,17 @@ img, svg, canvas, video { max-width: 100%; }
 .w-muted { color: var(--text-muted); }
 .w-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 `;
+
+const WIDGET_BASE_CSS = `
+html { margin: 0; padding: 0; background: transparent; }
+body { display: flow-root; margin: 0; padding: 0; background: transparent; color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+${WIDGET_SHARED_UTILITY_CSS}`;
+
+/** 右侧独立预览（Standalone）微件基座：html 用宿主主题实底，避免内联微件的 bg-transparent 在暗色模式露出白底。 */
+const WIDGET_STANDALONE_BASE_CSS = `
+html { margin: 0; padding: 0; min-height: 100%; background: var(--surface); }
+body { margin: 0; padding: 0; min-height: 100%; background: var(--surface); color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+${WIDGET_SHARED_UTILITY_CSS}`;
 
 /** 已知外网 Tailwind CDN 脚本标签：存在本地离线运行时将其无感替换为本地 loopback 缓存地址。 */
 const EXTERNAL_TAILWIND_SCRIPT_PATTERN = /<script\b[^>]*\bsrc\s*=\s*(?:"[^"]*(?:tailwindcss|@tailwindcss\/browser)[^"]*"|'[^']*(?:tailwindcss|@tailwindcss\/browser)[^']*')[^>]*>\s*<\/script>/giu;
@@ -602,16 +717,19 @@ export interface WidgetPreviewOptions {
   /** 工作区微件目录 base URL，保证微件内相对图片/资源正常加载。 */
   baseHref?: string;
   language?: string;
+  /** 是否注入严格 CSP（默认开启，封锁未授权外网 CDN 与出站请求）。 */
+  csp?: boolean;
 }
 
 /**
  * 为内联沙箱微件构建完整 HTML 文档：
+ * - 注入严格 CSP（默认封锁外网 CDN，仅放行本地离线 Tailwind 与工作区相对资源）；
  * - 注入宿主语义/图表 CSS 变量 + 离线基础样式；
  * - 按需挂接本地强缓存 Tailwind 运行时（并自动替换外网 Tailwind CDN 链接）；
  * - 注入 FOUC 守卫、themechange 实时同步桥、尺寸上报与动态暂停/销毁运行时。
  */
 export function buildWidgetPreviewSource(content: string, options: WidgetPreviewOptions = {}): string {
-  const { theme, tailwindUrl, baseHref, language = "html" } = options;
+  const { theme, tailwindUrl, baseHref, language = "html", csp = true } = options;
   const trimmed = content.trim();
   const isSvg = language.toLowerCase() === "svg" || /^<svg\b/iu.test(trimmed);
   let source: string;
@@ -633,6 +751,9 @@ export function buildWidgetPreviewSource(content: string, options: WidgetPreview
   }
 
   const headInjections: string[] = [];
+  if (csp) {
+    headInjections.push(`<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(buildWidgetCsp({ tailwindUrl, baseHref }))}">`);
+  }
   if (theme) {
     headInjections.push(`<style id="pidesktop-widget-theme">${buildWidgetThemeCss(theme)}</style>`);
   }

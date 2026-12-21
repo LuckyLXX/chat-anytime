@@ -501,9 +501,13 @@ describe("RichContent dynamic bubbles", () => {
       />
     );
     expect(settledWidget).toContain('data-inline-widget="true"');
+    expect(settledWidget).toContain("inline-widget is-flush");
     expect(settledWidget).toContain("延迟分布");
     expect(settledWidget).toContain('sandbox="allow-scripts"');
     expect(settledWidget).not.toContain("allow-same-origin");
+    expect(settledWidget).toContain("Content-Security-Policy");
+    expect(settledWidget).toContain("源码");
+    expect(settledWidget).not.toContain("<details class=\"inline-widget-source\"");
     expect(settledWidget).toContain("右侧打开");
     expect((globalThis as Record<string, unknown>).__mdFingerprints).toBeUndefined();
 
