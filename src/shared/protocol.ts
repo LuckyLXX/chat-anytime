@@ -2919,6 +2919,10 @@ export interface AutomationDispatchInput {
   gitTarget?: AutomationGitTarget;
   /** 完成后回传与审批转发目标（Personal Agent 总控派发时自动绑定）。 */
   replyTo?: AutomationReplyTarget;
+  /** 发起派单的源工作区（跨工作区派单时用于安全镜像 `.pidesktop/attachments/` 附件）。 */
+  sourceWorkspace?: string;
+  /** 显式附带的源工作区附件路径列表（可选）。 */
+  attachments?: string[];
 }
 
 /**

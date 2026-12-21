@@ -3,7 +3,7 @@ import { access, mkdtemp, mkdir, readFile, symlink, truncate, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { collectPromptAttachments, importExternalAttachment, importImageBuffer, MAX_ATTACHMENT_BYTES, preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
+import { collectPromptAttachments, importExternalAttachment, importImageBuffer, MAX_ATTACHMENT_BYTES, mirrorPromptAttachmentsToWorkspace, preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
 import { extractFileAttachmentsBlock, IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
 
 describe("attachment path validation", () => {
@@ -288,5 +288,33 @@ describe("preparePromptAttachments（图片路径透传与剪贴板落盘）", (
     const second = await importImageBuffer(workspace, data, "截图", "image/webp");
     expect(first).toBe(second);
     expect(first).toMatch(/^\.pidesktop\/attachments\/[a-f0-9]{16}-截图\.webp$/u);
+  });
+
+  it("跨工作区派单自动镜像 .pidesktop/attachments 引用并拒绝越界路径", async () => {
+    const { workspace: srcWs } = await setup();
+    const { workspace: dstWs } = await setup();
+    const attachDir = join(srcWs, ".pidesktop", "attachments");
+    await mkdir(attachDir, { recursive: true });
+    await writeFile(join(attachDir, "shot.png"), Buffer.from([1, 2, 3]));
+    await writeFile(join(attachDir, "extra.png"), Buffer.from([4, 5, 6]));
+
+    // 同工作区零拷贝
+    const same = mirrorPromptAttachmentsToWorkspace("看 .pidesktop/attachments/shot.png", srcWs, srcWs);
+    expect(same.copied).toEqual([]);
+
+    // 跨工作区复制相对路径 + 改写绝对路径 + 拒绝 ../ 穿越 + 附加显式附件
+    const absRef = join(srcWs, ".pidesktop", "attachments", "shot.png");
+    const res = mirrorPromptAttachmentsToWorkspace(
+      `查看 .pidesktop/attachments/shot.png 和 ${absRef} 以及 .pidesktop/attachments/../secret.txt`,
+      srcWs,
+      dstWs,
+      [".pidesktop/attachments/extra.png", ".pidesktop/attachments/../evil.txt"]
+    );
+    expect(res.copied).toEqual([".pidesktop/attachments/shot.png", ".pidesktop/attachments/extra.png"]);
+    expect(res.prompt).not.toContain(absRef);
+    expect(res.prompt).toContain(".pidesktop/attachments/extra.png");
+    expect(await readFile(join(dstWs, ".pidesktop", "attachments", "shot.png"))).toEqual(Buffer.from([1, 2, 3]));
+    expect(await readFile(join(dstWs, ".pidesktop", "attachments", "extra.png"))).toEqual(Buffer.from([4, 5, 6]));
+    await expect(access(join(dstWs, ".pidesktop", "secret.txt"))).rejects.toThrow();
   });
 });

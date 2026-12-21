@@ -99,7 +99,7 @@ import { parseImSessionKey } from "../shared/im.js";
 import { THINKING_LEVELS, clampThinkingLevel, supportedThinkingLevels } from "../shared/thinking-levels.js";
 import { toolLabel } from "../shared/locale.js";
 import { PANEL_TODO_LIMIT, isPanelEntryFile, summarizeTodos } from "../shared/panel.js";
-import { preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
+import { mirrorPromptAttachmentsToWorkspace, preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
 import { extractFileAttachmentsBlock } from "../shared/user-message-display.js";
 import { downloadDirFor } from "./browser-downloads.js";
 import { saveBrowserScreenshot } from "./browser-screenshot.js";
@@ -3144,7 +3144,7 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
   const name = input.name.trim();
   const basePrompt = input.prompt.trim();
   const routingNote = input.routingNote?.trim();
-  const prompt = routingNote ? `[路由备注（仅背景与约束）] ${routingNote}\n\n${basePrompt}` : basePrompt;
+  let prompt = routingNote ? `[路由备注（仅背景与约束）] ${routingNote}\n\n${basePrompt}` : basePrompt;
   const targetWorkspace = input.workspace?.trim() ? resolve(input.workspace.trim()) : "";
   if (!name) throw new Error("任务名称不能为空");
   if (!basePrompt) throw new Error("任务提示词不能为空");
@@ -3153,6 +3153,12 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
     if (!statSync(targetWorkspace).isDirectory()) throw new Error("不是目录");
   } catch {
     throw new Error(`目标工作区不存在：${targetWorkspace}`);
+  }
+  // 跨工作区派单时，自动镜像源工作区 `.pidesktop/attachments/` 中被引用的附件到目标工作区，避免子助手 read ENOENT。
+  const mirrored = mirrorPromptAttachmentsToWorkspace(prompt, input.sourceWorkspace, targetWorkspace, input.attachments);
+  prompt = mirrored.prompt;
+  if (mirrored.copied.length > 0) {
+    void post({ type: "log", level: "info", message: `派单「${name}」已自动同步 ${mirrored.copied.length} 个附件至目标工作区：${mirrored.copied.join(", ")}` });
   }
   const requestedAgentId = input.agentId?.trim() || fallbackAgentId || currentAgent?.id || "default";
   const resolvedAgent = resolveAutomationAgent(settings?.agents ?? [], requestedAgentId);

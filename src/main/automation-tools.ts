@@ -349,6 +349,9 @@ export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, 
         ...(rawGitTarget?.cleanupOnFinish === false ? { cleanupOnFinish: false } : { cleanupOnFinish: true })
       }
     : undefined;
+  const rawAttachments = Array.isArray(input.attachments)
+    ? input.attachments.filter((item): item is string => typeof item === "string" && item.trim().length > 0).map((item) => item.trim())
+    : undefined;
   return {
     name,
     prompt,
@@ -364,7 +367,8 @@ export function validateDispatchInput(raw: unknown, fallbackWorkspace?: string, 
     ...(delaySeconds && delaySeconds > 0 ? { delaySeconds } : {}),
     ...(rawRoutingNote ? { routingNote: rawRoutingNote } : {}),
     ...(proactive ? { proactive } : {}),
-    ...(gitTarget ? { gitTarget } : {})
+    ...(gitTarget ? { gitTarget } : {}),
+    ...(rawAttachments && rawAttachments.length > 0 ? { attachments: rawAttachments } : {})
   };
 }
 
@@ -573,6 +577,7 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         timeoutMinutes: Type.Optional(Type.Number({ description: "超时分钟数（0=不限时）" })),
         maxRetries: Type.Optional(Type.Number({ description: "失败自动重试次数（0–3）" })),
         delay_seconds: Type.Optional(Type.Number({ description: "延时派发秒数；缺省或 0 表示立刻入队执行" })),
+        attachments: Type.Optional(Type.Array(Type.String(), { description: "可选：随单同步到目标工作区的附件路径列表（如 .pidesktop/attachments/xxx.png）" })),
         gitTarget: Type.Optional(Type.Object({
           remote: Type.Optional(Type.String()),
           ref: Type.Optional(Type.String()),
@@ -598,11 +603,13 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         const { model: requestedModel, ...rest } = input;
         const model = requestedModel && ctx.modelAvailable && !ctx.modelAvailable(requestedModel.provider, requestedModel.id) ? undefined : requestedModel;
         const replyTo = ctx.dispatchReplyTo?.();
+        const sourceWorkspace = ctx.getSession().workspace;
         const { task, queue, proposed } = ctx.dispatchTask({
           ...rest,
           ...(model ? { model } : {}),
           ...(worktreeIsolation ? { worktreeIsolation: true } : {}),
-          ...(replyTo ? { replyTo } : {})
+          ...(replyTo ? { replyTo } : {}),
+          ...(sourceWorkspace ? { sourceWorkspace } : {})
         });
         if (proposed) {
           const text = proposed.mode === "off"

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
@@ -37,6 +38,132 @@ export function workspaceRelativeAttachment(workspace: string, attachmentPath: s
   const value = relative(root, candidate);
   if (!value || value === ".." || value.startsWith(`..${sep}`) || isAbsolute(value)) throw new Error("附件必须位于当前工作区内");
   return value.replaceAll(sep, "/");
+}
+
+function normalizePathForCompare(path: string): string {
+  const resolved = resolve(path).replace(/\\/gu, "/").replace(/\/+$/u, "");
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isWithinDir(parentDir: string, candidatePath: string): boolean {
+  const parent = normalizePathForCompare(parentDir);
+  const candidate = normalizePathForCompare(candidatePath);
+  return candidate === parent || candidate.startsWith(`${parent}/`);
+}
+
+function extractAttachmentFilenames(text: string): string[] {
+  const found: string[] = [];
+  const seen = new Set<string>();
+  // 匹配 `.pidesktop/attachments/<name>` 或 `.pidesktop\attachments\<name>`（截断于空白/引号/括号/中文标点）
+  const pattern = /\.pidesktop[\\/]attachments[\\/]([^\s"'<>()[\]{}，。；：、！？）]+)([\\/][^\s"'<>()[\]{}，。；：、！？）]+)*/gu;
+  for (const match of text.matchAll(pattern)) {
+    const rawRel = match[0]!.replace(/\\/gu, "/");
+    const sub = rawRel.replace(/^\.pidesktop\/attachments\//u, "");
+    if (!sub || sub.includes("..")) continue;
+    if (!seen.has(sub)) {
+      seen.add(sub);
+      found.push(sub);
+    }
+  }
+  return found;
+}
+
+/**
+ * 跨工作区派单时，把源工作区 `.pidesktop/attachments/` 下被 prompt 或显式列表引用的附件
+ * 安全复制到目标工作区 `.pidesktop/attachments/`，并改写 prompt 中指向源工作区的绝对路径。
+ * 同工作区或缺失源工作区时零拷贝原样返回；越界路径与单文件失败安全跳过，不阻断派单。
+ */
+export function mirrorPromptAttachmentsToWorkspace(
+  prompt: string,
+  sourceWorkspace: string | undefined,
+  targetWorkspace: string,
+  explicitAttachments?: readonly string[]
+): { prompt: string; copied: string[] } {
+  const sourceRoot = sourceWorkspace?.trim() ? resolve(sourceWorkspace.trim()) : undefined;
+  const targetRoot = resolve(targetWorkspace.trim());
+  if (!sourceRoot || !targetRoot || normalizePathForCompare(sourceRoot) === normalizePathForCompare(targetRoot)) {
+    return { prompt, copied: [] };
+  }
+
+  const sourceAttachDir = join(sourceRoot, desktopDataDirectoryName, attachmentImportDirectoryName);
+  const targetAttachDir = join(targetRoot, desktopDataDirectoryName, attachmentImportDirectoryName);
+  const candidates = new Set<string>();
+
+  for (const name of extractAttachmentFilenames(prompt)) {
+    candidates.add(name);
+  }
+  for (const rawItem of explicitAttachments ?? []) {
+    const trimmed = rawItem.trim();
+    if (!trimmed) continue;
+    const normalized = trimmed.replace(/\\/gu, "/");
+    const relMatch = /\.pidesktop\/attachments\/(.+)$/u.exec(normalized);
+    if (relMatch) {
+      const sub = relMatch[1]!;
+      if (!sub.includes("..")) candidates.add(sub);
+    } else if (!isAbsolute(trimmed) && !normalized.includes("/") && !normalized.includes("..")) {
+      candidates.add(normalized);
+    }
+  }
+
+  if (candidates.size === 0 || !existsSync(sourceAttachDir)) {
+    return { prompt, copied: [] };
+  }
+
+  let sourceAttachReal: string;
+  try {
+    sourceAttachReal = realpathSync(sourceAttachDir);
+  } catch {
+    return { prompt, copied: [] };
+  }
+
+  const copied: string[] = [];
+  const mirroredNames: string[] = [];
+  let nextPrompt = prompt;
+  const sourceRootEscaped = sourceRoot.replace(/\\/gu, "[\\\\/]").replace(/[.*+?^${}()|[\]]/g, (ch) => (ch === "\\" || ch === "[" || ch === "]" ? ch : `\\${ch}`));
+
+  for (const sub of candidates) {
+    const safeSegments = sub.split("/").filter(Boolean);
+    if (safeSegments.length === 0 || safeSegments.some((seg) => seg === "." || seg === "..")) continue;
+    const srcCandidate = resolve(sourceAttachDir, ...safeSegments);
+    if (!isWithinDir(sourceAttachDir, srcCandidate)) continue;
+    let srcReal: string;
+    try {
+      if (!existsSync(srcCandidate)) continue;
+      srcReal = realpathSync(srcCandidate);
+      if (!isWithinDir(sourceAttachReal, srcReal)) continue;
+      if (!statSync(srcReal).isFile()) continue;
+    } catch {
+      continue;
+    }
+
+    const dstPath = resolve(targetAttachDir, ...safeSegments);
+    if (!isWithinDir(targetAttachDir, dstPath)) continue;
+    try {
+      mkdirSync(resolve(dstPath, ".."), { recursive: true });
+      if (!existsSync(dstPath)) {
+        copyFileSync(srcReal, dstPath);
+        copied.push(`${desktopDataDirectoryName}/${attachmentImportDirectoryName}/${safeSegments.join("/")}`);
+      }
+    } catch {
+      continue;
+    }
+
+    const targetRel = `${desktopDataDirectoryName}/${attachmentImportDirectoryName}/${safeSegments.join("/")}`;
+    mirroredNames.push(targetRel);
+
+    // 改写指向源工作区的绝对路径引用为目标工作区相对路径
+    const subEscaped = safeSegments.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[\\\\/]");
+    const absRe = new RegExp(`${sourceRootEscaped}[\\\\/]\\.pidesktop[\\\\/]attachments[\\\\/]${subEscaped}`, "giu");
+    nextPrompt = nextPrompt.replace(absRe, targetRel);
+  }
+
+  // 仅显式 attachments 传入且 prompt 未提及的附件，补一行相对路径说明
+  const missingInPrompt = mirroredNames.filter((rel) => !nextPrompt.replace(/\\/gu, "/").includes(rel));
+  if (missingInPrompt.length > 0) {
+    nextPrompt = `${nextPrompt}\n\n附件（已同步至目标工作区）：\n${missingInPrompt.map((rel) => `- ${rel}`).join("\n")}`;
+  }
+
+  return { prompt: nextPrompt, copied };
 }
 
 function safeAttachmentName(name: string): string {
