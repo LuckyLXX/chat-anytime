@@ -43,7 +43,7 @@
 
     <g transform="translate(78, 8)">
       <rect x="0" y="0" width="96" height="24" rx="12" fill="#2bd48f" fill-opacity="0.14" stroke="#2bd48f" stroke-opacity="0.45"/>
-      <text x="48" y="16" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700" fill="#6ee7b7">DOCS · v3.6.1</text>
+      <text x="48" y="16" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" font-weight="700" fill="#6ee7b7">DOCS · v3.7.0</text>
       <text x="0" y="46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="17" font-weight="600" fill="#94a3b8" letter-spacing="0.3">ChatAnyTime 官方内置说明</text>
     </g>
 
