@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AutomationRunRecord } from "../shared/protocol.js";
-import { appendAutomationRun, automationRunsPath, MAX_RUNS, normalizeAutomationRun, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
+import { appendAutomationRun, automationRunsPath, isInterruptedDispatchAlreadyRecorded, MAX_RUNS, normalizeAutomationRun, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
 
 let dir: string;
 
@@ -237,5 +237,16 @@ describe("review state, deliverables, and updateAutomationRun", () => {
     expect(batched.find((r) => r.id === "b1")?.reviewState).toBe("approved");
     expect(batched.find((r) => r.id === "b2")?.reviewState).toBe("approved");
     expect(batched.find((r) => r.id === "b3")?.reviewState).toBe("pending");
+  });
+
+  it("round-trips silentNoChange and deduplicates interrupted dispatches already settled", () => {
+    appendAutomationRun(dir, makeRun({ id: "nc-1", taskId: "watch-1", sessionId: "sess-w1", startedAt: 100_000, silentNoChange: true, reviewState: "approved" }));
+    expect(readAutomationRuns(dir)[0]?.silentNoChange).toBe(true);
+
+    const existing = [makeRun({ id: "r1", taskId: "t1", sessionId: "s1", startedAt: 500_000 })];
+    expect(isInterruptedDispatchAlreadyRecorded(existing, { taskId: "t1", sessionId: "s1", startedAt: 900_000 })).toBe(true);
+    expect(isInterruptedDispatchAlreadyRecorded(existing, { taskId: "t1", sessionId: "other", startedAt: 560_000 })).toBe(true);
+    expect(isInterruptedDispatchAlreadyRecorded(existing, { taskId: "t1", sessionId: "other", startedAt: 900_000 })).toBe(false);
+    expect(isInterruptedDispatchAlreadyRecorded(existing, { taskId: "t2", sessionId: "s1", startedAt: 500_000 })).toBe(false);
   });
 });

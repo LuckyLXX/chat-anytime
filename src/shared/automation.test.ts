@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildResumeCheckpointSummary,
   DEFAULT_AUTOMATION_CONFIG,
+  detectAutomationNoChange,
   classifyWorkbenchRun,
   formatAutomationDelay,
   formatAutomationNextRun,
@@ -266,5 +268,32 @@ describe("isDispatchTask", () => {
     expect(isDispatchTask({ kind: "dispatch", schedule: AT })).toBe(true);
     expect(isDispatchTask({ kind: "schedule", schedule: CRON })).toBe(false);
     expect(isDispatchTask({ schedule: CRON })).toBe(false);
+  });
+});
+
+describe("buildResumeCheckpointSummary & detectAutomationNoChange", () => {
+  it("summarizes completed/pending todos and changed files for resume checkpoints", () => {
+    const summary = buildResumeCheckpointSummary(
+      [
+        { content: "同步远端 main", status: "completed" },
+        { content: "下载安装包", status: "in_progress" },
+        { content: "静默安装", status: "pending" }
+      ],
+      [{ path: "package.json" }, { path: "docs/迭代记录.md" }]
+    );
+    expect(summary).toContain("已完成（1）：同步远端 main");
+    expect(summary).toContain("待完成（2）：[进行中] 下载安装包；静默安装");
+    expect(summary).toContain("已触碰文件（2）：package.json, docs/迭代记录.md");
+    expect(buildResumeCheckpointSummary([])).toBe("");
+  });
+
+  it("conservatively detects no-change watch runs and refuses alerts or file edits", () => {
+    expect(detectAutomationNoChange({ status: "ok", changedFileCount: 0, workerOutcome: "dropped" })).toBe(true);
+    expect(detectAutomationNoChange({ status: "ok", changedFileCount: 0, rawText: "[NO_CHANGE]\n本轮无新 issue" })).toBe(true);
+    expect(detectAutomationNoChange({ status: "ok", changedFileCount: 0, preview: "今日无新 issue 动态" })).toBe(true);
+    expect(detectAutomationNoChange({ status: "ok", changedFileCount: 1, rawText: "[NO_CHANGE]" })).toBe(false);
+    expect(detectAutomationNoChange({ status: "ok", changedFileCount: 0, preview: "今日无新动态但存在报错需处理" })).toBe(false);
+    expect(detectAutomationNoChange({ status: "error", changedFileCount: 0, preview: "今日无新动态" })).toBe(false);
+    expect(detectAutomationNoChange({ status: "ok", changedFileCount: 0, workerOutcome: "partial", rawText: "[NO_CHANGE]" })).toBe(false);
   });
 });

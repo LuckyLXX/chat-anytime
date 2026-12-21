@@ -27,6 +27,9 @@ describe("personal-reliability", () => {
     expect(isTransientAutomationError(new Error("HTTP 429 Too Many Requests"))).toBe(true);
     expect(isTransientAutomationError(new Error("fetch failed: ECONNRESET"))).toBe(true);
     expect(isTransientAutomationError(new Error("Provider overloaded, 503"))).toBe(true);
+    expect(isTransientAutomationError(new Error("Connection error.: other side closed (UND_ERR_SOCKET)"))).toBe(true);
+    expect(isTransientAutomationError(new Error("Request timed out.: Connect Timeout Error"))).toBe(true);
+    expect(isTransientAutomationError(new Error("terminated"))).toBe(true);
     expect(isTransientAutomationError({ status: 502, message: "bad gateway" })).toBe(true);
     expect(isTransientAutomationError(new Error("目标工作区不存在"))).toBe(false);
     expect(isTransientAutomationError({ status: 400, message: "invalid schema" })).toBe(false);

@@ -266,10 +266,13 @@ export async function mergeRunDeliverables(input: {
   const existingSet = nonDeletedPaths.length > 0
     ? await filterExistingWorkspacePaths(input.workspace, nonDeletedPaths)
     : new Set<string>();
+  const existingLowerSet = existingSet
+    ? new Set([...existingSet].map((item) => item.toLowerCase()))
+    : undefined;
 
   const files: AutomationDeliverableFile[] = [];
   for (const item of merged.values()) {
-    if (item.status !== "deleted" && existingSet && !existingSet.has(item.path.toLowerCase())) {
+    if (item.status !== "deleted" && existingLowerSet && !existingLowerSet.has(item.path.toLowerCase())) {
       continue;
     }
     const isFeatured = item.featured === true || featuredKeys.has(item.path.toLowerCase());

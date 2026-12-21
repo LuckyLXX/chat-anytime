@@ -129,6 +129,7 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
       ? task.completionPolicy
       : undefined;
   const reportToPersonal = task.reportToPersonal === true ? true : undefined;
+  const silentWhenNoChange = task.silentWhenNoChange === true ? true : undefined;
   const worktreeIsolation = task.worktreeIsolation === true ? true : undefined;
   let gitTarget: AutomationTask["gitTarget"];
   if (task.gitTarget && typeof task.gitTarget === "object") {
@@ -193,6 +194,7 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
     ...(misfirePolicy ? { misfirePolicy } : {}),
     ...(completionPolicy ? { completionPolicy } : {}),
     ...(reportToPersonal ? { reportToPersonal } : {}),
+    ...(silentWhenNoChange ? { silentWhenNoChange } : {}),
     ...(replyTo ? { replyTo } : {}),
     ...(worktreeIsolation ? { worktreeIsolation } : {}),
     ...(gitTarget ? { gitTarget } : {}),

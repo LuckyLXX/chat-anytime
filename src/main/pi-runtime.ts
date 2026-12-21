@@ -93,7 +93,7 @@ import type {
   WebhookNormalizedEvent,
   WebhookRule
 } from "../shared/protocol.js";
-import { DEFAULT_AUTOMATION_CONFIG, inferAutomationCompletionPolicy, plainTextAutomationPreview } from "../shared/automation.js";
+import { buildResumeCheckpointSummary, DEFAULT_AUTOMATION_CONFIG, detectAutomationNoChange, inferAutomationCompletionPolicy, plainTextAutomationPreview } from "../shared/automation.js";
 import { isDelegationProgress } from "../shared/protocol.js";
 import { parseImSessionKey } from "../shared/im.js";
 import { THINKING_LEVELS, clampThinkingLevel, supportedThinkingLevels } from "../shared/thinking-levels.js";
@@ -188,7 +188,7 @@ import * as commandCatalog from "./command-catalog.js";
 import { COMMAND_NAME_PATTERN, type DiscoveredCommand } from "./command-catalog.js";
 import { createTodoStore, migrateLegacyTodoFile, type TodoStore } from "./todo-store.js";
 import { automationPathFor, deleteAutomation, normalizeAutomation, readAllAutomations, readAutomationConfig, recordAutomationRun, resolveAutomationAgent, toggleAutomation, upsertAutomation, writeAutomationConfig } from "./automation-store.js";
-import { appendAutomationRun, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
+import { appendAutomationRun, isInterruptedDispatchAlreadyRecorded, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
 import { diffWorkspaceDeliverables, mergeRunDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
 import { createAutomationScheduler, type AutomationScheduler, type AutomationTrigger } from "./automation-scheduler.js";
 import { buildAutomationTools, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
@@ -403,6 +403,8 @@ interface AutomationReworkContext {
   isRetry?: boolean;
   worktreePath?: string;
   worktreeBranch?: string;
+  /** 超时/中断后的自动断点摘要（已完成项、待完成项、已触碰文件）。 */
+  resumeContext?: string;
 }
 const automationReworkContexts = new Map<string, AutomationReworkContext>();
 /** 新派单自动接替旧失败记录时的上下文（键为新 task.id，用于透传续跑轮次及取消排队回滚）。 */
@@ -2201,6 +2203,9 @@ function buildAutomationEffectivePrompt(task: AutomationTask, record: SessionRun
       void post({ type: "log", level: "warn", message: `自动化任务「${task.name}」绑定的技能「${task.skillName}」展开失败，已按原提示词执行：${errorText(error)}` });
     }
   }
+  if (task.silentWhenNoChange === true) {
+    prompt = `${prompt}\n\n[值守静默约定] 若核对后确认无新变更或无需处理，请在最终回复首行标注 [NO_CHANGE] 或调用 worker_report(state="dropped")，系统将静默归档不打扰用户。`;
+  }
   if (task.replyTo) {
     prompt = `${prompt}\n\n${runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT}`;
   }
@@ -2414,7 +2419,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     ? resolveLivePersonalReplyTarget(rawReplyTo)
     : rawReplyTo;
   const maxAttempts = 1 + Math.min(3, Math.max(0, task.maxRetries ?? 0));
-  const transientBudget = effectiveReplyTo ? 2 : 0;
+  const transientBudget = 2;
   const timeoutMinutes = task.timeoutMinutes !== undefined ? task.timeoutMinutes : automationConfig.defaultTimeoutMinutes;
   const timeoutMs = timeoutMinutes > 0 ? timeoutMinutes * 60_000 : 0;
   const startedAt = Date.now();
@@ -2497,6 +2502,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     let timedOut = false;
     let outcome: "ok" | "error" | "aborted" = "ok";
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    let wrapUpHandle: ReturnType<typeof setTimeout> | undefined;
     const isTransientContinuation = Boolean(record);
 
     try {
@@ -2568,6 +2574,16 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       emitAutomationQueue();
 
       if (timeoutMs > 0) {
+        if (timeoutMs >= 5 * 60_000) {
+          wrapUpHandle = setTimeout(() => {
+            if (timedOut || record?.abortRequested || !record || !runActive(record)) return;
+            void record.session.prompt(
+              "[系统提醒：距离本任务超时上限仅剩约 2 分钟] 请立即停止新开分支、深度审查或长轮询；优先保存/提交当前已完成成果，并用 worker_report（state=\"partial\" 或 \"ready\"）汇报已完成部分与剩余项，便于无缝续跑。",
+              { streamingBehavior: "steer" }
+            ).catch(() => {});
+          }, timeoutMs - 2 * 60_000);
+          wrapUpHandle.unref?.();
+        }
         timeoutHandle = setTimeout(() => {
           timedOut = true;
           void post({ type: "log", level: "warn", message: `自动化任务「${task.name}」已超过 ${timeoutMinutes} 分钟超时上限，正在自动中止。` });
@@ -2577,12 +2593,13 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         timeoutHandle.unref?.();
       }
 
+      const resumeBlock = rework?.resumeContext ? `\n\n[上一轮断点快照]\n${rework.resumeContext}` : "";
       const effectivePrompt = isTransientContinuation
         ? "[瞬时异常恢复继续]\n上一轮因网络或模型服务瞬时波动中断。请先核对当前目录与 git 状态确认已完成部分，避免重复外部副作用，然后继续完成剩余工作并验证。"
         : rework?.isRetry
-          ? `[任务恢复重试 · 第 ${rework.round} 轮]\n上次任务因中断或失败未完成。请先检查当前目录、git status/diff 与已有进度，避免重复已完成操作，继续落实原始目标并验证。\n${rework.feedback ? `补充说明：${rework.feedback}\n` : ""}\n${effectiveReplyTo ? runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT : ""}`.trim()
+          ? `[任务恢复重试 · 第 ${rework.round} 轮]\n上次任务因中断或失败未完成。请先检查当前目录、git status/diff 与已有进度，避免重复已完成操作，继续落实原始目标并验证。\n${rework.feedback ? `补充说明：${rework.feedback}\n` : ""}${resumeBlock}\n${effectiveReplyTo ? runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT : ""}`.trim()
           : rework
-            ? `[工作台验收打回 · 第 ${rework.round} 轮修改意见]\n${rework.feedback}\n\n请基于当前会话已完成的上下文直接落实修改并验证，最后用简短要点总结本次改动。${effectiveReplyTo ? `\n\n${runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT}` : ""}`
+            ? `[工作台验收打回 · 第 ${rework.round} 轮修改意见]\n${rework.feedback}${resumeBlock}\n\n请基于当前会话已完成的上下文直接落实修改并验证，最后用简短要点总结本次改动。${effectiveReplyTo ? `\n\n${runtimePersonal.PERSONAL_DISPATCH_WORKER_HINT}` : ""}`
             : buildAutomationEffectivePrompt(task, record, boundSubagent);
       await record.session.prompt(effectivePrompt);
 
@@ -2609,6 +2626,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       finalError = message;
       finalTimedOut = timedOut;
     } finally {
+      if (wrapUpHandle) clearTimeout(wrapUpHandle);
       if (timeoutHandle) clearTimeout(timeoutHandle);
       if (automationRunSessions.get(task.id) === sessionId) automationRunSessions.delete(task.id);
       if (record) {
@@ -2690,8 +2708,18 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     || workerReport?.state === "partial"
     || workerReport?.state === "handback"
   );
+  const rawFinalText = liveRunRecord ? lastAssistantText(liveRunRecord) : "";
+  const silentNoChange = task.silentWhenNoChange === true && detectAutomationNoChange({
+    status: finalOutcome,
+    changedFileCount: changedFiles.length,
+    workerOutcome: workerReport?.state,
+    hasHumanQuestion: Boolean(workerReport?.humanQuestion?.trim()),
+    preview: workerReport?.summary ?? finalPreview,
+    rawText: rawFinalText
+  });
   const autoApproved = finalOutcome === "ok" && !workerNeedsAttention && (
     workerReport?.state === "dropped"
+    || silentNoChange
     || effectivePolicy === "silent"
     || (Boolean(effectiveReplyTo) && changedFiles.length === 0 && effectivePolicy !== "briefing")
   );
@@ -2738,6 +2766,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     ...(task.teamMode ? { teamMode: true } : {}),
     ...(finalAttempt > 1 ? { attempt: finalAttempt } : {}),
     ...(finalTimedOut ? { timedOut: true } : {}),
+    ...(silentNoChange ? { silentNoChange: true } : {}),
     ...(mergedPreview ? { preview: mergedPreview } : {}),
     ...(finalError ? { error: finalError } : {})
   });
@@ -2752,7 +2781,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   }
   post({ type: "automation-run", id: recordTaskId, status: finalOutcome, taskName: task.name, runId, ...(finalError ? { message: finalError } : {}) });
   emitAutomationQueue();
-  if (effectiveReplyTo) {
+  if (effectiveReplyTo && !silentNoChange) {
     const callbackPayload: runtimePersonal.PersonalTaskCallbackInput = {
       runId,
       taskId: recordTaskId,
@@ -3226,6 +3255,14 @@ function rejectAndReworkAutomationRun(
     });
   }
 
+  let resumeContext: string | undefined;
+  try {
+    const priorTodos = run.sessionId ? createTodoStore(sessionTodosPath(run.sessionId, run.agentId), () => {}).list() : [];
+    const built = buildResumeCheckpointSummary(priorTodos, run.changedFiles);
+    if (built) resumeContext = built;
+  } catch {
+    // 读取历史 todo 失败不影响续跑
+  }
   const ctxEntry: AutomationReworkContext = {
     sourceRunId: run.id,
     originalTaskId: run.taskId,
@@ -3234,7 +3271,8 @@ function rejectAndReworkAutomationRun(
     round: nextRound,
     ...(options.isRetry ? { isRetry: true } : {}),
     ...(run.worktreePath ? { worktreePath: run.worktreePath } : {}),
-    ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {})
+    ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {}),
+    ...(resumeContext ? { resumeContext } : {})
   };
   automationReworkContexts.set(reworkTaskId, ctxEntry);
   personalReliability?.saveReworkContext({
@@ -3312,6 +3350,7 @@ function automationToolContextFor(
         ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
         ...(input.sessionPolicy ? { sessionPolicy: input.sessionPolicy } : {}),
         ...(input.misfirePolicy ? { misfirePolicy: input.misfirePolicy } : {}),
+        ...(input.silentWhenNoChange === true ? { silentWhenNoChange: true } : {}),
         enabled: true,
         createdAt: Date.now()
       };
@@ -3339,6 +3378,7 @@ function automationToolContextFor(
         ...(patch.maxRetries !== undefined ? { maxRetries: patch.maxRetries || undefined } : {}),
         ...(patch.sessionPolicy !== undefined ? { sessionPolicy: patch.sessionPolicy } : {}),
         ...(patch.misfirePolicy !== undefined ? { misfirePolicy: patch.misfirePolicy } : {}),
+        ...(patch.silentWhenNoChange !== undefined ? { silentWhenNoChange: patch.silentWhenNoChange || undefined } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
         ...(patch.enabled === true ? { completedAt: undefined } : {}),
         ...(patch.target === "session" ? sessionBinding() : patch.target === "background" ? { sessionId: undefined, sessionPath: undefined, sessionTitle: undefined } : {})
@@ -8518,6 +8558,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   if (interruptedDispatches.length > 0) {
     const now = Date.now();
     for (const item of interruptedDispatches) {
+      if (isInterruptedDispatchAlreadyRecorded(automationRuns, item)) continue;
       automationRuns = appendAutomationRun(getAgentDir(), {
         id: randomUUID(),
         taskId: item.taskId,

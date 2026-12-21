@@ -232,7 +232,29 @@ export function isRunFinalForIntel(run: AutomationRunRecord, now: number): boole
   return now - runEndedAt(run) >= FINALIZE_AGE_MS;
 }
 
-/** 从改动文件路径提取相对工作区的前两级目录；跨工作区（如 worktree 外路径）返回 undefined。 */
+const IGNORED_HOT_TOP_DIRS = new Set([
+  ".pidesktop",
+  ".git",
+  ".hg",
+  ".svn",
+  "node_modules",
+  "dist",
+  "build",
+  "out",
+  ".next",
+  ".nuxt",
+  ".cache",
+  "__pycache__",
+  ".venv",
+  "venv"
+]);
+
+function isIgnoredHotDir(dir: string): boolean {
+  const first = dir.trim().replace(/\\/gu, "/").split("/").filter(Boolean)[0];
+  return Boolean(first && IGNORED_HOT_TOP_DIRS.has(first.toLowerCase()));
+}
+
+/** 从改动文件路径提取相对工作区的前两级目录；跨工作区（如 worktree 外路径）或内部构建/临时目录返回 undefined。 */
 export function extractHotDir(workspace: string, filePath: string): string | undefined {
   const raw = filePath.trim();
   if (!raw) return undefined;
@@ -253,6 +275,7 @@ export function extractHotDir(workspace: string, filePath: string): string | und
   if (!rel || rel === ".." || rel.startsWith("../") || /^[a-zA-Z]:/u.test(rel)) return undefined;
   const segments = rel.split("/").filter(Boolean);
   if (segments.length <= 1) return undefined;
+  if (IGNORED_HOT_TOP_DIRS.has(segments[0]!.toLowerCase())) return undefined;
   if (segments.length === 2) return segments[0];
   return `${segments[0]}/${segments[1]}`;
 }
@@ -673,7 +696,7 @@ function validateStatsFile(raw: unknown): DispatchStatsFileV1 | undefined {
     const hotDirs: Record<string, number> = {};
     if (w.hotDirs && typeof w.hotDirs === "object" && !Array.isArray(w.hotDirs)) {
       for (const [dir, count] of Object.entries(w.hotDirs as Record<string, unknown>)) {
-        if (typeof count === "number" && Number.isFinite(count) && count > 0) {
+        if (typeof count === "number" && Number.isFinite(count) && count > 0 && !isIgnoredHotDir(dir)) {
           hotDirs[dir] = count;
         }
       }

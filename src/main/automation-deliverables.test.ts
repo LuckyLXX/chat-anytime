@@ -121,6 +121,16 @@ describe("snapshotWorkspaceGitState & diffWorkspaceDeliverables", () => {
       expect(textDiff).toContain("+# 调研结论");
       const binDiff = await readWorkspaceFileGitDiff(nonGitDir, "outputs/chart.png");
       expect(binDiff).toBeUndefined();
+
+      // 含大写字母的路径（如 README.md / Q4_Report.PDF）不得被存在性复核误删
+      writeFileSync(join(nonGitDir, "README.md"), "# Readme\n", "utf8");
+      writeFileSync(join(nonGitDir, "outputs", "Q4_Report.PDF"), "pdf", "utf8");
+      const upperMerged = await mergeRunDeliverables({
+        workspace: nonGitDir,
+        gitDeliverables: [{ path: "README.md", status: "modified" }],
+        executionPaths: ["outputs/Q4_Report.PDF"]
+      });
+      expect(upperMerged.files.map((item) => item.path)).toEqual(["README.md", "outputs/Q4_Report.PDF"]);
     } finally {
       rmSync(nonGitDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }

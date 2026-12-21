@@ -3000,6 +3000,8 @@ export interface AutomationRunRecord {
   attempt?: number;
   /** 是否因达到超时上限而被中止。 */
   timedOut?: boolean;
+  /** 值守任务命中「无变更静默归档」时置为 true。 */
+  silentNoChange?: boolean;
   /** 看板验收状态：缺省由前端按 status 与 completionPolicy 推导。 */
   reviewState?: AutomationReviewState;
   /** 本次运行结算策略快照（任务被删后仍按原策略归类）。 */
@@ -3080,6 +3082,8 @@ export interface AutomationTask {
   misfirePolicy?: "skip" | "catchup";
   /** 完成后工作台收件箱结算策略（缺省按触发类型与改动文件智能推导）。 */
   completionPolicy?: AutomationCompletionPolicy;
+  /** 值守/巡检类任务无增量变更时自动静默归档（不标未读、不唤醒总控）。 */
+  silentWhenNoChange?: boolean;
   /** 开启 Personal 模式时，定时任务跑完是否自动向个人总控主线/单一 IM Bot 汇报结论。 */
   reportToPersonal?: boolean;
   /** Personal Agent 派发时的回传目标：结算自动汇报主线/IM、权限审批透传单入口 Bot。 */

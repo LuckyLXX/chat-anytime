@@ -5876,6 +5876,7 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .workbench-live-chip-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-muted); font-size: 11px; }
 .workbench-live-chip-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 2px; }
 .workbench-live-wait-tag { padding: 1px 6px; border-radius: 999px; background: var(--warning-soft); color: var(--warning); font-size: 10px; white-space: nowrap; }
+.workbench-muted-badge { padding: 1px 6px; border-radius: 999px; background: var(--surface-raised); border: 1px solid var(--border); color: var(--text-muted); font-size: 10px; white-space: nowrap; }
 .workbench-inline-browser-pill { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 9px; border: 1px solid var(--accent-border, var(--accent)); border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 11px; font-weight: 500; cursor: pointer; white-space: nowrap; }
 .workbench-inline-browser-pill:hover { background: var(--accent); color: var(--on-accent); }
 .automation-center-action.compact { height: 24px; padding: 0 8px; font-size: 11px; }

@@ -125,6 +125,7 @@ export function normalizeAutomationRun(raw: unknown): AutomationRunRecord | unde
     ...(run.teamMode === true ? { teamMode: true } : {}),
     ...(typeof run.attempt === "number" && Number.isFinite(run.attempt) && run.attempt > 1 ? { attempt: Math.round(run.attempt) } : {}),
     ...(run.timedOut === true ? { timedOut: true } : {}),
+    ...(run.silentNoChange === true ? { silentNoChange: true } : {}),
     ...(reviewState ? { reviewState } : {}),
     ...(completionPolicy ? { completionPolicy } : {}),
     ...(run.reportedToPersonal === true ? { reportedToPersonal: true } : {}),
@@ -245,4 +246,21 @@ export function updateAutomationRunsBatch(
   writeFileSync(tempPath, `${updated.map((run) => JSON.stringify(run)).join("\n")}\n`, "utf8");
   renameSync(tempPath, file);
   return updated;
+}
+
+/**
+ * 判断重启前登记的「活跃派发任务」是否已在 `runs.jsonl` 中落盘终态记录
+ * （防止超时收口与进程重启竞态导致同一运行写入两条 error）。
+ */
+export function isInterruptedDispatchAlreadyRecorded(
+  runs: readonly Pick<AutomationRunRecord, "taskId" | "sessionId" | "startedAt">[],
+  item: { taskId: string; sessionId?: string; startedAt: number }
+): boolean {
+  return runs.some((run) =>
+    run.taskId === item.taskId
+    && (
+      (Boolean(item.sessionId) && run.sessionId === item.sessionId)
+      || Math.abs(run.startedAt - item.startedAt) < 120_000
+    )
+  );
 }

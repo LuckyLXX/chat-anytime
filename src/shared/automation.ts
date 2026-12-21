@@ -1,9 +1,12 @@
 import type {
   AutomationCompletionPolicy,
   AutomationConfig,
+  AutomationDeliverableFile,
   AutomationRunRecord,
   AutomationSchedule,
-  AutomationTask
+  AutomationTask,
+  PersonalWorkerOutcome,
+  Todo
 } from "./protocol.js";
 import { parseCron, zonedDateTimeParts } from "./automation-cron.js";
 
@@ -415,4 +418,62 @@ export function formatAutomationNextRun(nextAt: number | undefined, now = Date.n
       ? `${Math.floor(diff / 3_600_000)} 小时后`
       : `${dayDiff} 天后`;
   return `${dayLabel} · ${relative}`;
+}
+
+/**
+ * 为超时/中断后的断点续跑构造紧凑结构化摘要（已完成步骤 / 待完成步骤 / 已改动文件）。
+ * 若 todos 与 changedFiles 均为空则返回空串。
+ */
+export function buildResumeCheckpointSummary(
+  todos: readonly Pick<Todo, "content" | "status">[],
+  changedFiles?: readonly Pick<AutomationDeliverableFile, "path">[]
+): string {
+  const lines: string[] = [];
+  const done = todos.filter((item) => item.status === "completed").map((item) => item.content.trim()).filter(Boolean);
+  const pending = todos.filter((item) => item.status !== "completed").map((item) => `${item.status === "in_progress" ? "[进行中] " : ""}${item.content.trim()}`).filter(Boolean);
+  if (done.length > 0) {
+    lines.push(`已完成（${done.length}）：${done.slice(0, 8).join("；")}${done.length > 8 ? "…" : ""}`);
+  }
+  if (pending.length > 0) {
+    lines.push(`待完成（${pending.length}）：${pending.slice(0, 8).join("；")}${pending.length > 8 ? "…" : ""}`);
+  }
+  if (changedFiles && changedFiles.length > 0) {
+    const paths = changedFiles.map((file) => file.path).filter(Boolean);
+    if (paths.length > 0) {
+      lines.push(`已触碰文件（${paths.length}）：${paths.slice(0, 12).join(", ")}${paths.length > 12 ? "…" : ""}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+const NO_CHANGE_MARKER_RE = /(?:^|\r?\n)\s*\[?NO_CHANGE\]?(?:\s|$)/u;
+const NO_CHANGE_TEXT_RE = /(?:今日|本次|本轮)?(?:无新|没有新的|暂无新|未发现新|无变更|无动态|无更新)/u;
+const NO_CHANGE_ALERT_RE = /(?:报错|异常|失败|待处理|告警|错误|需要确认|阻塞|P0|P1)/u;
+
+/**
+ * 保守判定一次值守/巡检运行是否「无增量变更」（用于 silentWhenNoChange 静默归档）。
+ * 仅在 status=ok、无文件改动、无待处理/阻塞信号时才可能返回 true。
+ */
+export function detectAutomationNoChange(input: {
+  status: AutomationRunRecord["status"];
+  changedFileCount: number;
+  workerOutcome?: PersonalWorkerOutcome;
+  hasHumanQuestion?: boolean;
+  preview?: string;
+  rawText?: string;
+}): boolean {
+  if (input.status !== "ok") return false;
+  if (input.changedFileCount > 0) return false;
+  if (input.hasHumanQuestion) return false;
+  if (input.workerOutcome === "blocked" || input.workerOutcome === "partial" || input.workerOutcome === "handback") {
+    return false;
+  }
+  if (input.workerOutcome === "dropped") return true;
+  const full = (input.rawText ?? "").trim();
+  if (full && NO_CHANGE_MARKER_RE.test(full)) return true;
+  const summary = (input.preview ?? full).replace(/\s+/gu, " ").trim();
+  if (summary && summary.length <= 320 && NO_CHANGE_TEXT_RE.test(summary) && !NO_CHANGE_ALERT_RE.test(summary)) {
+    return true;
+  }
+  return false;
 }

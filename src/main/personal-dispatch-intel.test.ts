@@ -354,6 +354,9 @@ describe("personal-dispatch-intel · aggregate & rank", () => {
     expect(extractHotDir("D:/Projects/app", "D:\\Projects\\app\\src\\renderer\\App.tsx")).toBe("src/renderer");
     expect(extractHotDir("D:/Projects/app", "D:\\Worktrees\\app-wt\\src\\foo.ts")).toBeUndefined();
     expect(extractHotDir("D:/Projects/app", "README.md")).toBeUndefined();
+    expect(extractHotDir("D:/Projects/app", ".pidesktop/downloads/latest.yml")).toBeUndefined();
+    expect(extractHotDir("D:/Projects/app", ".pidesktop/tmp/probe.js")).toBeUndefined();
+    expect(extractHotDir("D:/Projects/app", "dist/main/index.js")).toBeUndefined();
 
     const runs = [
       makeRun({

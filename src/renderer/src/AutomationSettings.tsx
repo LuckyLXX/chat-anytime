@@ -159,6 +159,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
   const [maxRetries, setMaxRetries] = useState(initial?.maxRetries ?? 0);
   const [misfirePolicy, setMisfirePolicy] = useState<"skip" | "catchup">(initial?.misfirePolicy ?? "skip");
   const [completionPolicy, setCompletionPolicy] = useState<"" | AutomationCompletionPolicy>(initial?.completionPolicy ?? "");
+  const [silentWhenNoChange, setSilentWhenNoChange] = useState(initial?.silentWhenNoChange === true);
   const [reportToPersonal, setReportToPersonal] = useState(initial?.reportToPersonal === true);
   const [advancedOpen, setAdvancedOpen] = useState(() => Boolean(
     initial?.model
@@ -168,6 +169,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     || (initial?.maxRetries ?? 0) > 0
     || initial?.misfirePolicy === "catchup"
     || initial?.completionPolicy
+    || initial?.silentWhenNoChange
     || initial?.reportToPersonal
     || (initial?.schedule.kind === "cron" && initial.schedule.timezone)
     || initial?.skillName
@@ -193,6 +195,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     if (target === "background" && completionPolicy === "silent") tags.push("静默归档");
     else if (target === "background" && completionPolicy === "briefing") tags.push("最新简报");
     else if (target === "background" && completionPolicy === "review") tags.push("需验收");
+    if (target === "background" && silentWhenNoChange) tags.push("无变更静默");
     if (target === "background" && reportToPersonal) tags.push("汇报总控");
     if (timing === "cron" && misfirePolicy === "catchup") tags.push("4h 补跑");
     if (timing === "cron" && timezone.trim()) tags.push(timezone.trim());
@@ -200,7 +203,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     if (target === "background" && subagentName) tags.push(`子代理:${subagentName}`);
     if (tags.length > 0) return tags.join(" · ");
     return target === "session" ? "跟随系统时区 · 错过跳过" : "默认模型 · 沿用助手技能 · 全局超时";
-  }, [modelValue, target, teamMode, sessionPolicy, timeoutValue, maxRetries, completionPolicy, reportToPersonal, timing, misfirePolicy, timezone, skillName, subagentName]);
+  }, [modelValue, target, teamMode, sessionPolicy, timeoutValue, maxRetries, completionPolicy, silentWhenNoChange, reportToPersonal, timing, misfirePolicy, timezone, skillName, subagentName]);
 
   const sessionChoices = useMemo(() => {
     const sorted = sessions
@@ -316,6 +319,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
       ...(target === "background" && maxRetries > 0 ? { maxRetries } : {}),
       ...(timing === "cron" && misfirePolicy === "catchup" ? { misfirePolicy: "catchup" } : {}),
       ...(target === "background" && completionPolicy ? { completionPolicy } : {}),
+      ...(target === "background" && silentWhenNoChange ? { silentWhenNoChange: true } : {}),
       ...(target === "background" && reportToPersonal ? { reportToPersonal: true } : {}),
       ...(initial?.replyTo ? { replyTo: initial.replyTo } : {}),
       enabled,
@@ -473,6 +477,10 @@ export function AutomationForm({ initial, models, providers, settings, workspace
                       <span><Users size={13} />开启团队模式（后台 Lead 可拉起成员或外部 CLI 并行协作与审查）</span>
                     </label>
                     <label className="automation-checkbox-row">
+                      <input type="checkbox" aria-label="无变更时静默归档" checked={silentWhenNoChange} onChange={(event) => setSilentWhenNoChange(event.target.checked)} />
+                      <span>无增量变更时静默归档（不标未读、不唤醒总控；适用于值守/巡检）</span>
+                    </label>
+                    <label className="automation-checkbox-row">
                       <input type="checkbox" aria-label="汇报到 Personal 总控" checked={reportToPersonal} onChange={(event) => setReportToPersonal(event.target.checked)} />
                       <span>跑完自动向 Personal 总控主线（及唯一 IM Bot）汇报结论</span>
                     </label>
@@ -485,7 +493,7 @@ export function AutomationForm({ initial, models, providers, settings, workspace
                     <label>错过触发时
                       <select value={misfirePolicy} onChange={(event) => setMisfirePolicy(event.target.value as "skip" | "catchup")}>
                         <option value="skip">记录跳过（默认）</option>
-                        <option value="catchup">4 小时内开机自动补跑</option>
+                        <option value="catchup">4 小时内开机自动补跑（推荐用于日报/值守）</option>
                       </select>
                     </label>
                   </div>

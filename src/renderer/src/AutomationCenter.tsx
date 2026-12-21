@@ -2241,6 +2241,7 @@ export function AutomationCenter({
                                       {run.status === "error" ? <XCircle size={11} /> : run.status === "aborted" ? <CircleStop size={11} /> : run.status === "skipped" ? <CircleSlash size={11} /> : <CheckCircle2 size={11} />}
                                     </span>
                                     <span>{formatShortTime(run.startedAt, now)}</span>
+                                    {run.silentNoChange && <span className="workbench-muted-badge">无变更</span>}
                                     <span className="workbench-history-time">{run.durationMs > 0 ? formatRunDuration(run.durationMs) : ""}</span>
                                   </div>
                                   {summary && <p className="workbench-ticket-summary">{summary}</p>}
@@ -2481,6 +2482,7 @@ export function AutomationCenter({
                             {selectedTask.schedule.kind === "cron" && selectedTask.schedule.timezone && <ParamRow icon={<Clock size={11} />} label="时区" value={selectedTask.schedule.timezone} />}
                             {selectedTask.schedule.kind === "cron" && <ParamRow icon={<RotateCcw size={11} />} label="错过策略" value={selectedTask.misfirePolicy === "catchup" ? "4h 内补跑" : "跳过"} />}
                             <ParamRow icon={<Inbox size={11} />} label="收件箱策略" value={`${POLICY_LABEL[effectivePolicy]}${selectedTask.completionPolicy ? "" : "（自动）"}`} />
+                            {selectedTask.silentWhenNoChange && <ParamRow icon={<CircleSlash size={11} />} label="无变更静默" value="已开启" />}
                             <ParamRow icon={<Radio size={11} />} label="总控汇报" value={selectedTask.reportToPersonal ? "已开启" : "关闭"} />
                             <ParamRow icon={<Bot size={11} />} label="执行助手" value={agentNames.get(selectedTask.agentId) ?? selectedTask.agentId} />
                             <ParamRow icon={<Folder size={11} />} label="工作区" value={selectedTask.workspace ? workspaceLabelFor(selectedTask.workspace) : selectedTask.sessionId ? "关联会话" : "默认工作区"} title={selectedTask.workspace} />

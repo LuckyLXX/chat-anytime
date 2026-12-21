@@ -45,6 +45,7 @@ export interface AutomationCreateInput {
   maxRetries?: number;
   sessionPolicy?: "new" | "daily";
   misfirePolicy?: "skip" | "catchup";
+  silentWhenNoChange?: boolean;
 }
 
 export interface AutomationUpdateInput {
@@ -61,6 +62,7 @@ export interface AutomationUpdateInput {
   maxRetries?: number;
   sessionPolicy?: "new" | "daily";
   misfirePolicy?: "skip" | "catchup";
+  silentWhenNoChange?: boolean;
   enabled?: boolean;
 }
 
@@ -268,7 +270,8 @@ export function validateCreateInput(raw: unknown, defaultAccessMode: AccessMode 
     ...(timeoutMinutes !== undefined ? { timeoutMinutes } : {}),
     ...(maxRetries !== undefined ? { maxRetries } : {}),
     ...(sessionPolicy ? { sessionPolicy } : {}),
-    ...(misfirePolicy ? { misfirePolicy } : {})
+    ...(misfirePolicy ? { misfirePolicy } : {}),
+    ...(input.silentWhenNoChange === true ? { silentWhenNoChange: true } : {})
   };
 }
 
@@ -309,6 +312,7 @@ export function validateUpdateInput(raw: unknown): AutomationUpdateInput {
   if (input.maxRetries !== undefined) patch.maxRetries = parseOptionalRetries(input.maxRetries);
   if (input.sessionPolicy !== undefined) patch.sessionPolicy = parseSessionPolicy(input.sessionPolicy);
   if (input.misfirePolicy !== undefined) patch.misfirePolicy = parseMisfirePolicy(input.misfirePolicy);
+  if (input.silentWhenNoChange !== undefined) patch.silentWhenNoChange = Boolean(input.silentWhenNoChange);
   return patch;
 }
 
@@ -412,7 +416,8 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         timeoutMinutes: Type.Optional(Type.Number({ description: "单次超时分钟数（0=不限时；缺省继承全局默认）" })),
         maxRetries: Type.Optional(Type.Number({ description: "失败自动重试次数（0–3，默认 0）" })),
         sessionPolicy: Type.Optional(Type.String({ description: "new（每次新建，默认）| daily（同任务当日复用会话）" })),
-        misfirePolicy: Type.Optional(Type.String({ description: "skip（错过跳过，默认）| catchup（4 小时内开机补跑）" }))
+        misfirePolicy: Type.Optional(Type.String({ description: "skip（错过跳过，默认）| catchup（4 小时内开机补跑；日报/巡检/值守类每日定时任务推荐传 catchup）" })),
+        silentWhenNoChange: Type.Optional(Type.Boolean({ description: "值守/巡检类任务无增量变更时自动静默归档（不标未读、不唤醒总控）" }))
       }),
       execute: async (_id, params) => {
         const raw = (params ?? {}) as Record<string, unknown>;
@@ -475,7 +480,8 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         timeoutMinutes: Type.Optional(Type.Number()),
         maxRetries: Type.Optional(Type.Number()),
         sessionPolicy: Type.Optional(Type.String({ description: "new | daily" })),
-        misfirePolicy: Type.Optional(Type.String({ description: "skip | catchup" }))
+        misfirePolicy: Type.Optional(Type.String({ description: "skip | catchup" })),
+        silentWhenNoChange: Type.Optional(Type.Boolean({ description: "无变更时静默归档" }))
       }),
       execute: async (_id, params) => {
         const id = trimmedString((params as { id?: unknown })?.id);
