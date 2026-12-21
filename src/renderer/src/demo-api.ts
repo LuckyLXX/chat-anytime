@@ -1048,6 +1048,9 @@ export function createDemoApi(): DesktopApi {
       async browserAutomationCancel(_tabId: string): Promise<void> {
         // 浏览器演示环境没有原生自动化操作可取消。
       },
+      async browserAutomationControl(_tabId: string, _action: "takeover" | "resume"): Promise<void> {
+        // 浏览器演示环境没有原生自动化接管状态。
+      },
     async terminal(command: TerminalCommand): Promise<void> {
       if (command.type === "create") {
         emitTerminalData(command.terminalId, { type: "error", terminalId: command.terminalId, message: "终端仅在 Electron 桌面窗口中可用" });

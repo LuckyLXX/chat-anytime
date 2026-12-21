@@ -29,6 +29,7 @@ export function toolRisk(
   // browser_save_image 与 browser_screenshot 同口径免门：都是「AI 把看到的
   // 内容落到 .pidesktop/ 下的观察产物」，不写用户工作区文件（写盘目标是自动化
   // 标签页的下载目录，与网页下载同一落点——网页下载本身也不走权限门）。
+  // browser_handoff 同理免门：它主动暂停 AI 并把控制权交给人操作，本身就是人工确认节点。
   if (toolName === "browser_navigate") return "browse";
   // Jev 快速执行：一次调用会在当前标签页连续操作（可能提交表单、触发下载），
   // 远不止一次点击，所以与导航同轴走 browse——read-only 拒绝、ask 逐次确认、

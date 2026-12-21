@@ -1928,6 +1928,10 @@ function startRuntime(): void {
       browserAutomationController?.releaseSession(message.sessionKey);
       return;
     }
+    if (message.type === "browser-automation.cancel-session") {
+      browserAutomationController?.cancelSession(message.sessionKey);
+      return;
+    }
     if (message.type === "design-snapshot.request") {
       // 设计导出缩略图：离屏渲染 + 截图，handle 永不 reject（内部兜底 ok:false）。
       void designSnapshotController.handle(message.request).then((result) => {
@@ -2137,6 +2141,8 @@ function createWindow(): void {
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:tabs", { action: "automation-started", tabId, ...(reveal ? { reveal } : {}) });
   }, undefined, (sessions) => {
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:tabs", { action: "background-sessions", sessions });
+  }, (sessionKey, held) => {
+    runtimeProcess?.postMessage({ type: "browser-automation.hold", sessionKey, held });
   });
   // 内置浏览器的静态服务也挂上面板状态端点：AI 写面板作品时会先在这里看效果，
   // 没有数据就只能看到一个空壳（见 browser-automation.setPanelStateEndpoint）。
@@ -2822,6 +2828,13 @@ function registerIpc(): void {
     if (!browserAutomationController) throw new Error("浏览器自动化当前不可用");
     if (typeof tabId !== "string" || !tabId.trim()) throw new Error("标签页 id 无效");
     browserAutomationController.cancelTab(tabId);
+  });
+  ipcMain.handle("browser-automation:control", (_event, tabId: string, action: "takeover" | "resume"): void => {
+    if (!browserAutomationController) throw new Error("浏览器自动化当前不可用");
+    if (typeof tabId !== "string" || !tabId.trim()) throw new Error("标签页 id 无效");
+    if (action === "takeover") browserAutomationController.takeOverTab(tabId);
+    else if (action === "resume") browserAutomationController.resumeTab(tabId);
+    else throw new Error("无效的浏览器控制动作");
   });
   // —— 作品（Gallery）：主进程侧的两个能力 ——
   // ① 运行：把作品入口（本地文件/目录首页）映射成 loopback 静态服务的 http 地址。

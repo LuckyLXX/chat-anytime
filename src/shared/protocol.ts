@@ -1459,6 +1459,14 @@ export interface BrowserPreviewBounds {
   height: number;
 }
 
+/** 浏览器三态权属中的人工接管状态（AI 主动交接 or 用户主动接管）。 */
+export interface BrowserHandoffState {
+  mode: "delegated" | "takeover";
+  reason: string;
+  startedAt: number;
+  resumeUrl?: string;
+}
+
 export interface BrowserPreviewState {
   attached: boolean;
   url: string;
@@ -1469,6 +1477,8 @@ export interface BrowserPreviewState {
   error?: string;
   /** AI 正在操作此标签页时的操作描述（如「点击 @e3」）；缺省表示无 AI 操作。 */
   automating?: string;
+  /** 人工接管状态（AI 主动交接或用户主动接管）；缺省表示 AI 持有控制权或空闲。 */
+  handoff?: BrowserHandoffState;
   /** 该标签页归属于后台自动化会话（关闭预览/切走时无缝放回隐藏宿主继续跑，不杀会话）。 */
   backgroundOwned?: boolean;
   /** 该标签页当前是否正托管在隐藏后台宿主中（false/缺省表示在主窗口前台或未挂载）。 */
@@ -1617,12 +1627,13 @@ export type BrowserAutomationWait =
   | { kind: "ms"; ms: number }
   | { kind: "text"; text: string; timeoutMs: number }
   | { kind: "hidden"; selector: string; timeoutMs: number }
+  | { kind: "eval"; expression: string; timeoutMs: number }
   | { kind: "networkIdle"; idleMs?: number; timeoutMs: number };
 
 export type BrowserAutomationRequest =
   | { op: "attach" }
-  /** workspace：本地文件导航（file:// / 绝对路径）挂载静态预览服务的优先根目录；snapshot=true 导航落定后直接返回首帧快照。 */
-  | { op: "navigate"; url: string; workspace?: string; snapshot?: boolean }
+  /** workspace：本地文件导航（file:// / 绝对路径）挂载静态预览服务的优先根目录；snapshot=true 导航落定后直接返回首帧快照；reuse=true 优先复用已有同址标签。 */
+  | { op: "navigate"; url: string; workspace?: string; snapshot?: boolean; reuse?: boolean }
   /** scope=viewport 优先/仅采视口；selector 限定子树；diff=true 同页只回报相对上次快照的增量变化。 */
   | { op: "snapshot"; scope?: "all" | "viewport"; selector?: string; diff?: boolean; includeText?: boolean }
   /**
@@ -1634,13 +1645,14 @@ export type BrowserAutomationRequest =
   | { op: "jevObserve" }
   | { op: "jevAct"; nodeId: number; action: JevAction; text?: string }
   | { op: "jevReset" }
-  | { op: "click"; ref: string }
-  | { op: "type"; ref: string; text: string; mode: "fill" | "append"; submit?: boolean }
+  | { op: "click"; ref?: string; selector?: string; text?: string }
+  | { op: "type"; ref?: string; selector?: string; label?: string; text: string; mode: "fill" | "append"; submit?: boolean }
   | { op: "press"; key: string }
   | { op: "scroll"; direction: "up" | "down"; amount: number; ref?: string }
   | { op: "eval"; expression: string; mode: "read" | "write"; workspace?: string }
-  | { op: "select"; ref: string; values: string[] }
-  | { op: "upload"; ref: string; files: string[] }
+  | { op: "select"; ref?: string; selector?: string; label?: string; values: string[] }
+  | { op: "upload"; ref?: string; selector?: string; files: string[] }
+  | { op: "handoff"; reason: string; resumeUrl?: string; timeoutMs?: number; snapshot?: boolean }
   /**
    * 把页面中的图片原图保存到工作区（应对没有下载按钮、或图片是 blob/data/canvas 的站点）。
    * ref/selector/url 三选一：ref 与 selector 定位页面元素，url 直接给出图片地址。
@@ -1655,9 +1667,10 @@ export type BrowserAutomationRequest =
 /** 各操作的成功载荷。 */
 export type BrowserAutomationData =
   | { kind: "attach"; tabId: string; url: string }
-  /** pending=true：导航已放行但页面仍在加载（loadURL 预算内未 settle；不是失败）。 */
-  | { kind: "navigate"; url: string; title: string; pending?: boolean; snapshotText?: string; refCount?: number; truncated?: boolean }
+  /** pending=true：导航已放行但页面仍在加载（loadURL 预算内未 settle；不是失败）；reused=true：复用了已有同址标签（未重新加载）。 */
+  | { kind: "navigate"; url: string; title: string; pending?: boolean; reused?: boolean; snapshotText?: string; refCount?: number; truncated?: boolean }
   | { kind: "snapshot"; text: string; refCount: number; truncated: boolean }
+  | { kind: "handoff"; resumedBy: "user" | "url"; url: string; title: string; snapshotText?: string; refCount?: number; truncated?: boolean }
   /** Jev 观察：结构化的元素表（不回传给人看的文本格式），字节更省。 */
   | { kind: "jevObserve"; page: JevObservePage }
   | { kind: "jevAct"; description: string }
@@ -1729,7 +1742,8 @@ export interface BrowserAutomationDialogNote {
  */
 export type BrowserAutomationNotice =
   | { kind: "download"; filename: string; url: string; saved: true; bytes?: number; relativePath?: string }
-  | { kind: "download"; filename: string; url: string; saved: false; reason?: "limit" | "prepare-failed" | "interrupted"; limitReached?: boolean; relativePath?: string };
+  | { kind: "download"; filename: string; url: string; saved: false; reason?: "limit" | "prepare-failed" | "interrupted"; limitReached?: boolean; relativePath?: string }
+  | { kind: "takeover"; url: string; title?: string };
 
 export interface BrowserTabSummary {
   id: string;
@@ -1803,6 +1817,8 @@ export interface BrowserBackgroundSessionInfo {
   url: string;
   title: string;
   automating?: string;
+  /** 处于人工接管/等待操作状态时的提示语。 */
+  handoffReason?: string;
   /** 用户当前是否已将该后台标签拉到主窗口侧边栏前台围观/接管。 */
   foreground: boolean;
 }
@@ -4138,6 +4154,8 @@ export type RuntimeCommand =
   | { type: "usage.stats.request"; agentId?: string }
   /** main 进程回传的浏览器自动化结果（响应 utility 的 browser-automation.request）。 */
   | { type: "browser-automation.result"; requestId: string; result: BrowserAutomationResult }
+  /** main 进程通知 utility 暂停/恢复某会话的浏览器 RPC 超时计时（人工接管期间挂起计时）。 */
+  | { type: "browser-automation.hold"; sessionKey: string; held: boolean }
   /** main 进程回传的 SSH 操作结果（响应 utility 的 ssh-automation.request）。 */
   | { type: "ssh-automation.result"; requestId: string; result: SshAutomationResult }
   /** main 进程回传的设计导出缩略图（响应 utility 的 design-snapshot.request）。 */
@@ -4347,6 +4365,8 @@ export type RuntimeMessage =
   | { type: "ssh-automation.request"; requestId: string; sessionKey: string; request: SshAutomationRequest }
   /** utility 进程通知某 Pi 会话已销毁（LRU 驱逐/删除会话/移除工作区；同 id 重建不发）——main 侧释放并关闭其绑定的自动化标签页。 */
   | { type: "browser-automation.session-disposed"; sessionKey: string }
+  /** utility 进程请求取消某会话正在进行或挂起的浏览器操作（如 AbortSignal 触发 / session.abort）。 */
+  | { type: "browser-automation.cancel-session"; sessionKey: string }
   /** utility 进程请求渲染设计导出缩略图；main 完成后以 design-snapshot.result 命令回传。 */
   | { type: "design-snapshot.request"; requestId: string; request: DesignSnapshotRequest }
   /** utility 进程请求显示/隐藏电脑控制悬浮提示条（computer_* 操作期间告知用户「AI 正在操作 XX」）。 */
@@ -4568,6 +4588,7 @@ export interface DesktopApi {
   themeChooseUpload(kind: "file" | "dir"): Promise<string | undefined>;
   browserPreview(command: BrowserPreviewCommand): Promise<BrowserPreviewState>;
   browserAutomationCancel(tabId: string): Promise<void>;
+  browserAutomationControl(tabId: string, action: "takeover" | "resume"): Promise<void>;
   terminal(command: TerminalCommand): Promise<void>;
   ssh(command: SshCommand): Promise<SshCommandResult>;
   send(command: RuntimeCommand): Promise<void>;

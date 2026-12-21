@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import type { WebContents } from "electron";
 import { Window } from "happy-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import {
   BrowserAutomationController,
@@ -11,6 +11,7 @@ import {
   buildSelectScript,
   buildSnapshotScript,
   buildTypeScript,
+  canonicalReuseUrl,
   DOWNLOAD_START_FAST_GRACE_MS,
   DOWNLOAD_START_GRACE_MS,
   downloadStartGraceMs,
@@ -22,7 +23,7 @@ import type { BrowserPreviewController } from "./browser-preview.js";
 import { buildBrowserTools } from "./runtime-browser.js";
 import { buildActionSpace, lowConfidenceRiskReason, resolveDecision } from "./jev-action-space.js";
 import { runJevLoop, type JevToolDeps } from "./runtime-jev.js";
-import type { BrowserAutomationRequest, BrowserAutomationResult, JevObservePage } from "../shared/protocol.js";
+import type { BrowserAutomationRequest, BrowserAutomationResult, BrowserHandoffState, BrowserPreviewState, JevObservePage } from "../shared/protocol.js";
 
 /** 在真实 happy-dom 浏览器环境中执行生成的页面脚本，验证真实 DOM 行为而非字符串猜测。 */
 function evalInDom<T>(html: string, script: string, setup?: (win: Window) => void): { result: T; win: Window } {
@@ -640,5 +641,277 @@ describe("formatSnapshotLine select options formatting", () => {
       y: 1
     }, 0);
     expect(line).toContain('选项=["bj":北京, "sh":上海]');
+  });
+});
+
+describe("script-friendly DOM query locators (happy-dom)", () => {
+  it("locates clickable elements by selector, text, and selector+text while skipping hidden duplicates", () => {
+    const html = `
+      <div class="wrapper"><button class="submit" style="display:none">提交订单</button></div>
+      <div class="modal"><button id="real-submit" class="submit">提交订单</button><button id="other">取消</button></div>
+      <section class="panel"><button id="panel-ok">确认</button></section>
+      <section class="dialog"><button id="dialog-ok">确认</button></section>
+    `;
+    const bySelector = evalInDom<{ ok: boolean; description?: string }>(
+      html,
+      buildLocateScript({ kind: "query", selector: "button.submit" })
+    );
+    expect(bySelector.result.ok).toBe(true);
+    expect(bySelector.result.description).toContain("#real-submit");
+
+    const byText = evalInDom<{ ok: boolean; description?: string }>(
+      html,
+      buildLocateScript({ kind: "query", text: "提交订单" })
+    );
+    expect(byText.result.ok).toBe(true);
+    expect(byText.result.description).toContain("#real-submit");
+
+    const byBoth = evalInDom<{ ok: boolean; description?: string }>(
+      html,
+      buildLocateScript({ kind: "query", selector: ".dialog button", text: "确认" })
+    );
+    expect(byBoth.result.ok).toBe(true);
+    expect(byBoth.result.description).toContain("#dialog-ok");
+  });
+
+  it("locates inputs by <label for> and selects by label in query mode", () => {
+    const html = `
+      <label for="work-email">工作邮箱</label>
+      <input id="work-email" type="text" value="old@example.com" />
+      <label for="city-select">所在城市</label>
+      <select id="city-select"><option value="bj">北京</option><option value="sh">上海</option></select>
+    `;
+    const win = new Window({ url: "https://example.com/form", width: 1280, height: 800 });
+    win.document.body.innerHTML = html;
+    const proto = win.HTMLElement.prototype as unknown as { getBoundingClientRect: () => unknown };
+    proto.getBoundingClientRect = () => ({ left: 10, top: 10, right: 130, bottom: 42, width: 120, height: 32, x: 10, y: 10, toJSON: () => ({}) });
+
+    const runType = new Function("window", "document", "getComputedStyle", "HTMLInputElement", "HTMLTextAreaElement", "Event", `return (${buildTypeScript({ kind: "query", text: "工作邮箱", editableOnly: true }, "fill")});`);
+    const typed = runType(win, win.document, win.getComputedStyle.bind(win), win.HTMLInputElement, win.HTMLTextAreaElement, win.Event) as { ok: boolean; description?: string; cleared?: boolean };
+    expect(typed.ok).toBe(true);
+    expect(typed.description).toContain("#work-email");
+    expect(typed.cleared).toBe(true);
+
+    const runSelect = new Function("window", "document", "getComputedStyle", "Event", `return (${buildSelectScript({ kind: "query", text: "所在城市", tagFilter: "select" }, ["上海"])});`);
+    const selected = runSelect(win, win.document, win.getComputedStyle.bind(win), win.Event) as { ok: boolean; description?: string };
+    expect(selected.ok).toBe(true);
+    expect(selected.description).toContain("#city-select");
+    expect((win.document.getElementById("city-select") as unknown as { value: string }).value).toBe("sh");
+  });
+});
+
+interface FakeHandoffContents extends EventEmitter {
+  url: string;
+  loading: boolean;
+  isDestroyed: () => boolean;
+  isLoading: () => boolean;
+  getURL: () => string;
+  debugger: {
+    isAttached: () => boolean;
+    attach: () => void;
+    detach: () => void;
+    on: () => void;
+    sendCommand: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  };
+}
+
+function createHandoffHarness(controllers: BrowserAutomationController[]) {
+  const tabs = new Map<string, { state: BrowserPreviewState; contents: FakeHandoffContents }>();
+  const bgOwned = new Set<string>();
+  const reveals: Array<{ tabId: string; reveal?: string }> = [];
+  const holds: Array<{ sessionKey: string; held: boolean }> = [];
+  const handoffUpdates: Array<{ tabId: string; handoff?: BrowserHandoffState }> = [];
+  let navigateCount = 0;
+
+  const addTab = (id: string, url: string, opts?: { title?: string; background?: boolean; attached?: boolean }) => {
+    const emitter = new EventEmitter() as FakeHandoffContents;
+    emitter.url = url;
+    emitter.loading = false;
+    emitter.isDestroyed = () => false;
+    emitter.isLoading = () => emitter.loading;
+    emitter.getURL = () => emitter.url;
+    emitter.debugger = {
+      isAttached: () => true,
+      attach: () => undefined,
+      detach: () => undefined,
+      on: () => undefined,
+      sendCommand: async (method) => {
+        if (method === "Runtime.evaluate") {
+          return { result: { value: { url: emitter.url, title: opts?.title ?? "Page", pageText: "正文", items: [], truncated: false } } };
+        }
+        return {};
+      }
+    };
+    if (opts?.background) bgOwned.add(id);
+    tabs.set(id, {
+      state: {
+        attached: opts?.attached ?? true,
+        url,
+        title: opts?.title ?? "Page",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+        ...(opts?.background ? { backgroundOwned: true, background: true } : {})
+      },
+      contents: emitter
+    });
+  };
+
+  addTab("default", "about:blank", { title: "Blank", attached: false });
+
+  const preview = {
+    tabIds: () => [...tabs.keys()],
+    foregroundTab: () => "default",
+    snapshot: (id: string): BrowserPreviewState => tabs.get(id)?.state ?? { attached: false, url: "", title: "", loading: false, canGoBack: false, canGoForward: false },
+    webContentsFor: (id: string) => tabs.get(id)?.contents as unknown as WebContents | undefined,
+    ensurePageReady: async () => undefined,
+    ensureTab: (id: string, opts?: { background?: boolean }) => { addTab(id, "about:blank", { background: opts?.background }); },
+    isTabRendered: (id: string) => tabs.has(id) && !bgOwned.has(id),
+    isTabBackgroundOwned: (id: string) => bgOwned.has(id),
+    isTabBackgroundHosted: (id: string) => bgOwned.has(id),
+    setAutomating: (id: string, description?: string) => {
+      const t = tabs.get(id);
+      if (t) t.state = { ...t.state, automating: description };
+    },
+    setHandoff: (id: string, handoff?: BrowserHandoffState) => {
+      const t = tabs.get(id);
+      if (t) t.state = { ...t.state, handoff };
+      handoffUpdates.push({ tabId: id, handoff });
+    },
+    handle: async (cmd: { type: string; tabId?: string; url?: string }) => {
+      const id = cmd.tabId ?? "default";
+      if (cmd.type === "navigate" && cmd.url) {
+        navigateCount += 1;
+        const t = tabs.get(id);
+        if (t) {
+          t.contents.url = cmd.url;
+          t.state = { ...t.state, attached: true, url: cmd.url, title: `Nav-${navigateCount}` };
+        }
+      }
+      if (cmd.type === "close") tabs.delete(id);
+      return preview.snapshot(id);
+    },
+    awaitDownloadsSettled: async () => undefined
+  } as unknown as BrowserPreviewController;
+
+  const controller = new BrowserAutomationController(
+    preview,
+    (tabId, reveal) => { reveals.push({ tabId, reveal }); },
+    undefined,
+    undefined,
+    (sessionKey, held) => { holds.push({ sessionKey, held }); }
+  );
+  controllers.push(controller);
+  return { controller, tabs, addTab, reveals, holds, handoffUpdates, getNavigateCount: () => navigateCount };
+}
+
+describe("tab reuse and human handoff/takeover lifecycle", () => {
+  const controllers: BrowserAutomationController[] = [];
+  afterEach(() => {
+    while (controllers.length > 0) controllers.pop()!.dispose();
+  });
+
+  it("normalizes URLs for reuse and reuses matching unbound foreground tabs without reloading", async () => {
+    expect(canonicalReuseUrl("https://Example.COM/app/?a=1#section")).toBe("https://example.com/app?a=1");
+    expect(canonicalReuseUrl("https://example.com/app/#/orders")).toBe("https://example.com/app#/orders");
+
+    const h = createHandoffHarness(controllers);
+    h.addTab("existing-fg", "https://example.com/orders/", { title: "Orders" });
+    h.addTab("bg-only", "https://example.com/secret", { title: "Secret", background: true });
+
+    const reused = await h.controller.handle("s1", { op: "navigate", url: "https://example.com/orders", reuse: true });
+    expect(reused.ok).toBe(true);
+    if (reused.ok && reused.data.kind === "navigate") {
+      expect(reused.data.reused).toBe(true);
+    }
+    expect(h.getNavigateCount()).toBe(0);
+
+    // 另一会话不会抢占 s1 已绑定的 existing-fg，而是走自己独立导航
+    const other = await h.controller.handle("s2", { op: "navigate", url: "https://example.com/orders", reuse: true });
+    expect(other.ok).toBe(true);
+    expect(h.getNavigateCount()).toBe(1);
+
+    // 前台会话不会复用后台专属标签
+    const noStealBg = await h.controller.handle("s3", { op: "navigate", url: "https://example.com/secret", reuse: true });
+    expect(noStealBg.ok).toBe(true);
+    expect(h.getNavigateCount()).toBe(2);
+  });
+
+  it("reveals tab on handoff, resumes via user click or matching resumeUrl, and cancels cleanly", async () => {
+    const h = createHandoffHarness(controllers);
+    const tab = h.tabs.get("default")!;
+    tab.contents.url = "https://example.com/login";
+    tab.state = { ...tab.state, url: "https://example.com/login", title: "Login" };
+
+    // 1. 用户手动交回
+    const p1 = h.controller.handle("s1", { op: "handoff", reason: "请扫码登录" });
+    await vi.waitFor(() => {
+      expect(tab.state.handoff?.mode).toBe("delegated");
+    });
+    expect(h.reveals.some((r) => r.tabId === "default" && r.reveal === "force")).toBe(true);
+    expect(tab.state.handoff?.reason).toBe("请扫码登录");
+    h.controller.resumeTab("default");
+    const r1 = await p1;
+    expect(r1.ok).toBe(true);
+    if (r1.ok && r1.data.kind === "handoff") {
+      expect(r1.data.resumedBy).toBe("user");
+      expect(r1.data.snapshotText).toContain("正文");
+    }
+    expect(tab.state.handoff).toBeUndefined();
+
+    // 2. resumeUrl 自动交回（忽略初始 URL）
+    const p2 = h.controller.handle("s1", { op: "handoff", reason: "完成登录", resumeUrl: "https://example.com/*" });
+    await vi.waitFor(() => {
+      expect(tab.state.handoff?.reason).toBe("完成登录");
+    });
+    tab.contents.emit("did-navigate"); // 仍停留在 initialUrl -> 不应误触发
+    tab.contents.url = "https://example.com/dashboard";
+    tab.state = { ...tab.state, url: "https://example.com/dashboard", title: "Dash" };
+    tab.contents.emit("did-navigate");
+    const r2 = await p2;
+    expect(r2.ok).toBe(true);
+    if (r2.ok && r2.data.kind === "handoff") {
+      expect(r2.data.resumedBy).toBe("url");
+      expect(r2.data.url).toBe("https://example.com/dashboard");
+    }
+
+    // 3. 取消 handoff
+    const p3 = h.controller.handle("s1", { op: "handoff", reason: "等待验证码" });
+    await vi.waitFor(() => {
+      expect(tab.state.handoff?.reason).toBe("等待验证码");
+    });
+    h.controller.cancelSession("s1");
+    const r3 = await p3;
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) expect(r3.error).toContain("取消");
+  });
+
+  it("pauses queued AI operations during user takeover, notifies hold state, and attaches takeover notice on resume", async () => {
+    const h = createHandoffHarness(controllers);
+    await h.controller.handle("s1", { op: "attach" });
+    h.controller.takeOverTab("default");
+    expect(h.holds).toContainEqual({ sessionKey: "s1", held: true });
+    expect(h.tabs.get("default")!.state.handoff?.mode).toBe("takeover");
+
+    let settled = false;
+    const pending = h.controller.handle("s1", { op: "get", what: "url" }).then((res) => {
+      settled = true;
+      return res;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
+    const tab = h.tabs.get("default")!;
+    tab.contents.url = "https://example.com/after-takeover";
+    tab.state = { ...tab.state, url: "https://example.com/after-takeover", title: "After" };
+    h.controller.resumeTab("default");
+
+    const res = await pending;
+    expect(h.holds).toContainEqual({ sessionKey: "s1", held: false });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.notices?.some((n) => n.kind === "takeover" && n.url === "https://example.com/after-takeover")).toBe(true);
+    }
   });
 });

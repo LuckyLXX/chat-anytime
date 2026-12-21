@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowLeft, ArrowRight, Crosshair, Download, ExternalLink, Globe2, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, Crosshair, Download, ExternalLink, Globe2, Hand, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { BrowserElementPick, BrowserTextSelection, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState } from "../../../shared/protocol";
 import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
@@ -95,6 +95,22 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
       await window.piDesktop.browserAutomationCancel(tabId);
     } catch (error) {
       setLocalError(error instanceof Error ? error.message : "取消浏览器操作失败");
+    }
+  }
+
+  async function takeOverAutomation(): Promise<void> {
+    try {
+      await window.piDesktop.browserAutomationControl(tabId, "takeover");
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "接管浏览器操作失败");
+    }
+  }
+
+  async function resumeAutomation(): Promise<void> {
+    try {
+      await window.piDesktop.browserAutomationControl(tabId, "resume");
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "交回浏览器控制权失败");
     }
   }
 
@@ -352,7 +368,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     <div className="browser-preview">
       {/* 横幅统一收进一个容器：grid 的行定义只需认容器，多条横幅（AI 操作中 /
           选择元素 / 下载提示 / 下载决策）同时存在也不会把工具栏挤到隐式行上。 */}
-      {(state.automating !== undefined || state.backgroundOwned || pickMode || notice !== undefined || pending !== undefined) && (
+      {(state.automating !== undefined || state.handoff !== undefined || state.backgroundOwned || pickMode || notice !== undefined || pending !== undefined) && (
         <div className="browser-preview-banners">
       {state.backgroundOwned && (
         <div className="browser-background-banner" role="status">
@@ -365,10 +381,30 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
           )}
         </div>
       )}
-      {state.automating && (
+      {state.handoff && (
+        <div className="browser-handoff-banner" role="status" aria-live="assertive">
+          <Hand size={14} />
+          {state.handoff.mode === "delegated" ? (
+            <span title={state.handoff.reason}>AI 请求你操作：{state.handoff.reason}</span>
+          ) : (
+            <span>你已接管浏览器，AI 已暂停等待</span>
+          )}
+          <div className="browser-handoff-actions">
+            <button type="button" className="browser-handoff-resume" onClick={() => void resumeAutomation()}>
+              {state.handoff.mode === "delegated" ? "已完成，交回 AI" : "交回 AI"}
+            </button>
+            <button type="button" className="browser-handoff-cancel" title="取消当前浏览器任务" aria-label="取消当前浏览器任务" onClick={() => void cancelAutomation()}>
+              <X size={13} />取消
+            </button>
+          </div>
+        </div>
+      )}
+      {state.automating && !state.handoff && (
         <div className="browser-automating-banner" role="status" aria-live="polite">
           <LoaderCircle className="spinning" size={14} />
-          <span>AI 正在操作浏览器：{state.automating}</span><button type="button" className="browser-automating-cancel" title="取消本次浏览器操作" aria-label="取消本次浏览器操作" onClick={() => void cancelAutomation()}><X size={13} />取消</button>
+          <span>AI 正在操作浏览器：{state.automating}</span>
+          <button type="button" className="browser-automating-takeover" title="暂停 AI 并接管当前页面，完成后可交回 AI 继续" onClick={() => void takeOverAutomation()}><Hand size={12} />接管</button>
+          <button type="button" className="browser-automating-cancel" title="取消本次浏览器操作" aria-label="取消本次浏览器操作" onClick={() => void cancelAutomation()}><X size={13} />取消</button>
         </div>
       )}
       {pickMode && (

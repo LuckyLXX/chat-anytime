@@ -577,7 +577,7 @@ function ReviewCanvas({
                 onClick={() => onOpenBackgroundBrowser(backgroundBrowser.tabId)}
               >
                 <Globe2 size={12} />
-                <span>{backgroundBrowser.automating ? `浏览器：${backgroundBrowser.automating}` : "围观浏览器"}</span>
+                <span>{backgroundBrowser.handoffReason ? `需人工接管：${backgroundBrowser.handoffReason}` : backgroundBrowser.automating ? `浏览器：${backgroundBrowser.automating}` : "围观浏览器"}</span>
               </button>
             )}
             {canOpenSession && (

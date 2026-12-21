@@ -33,6 +33,19 @@ describe("detectLocalFilePath", () => {
     expect(detectLocalFilePath("http://localhost:3000/app")).toBeUndefined();
     expect(detectLocalFilePath("localhost:3000")).toBeUndefined();
   });
+
+  it("resolves existing workspace-relative files while ignoring domains and escapes", async () => {
+    const root = await workspace();
+    await mkdir(join(root, ".pidesktop", "widgets"), { recursive: true });
+    const widget = join(root, ".pidesktop", "widgets", "demo.html");
+    await writeFile(widget, "<p>widget</p>");
+
+    expect(detectLocalFilePath(".pidesktop/widgets/demo.html", root)).toBe(widget);
+    expect(detectLocalFilePath("./sub/page.html?tab=1", root)).toBe(join(root, "sub", "page.html"));
+    expect(detectLocalFilePath("example.com/page", root)).toBeUndefined();
+    expect(detectLocalFilePath("../outside.html", root)).toBeUndefined();
+    expect(detectLocalFilePath("https://example.com", root)).toBeUndefined();
+  });
 });
 
 describe("BrowserStaticServer", () => {

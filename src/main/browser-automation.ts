@@ -81,6 +81,10 @@ export const MAX_GET_TEXT_CHARS = 12000;
 export const DEFAULT_WAIT_TIMEOUT_MS = 15000;
 /** Upper bound for any browser_wait condition. */
 export const MAX_WAIT_TIMEOUT_MS = 60000;
+/** 人工接管等待超时下限/默认/上限（毫秒）。 */
+export const HANDOFF_MIN_TIMEOUT_MS = 5_000;
+export const HANDOFF_DEFAULT_TIMEOUT_MS = 300_000;
+export const HANDOFF_MAX_TIMEOUT_MS = 600_000;
 /** browser_eval expression length cap. */
 export const MAX_EVAL_EXPRESSION_CHARS = 4000;
 /** Upload size limit for browser_upload (matches the attachment cap). */
@@ -331,6 +335,27 @@ const COLLECT_CORE = `(() => {
  })()`;
 
 /**
+ * 元素定位目标：支持既有 `@eN` 索引，也支持脚本友好的 CSS 选择器 / 可见文案查询。
+ */
+export type ElementTarget =
+  | { kind: "ref"; index: number }
+  | { kind: "query"; selector?: string; text?: string; editableOnly?: boolean; tagFilter?: "select" };
+
+/** 归一化 URL 供 `navigate({ reuse: true })` 判定是否可复用同址标签。 */
+export function canonicalReuseUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  try {
+    const u = new URL(trimmed);
+    const path = u.pathname.replace(/\/+$/u, "");
+    const hash = u.hash.startsWith("#/") || u.hash.startsWith("#!") ? u.hash : "";
+    return `${u.origin}${path}${u.search}${hash}`;
+  } catch {
+    return trimmed.replace(/\/+$/u, "");
+  }
+}
+
+/**
  * 优先从页面侧稳定节点缓存（__piRefs）O(1) 找回同一活 DOM 节点；
  * 未缓存或节点已卸载时再按早停上限回退到 COLLECT_CORE[index]。
  */
@@ -339,6 +364,114 @@ function resolveRefExpr(index: number): string {
   const __cachedEl = __piCache ? __piCache.get(${index}) : null;
   let resolvedByRefCache = Boolean(__cachedEl && __cachedEl.isConnected);
   const el = resolvedByRefCache ? __cachedEl : ${COLLECT_CORE}[${index}];`;
+}
+
+function isQueryTarget(target: number | ElementTarget): target is Extract<ElementTarget, { kind: "query" }> {
+  return typeof target !== "number" && target.kind === "query";
+}
+
+function resolveTargetExpr(target: number | ElementTarget): string {
+  if (!isQueryTarget(target)) {
+    const index = typeof target === "number" ? target : target.index;
+    return resolveRefExpr(index);
+  }
+  const selectorJson = JSON.stringify(target.selector ?? "");
+  const textJson = JSON.stringify(target.text ?? "");
+  const editableOnly = target.editableOnly === true;
+  const selectOnly = target.tagFilter === "select";
+  return `const resolvedByRefCache = false;
+  let __targetErr = '';
+  const el = (() => {
+    const sel = ${selectorJson};
+    const rawText = ${textJson};
+    const needle = rawText.replace(/\\s+/g, ' ').trim().toLowerCase();
+    const vh = typeof innerHeight === 'number' ? innerHeight : 800;
+    const isVisible = (n) => {
+      if (!n || n.disabled === true || n.getAttribute('aria-disabled') === 'true') return false;
+      if (n.tagName === 'INPUT' && (n.getAttribute('type') || '').toLowerCase() === 'file') return true;
+      if (n.hidden === true) return false;
+      if (typeof n.checkVisibility === 'function') {
+        if (!n.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+      } else {
+        const st = getComputedStyle(n);
+        if (st.display === 'none' || st.visibility === 'hidden' || (st.opacity !== '' && Number(st.opacity) === 0)) return false;
+      }
+      const r = n.getBoundingClientRect();
+      return r.width >= 1 && r.height >= 1;
+    };
+    const labelOf = (n) => {
+      const a = computeAccessibleName(n);
+      const t = (n.textContent || '').replace(/\\s+/g, ' ').trim();
+      const inputType = n.tagName === 'INPUT' ? (n.getAttribute('type') || '').toLowerCase() : '';
+      const v = (n.tagName === 'INPUT' && (inputType === 'button' || inputType === 'submit' || inputType === 'reset') && typeof n.value === 'string') ? n.value.trim() : '';
+      return { a: a.toLowerCase(), t: t.toLowerCase(), v: v.toLowerCase(), len: (t || a || v).length };
+    };
+    const matchText = (n) => {
+      const info = labelOf(n);
+      if (info.a === needle || info.t === needle || (info.v && info.v === needle)) return { tier: 0, len: info.len };
+      if ((info.a && info.a.includes(needle)) || (info.t && info.t.includes(needle)) || (info.v && info.v.includes(needle))) return { tier: 1, len: info.len };
+      return null;
+    };
+    const isEditable = (n) => {
+      const tag = n.tagName;
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const tp = (n.getAttribute('type') || 'text').toLowerCase();
+        return !['hidden', 'button', 'submit', 'reset', 'checkbox', 'radio', 'file'].includes(tp);
+      }
+      if (n.isContentEditable || n.getAttribute('contenteditable') === '' || n.getAttribute('contenteditable') === 'true' || n.getAttribute('contenteditable') === 'plaintext-only') return true;
+      const role = (n.getAttribute('role') || '').toLowerCase();
+      return role === 'textbox' || role === 'searchbox' || role === 'combobox';
+    };
+    const filterKind = (arr) => {
+      ${selectOnly ? "return arr.filter((n) => n.tagName === 'SELECT');" : editableOnly ? "return arr.filter(isEditable);" : "return arr;"}
+    };
+    const pickBestByText = (candidates) => {
+      const scored = [];
+      for (const n of candidates) {
+        const m = matchText(n);
+        if (!m) continue;
+        const r = n.getBoundingClientRect();
+        const inView = r.bottom > 0 && r.top < vh ? 0 : 1;
+        scored.push({ n, tier: m.tier, inView, len: m.len });
+      }
+      if (scored.length === 0) return null;
+      scored.sort((x, y) => x.tier - y.tier || x.inView - y.inView || x.len - y.len);
+      return scored[0].n;
+    };
+    if (sel) {
+      const all = queryAllDeep(sel, 200);
+      if (all.length === 0) {
+        __targetErr = '选择器未命中任何元素：' + sel;
+        return null;
+      }
+      const typed = filterKind(all);
+      const pool = typed.length > 0 ? typed : all;
+      const vis = pool.filter(isVisible);
+      const searchPool = vis.length > 0 ? vis : pool;
+      if (needle) {
+        const hit = pickBestByText(searchPool);
+        if (!hit) {
+          __targetErr = '选择器 ' + sel + ' 下未找到匹配「' + rawText + '」的元素';
+          return null;
+        }
+        return hit;
+      }
+      return searchPool[0] || null;
+    }
+    const base = ${selectOnly
+      ? "queryAllDeep('select', 200)"
+      : editableOnly
+        ? `queryAllDeep('input:not([type="hidden"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]),textarea,[contenteditable="true"],[contenteditable=""],[contenteditable="plaintext-only"],[role="textbox"],[role="searchbox"],[role="combobox"]', 200)`
+        : `${COLLECT_CORE}(300)`};
+    const visible = filterKind(base).filter(isVisible);
+    const hit = pickBestByText(visible);
+    if (!hit) {
+      __targetErr = '未找到匹配「' + rawText + '」的可见元素（可改用 browser_snapshot 查看页面结构）';
+      return null;
+    }
+    return hit;
+  })();`;
 }
 
 /**
@@ -578,6 +711,35 @@ const QUERY_DEEP_FN = `function queryDeep(selector) {
    }
    search(document);
    return found;
+ }`;
+
+/** Find all elements matching a selector through open shadow roots and same-origin iframes (capped). */
+const QUERY_ALL_DEEP_FN = `function queryAllDeep(selector, max) {
+   const limit = max || 200;
+   const out = [];
+   const seen = new Set();
+   function search(root) {
+     if (out.length >= limit) return;
+     try {
+       const matched = root.querySelectorAll(selector);
+       for (const el of matched) {
+         if (out.length >= limit) return;
+         if (!seen.has(el)) { seen.add(el); out.push(el); }
+       }
+     } catch (error) { /* invalid selector in one root */ }
+     let nodes;
+     try { nodes = root.querySelectorAll('*'); } catch (error) { return; }
+     for (const el of nodes) {
+       if (out.length >= limit) return;
+       if (el.shadowRoot) search(el.shadowRoot);
+       if (out.length >= limit) return;
+       if (el.tagName === 'IFRAME') {
+         try { const doc = el.contentDocument; if (doc) search(doc); } catch (error) { /* cross-origin frame */ }
+       }
+     }
+   }
+   search(document);
+   return out;
  }`;
 
 /** Elements probed for obstruction per snapshot (elementFromPoint is cheap, but 200× per snapshot adds up). */
@@ -976,17 +1138,19 @@ export function buildElementRectScript(ref: string | undefined, selector: string
 })()`;
 }
 
-/** Locate the index-th interactive element, scroll it into view, return 5-point clickable coordinates + signature. */
-export function buildLocateScript(index: number): string {
+/** Locate the target interactive element, scroll it into view, return 5-point clickable coordinates + signature. */
+export function buildLocateScript(target: number | ElementTarget): string {
+  const queryMode = isQueryTarget(target);
   return `(() => {
+  ${queryMode ? QUERY_ALL_DEEP_FN : ""}
   ${VIEWPORT_POSITION_FN}
   ${REVEAL_FN}
   ${HIT_TEST_FN}
   ${ACCESSIBLE_NAME_FN}
   ${CLEAN_CLASS_FN}
   ${CLICK_DOWNLOAD_HINT_FN}
-  ${resolveRefExpr(index)}
-  if (!el) return { ok: false, error: '元素不存在（页面可能已变化，请重新 browser_snapshot）' };
+  ${resolveTargetExpr(target)}
+  if (!el) return { ok: false, error: ${queryMode ? "__targetErr || " : ""}'元素不存在（页面可能已变化，请重新 browser_snapshot）' };
   const isFile = el.tagName === 'INPUT' && (el.getAttribute('type') || '').toLowerCase() === 'file';
   if (!isFile) reveal(el);
   const hit = isFile ? { ok: true, x: 0, y: 0 } : findClickablePoint(el);
@@ -1021,7 +1185,8 @@ export function buildLocateScript(index: number): string {
  *
  * 签名采集必须发生在清空**之前**（保持既有回归顺序契约）。
  */
-export function buildTypeScript(index: number, mode: "fill" | "append"): string {
+export function buildTypeScript(target: number | ElementTarget, mode: "fill" | "append"): string {
+  const queryMode = isQueryTarget(target);
   const clearBlock = mode === "fill" ? `
     const tag = el.tagName.toLowerCase();
     if (tag === 'input' || tag === 'textarea') {
@@ -1046,12 +1211,13 @@ export function buildTypeScript(index: number, mode: "fill" | "append"): string 
       } catch (error) { /* ignore */ }
     }`;
   return `(() => {
+  ${queryMode ? QUERY_ALL_DEEP_FN : ""}
   ${VIEWPORT_POSITION_FN}
   ${REVEAL_FN}
   ${ACCESSIBLE_NAME_FN}
   ${CLEAN_CLASS_FN}
-  ${resolveRefExpr(index)}
-  if (!el) return { ok: false, error: '元素不存在（页面可能已变化，请重新 browser_snapshot）' };
+  ${resolveTargetExpr(target)}
+  if (!el) return { ok: false, error: ${queryMode ? "__targetErr || " : ""}'元素不存在（页面可能已变化，请重新 browser_snapshot）' };
   reveal(el);
   el.focus();
   const signature = ${SIG_OF_EL};
@@ -1071,13 +1237,15 @@ export function buildTypeScript(index: number, mode: "fill" | "append"): string 
  * match on `option.label` / visible text so models don't fail when option values
  * are opaque codes.
  */
-export function buildSelectScript(index: number, values: string[]): string {
+export function buildSelectScript(target: number | ElementTarget, values: string[]): string {
+  const queryMode = isQueryTarget(target);
   return `(() => {
+   ${queryMode ? QUERY_ALL_DEEP_FN : ""}
    ${REVEAL_FN}
    ${ACCESSIBLE_NAME_FN}
    ${CLEAN_CLASS_FN}
-   ${resolveRefExpr(index)}
-   if (!el) return { ok: false, error: '元素不存在（页面可能已变化，请重新 browser_snapshot）' };
+   ${resolveTargetExpr(target)}
+   if (!el) return { ok: false, error: ${queryMode ? "__targetErr || " : ""}'元素不存在（页面可能已变化，请重新 browser_snapshot）' };
    if (el.tagName.toLowerCase() !== 'select') return { ok: false, error: '该引用不是下拉选择框，browser_select 只能用于 select 元素' };
    reveal(el);
    el.focus();
@@ -1606,6 +1774,12 @@ export class BrowserAutomationController {
   private readonly tabQueueDepth = new Map<string, number>();
   /** tabs whose current/next operation has been cancelled from the UI. */
   private readonly cancelRequests = new Set<string>();
+  /** 正在等待人工完成操作（browser_handoff）的标签页 → 唤醒函数。 */
+  private readonly handoffWaiters = new Map<string, (outcome: "user" | "url" | "cancelled" | "timeout" | "closed") => void>();
+  /** 用户主动接管导致的暂停屏障：后续 AI 操作在执行前在此等待「交回 AI」。 */
+  private readonly takeoverBarriers = new Map<string, { promise: Promise<void>; release: () => void; initialUrl: string }>();
+  /** 交回 AI 后待附着在下一次操作回执尾部的提示。 */
+  private readonly pendingTakeoverNotices = new Map<string, { url: string; title?: string }>();
   /** tab id → last activity (creation or latest op); drives the orphan sweep. */
   private readonly tabLastActiveAt = new Map<string, number>();
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
@@ -1617,7 +1791,9 @@ export class BrowserAutomationController {
     /** Loopback static server backing local-file navigation (file:// → http://127.0.0.1). */
     private readonly staticFiles: BrowserStaticServer = new BrowserStaticServer(),
     /** 活跃后台无感浏览器会话变化时推送快照（供任务流卡片与顶栏展示「查看/接管」入口）。 */
-    private readonly onBackgroundSessionsChanged?: (sessions: BrowserBackgroundSessionInfo[]) => void
+    private readonly onBackgroundSessionsChanged?: (sessions: BrowserBackgroundSessionInfo[]) => void,
+    /** 人工接管导致某会话挂起/恢复时通知 utility 进程暂停/恢复 RPC 超时计时。 */
+    private readonly onSessionHoldChanged?: (sessionKey: string, held: boolean) => void
   ) {
     // Orphan sweep: automation tabs can outlive every session that ever bound
     // them (binding replaced by tabs new/switch, or a release deferred because
@@ -1645,6 +1821,7 @@ export class BrowserAutomationController {
         url: state.url,
         title: state.title,
         ...(state.automating ? { automating: state.automating } : {}),
+        ...(state.handoff ? { handoffReason: state.handoff.reason } : {}),
         foreground: !hostedInBg && this.preview.isTabRendered(tabId)
       });
     }
@@ -1669,14 +1846,57 @@ export class BrowserAutomationController {
     this.onBackgroundSessionsChanged(sessions);
   }
 
+  private notifyTabHold(tabId: string, held: boolean): void {
+    if (!this.onSessionHoldChanged) return;
+    for (const sessionKey of this.sessionsBoundTo(tabId)) {
+      this.onSessionHoldChanged(sessionKey, held);
+    }
+  }
+
+  private findReusableTab(sessionKey: string, targetUrl: string, isBackground: boolean): string | undefined {
+    const wanted = canonicalReuseUrl(targetUrl);
+    if (!wanted) return undefined;
+    const currentBound = this.sessionTabs.get(sessionKey);
+    const allTabs = this.preview.tabIds();
+    const ordered = currentBound && allTabs.includes(currentBound)
+      ? [currentBound, ...allTabs.filter((id) => id !== currentBound)]
+      : allTabs;
+    for (const id of ordered) {
+      if (this.busyTabs.has(id)) continue;
+      if (this.sessionsBoundTo(id).some((key) => key !== sessionKey)) continue;
+      const isBgTab = this.preview.isTabBackgroundOwned?.(id) === true
+        || this.preview.isTabBackgroundHosted?.(id) === true;
+      if (isBackground && id !== currentBound && !isBgTab) continue;
+      if (!isBackground && isBgTab) continue;
+      const state = this.preview.snapshot(id);
+      if (state.url && canonicalReuseUrl(state.url) === wanted) return id;
+    }
+    return undefined;
+  }
+
   async handle(sessionKey: string, request: BrowserAutomationRequest, options?: { background?: boolean; workspace?: string }): Promise<BrowserAutomationResult> {
     let resolvedTabId: string | undefined;
     if (options?.background === true) this.backgroundSessions.add(sessionKey);
     const isBackground = options?.background === true || this.backgroundSessions.has(sessionKey);
     try {
-      const tabId = request.op === "attach"
-        ? this.attachTab(sessionKey, isBackground)
-        : this.tabFor(sessionKey, isBackground);
+      let tabId: string;
+      let reusedSwitched = false;
+      if (request.op === "navigate" && request.reuse === true) {
+        const targetUrl = await this.resolveNavigationTarget(request.url, request.workspace ?? options?.workspace);
+        const reusable = this.findReusableTab(sessionKey, targetUrl, isBackground);
+        if (reusable) {
+          reusedSwitched = this.sessionTabs.get(sessionKey) !== reusable;
+          this.sessionTabs.set(sessionKey, reusable);
+          tabId = reusable;
+          if (isBackground) this.emitBackgroundSessions();
+        } else {
+          tabId = this.tabFor(sessionKey, isBackground);
+        }
+      } else {
+        tabId = request.op === "attach"
+          ? this.attachTab(sessionKey, isBackground)
+          : this.tabFor(sessionKey, isBackground);
+      }
       resolvedTabId = tabId;
       // 用户手动打开的标签页被会话接管后，未显式调用 browser_navigate 时也自动继承会话工作区，
       // 避免 browser_save_image / 点击下载因缺少落盘目录而被迫刷新整个 SPA 页面。
@@ -1687,9 +1907,12 @@ export class BrowserAutomationController {
       // 标签不在面板里（渲染端重载脱节）时借这次操作把面板找回来。when-hidden：
       // 面板开着且标签已在时不打扰正在看其他标签的用户（attach/switch/截图仍走 force）。
       // 后台无感模式绝不主动抢屏，静默在隐藏宿主内运行。
-      if (request.op === "navigate" && !isBackground) this.notifyAutomationStarted(tabId, "when-hidden");
+      if (request.op === "navigate" && !isBackground) this.notifyAutomationStarted(tabId, reusedSwitched ? "force" : "when-hidden");
       this.tabLastActiveAt.set(tabId, Date.now());
       return await this.withTabLock(sessionKey, tabId, async () => {
+        if (request.op !== "attach" && request.op !== "handoff" && !(request.op === "tabs" && request.action === "list")) {
+          await this.waitUntilAgentControl(tabId);
+        }
         // 下载、弹窗与异常共用的回执窗口：只覆盖本次操作期间发生的事件。
         this.pendingDownloads.delete(tabId);
         this.pendingDialogs.delete(tabId);
@@ -1697,7 +1920,10 @@ export class BrowserAutomationController {
         this.tabDownloadHints.delete(tabId);
         const trackPageChange = request.op === "click" || request.op === "press" || request.op === "select" || (request.op === "type" && request.submit === true);
         const beforeUrl = trackPageChange ? this.preview.snapshot(tabId).url : "";
-        const result = await withOpTimeout(this.execute(sessionKey, tabId, request, options?.workspace));
+        const opTimeoutMs = request.op === "handoff"
+          ? Math.min(HANDOFF_MAX_TIMEOUT_MS, Math.max(HANDOFF_MIN_TIMEOUT_MS, Math.round(request.timeoutMs ?? HANDOFF_DEFAULT_TIMEOUT_MS))) + 15_000
+          : MAIN_OP_TIMEOUT_MS;
+        const result = await withOpTimeout(this.execute(sessionKey, tabId, request, options?.workspace), opTimeoutMs);
         this.assertNotCancelled(tabId);
         // 分级下载宽限 + 事件即时唤醒：普通非下载控件 0ms，普通按钮 120ms，显式下载元素 800ms；
         // 一旦 will-download 到达，handleDownload 立即唤醒，消除固定 800ms 空等与 25ms 轮询。
@@ -1709,6 +1935,11 @@ export class BrowserAutomationController {
         // 能给出文件名与大小，而不是把「已取消/未知」报给模型。
         await this.preview.awaitDownloadsSettled?.(tabId);
         const notices = this.takeDownloadNotices(tabId);
+        const takeover = this.pendingTakeoverNotices.get(tabId);
+        if (takeover) {
+          this.pendingTakeoverNotices.delete(tabId);
+          notices.push({ kind: "takeover", ...takeover });
+        }
         const dialogs = this.takeDialogNotes(tabId);
         const issues = this.takeIssues(tabId);
         let pageChange: BrowserAutomationPageChange | undefined;
@@ -2077,6 +2308,19 @@ export class BrowserAutomationController {
     this.tabQueueTails.delete(tabId);
     this.tabQueueDepth.delete(tabId);
     this.cancelRequests.delete(tabId);
+    const waiter = this.handoffWaiters.get(tabId);
+    if (waiter) {
+      this.handoffWaiters.delete(tabId);
+      waiter("closed");
+    }
+    const barrier = this.takeoverBarriers.get(tabId);
+    if (barrier) {
+      this.takeoverBarriers.delete(tabId);
+      this.notifyTabHold(tabId, false);
+      barrier.release();
+    }
+    this.pendingTakeoverNotices.delete(tabId);
+    this.preview.setHandoff?.(tabId, undefined);
   }
 
   private closeAutomationTab(tabId: string): void {
@@ -2087,6 +2331,69 @@ export class BrowserAutomationController {
   /** Cancel the current operation on a tab (no-op when idle). */
   cancelTab(tabId: string): void {
     this.cancelRequests.add(tabId);
+    const waiter = this.handoffWaiters.get(tabId);
+    if (waiter) {
+      this.handoffWaiters.delete(tabId);
+      waiter("cancelled");
+    }
+    const barrier = this.takeoverBarriers.get(tabId);
+    if (barrier) {
+      this.takeoverBarriers.delete(tabId);
+      this.preview.setHandoff?.(tabId, undefined);
+      this.notifyTabHold(tabId, false);
+      if (this.isBackgroundTab(tabId)) this.emitBackgroundSessions();
+      barrier.release();
+    }
+  }
+
+  /** 用户主动接管当前标签：暂停后续 AI 操作直到「交回 AI」或「取消」。 */
+  takeOverTab(tabId: string): void {
+    if (!this.preview.tabIds().includes(tabId)) return;
+    if (this.handoffWaiters.has(tabId) || this.takeoverBarriers.has(tabId)) return;
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const initialUrl = this.preview.snapshot(tabId).url;
+    this.takeoverBarriers.set(tabId, { promise, release, initialUrl });
+    this.preview.setHandoff?.(tabId, { mode: "takeover", reason: "用户已接管浏览器操作", startedAt: Date.now() });
+    this.notifyTabHold(tabId, true);
+    if (this.isBackgroundTab(tabId)) this.emitBackgroundSessions();
+  }
+
+  /** 用户点击「已完成，交回 AI」或「交回 AI」，恢复 AI 控制权。 */
+  resumeTab(tabId: string): void {
+    const waiter = this.handoffWaiters.get(tabId);
+    if (waiter) {
+      this.handoffWaiters.delete(tabId);
+      waiter("user");
+      return;
+    }
+    const barrier = this.takeoverBarriers.get(tabId);
+    if (!barrier) return;
+    this.takeoverBarriers.delete(tabId);
+    this.preview.setHandoff?.(tabId, undefined);
+    const after = this.preview.snapshot(tabId);
+    if (after.url && after.url !== barrier.initialUrl) {
+      this.tabRefs.delete(tabId);
+      this.tabJevNodes.delete(tabId);
+      this.tabJevOptions.delete(tabId);
+    }
+    this.pendingTakeoverNotices.set(tabId, {
+      url: after.url,
+      ...(after.title ? { title: after.title } : {})
+    });
+    this.notifyTabHold(tabId, false);
+    if (this.isBackgroundTab(tabId)) this.emitBackgroundSessions();
+    barrier.release();
+  }
+
+  private async waitUntilAgentControl(tabId: string): Promise<void> {
+    while (this.takeoverBarriers.has(tabId)) {
+      this.assertNotCancelled(tabId);
+      await this.takeoverBarriers.get(tabId)!.promise;
+      this.assertNotCancelled(tabId);
+    }
   }
 
   /** Cancel the operation owned by a Pi session, if it is bound to a tab. */
@@ -2150,6 +2457,16 @@ export class BrowserAutomationController {
     this.tabQueueTails.clear();
     this.tabQueueDepth.clear();
     this.cancelRequests.clear();
+    for (const [tabId, waiter] of [...this.handoffWaiters]) {
+      this.handoffWaiters.delete(tabId);
+      waiter("closed");
+    }
+    for (const [tabId, barrier] of [...this.takeoverBarriers]) {
+      this.takeoverBarriers.delete(tabId);
+      this.notifyTabHold(tabId, false);
+      barrier.release();
+    }
+    this.pendingTakeoverNotices.clear();
     this.tabLastActiveAt.clear();
     this.staticFiles.dispose();
   }
@@ -2296,6 +2613,32 @@ export class BrowserAutomationController {
       case "navigate": {
         const target = await this.resolveNavigationTarget(request.url, request.workspace);
         this.setDownloadDir(tabId, request.workspace);
+        if (request.reuse === true) {
+          const currentState = this.preview.snapshot(tabId);
+          if (currentState.attached && !currentState.error && currentState.url && canonicalReuseUrl(currentState.url) === canonicalReuseUrl(target)) {
+            if (currentState.loading) {
+              await this.waitFor(tabId, contents, { kind: "load", timeoutMs: 10_000 }, 10_000).catch(() => undefined);
+            }
+            const settled = this.preview.snapshot(tabId);
+            let inlineSnap: { snapshotText: string; refCount: number; truncated: boolean } | undefined;
+            if (request.snapshot === true) {
+              const snap = await this.snapshot(tabId, contents);
+              if (snap.ok && snap.data.kind === "snapshot") {
+                inlineSnap = { snapshotText: snap.data.text, refCount: snap.data.refCount, truncated: snap.data.truncated };
+              }
+            }
+            return {
+              ok: true,
+              data: {
+                kind: "navigate",
+                url: settled.url || currentState.url,
+                title: settled.title || currentState.title,
+                reused: true,
+                ...(inlineSnap ?? {})
+              }
+            };
+          }
+        }
         this.tabRefs.delete(tabId);
         // 导航使两套引用表同时作废（Jev 的 nodeId 也只是同文档内的身份）。
         this.tabJevNodes.delete(tabId);
@@ -2338,17 +2681,19 @@ export class BrowserAutomationController {
           includeText: request.includeText
         });
       case "click":
-        return this.click(tabId, contents, request.ref);
+        return this.click(tabId, contents, { ref: request.ref, selector: request.selector, text: request.text });
       case "type":
-        return this.type(tabId, contents, request.ref, request.text, request.mode, request.submit);
+        return this.type(tabId, contents, { ref: request.ref, selector: request.selector, label: request.label }, request.text, request.mode, request.submit);
       case "press":
         return this.press(tabId, contents, request.key);
       case "scroll":
         return this.scroll(tabId, contents, request.direction, request.amount, request.ref);
       case "select":
-        return this.select(tabId, contents, request.ref, request.values);
+        return this.select(tabId, contents, { ref: request.ref, selector: request.selector, label: request.label }, request.values);
       case "upload":
-        return this.upload(tabId, contents, request.ref, request.files);
+        return this.upload(tabId, contents, { ref: request.ref, selector: request.selector }, request.files);
+      case "handoff":
+        return this.handoff(tabId, contents, request.reason, request.resumeUrl, request.timeoutMs, request.snapshot);
       case "saveImage":
         return this.saveImage(tabId, contents, request.ref, request.selector, request.url);
       case "eval":
@@ -2411,7 +2756,7 @@ export class BrowserAutomationController {
    * local-file origin. Everything else keeps the http/https normalization.
    */
   private async resolveNavigationTarget(raw: string, workspace?: string): Promise<string> {
-    const filePath = detectLocalFilePath(raw);
+    const filePath = detectLocalFilePath(raw, workspace);
     if (!filePath) return normalizeBrowserUrl(raw);
     return this.staticFiles.urlForFile(filePath, workspace);
   }
@@ -2597,10 +2942,8 @@ export class BrowserAutomationController {
     return value;
   }
 
-  private async locate(contents: WebContents, ref: string): Promise<LocatedElement> {
-    const index = refIndex(ref);
-    if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
-    const located = await this.evaluate<LocatedElement>(contents, buildLocateScript(index));
+  private async locate(contents: WebContents, target: number | ElementTarget): Promise<LocatedElement> {
+    const located = await this.evaluate<LocatedElement>(contents, buildLocateScript(target));
     if (!located.ok) throw new Error(located.error ?? "元素定位失败");
     return located;
   }
@@ -2688,11 +3031,25 @@ export class BrowserAutomationController {
     }
   }
 
-  private async click(tabId: string, contents: WebContents, ref: string): Promise<BrowserAutomationResult> {
-    this.preview.setAutomating(tabId, `正在点击 ${ref}`);
+  private async click(tabId: string, contents: WebContents, locator: { ref?: string; selector?: string; text?: string }): Promise<BrowserAutomationResult> {
+    const ref = locator.ref;
+    const selector = locator.selector?.trim() || undefined;
+    const text = locator.text?.trim() || undefined;
+    if (ref && (selector || text)) throw new Error("ref 不能与 selector/text 同时使用");
+    if (!ref && !selector && !text) throw new Error("请提供 ref、selector 或 text 定位要点击的元素");
+    const targetLabel = ref ?? (selector && text ? `${selector}「${text}」` : selector ?? `「${text}」`);
+    let target: number | ElementTarget;
+    if (ref) {
+      const index = refIndex(ref);
+      if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
+      target = { kind: "ref", index };
+    } else {
+      target = { kind: "query", ...(selector ? { selector } : {}), ...(text ? { text } : {}) };
+    }
+    this.preview.setAutomating(tabId, `正在点击 ${targetLabel}`);
     try {
-      const located = await this.locate(contents, ref);
-      this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
+      const located = await this.locate(contents, target);
+      if (ref) this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
       this.tabDownloadHints.set(tabId, {
         maybeDownload: located.maybeDownload,
         noDownloadControl: located.noDownloadControl
@@ -2702,21 +3059,33 @@ export class BrowserAutomationController {
       await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
       await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
-      return { ok: true, data: { kind: "click", description: located.description ?? ref } };
+      return { ok: true, data: { kind: "click", description: located.description ?? targetLabel } };
     } finally {
       this.preview.setAutomating(tabId, undefined);
     }
   }
 
-  private async type(tabId: string, contents: WebContents, ref: string, text: string, mode: "fill" | "append", submit = false): Promise<BrowserAutomationResult> {
+  private async type(tabId: string, contents: WebContents, locator: { ref?: string; selector?: string; label?: string }, text: string, mode: "fill" | "append", submit = false): Promise<BrowserAutomationResult> {
     if (text.length > 20000) throw new Error("输入文本过长（上限 20000 字符）");
-    const index = refIndex(ref);
-    if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
-    this.preview.setAutomating(tabId, `正在向 ${ref} 输入文本`);
+    const ref = locator.ref;
+    const selector = locator.selector?.trim() || undefined;
+    const label = locator.label?.trim() || undefined;
+    if (ref && (selector || label)) throw new Error("ref 不能与 selector/label 同时使用");
+    if (!ref && !selector && !label) throw new Error("请提供 ref、selector 或 label 定位要输入的控件");
+    const targetLabel = ref ?? (selector && label ? `${selector}「${label}」` : selector ?? `「${label}」`);
+    let target: number | ElementTarget;
+    if (ref) {
+      const index = refIndex(ref);
+      if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
+      target = { kind: "ref", index };
+    } else {
+      target = { kind: "query", ...(selector ? { selector } : {}), ...(label ? { text: label } : {}), editableOnly: true };
+    }
+    this.preview.setAutomating(tabId, `正在向 ${targetLabel} 输入文本`);
     try {
-      const located = await this.evaluate<LocatedElement>(contents, buildTypeScript(index, mode));
+      const located = await this.evaluate<LocatedElement>(contents, buildTypeScript(target, mode));
       if (!located.ok) throw new Error(located.error ?? "元素定位失败");
-      this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
+      if (ref) this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
       // 富文本 contenteditable（Slate / ProseMirror / TipTap / Lexical）走真实点击聚焦 + SelectAll + Backspace，
       // 避免 el.textContent = '' 破坏框架内部文档状态。
       if (located.isContentEditable && mode === "fill") {
@@ -2735,7 +3104,7 @@ export class BrowserAutomationController {
         await this.dispatchKey(contents, "Enter");
       }
       const suffix = `${mode === "fill" ? "已清空并输入" : "追加输入"}${submit ? "并按 Enter 提交" : ""}`;
-      return { ok: true, data: { kind: "type", description: `${located.description ?? ref}（${suffix}）` } };
+      return { ok: true, data: { kind: "type", description: `${located.description ?? targetLabel}（${suffix}）` } };
     } finally {
       this.preview.setAutomating(tabId, undefined);
     }
@@ -2765,24 +3134,148 @@ export class BrowserAutomationController {
     }
   }
 
-  private async select(tabId: string, contents: WebContents, ref: string, values: string[]): Promise<BrowserAutomationResult> {
-    const index = refIndex(ref);
-    if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
+  private async select(tabId: string, contents: WebContents, locator: { ref?: string; selector?: string; label?: string }, values: string[]): Promise<BrowserAutomationResult> {
+    const ref = locator.ref;
+    const selector = locator.selector?.trim() || undefined;
+    const label = locator.label?.trim() || undefined;
+    if (ref && (selector || label)) throw new Error("ref 不能与 selector/label 同时使用");
+    if (!ref && !selector && !label) throw new Error("请提供 ref、selector 或 label 定位要选择的下拉框");
     if (values.length === 0) throw new Error("browser_select 至少需要一个选项值");
-    this.preview.setAutomating(tabId, `正在选择 ${ref}`);
+    const targetLabel = ref ?? (selector && label ? `${selector}「${label}」` : selector ?? `「${label}」`);
+    let target: number | ElementTarget;
+    if (ref) {
+      const index = refIndex(ref);
+      if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
+      target = { kind: "ref", index };
+    } else {
+      target = { kind: "query", ...(selector ? { selector } : {}), ...(label ? { text: label } : {}), tagFilter: "select" };
+    }
+    this.preview.setAutomating(tabId, `正在选择 ${targetLabel}`);
     try {
-      const result = await this.evaluate<LocatedElement>(contents, buildSelectScript(index, values));
+      const result = await this.evaluate<LocatedElement>(contents, buildSelectScript(target, values));
       if (!result.ok) throw new Error(result.error ?? "选择失败");
-      this.verifyRef(tabId, ref, result.signature, result.resolvedByRefCache === true);
-      return { ok: true, data: { kind: "select", description: `${result.description ?? ref} → ${values.join(", ")}` } };
+      if (ref) this.verifyRef(tabId, ref, result.signature, result.resolvedByRefCache === true);
+      return { ok: true, data: { kind: "select", description: `${result.description ?? targetLabel} → ${values.join(", ")}` } };
     } finally {
       this.preview.setAutomating(tabId, undefined);
     }
   }
 
-  private async upload(tabId: string, contents: WebContents, ref: string, files: string[]): Promise<BrowserAutomationResult> {
-    const index = refIndex(ref);
-    if (index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
+  private async handoff(
+    tabId: string,
+    contents: WebContents,
+    rawReason: string,
+    rawResumeUrl?: string,
+    timeoutMs?: number,
+    includeSnapshot?: boolean
+  ): Promise<BrowserAutomationResult> {
+    const reason = rawReason.trim();
+    if (!reason) throw new Error("请提供给用户的操作指引（reason）");
+    const resumeUrl = rawResumeUrl?.trim() || undefined;
+    const budgetMs = Math.min(HANDOFF_MAX_TIMEOUT_MS, Math.max(HANDOFF_MIN_TIMEOUT_MS, Math.round(timeoutMs ?? HANDOFF_DEFAULT_TIMEOUT_MS)));
+
+    const existingBarrier = this.takeoverBarriers.get(tabId);
+    if (existingBarrier) {
+      this.takeoverBarriers.delete(tabId);
+      this.notifyTabHold(tabId, false);
+      existingBarrier.release();
+    }
+
+    this.notifyAutomationStarted(tabId, "force");
+    this.preview.setAutomating(tabId, undefined);
+    this.preview.setHandoff?.(tabId, {
+      mode: "delegated",
+      reason,
+      startedAt: Date.now(),
+      ...(resumeUrl ? { resumeUrl } : {})
+    });
+    if (this.isBackgroundTab(tabId)) this.emitBackgroundSessions();
+
+    const initialUrl = contents.isDestroyed() ? this.preview.snapshot(tabId).url : (contents.getURL() || this.preview.snapshot(tabId).url);
+    const matcher = resumeUrl ? urlPatternMatcher(resumeUrl) : undefined;
+    const emitter = contents as unknown as {
+      on?: (event: string, listener: () => void) => void;
+      removeListener?: (event: string, listener: () => void) => void;
+    };
+
+    const outcome = await new Promise<"user" | "url" | "cancelled" | "timeout" | "closed">((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = (): void => {
+        if (timer !== undefined) clearTimeout(timer);
+        if (typeof emitter.removeListener === "function") {
+          emitter.removeListener("did-navigate", onNavigate);
+          emitter.removeListener("did-navigate-in-page", onNavigate);
+          emitter.removeListener("destroyed", onDestroyed);
+        }
+        if (this.handoffWaiters.get(tabId) === settle) this.handoffWaiters.delete(tabId);
+      };
+      const settle = (value: "user" | "url" | "cancelled" | "timeout" | "closed"): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(value);
+      };
+      const onNavigate = (): void => {
+        if (!matcher || contents.isDestroyed()) return;
+        const nextUrl = contents.getURL();
+        if (nextUrl && nextUrl !== initialUrl && matcher(nextUrl)) settle("url");
+      };
+      const onDestroyed = (): void => settle("closed");
+
+      this.handoffWaiters.set(tabId, settle);
+      if (typeof emitter.on === "function") {
+        if (matcher) {
+          emitter.on("did-navigate", onNavigate);
+          emitter.on("did-navigate-in-page", onNavigate);
+        }
+        emitter.on("destroyed", onDestroyed);
+      }
+      timer = setTimeout(() => settle("timeout"), budgetMs);
+    }).finally(() => {
+      this.preview.setHandoff?.(tabId, undefined);
+      if (this.isBackgroundTab(tabId)) this.emitBackgroundSessions();
+    });
+
+    if (outcome === "cancelled") throw new Error("浏览器人工接管已被用户取消");
+    if (outcome === "closed") throw new Error("浏览器标签页已关闭，人工接管中止");
+    if (outcome === "timeout") throw new Error(`等待用户完成操作超时（${Math.round(budgetMs / 1000)} 秒）：${reason}`);
+
+    if (outcome === "url" && !contents.isDestroyed() && contents.isLoading()) {
+      await this.awaitWebContentsEvent(contents, ["did-finish-load", "did-stop-loading"], 3_000);
+    }
+    this.tabRefs.delete(tabId);
+    this.tabJevNodes.delete(tabId);
+    this.tabJevOptions.delete(tabId);
+    const state = this.preview.snapshot(tabId);
+    const url = (!contents.isDestroyed() && contents.getURL()) || state.url;
+    const title = state.title;
+    let inlineSnap: { snapshotText: string; refCount: number; truncated: boolean } | undefined;
+    if (includeSnapshot !== false && !contents.isDestroyed()) {
+      const snap = await this.snapshot(tabId, contents).catch(() => undefined);
+      if (snap?.ok && snap.data.kind === "snapshot") {
+        inlineSnap = { snapshotText: snap.data.text, refCount: snap.data.refCount, truncated: snap.data.truncated };
+      }
+    }
+    return {
+      ok: true,
+      data: {
+        kind: "handoff",
+        resumedBy: outcome,
+        url,
+        title,
+        ...(inlineSnap ?? {})
+      }
+    };
+  }
+
+  private async upload(tabId: string, contents: WebContents, target: { ref?: string; selector?: string }, files: string[]): Promise<BrowserAutomationResult> {
+    const ref = target.ref?.trim() || undefined;
+    const selector = target.selector?.trim() || undefined;
+    if (ref && selector) throw new Error("browser_upload 的 ref 与 selector 请二选一");
+    if (!ref && !selector) throw new Error("browser_upload 需要 ref 或 selector");
+    const index = ref ? refIndex(ref) : undefined;
+    if (ref && index === undefined) throw new Error(`无效的元素引用：${ref}（应为 @e1 形式，来自 browser_snapshot）`);
     if (files.length === 0) throw new Error("browser_upload 至少需要一个文件路径");
     if (files.length > 20) throw new Error("browser_upload 单次最多上传 20 个文件");
     for (const file of files) {
@@ -2794,27 +3287,57 @@ export class BrowserAutomationController {
         throw new Error(`上传文件不可用：${file}（${error instanceof Error ? error.message : String(error)}）`);
       }
     }
-    this.preview.setAutomating(tabId, `正在向 ${ref} 上传文件`);
+    const targetLabel = ref ?? selector!;
+    this.preview.setAutomating(tabId, `正在向 ${targetLabel} 上传文件`);
     try {
       // 瞬态 file input（点击「选择文件」后才挂载的站点）在「定位 → 设文件」之间
       // 可能已被卸载，所以整条链路允许重试一次（重新定位 + 重设，幂等）。
       for (let attempt = 1; ; attempt++) {
-        const located = await this.locate(contents, ref);
-        this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
-        if (located.isFileInput === false) {
-          throw new Error(`${ref} 不是文件上传控件（该元素是 <${located.description ?? "未知"}>），请 snapshot 后选择 input[type=file]`);
+        let description: string = targetLabel;
+        let objectId: string | undefined;
+        let remounted = false;
+        if (ref && index !== undefined) {
+          const located = await this.locate(contents, index);
+          this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
+          if (located.isFileInput === false) {
+            throw new Error(`${ref} 不是文件上传控件（该元素是 <${located.description ?? "未知"}>），请 snapshot 后选择 input[type=file]`);
+          }
+          description = located.description ?? ref;
+          const remoteExpr = `(() => { const c = window.__piRefs && window.__piRefs.byIndex && window.__piRefs.byIndex.get(${index}); return (c && c.isConnected) ? c : (${COLLECT_CORE})[${index}]; })()`;
+          const remote = await this.cdp(contents, "Runtime.evaluate", { expression: remoteExpr, returnByValue: false });
+          objectId = remote.result?.objectId as string | undefined;
+          remounted = located.connected === false || !objectId;
+        } else {
+          const probe = await this.evaluate<{ found: boolean; isFileInput: boolean; tag?: string }>(
+            contents,
+            `(() => {
+              ${QUERY_DEEP_FN}
+              const el = queryDeep(${JSON.stringify(selector!)});
+              if (!el) return { found: false, isFileInput: false };
+              const isFile = el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file';
+              return { found: true, isFileInput: isFile, tag: String(el.tagName || '').toLowerCase() };
+            })()`
+          );
+          if (!probe.found) {
+            remounted = true;
+          } else if (!probe.isFileInput) {
+            throw new Error(`${selector!} 不是文件上传控件（该元素是 <${probe.tag ?? "未知"}>），请选择 input[type=file]`);
+          } else {
+            const remoteExpr = `(() => { ${QUERY_DEEP_FN} return queryDeep(${JSON.stringify(selector!)}); })()`;
+            const remote = await this.cdp(contents, "Runtime.evaluate", { expression: remoteExpr, returnByValue: false });
+            objectId = remote.result?.objectId as string | undefined;
+            remounted = !objectId;
+          }
         }
-        const remoteExpr = `(() => { const c = window.__piRefs && window.__piRefs.byIndex && window.__piRefs.byIndex.get(${index}); return (c && c.isConnected) ? c : (${COLLECT_CORE})[${index}]; })()`;
-        const remote = await this.cdp(contents, "Runtime.evaluate", { expression: remoteExpr, returnByValue: false });
-        const objectId = remote.result?.objectId as string | undefined;
-        const remounted = located.connected === false || !objectId;
         if (remounted && attempt <= UPLOAD_REMOUNT_ATTEMPTS) {
           // 页面把控件重新挂了一遍：等一拍再走一次完整链路（重新定位会拿到新节点）。
           await sleep(UPLOAD_REMOUNT_RETRY_MS);
           continue;
         }
         if (!objectId) {
-          throw new Error(`上传控件已从页面移除（页面可能已变化，请重新 browser_snapshot）`);
+          throw new Error(ref
+            ? "上传控件已从页面移除（页面可能已变化，请重新 browser_snapshot）"
+            : `未找到匹配的文件上传控件：${selector!}`);
         }
         try {
           await setFileInputFiles((method, params) => this.cdp(contents, method, params), files, objectId);
@@ -2826,7 +3349,7 @@ export class BrowserAutomationController {
           throw error;
         }
         const retried = attempt > 1 ? "（控件曾被重新挂载，已重试一次）" : "";
-        return { ok: true, data: { kind: "upload", description: `${located.description ?? ref} ← ${files.join(", ")}${retried}` } };
+        return { ok: true, data: { kind: "upload", description: `${description} ← ${files.join(", ")}${retried}` } };
       }
     } finally {
       this.preview.setAutomating(tabId, undefined);
@@ -3361,6 +3884,7 @@ export class BrowserAutomationController {
   private async awaitDomCondition(tabId: string, contents: WebContents, predicateBody: string, deadline: number): Promise<boolean> {
     while (Date.now() < deadline) {
       this.assertNotCancelled(tabId);
+      if (this.takeoverBarriers.has(tabId)) await this.waitUntilAgentControl(tabId);
       const remaining = Math.max(50, deadline - Date.now());
       // 单段窗口最长 4s：兼顾 cancelTab 响应性与零高频轮询。
       const sliceMs = Math.min(remaining, 4000);
@@ -3418,6 +3942,7 @@ export class BrowserAutomationController {
         // 已加载完成时 0ms 立即返回，不再强制白等 150–300ms。
         while (Date.now() < deadline) {
           this.assertNotCancelled(tabId);
+          if (this.takeoverBarriers.has(tabId)) await this.waitUntilAgentControl(tabId);
           if (!contents.isDestroyed() && !contents.isLoading() && await this.isReady(contents)) {
             return "页面主文档加载完成（动态内容建议继续 browser_wait selector）";
           }
@@ -3460,10 +3985,22 @@ export class BrowserAutomationController {
         if (hit) return `页面文本出现：${wait.text}`;
         throw new Error(`等待文本超时（${timeoutMs}ms）：${wait.text}`);
       }
+      case "eval": {
+        const expr = wait.expression.trim();
+        const isBlock = /\breturn\b|;/u.test(expr);
+        const body = isBlock
+          ? `return Boolean((() => { ${expr} })());`
+          : `return Boolean((() => (${expr}))());`;
+        const hit = await this.awaitDomCondition(tabId, contents, body, deadline);
+        const preview = expr.length > 80 ? `${expr.slice(0, 80)}…` : expr;
+        if (hit) return `条件满足：${preview}`;
+        throw new Error(`等待条件超时（${timeoutMs}ms）：${preview}`);
+      }
       case "networkIdle": {
         const idleMs = Math.max(150, Math.min(5000, wait.idleMs ?? 500));
         while (Date.now() < deadline) {
           this.assertNotCancelled(tabId);
+          if (this.takeoverBarriers.has(tabId)) await this.waitUntilAgentControl(tabId);
           const remaining = Math.max(100, deadline - Date.now());
           const sliceMs = Math.min(remaining, Math.max(idleMs + 500, 4000));
           try {
@@ -3510,6 +4047,7 @@ export class BrowserAutomationController {
         const matcher = urlPatternMatcher(wait.pattern);
         while (Date.now() < deadline) {
           this.assertNotCancelled(tabId);
+          if (this.takeoverBarriers.has(tabId)) await this.waitUntilAgentControl(tabId);
           if (!contents.isDestroyed() && matcher(contents.getURL())) return `URL 匹配：${contents.getURL()}`;
           await this.awaitWebContentsEvent(contents, ["did-navigate", "did-navigate-in-page"], deadline - Date.now());
         }

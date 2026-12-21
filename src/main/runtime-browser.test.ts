@@ -29,7 +29,7 @@ function toolsWith(responses: Record<string, BrowserAutomationResult>, enabled =
   return { tools: buildBrowserTools(deps), calls };
 }
 
-const toolNames = ["browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_upload", "browser_press", "browser_scroll", "browser_eval", "browser_screenshot", "browser_save_image", "browser_screenshot_full", "browser_wait", "browser_get", "browser_tabs"];
+const toolNames = ["browser_navigate", "browser_snapshot", "browser_click", "browser_type", "browser_select", "browser_upload", "browser_press", "browser_scroll", "browser_eval", "browser_screenshot", "browser_save_image", "browser_screenshot_full", "browser_wait", "browser_get", "browser_tabs", "browser_handoff"];
 
 describe("browser tool cluster", () => {
   it("registers the full browser_* tool set", () => {
@@ -295,11 +295,13 @@ describe("browser download receipts", () => {
     expect(text).toContain(".pidesktop/downloads/");
   });
 
-  it("reports the workspace-relative path and size of a saved download", async () => {
-    const text = await clickText([{ kind: "download", filename: "a.csv", url: "u", saved: true, bytes: 2048, relativePath: ".pidesktop/downloads/a.csv" }]);
+  it("reports the workspace-relative path and size of a saved download and exposes changedFiles", async () => {
+    const result = await execute(clickWith([{ kind: "download", filename: "a.csv", url: "u", saved: true, bytes: 2048, relativePath: ".pidesktop/downloads/a.csv" }]), { ref: "@e1" }) as { content: Array<{ text: string }>; details: { changedFiles?: Array<{ relativePath: string }> } };
+    const text = result.content[0]!.text;
     expect(text).toContain("`.pidesktop/downloads/a.csv`");
     expect(text).toContain("2.0 KB");
     expect(text).toContain("read/bash");
+    expect(result.details.changedFiles).toEqual([{ relativePath: ".pidesktop/downloads/a.csv" }]);
   });
 
   it("names the cap when further downloads are refused", async () => {
@@ -443,13 +445,14 @@ describe("browser_save_image tool", () => {
   it("passes exactly one locator through and renders path + size + dimensions", async () => {
     const { tools, calls } = toolsWith({ saveImage: okInline });
     const tool = tools.find((entry) => entry.name === "browser_save_image")!;
-    const result = await execute(tool, { selector: "img.hero" });
+    const result = await execute(tool, { selector: "img.hero" }) as { details: { changedFiles?: Array<{ relativePath: string }> } };
     expect(calls[0]).toEqual({ op: "saveImage", selector: "img.hero" });
     const text = JSON.stringify(result);
     expect(text).toContain(".pidesktop/downloads/photo.png");
     expect(text).toContain("640×480");
     expect(text).toContain("image/png");
     expect(text).toContain("2.0 KB");
+    expect(result.details.changedFiles).toEqual([{ relativePath: ".pidesktop/downloads/photo.png" }]);
   });
 
   it("accepts a ref and a raw url as well", async () => {
@@ -484,5 +487,123 @@ describe("browser_save_image tool", () => {
     const tool = tools.find((entry) => entry.name === "browser_save_image")!;
     const tokens = estimateToolTokens([{ name: tool.name, description: tool.description, parameters: tool.parameters }]);
     expect(tokens).toBeLessThan(200);
+  });
+});
+
+describe("script-friendly locators, tab reuse, and human handoff tools", () => {
+  it("forwards reuse=true on browser_navigate and reports reused tab without reload copy", async () => {
+    const { tools, calls } = toolsWith({
+      navigate: okResult({ kind: "navigate", url: "https://example.com/app", title: "App", reused: true })
+    });
+    const navigate = tools.find((entry) => entry.name === "browser_navigate")!;
+    const result = await execute(navigate, { url: "https://example.com/app", reuse: true });
+    expect(calls[0]).toEqual({ op: "navigate", url: "https://example.com/app", reuse: true });
+    const text = JSON.stringify(result);
+    expect(text).toContain("已复用现有标签页");
+    expect(text).toContain("未重新加载");
+  });
+
+  it("supports selector/text on browser_click and rejects conflicting or empty locators", async () => {
+    const { tools, calls } = toolsWith({
+      click: okResult({ kind: "click", description: '<button> "提交"' })
+    });
+    const click = tools.find((entry) => entry.name === "browser_click")!;
+    await execute(click, { selector: "button.submit" });
+    expect(calls[0]).toEqual({ op: "click", selector: "button.submit" });
+    await execute(click, { text: "提交" });
+    expect(calls[1]).toEqual({ op: "click", text: "提交" });
+    await execute(click, { selector: ".modal button", text: "确认" });
+    expect(calls[2]).toEqual({ op: "click", selector: ".modal button", text: "确认" });
+    await expect(execute(click, { ref: "@e1", selector: "button" })).rejects.toThrow(/不能与 selector\/text 同时使用/);
+    await expect(execute(click, { ref: "@e1", text: "提交" })).rejects.toThrow(/不能与 selector\/text 同时使用/);
+    await expect(execute(click, {})).rejects.toThrow(/ref、selector 或 text/);
+  });
+
+  it("supports selector/label on browser_type and browser_select with validation", async () => {
+    const { tools, calls } = toolsWith({
+      type: okResult({ kind: "type", description: '<input#email>' }),
+      select: okResult({ kind: "select", description: '<select#city> → 上海' })
+    });
+    const type = tools.find((entry) => entry.name === "browser_type")!;
+    await execute(type, { selector: "#email", text: "a@b.com" });
+    expect(calls[0]).toEqual({ op: "type", selector: "#email", text: "a@b.com", mode: "fill" });
+    await execute(type, { label: "工作邮箱", text: "a@b.com", submit: true });
+    expect(calls[1]).toEqual({ op: "type", label: "工作邮箱", text: "a@b.com", mode: "fill", submit: true });
+    await execute(type, { selector: "form input", label: "邮箱", text: "c@d.com" });
+    expect(calls[2]).toEqual({ op: "type", selector: "form input", label: "邮箱", text: "c@d.com", mode: "fill" });
+    await expect(execute(type, { ref: "@e1", label: "邮箱", text: "x" })).rejects.toThrow(/不能与 selector\/label 同时使用/);
+    await expect(execute(type, { text: "x" })).rejects.toThrow(/ref、selector 或 label/);
+
+    const select = tools.find((entry) => entry.name === "browser_select")!;
+    await execute(select, { selector: "#city", values: ["sh"] });
+    expect(calls[3]).toEqual({ op: "select", selector: "#city", values: ["sh"] });
+    await execute(select, { label: "城市", values: ["上海"] });
+    expect(calls[4]).toEqual({ op: "select", label: "城市", values: ["上海"] });
+    await expect(execute(select, { ref: "@e2", selector: "#city", values: ["sh"] })).rejects.toThrow(/不能与 selector\/label 同时使用/);
+    await expect(execute(select, { values: ["sh"] })).rejects.toThrow(/ref、selector 或 label/);
+  });
+
+  it("maps browser_handoff params, formats user/url receipts, and keeps schema lean", async () => {
+    const { tools, calls } = toolsWith({
+      handoff: okResult({
+        kind: "handoff",
+        resumedBy: "user",
+        url: "https://example.com/home",
+        title: "Home",
+        snapshotText: "@e1 <button> \"继续\"",
+        refCount: 1,
+        truncated: false
+      })
+    });
+    const handoff = tools.find((entry) => entry.name === "browser_handoff")!;
+    const tokens = estimateToolTokens([{ name: handoff.name, description: handoff.description, parameters: handoff.parameters }]);
+    expect(tokens).toBeLessThan(200);
+
+    await expect(execute(handoff, { reason: "   " })).rejects.toThrow(/操作指引/);
+    const userRes = await execute(handoff, { reason: "请扫码登录", resumeUrl: "**/home", timeoutMs: 60000 });
+    expect(calls[0]).toEqual({ op: "handoff", reason: "请扫码登录", resumeUrl: "**/home", timeoutMs: 60000 });
+    expect(JSON.stringify(userRes)).toContain("用户已完成操作并交回");
+    expect(JSON.stringify(userRes)).toContain("@e1");
+
+    const urlTools = toolsWith({
+      handoff: okResult({ kind: "handoff", resumedBy: "url", url: "https://example.com/dashboard", title: "Dash" })
+    });
+    const urlRes = await execute(urlTools.tools.find((entry) => entry.name === "browser_handoff")!, { reason: "完成验证", snapshot: false });
+    expect(urlTools.calls[0]).toEqual({ op: "handoff", reason: "完成验证", snapshot: false });
+    expect(JSON.stringify(urlRes)).toContain("检测到目标页面已就绪，已自动交回");
+  });
+
+  it("renders takeover notice on subsequent browser tool receipt", async () => {
+    const { tools } = toolsWith({
+      click: {
+        ok: true,
+        data: { kind: "click", description: '<button> "查询"' },
+        notices: [{ kind: "takeover", url: "https://example.com/after", title: "登录后页面" }]
+      }
+    });
+    const click = tools.find((entry) => entry.name === "browser_click")!;
+    const text = JSON.stringify(await execute(click, { selector: "button.query" }));
+    expect(text).toContain("用户刚接管并交回了浏览器控制权");
+    expect(text).toContain("https://example.com/after");
+    expect(text).toContain("登录后页面");
+  });
+
+  it("supports browser_wait what=eval, what=time fallback to timeoutMs, and browser_upload selector", async () => {
+    const { tools, calls } = toolsWith({
+      wait: okResult({ kind: "wait", description: "条件满足" }),
+      upload: okResult({ kind: "upload", description: "input[type=file] ← a.png" })
+    });
+    const wait = tools.find((entry) => entry.name === "browser_wait")!;
+    await execute(wait, { what: "eval", value: "document.querySelectorAll('img').length > 0", timeoutMs: 20000 });
+    expect(calls[0]).toEqual({ op: "wait", wait: { kind: "eval", expression: "document.querySelectorAll('img').length > 0", timeoutMs: 20000 } });
+    await execute(wait, { what: "time", timeoutMs: 1500 });
+    expect(calls[1]).toEqual({ op: "wait", wait: { kind: "ms", ms: 1500 } });
+    await expect(execute(wait, { what: "eval", value: "   " })).rejects.toThrow(/JS 条件表达式/);
+
+    const upload = tools.find((entry) => entry.name === "browser_upload")!;
+    await execute(upload, { selector: 'input[type="file"]', files: ["outputs/a.png"] });
+    expect(calls[2]).toEqual({ op: "upload", selector: 'input[type="file"]', files: ["outputs/a.png"] });
+    await expect(execute(upload, { ref: "@e1", selector: "input", files: ["a.png"] })).rejects.toThrow(/二选一/);
+    await expect(execute(upload, { files: ["a.png"] })).rejects.toThrow(/ref.*selector/);
   });
 });

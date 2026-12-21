@@ -6,7 +6,7 @@
 // workspace files by guessing the address.
 
 import { randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -36,9 +36,13 @@ export interface StaticServerEndpoint {
 
 
 
-/** Detect a local file target: file:// URLs and bare Windows absolute paths. */
-export function detectLocalFilePath(value: string): string | undefined {
+/**
+ * Detect a local file target: file:// URLs, bare Windows absolute paths,
+ * or (when `workspace` is provided) an existing file relative to `workspace`.
+ */
+export function detectLocalFilePath(value: string, workspace?: string): string | undefined {
   const trimmed = value.trim();
+  if (!trimmed) return undefined;
   if (/^file:\/\//i.test(trimmed)) {
     try {
       return fileURLToPath(trimmed);
@@ -47,6 +51,21 @@ export function detectLocalFilePath(value: string): string | undefined {
     }
   }
   if (/^[a-zA-Z]:[\\/]/u.test(trimmed)) return trimmed;
+  if (workspace?.trim()) {
+    // 排除已有 URL scheme（http:/https:/data:/about: 等）及带端口主机/常见裸域名形式
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/u.test(trimmed)) return undefined;
+    if (/^\/\//u.test(trimmed)) return undefined;
+    const withoutQuery = trimmed.split(/[?#]/u, 1)[0] ?? trimmed;
+    if (!withoutQuery) return undefined;
+    const wsRoot = resolve(workspace.trim());
+    const candidate = resolve(wsRoot, withoutQuery);
+    if (!pathIsWithin(wsRoot, candidate)) return undefined;
+    try {
+      if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+    } catch {
+      return undefined;
+    }
+  }
   return undefined;
 }
 

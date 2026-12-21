@@ -56,6 +56,7 @@ const api: DesktopApi = {
   themeChooseUpload: (kind: "file" | "dir") => ipcRenderer.invoke("appearance:theme-choose-upload", kind),
   browserPreview: (command: BrowserPreviewCommand) => ipcRenderer.invoke("browser-preview:command", command),
   browserAutomationCancel: (tabId: string) => ipcRenderer.invoke("browser-automation:cancel", tabId),
+  browserAutomationControl: (tabId: string, action: "takeover" | "resume") => ipcRenderer.invoke("browser-automation:control", tabId, action),
   terminal: (command: TerminalCommand) => ipcRenderer.invoke("terminal:command", command),
   ssh: (command: SshCommand) => ipcRenderer.invoke("ssh:command", command),
   send: (command: RuntimeCommand) => ipcRenderer.invoke("runtime:send", command),

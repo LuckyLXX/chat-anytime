@@ -3897,7 +3897,15 @@ html[data-theme-effective="dark"] .office-pptx-slide-card { box-shadow: 0 8px 28
    grid 只需认容器是否有内容，不必随横幅组合变行数。 */
 .browser-preview-banners { display: block; min-width: 0; }
 .browser-automating-banner { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 5px 10px; color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, var(--surface)); border-bottom: 1px solid var(--border); font-size: 11px; }
-.browser-automating-banner span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-automating-banner span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.browser-handoff-banner { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px; color: var(--accent-text); background: var(--accent-soft); border-bottom: 1px solid var(--accent-border); font-size: 11.5px; }
+.browser-handoff-banner > svg { flex: 0 0 auto; }
+.browser-handoff-banner > span { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.browser-handoff-actions { display: inline-flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.browser-handoff-resume { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 9px; border: 1px solid var(--accent); border-radius: 5px; background: var(--accent); color: var(--on-accent); font: inherit; font-size: 11px; font-weight: 600; cursor: pointer; }
+.browser-handoff-resume:hover { filter: brightness(1.06); }
+.browser-handoff-cancel { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid var(--accent-border); border-radius: 5px; background: var(--surface); color: var(--accent-text); font: inherit; font-size: 11px; cursor: pointer; }
+.browser-handoff-cancel:hover { background: var(--surface-button-hover); }
 .browser-pick-hint { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 5px 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-bottom: 1px solid var(--border); font-size: 11px; }
 .browser-preview-toolbar { position: relative; display: grid; grid-template-columns: 29px 29px 29px auto minmax(0, 1fr) 29px 29px 29px 29px; gap: 4px; align-items: center; min-width: 0; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .browser-preview-toolbar > button { display: grid; place-items: center; width: 29px; height: 29px; padding: 0; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
@@ -4610,8 +4618,14 @@ html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel 
   .mcp-form-grid .mcp-form-wide { grid-column: auto; }
 }
 
+.browser-automating-takeover {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, transparent); border-radius: 6px; padding: 2px 7px;
+  background: var(--surface); color: inherit; font: inherit; font-size: 11px; font-weight: 600; cursor: pointer;
+}
+.browser-automating-takeover:hover { background: color-mix(in srgb, var(--warning) 14%, var(--surface)); }
 .browser-automating-cancel {
-  display: inline-flex; align-items: center; gap: 4px; margin-left: 10px;
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
   border: 1px solid rgba(255, 255, 255, .25); border-radius: 6px; padding: 2px 7px;
   background: rgba(0, 0, 0, .18); color: inherit; font: inherit; font-size: 11px; cursor: pointer;
 }

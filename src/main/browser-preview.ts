@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserWindow, shell, WebContentsView, type Rectangle, type Session } from "electron";
-import type { BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
+import type { BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserHandoffState, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
 import { MAX_TAB_DOWNLOADS, sanitizeDownloadName } from "./browser-downloads.js";
 import { moveDownloadedFile, uniqueDownloadName } from "./browser-manual-download.js";
 import { NAVIGATE_BUDGET_MS, resolveNavigateOutcome, withNavigationBudget } from "./browser-navigate.js";
@@ -366,6 +366,16 @@ export class BrowserPreviewController {
     if (tab.state.automating === automating) return;
     this.updateState(tabId, { automating });
     this.tryCommand(tabId, (contents) => contents.send("browser-preview:selection-automation", Boolean(automating)));
+  }
+
+  /** 标记/清除某标签页上的人工接管状态（三态权属横幅）。 */
+  setHandoff(tabId: string, handoff: BrowserHandoffState | undefined): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    const prev = tab.state.handoff;
+    if (!prev && !handoff) return;
+    if (prev && handoff && JSON.stringify(prev) === JSON.stringify(handoff)) return;
+    this.updateState(tabId, { handoff });
   }
 
   /** Whether a pick-result is too close to an AI input dispatch to be trusted as a human pick. */

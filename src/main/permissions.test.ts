@@ -137,6 +137,7 @@ describe("desktop tool permissions", () => {
     expect(toolRisk(workspace, "browser_save_image", { selector: "img.hero" })).toBeUndefined();
     expect(toolRisk(workspace, "browser_save_image", { url: "https://example.com/a.png" })).toBeUndefined();
     expect(toolRisk(workspace, "browser_screenshot", { selector: "img.hero" })).toBeUndefined();
+    expect(toolRisk(workspace, "browser_handoff", { reason: "请扫码登录" })).toBeUndefined();
   });
 
   it("reports accurate deny reasons by settle cause instead of blaming user rejection", async () => {

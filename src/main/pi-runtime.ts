@@ -967,7 +967,19 @@ let antigravityApprovalSeq = 0;
 // queue so tool executions are never blocked behind unrelated commands.
 let browserRequestSequence = 0;
 const BROWSER_RPC_TIMEOUT_MS = 120_000;
-const pendingBrowserRequests = new Map<string, { resolve: (result: BrowserAutomationResult) => void; timer: ReturnType<typeof setTimeout> }>();
+const BROWSER_HANDOFF_DEFAULT_TIMEOUT_MS = 300_000;
+const BROWSER_HANDOFF_MAX_TIMEOUT_MS = 600_000;
+const heldBrowserSessions = new Set<string>();
+interface PendingBrowserRequest {
+  sessionKey: string;
+  timeoutMs: number;
+  held: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+  resolve: (result: BrowserAutomationResult) => void;
+  reject: (error: Error) => void;
+  cleanupAbort?: () => void;
+}
+const pendingBrowserRequests = new Map<string, PendingBrowserRequest>();
 
 function workspaceForBrowserSession(sessionKey: string): string | undefined {
   if (!sessionKey) return workspace || undefined;
@@ -980,14 +992,69 @@ function workspaceForBrowserSession(sessionKey: string): string | undefined {
   return workspace || undefined;
 }
 
-function requestBrowserAutomation(sessionKey: string, request: BrowserAutomationRequest, background = false, explicitWorkspace?: string): Promise<BrowserAutomationResult> {
+function armBrowserRequestTimer(requestId: string, entry: PendingBrowserRequest): void {
+  if (entry.timer !== undefined) clearTimeout(entry.timer);
+  entry.timer = undefined;
+  if (entry.held) return;
+  entry.timer = setTimeout(() => {
+    const active = pendingBrowserRequests.get(requestId);
+    if (!active) return;
+    pendingBrowserRequests.delete(requestId);
+    active.cleanupAbort?.();
+    active.reject(new Error(`浏览器操作超时（${Math.round(active.timeoutMs / 1000)} 秒无响应），请重试`));
+  }, entry.timeoutMs);
+}
+
+function setBrowserSessionHold(sessionKey: string, held: boolean): void {
+  if (held) heldBrowserSessions.add(sessionKey);
+  else heldBrowserSessions.delete(sessionKey);
+  for (const [requestId, entry] of pendingBrowserRequests) {
+    if (entry.sessionKey !== sessionKey) continue;
+    entry.held = held;
+    armBrowserRequestTimer(requestId, entry);
+  }
+}
+
+function cancelPendingBrowserRequests(sessionKey: string, reason = "浏览器操作已中止"): void {
+  heldBrowserSessions.delete(sessionKey);
+  for (const [requestId, entry] of [...pendingBrowserRequests]) {
+    if (entry.sessionKey !== sessionKey) continue;
+    pendingBrowserRequests.delete(requestId);
+    if (entry.timer !== undefined) clearTimeout(entry.timer);
+    entry.cleanupAbort?.();
+    entry.reject(new Error(reason));
+  }
+}
+
+function requestBrowserAutomation(sessionKey: string, request: BrowserAutomationRequest, background = false, explicitWorkspace?: string, signal?: AbortSignal): Promise<BrowserAutomationResult> {
+  if (signal?.aborted) return Promise.reject(new Error("浏览器操作已中止"));
+  const timeoutMs = request.op === "handoff"
+    ? Math.max(BROWSER_RPC_TIMEOUT_MS, Math.min(BROWSER_HANDOFF_MAX_TIMEOUT_MS, Math.max(5_000, Math.round(request.timeoutMs ?? BROWSER_HANDOFF_DEFAULT_TIMEOUT_MS))) + 30_000)
+    : BROWSER_RPC_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     const requestId = `browser-rpc-${++browserRequestSequence}`;
-    const timer = setTimeout(() => {
-      pendingBrowserRequests.delete(requestId);
-      reject(new Error("浏览器操作超时（120 秒无响应），请重试"));
-    }, BROWSER_RPC_TIMEOUT_MS);
-    pendingBrowserRequests.set(requestId, { resolve, timer });
+    const entry: PendingBrowserRequest = {
+      sessionKey,
+      timeoutMs,
+      held: heldBrowserSessions.has(sessionKey),
+      resolve,
+      reject
+    };
+    if (signal) {
+      const onAbort = (): void => {
+        const active = pendingBrowserRequests.get(requestId);
+        if (!active) return;
+        pendingBrowserRequests.delete(requestId);
+        if (active.timer !== undefined) clearTimeout(active.timer);
+        signal.removeEventListener("abort", onAbort);
+        post({ type: "browser-automation.cancel-session", sessionKey });
+        active.reject(new Error("浏览器操作已中止"));
+      };
+      entry.cleanupAbort = () => signal.removeEventListener("abort", onAbort);
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    pendingBrowserRequests.set(requestId, entry);
+    armBrowserRequestTimer(requestId, entry);
     const resolvedWorkspace = explicitWorkspace || workspaceForBrowserSession(sessionKey);
     post({
       type: "browser-automation.request",
@@ -1004,7 +1071,8 @@ function resolveBrowserAutomation(requestId: string, result: BrowserAutomationRe
   const pending = pendingBrowserRequests.get(requestId);
   if (!pending) return;
   pendingBrowserRequests.delete(requestId);
-  clearTimeout(pending.timer);
+  if (pending.timer !== undefined) clearTimeout(pending.timer);
+  pending.cleanupAbort?.();
   pending.resolve(result);
 }
 
@@ -1264,7 +1332,7 @@ function buildSubagentTools(
     // 同一控制器与串行锁；sessionKey 用父会话 id——权限弹卡、浏览器横幅与下载部
     // 归属到用户正在看的会话；总闸/工作区/截图目录与父会话完全同源。
     buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
-      request: (op) => requestBrowserAutomation(sessionId ?? "", op, Boolean(record.unattended)),
+      request: (op, signal) => requestBrowserAutomation(sessionId ?? "", op, Boolean(record.unattended), undefined, signal),
       enabled: () => settings?.browser?.enabled !== false,
       workspace: () => record.workspace || undefined,
       resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(record.workspace, files)),
@@ -6094,8 +6162,8 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
  * 不砍能力）。
  */
 const TOOL_ORCHESTRATION_PROMPT_BLOCK = [
-  "【工具编排】并行读多个文件、批量统计、或需要在大输出里筛选出结论时，优先用 codemode 写一段脚本一次完成（Promise.allSettled 并行调用工具，return 汇总结果），而不是连续多次独立工具调用；脚本 API 与全局清单见 codemode 工具描述。",
-  "脚本只做确定性编排：不要在脚本里调用 delegate_agent、team_*、ask_question（会另开会话或要用户交互），需要委派或提问就直接发工具调用。",
+  "【工具编排】并行读多个文件、批量统计、需要在大输出里筛选结论，或连续执行多步确定性浏览器操作（如 navigate(reuse=true) → wait → type/click(selector/label/text) → get/snapshot）时，优先用 codemode 写一段脚本一次完成（Promise.allSettled 并行调用工具，return 汇总结果），而不是连续多次独立工具调用；脚本 API 与全局清单见 codemode 工具描述。",
+  "脚本只做确定性编排：不要在脚本里调用 delegate_agent、team_*、ask_question、browser_handoff（会另开会话或要用户交互），需要委派、提问或人工接管就直接发工具调用。",
   "\n【延时自检】在前台对话中遇到需等待数分钟的后台长任务（编译、训练、压测、部署或等待外部状态）时，不要用 sleep 干等或只口头让用户稍后催你，可主动调用 automation_create(after_seconds=..., target=\"session\") 定时唤起当前会话继续排查进度。"
 ].join("");
 
@@ -7912,7 +7980,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // permission gate，其余页面内操作放行；总开关 settings.browser.enabled
   // 在 execute 内实时读取（关闭时工具保留注册、返回停用提示，无需重建会话）。
   const browserTools = runtimeBrowser.buildBrowserTools({
-    request: (op) => requestBrowserAutomation(recordSessionId, op, Boolean(options.unattended)),
+    request: (op, signal) => requestBrowserAutomation(recordSessionId, op, Boolean(options.unattended), undefined, signal),
     enabled: () => settings?.browser?.enabled !== false,
     // 本地文件导航（file:// → 静态预览服务）需要知道记录工作区，作为挂载根。
     workspace: () => recordWorkspace || undefined,
@@ -8344,7 +8412,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
         log: (level, message) => post({ type: "log", level, message: `Antigravity：${message}` })
       }),
       buildBrowserTools: () => runtimeBrowser.buildBrowserTools({
-        request: (op) => requestBrowserAutomation(record.session.sessionId, op, Boolean(record.unattended)),
+        request: (op, signal) => requestBrowserAutomation(record.session.sessionId, op, Boolean(record.unattended), undefined, signal),
         enabled: () => settings?.browser?.enabled !== false,
         workspace: () => recordWorkspace || undefined,
         resolveUploadFiles: (files) => Promise.resolve(resolveWorkspaceUploadFiles(recordWorkspace, files)),
@@ -10026,6 +10094,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       questionBroker.reset(record.session.sessionId);
       // Lead 停止只收尾自身与同步子代理的请求；团队成员的权限由成员停止或「全部停止」控制。
       permissionBroker.cancelPendingNonTeam(record.session.sessionId);
+      post({ type: "browser-automation.cancel-session", sessionKey: record.session.sessionId });
+      cancelPendingBrowserRequests(record.session.sessionId);
       // Make the task panel reflect the abort immediately: mark every running
       // tool execution as aborted so its card disappears without waiting for
       // the SDK's tool_execution_end (which may be delayed or never arrive
@@ -12640,6 +12710,10 @@ parentPort.on("message", (event: { data: RuntimeCommand }) => {
   // behind serialized commands would stall the run for no reason.
   if (event.data.type === "browser-automation.result") {
     resolveBrowserAutomation(event.data.requestId, event.data.result);
+    return;
+  }
+  if (event.data.type === "browser-automation.hold") {
+    setBrowserSessionHold(event.data.sessionKey, event.data.held);
     return;
   }
   if (event.data.type === "ssh-automation.result") {
