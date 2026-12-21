@@ -26,6 +26,8 @@ description: 执行 ChatAnyTime（PiDesktop）标准发版流水线：同步远�
 - **零夹带提交**：禁止盲目 `git add -A` 或 `git add .`，必须逐组按精确路径 `git add`，提交前核对 `git diff --cached --stat`。
 - **校验不过绝不替换好包**：下载的 `.exe` 与 `latest.yml` 必须先落为 `.new`，按 `latest.yml` 里的 `size` 和 `sha512` 校验通过后再原子替换目标文件。
 - **安装模式红线**：`download-only` 模式下严禁终止运行中的 ChatAnyTime 进程或触碰本机安装目录。
+- **发版与代码审查解耦**：严禁在发版流水线内调用 `delegate_agent` 或团队模式执行重型代码审计（极易挤爆 30 分钟超时）。如需发布前审计，请先独立运行 `pre-release-audit` 技能，修复后再走本发版流水线。
+- **临时文件落点**：release notes 等临时文件统一写入 `.pidesktop/tmp/`（用完删除），严禁写入 Git Bash `/tmp/`（与 Windows 原生 node/python 不互通）。
 
 ## 2. 标准流程
 
@@ -58,16 +60,13 @@ description: 执行 ChatAnyTime（PiDesktop）标准发版流水线：同步远�
 
 ### 2.3 六处版本号同步与发布提交
 
-将旧版本号 `<old>` 同步升级到目标版本 `<version>`，逐一核对以下 **6 处文件**（可按需同时确认内置手册内容是否需补充本版新功能）：
+直接运行确定性脚手架一键同步并校验 **6 处文件**的精确锚点（`package.json`、`package-lock.json`、`cover.svg`、`docs-data.js`、`index.html`、`manifest.json`）：
 
-1. `package.json`：顶层 `"version"`
-2. `package-lock.json`：顶层 `"version"` 与 `packages[""].version`（共 2 处）
-3. `resources/gallery/chatanytime-docs/cover.svg`：`DOCS · v<version>`
-4. `resources/gallery/chatanytime-docs/docs-data.js`：顶部注释、`version: "<version>"`、`.hero-eyebrow`、`.ui-mockup-bar`（共 4 处）
-5. `resources/gallery/chatanytime-docs/index.html`：`.version-pill` 与 `.doc-footer`（共 2 处）
-6. `resources/gallery/manifest.json`：`builtin-chatanytime-docs` 的 `description`
+```powershell
+node scripts/ca-release.mjs bump <version>
+```
 
-确认无遗漏后，**先跑验证门禁（§2.4）**，全部通过后再单独提交版本号 commit：
+（若本版有新功能，可按需同时更新内置手册正文。）确认无遗漏后，**先跑验证门禁（§2.4）**，全部通过后再单独提交版本号 commit：
 
 ```powershell
 git add package.json package-lock.json resources/gallery/chatanytime-docs/cover.svg resources/gallery/chatanytime-docs/docs-data.js resources/gallery/chatanytime-docs/index.html resources/gallery/manifest.json
@@ -76,12 +75,13 @@ git commit -m "chore(release): 版本号 <old> → <version>"
 
 ### 2.4 发版前硬门禁（全绿才允许打 tag）
 
-在提交版本号与打 tag 前，必须依次跑通：
+直接运行确定性门禁命令（依次执行依赖锁步校验 → unit 全量单测 → 可选 integration → 构建）：
 
-1. `node .github/scripts/verify-package.cjs --preinstall`（断言 `@earendil-works/*` 依赖锁步）
-2. `npm test`（unit 层全量测试）
-3. 若本版本自上个 tag 以来触及 git / pty / MCP stdio / 子进程 / SSH，加跑 `npm run test:integration`
-4. `npm run build`（`tsc:node` + `tsc:web` + `electron-vite`）
+```powershell
+node scripts/ca-release.mjs gate
+# 若本版本自上个 tag 以来触及 git / pty / MCP stdio / 子进程 / SSH：
+node scripts/ca-release.mjs gate --integration
+```
 
 任一环节失败立即停止，**绝不带病打 tag 或推送**。
 
@@ -119,30 +119,25 @@ git commit -m "chore(release): 版本号 <old> → <version>"
 
 ### 2.6 下载产物与 `.new` 原子校验落盘
 
-Actions 成功并确认 `gh release view "v<version>" --json assets` 已包含 `ChatAnyTime.Setup.<version>.exe` 与 `latest.yml` 后，执行下载到 `.pidesktop/downloads/`：
+Actions 触发后直接运行确定性下载校验命令（只使用合法 `gh release view --json assets` 字段，`curl` 续传先落 `.new`，严格校验 `version` / `size` / `SHA-512` 后原子替换）：
 
-1. **先落 `.new`**：
-   - 下载 `latest.yml` → `.pidesktop/downloads/latest-<version>.yml.new`
-   - 下载 `ChatAnyTime.Setup.<version>.exe` → `.pidesktop/downloads/ChatAnyTime.Setup.<version>.exe.new`
-   - 遵循本机代理设置（如环境变量或记忆中记录的代理），单次网络抖动最多重试 2 次。
-2. **硬校验（size + SHA-512）**：
-   - 解析 `latest-<version>.yml.new` 中的 `version`、`size`、`sha512`（Base64）。
-   - 校验三项全部一致：
-     - `version == <version>`
-     - `.exe.new` 实际文件字节数 `== size`
-     - `.exe.new` 的 `SHA-512`（Base64）`== sha512`
-   - 若任一项不匹配：删除 `.new` 文件并报错中止，**绝不覆盖已有文件**。
-3. **原子替换**：
-   - 将 `latest-<version>.yml.new` 重命名为 `latest-<version>.yml`
-   - 将 `ChatAnyTime.Setup.<version>.exe.new` 重命名为 `ChatAnyTime.Setup.<version>.exe`
+```powershell
+node scripts/ca-release.mjs download <version> --watch-run <runId>
+# 如需显式指定代理：
+node scripts/ca-release.mjs download <version> --proxy http://127.0.0.1:10808
+```
+
+校验失败会自动清理 `.new` 并报错中止，**绝不覆盖既有好包**。
 
 ### 2.7 安装落地（严格按 `installMode` 执行）
 
 - **`download-only`**：到此结束，明确回报「未执行静默安装，本机安装目录未受影响」。
 - **`silent-install`**：
   - 从长期记忆读取本机安装目录（默认 `D:\ChatAnyTime`）。
-  - 执行静默覆盖安装前，妥善处理旧进程退出等待（避免文件占用导致半覆盖），验证安装完成后目标目录版本已升级到 `<version>`。
-  - 若当前正在由被覆盖的实例自身执行任务，须提前留出退出缓冲并在任务回执中注明覆盖状态。
+  - 运行静默覆盖安装命令（若当前正在由被覆盖的实例自身执行任务，须提前留出退出缓冲并在任务回执中注明覆盖状态）：
+    ```powershell
+    node scripts/ca-release.mjs install <version> --dir D:\ChatAnyTime
+    ```
 
 ## 3. 交付回执格式
 
