@@ -652,7 +652,19 @@ export function buildAutomationTools(ctx: AutomationToolContext): ToolDefinition
         const queued = taskId ? queue.queued.filter((item) => item.taskId === taskId) : queue.queued;
         const runs = (ctx.listRuns?.(taskId, limit) ?? []).slice(0, limit);
         const lines: string[] = [];
-        lines.push(`运行中（${active.length}）：${active.length === 0 ? "无" : active.map((item) => `#${item.taskId} ${item.taskName}（${item.agentName}，已运行 ${Math.max(0, Math.round((Date.now() - item.startedAt) / 1000))}s）`).join("；")}`);
+        lines.push(`运行中（${active.length}）：${active.length === 0 ? "无" : active.map((item) => {
+          const elapsed = Math.max(0, Math.round((Date.now() - item.startedAt) / 1000));
+          const extras: string[] = [`${item.agentName}，已运行 ${elapsed}s`];
+          if (item.todoProgress && item.todoProgress.total > 0) {
+            const cur = item.todoProgress.current ? `：${item.todoProgress.current}` : "";
+            extras.push(`进度 ${item.todoProgress.done}/${item.todoProgress.total}${cur}`);
+          }
+          if (item.activeTool) {
+            const toolElapsed = Math.max(0, Math.round((Date.now() - item.activeTool.startedAt) / 1000));
+            extras.push(`当前工具：${item.activeTool.name}${toolElapsed > 0 ? ` ${toolElapsed}s` : ""}`);
+          }
+          return `#${item.taskId} ${item.taskName}（${extras.join("｜")}）`;
+        }).join("；")}`);
         lines.push(`排队中（${queued.length}）：${queued.length === 0 ? "无" : queued.map((item) => `#${item.taskId} ${item.taskName}（${item.waitingFor}）`).join("；")}`);
         if (runs.length > 0) {
           lines.push("近期运行：");

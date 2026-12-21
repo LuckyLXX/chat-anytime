@@ -85,6 +85,7 @@ import type {
   AutomationConfig,
   AutomationDispatchInput,
   AutomationGitTarget,
+  AutomationActiveRun,
   AutomationQueueState,
   AutomationTask,
   AutomationRunRecord,
@@ -1588,6 +1589,7 @@ function refreshTodos(): void {
   if (todoStore) todos = todoStore.list();
   emitTodos();
   emitResourceCatalog();
+  if (automationRunSessions.size > 0) scheduleAutomationQueueEmit();
 }
 
 function emitMemory(): void {
@@ -1860,6 +1862,33 @@ function buildAutomationQueueState(): AutomationQueueState {
       const report = automationWorkerReports.get(entry.task.id);
       const wt = automationActiveWorktrees.get(entry.task.id);
       const sessionId = automationRunSessions.get(entry.task.id) ?? rework?.sessionId ?? entry.task.sessionId;
+      const live = sessionId ? liveSessions.get(sessionId) : undefined;
+      let todoProgress: AutomationActiveRun["todoProgress"];
+      let activeTool: AutomationActiveRun["activeTool"];
+      if (live) {
+        const liveTodos = live.todoStore.list();
+        if (liveTodos.length > 0) {
+          const done = liveTodos.filter((item) => item.status === "completed").length;
+          const inProg = liveTodos.find((item) => item.status === "in_progress")?.content.trim();
+          todoProgress = {
+            done,
+            total: liveTodos.length,
+            ...(inProg ? { current: inProg.slice(0, 60) } : {})
+          };
+        }
+        let latestRunning: ToolExecution | undefined;
+        for (const exec of live.executions.values()) {
+          if (exec.status !== "running") continue;
+          if (!latestRunning || exec.startedAt >= latestRunning.startedAt) latestRunning = exec;
+        }
+        if (latestRunning) {
+          activeTool = {
+            name: latestRunning.name,
+            label: toolLabel(latestRunning.name).slice(0, 60),
+            startedAt: latestRunning.startedAt
+          };
+        }
+      }
       return {
         taskId: entry.task.id,
         taskName: entry.task.name,
@@ -1878,7 +1907,9 @@ function buildAutomationQueueState(): AutomationQueueState {
         ...(report?.humanQuestion ? { humanQuestion: report.humanQuestion } : {}),
         ...(report?.questionOptions?.length ? { questionOptions: report.questionOptions } : {}),
         ...(wt?.branch ? { worktreeBranch: wt.branch } : {}),
-        ...(entry.readOnly ? { readOnly: true } : {})
+        ...(entry.readOnly ? { readOnly: true } : {}),
+        ...(todoProgress ? { todoProgress } : {}),
+        ...(activeTool ? { activeTool } : {})
       };
     }),
     queued: snap.queued.map((entry) => {
@@ -1906,6 +1937,18 @@ function buildAutomationQueueState(): AutomationQueueState {
 }
 
 /** 广播调度器实时队列状态。 */
+let automationQueueEmitTimer: ReturnType<typeof setTimeout> | undefined;
+const AUTOMATION_QUEUE_EMIT_THROTTLE_MS = 1_500;
+
+function scheduleAutomationQueueEmit(): void {
+  if (automationQueueEmitTimer) return;
+  automationQueueEmitTimer = setTimeout(() => {
+    automationQueueEmitTimer = undefined;
+    emitAutomationQueue();
+  }, AUTOMATION_QUEUE_EMIT_THROTTLE_MS);
+  automationQueueEmitTimer.unref?.();
+}
+
 function emitAutomationQueue(): void {
   post({ type: "automation-queue", queue: buildAutomationQueueState() });
   if (personalReliability && personalReliability.listBatches().length > 0) {
@@ -6512,6 +6555,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
         ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {})
       });
       if (!event.parentToolCallId) record.status = `正在${toolLabel(event.toolName)}`;
+      if (record.origin?.kind === "automation" && automationRunSessions.size > 0) scheduleAutomationQueueEmit();
       break;
     case "tool_execution_update": {
       // Partial tool output; high frequency — throttle.
@@ -6565,6 +6609,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
         changedFiles,
         ...(delegation ? { delegation } : {})
       });
+      if (record.origin?.kind === "automation" && automationRunSessions.size > 0) scheduleAutomationQueueEmit();
       // 产出型工具（bash 落盘、MCP 生图、扩展工具等）可能生成工作区文件：
       // bash 优先从命令参数（-o/重定向/cp/mv）解析显式输出路径，再补扫描结果
       // 文本中的路径；输出扫描候选经 mtime 门槛（本次执行窗口内写出的才算）+

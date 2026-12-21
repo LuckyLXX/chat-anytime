@@ -2810,6 +2810,10 @@ export interface AutomationActiveRun {
   worktreeBranch?: string;
   /** 是否为只读共享锁任务（同工作区可并行）。 */
   readOnly?: boolean;
+  /** 当前后台任务 Todo 进度摘要（来自会话 todoStore）。 */
+  todoProgress?: { done: number; total: number; current?: string };
+  /** 当前正在执行的工具名与摘要（来自会话 live executions）。 */
+  activeTool?: { name: string; label?: string; startedAt: number };
 }
 
 /** 当前在队列中等待执行的任务快照。 */

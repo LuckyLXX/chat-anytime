@@ -200,6 +200,28 @@ describe("buildAutomationTools", () => {
     const status = await call("task_status", { limit: 5 });
     expect(status.content[0]?.text).toContain("运行中");
     expect(status.content[0]?.text).toContain("排队中");
+
+    // 验证 todoProgress 与 activeTool 在 task_status 实时输出
+    const liveCtx = makeCtx({
+      getQueueState: () => ({
+        active: [{
+          taskId: "t-live",
+          taskName: "CA 发版",
+          agentId: "coder",
+          agentName: "黑鱼河",
+          trigger: "dispatch",
+          startedAt: Date.now() - 45_000,
+          attempt: 1,
+          maxAttempts: 1,
+          todoProgress: { done: 2, total: 5, current: "跑门禁测试" },
+          activeTool: { name: "bash", startedAt: Date.now() - 12_000 }
+        }],
+        queued: []
+      })
+    });
+    const liveStatus = await (buildAutomationTools(liveCtx).find((t) => t.name === "task_status") as unknown as { execute: (id: string, p: unknown) => Promise<{ content: Array<{ text: string }> }> }).execute("c", {});
+    expect(liveStatus.content[0]?.text).toContain("进度 2/5：跑门禁测试");
+    expect(liveStatus.content[0]?.text).toContain("当前工具：bash");
   });
 
   it("enforces Personal Mode hard guardrails on task_dispatch and applies route accessMode override", async () => {

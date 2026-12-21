@@ -809,7 +809,15 @@ function ReviewCanvas({
               ) : isLive ? (
                 <div className="workbench-lead-card">
                   <div className="workbench-lead-card-label">运行状态</div>
-                  <p>助手正在后台工作区独立执行中（已运行 {formatElapsed(durationMs)}）。切换到「执行过程」可实时查看每一步工具调用与输出。</p>
+                  <p>
+                    助手正在后台工作区独立执行中（已运行 {formatElapsed(durationMs)}）。切换到「执行过程」可实时查看每一步工具调用与输出。
+                    {target.kind === "live" && target.active.todoProgress && target.active.todoProgress.total > 0
+                      ? ` 当前进度 ${target.active.todoProgress.done}/${target.active.todoProgress.total}${target.active.todoProgress.current ? `：${target.active.todoProgress.current}` : ""}。`
+                      : ""}
+                    {target.kind === "live" && target.active.activeTool
+                      ? ` 正在执行 ${target.active.activeTool.label ?? target.active.activeTool.name}。`
+                      : ""}
+                  </p>
                 </div>
               ) : canOpenSession && transcript === undefined && !transcriptError ? (
                 <>
@@ -956,7 +964,15 @@ function ReviewCanvas({
             <div className="workbench-footer-row">
               <span className="workbench-footer-note">
                 <Loader2 size={13} className="spinning" />
-                <span>后台执行中 · 已耗时 {formatElapsed(durationMs)}</span>
+                <span>
+                  后台执行中 · 已耗时 {formatElapsed(durationMs)}
+                  {target.kind === "live" && target.active.todoProgress && target.active.todoProgress.total > 0
+                    ? ` · 进度 ${target.active.todoProgress.done}/${target.active.todoProgress.total}`
+                    : ""}
+                  {target.kind === "live" && target.active.activeTool
+                    ? ` · ${target.active.activeTool.label ?? target.active.activeTool.name}`
+                    : ""}
+                </span>
               </span>
               <div className="workbench-footer-btns">
                 {canOpenSession && (
@@ -1803,7 +1819,14 @@ export function AutomationCenter({
                         </button>
                       </div>
                       <div className="workbench-live-chip-meta">
-                        <span>{item.agentName}{item.workspace ? ` · ${workspaceLabelFor(item.workspace)}` : ""}</span>
+                        <span>
+                          {item.agentName}
+                          {item.workspace ? ` · ${workspaceLabelFor(item.workspace)}` : ""}
+                          {item.todoProgress && item.todoProgress.total > 0
+                            ? ` · 进度 ${item.todoProgress.done}/${item.todoProgress.total}${item.todoProgress.current ? `（${item.todoProgress.current}）` : ""}`
+                            : ""}
+                          {item.activeTool ? ` · ${item.activeTool.label ?? item.activeTool.name}` : ""}
+                        </span>
                         {bgBrowser && onOpenBackgroundBrowser && (
                           <button
                             type="button"
