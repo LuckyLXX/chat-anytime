@@ -8,6 +8,7 @@ import { NAVIGATE_BUDGET_MS, resolveNavigateOutcome, withNavigationBudget } from
 import { isSeedPhase } from "./browser-preview-seed.js";
 import { parseBrowserTextSelection, parseElementPickMessage } from "./browser-preview-pick.js";
 import { normalizeBrowserUrl } from "./browser-preview-url.js";
+import { BrowserViewportManager } from "./browser-viewport.js";
 
 const DEFAULT_TAB_ID = "default";
 
@@ -184,10 +185,6 @@ interface BrowserTabView {
    * 上），首个导航的回执就会报出上一个地址（about:blank）而显得「地址对不上」。
    */
   seed?: Promise<unknown>;
-  /** 内容尺寸量测防抖定时器（resize/zoom 后延迟量测）。 */
-  measureTimer?: ReturnType<typeof setTimeout>;
-  /** 最近一次量测并已推送的内容尺寸（1px 死带去重）。 */
-  measuredContent?: { width: number; height: number };
   /**
    * 渲染端声明的一次性导航意图（作品「运行」）。它不由主进程消费，而是推给
    * 渲染端由 BrowserPreview 在挂载/切回时消费一次（见该组件的 initialUrl effect）。
@@ -199,6 +196,8 @@ interface BrowserTabView {
 
 export class BrowserPreviewController {
   private readonly tabs = new Map<string, BrowserTabView>();
+  /** 单标签视口与设备仿真控制器（主进程单一真值源，跨标签隔离）。 */
+  private readonly viewport = new BrowserViewportManager();
   /** 隐藏后台宿主窗口（按需懒建）：托放后台无感浏览器的 WebContentsView，供多助手并行渲染与 CDP 截图。 */
   private backgroundHost?: BrowserWindow;
   /** 最近一次被置为可见的标签页（用户切到该标签 / AI 首次操作自动绑定的前台标签）。 */
@@ -286,6 +285,15 @@ export class BrowserPreviewController {
   webContentsFor(tabId: string): Electron.WebContents | undefined {
     const contents = this.tabs.get(tabId)?.view?.webContents;
     return contents && !contents.isDestroyed() ? contents : undefined;
+  }
+
+  /**
+   * 供浏览器自动化（CDP Input.dispatchMouseEvent）换算鼠标坐标：
+   * 后台宿主原生 1280×800 恒为 1；前台开启设备仿真缩放时返回仿真 scale。
+   */
+  inputScaleFor(tabId: string): number {
+    if (this.isTabBackgroundHosted(tabId)) return 1;
+    return this.viewport.inputScaleFor(tabId);
   }
 
   /**
@@ -400,8 +408,8 @@ export class BrowserPreviewController {
         }
         existing.bounds = normalizedBounds(command.bounds);
         this.layoutTab(tabId);
-        // 面板尺寸变化会改变页面 CSS 视口（zoom 固定时），延迟重测内容宽。
-        this.scheduleContentMeasure(tabId, 300);
+        // 面板尺寸变化可能改变是否需要溢出缩放，延迟重测真实水平溢出。
+        this.scheduleOverflowMeasure(tabId, 280);
         break;
       }
       case "visible": {
@@ -442,6 +450,8 @@ export class BrowserPreviewController {
         this.tryCommand(tabId, (contents) => { if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward(); });
         break;
       case "reload":
+        this.viewport.resetMeasurement(tabId);
+        this.layoutTab(tabId);
         this.tryCommand(tabId, (contents) => contents.reload());
         break;
       case "stop":
@@ -485,14 +495,31 @@ export class BrowserPreviewController {
         this.disposeTab(tabId);
         break;
       case "zoom": {
-        // 设备视口「适应窗口」：缩小系数让超宽设备布局完整落入 bounds。
-        // 非有限值/越界一律回落 1（原始尺寸），渲染端计算错误不放大成页面损坏。
-        const factor = Number.isFinite(command.factor) ? Math.min(3, Math.max(0.25, command.factor)) : 1;
-        this.tryCommand(tabId, (contents) => {
-          if (!contents.isDestroyed()) contents.setZoomFactor(factor);
-        });
-        // zoom 改变页面 CSS 视口（视口宽 = bounds 宽 / factor），重测内容宽收敛。
-        this.scheduleContentMeasure(tabId, 200);
+        // 兼容旧协议：映射到视口控制器（走单标签设备仿真缩放，避免 setZoomFactor 跨标签污染）。
+        this.viewport.setLegacyZoom(tabId, command.factor);
+        if (this.tabs.has(tabId)) {
+          this.layoutTab(tabId);
+          this.scheduleOverflowMeasure(tabId, 200);
+        }
+        break;
+      }
+      case "viewport": {
+        // 未知标签不建视图（同 bounds 纪律），只记下视口偏好，待 visible:true 建视图后自动应用。
+        const { uaChanged, presetOrFitChanged } = this.viewport.setConfig(tabId, command.config);
+        const existing = this.tabs.get(tabId);
+        if (!existing) break;
+        const uaApplied = this.layoutTab(tabId) || (
+          !existing.bounds && existing.hostedIn !== "background"
+            ? this.viewport.syncUserAgentFor(tabId, existing.view?.webContents)
+            : false
+        );
+        if ((uaChanged || uaApplied) && command.reloadOnUaChange !== false && this.hasNavigated(existing) && existing.hostedIn !== "background") {
+          this.viewport.resetMeasurement(tabId);
+          this.viewport.invalidateEmulation(tabId);
+          this.tryCommand(tabId, (contents) => contents.reload());
+        } else if (presetOrFitChanged) {
+          this.scheduleOverflowMeasure(tabId, 200);
+        }
         break;
       }
       case "download-prefs": {
@@ -611,6 +638,7 @@ export class BrowserPreviewController {
   private mountViewInBackground(tabId: string, wrapper: BrowserTabView): void {
     const view = wrapper.view;
     if (!view) return;
+    this.viewport.suspendForBackground(tabId, view.webContents);
     if (wrapper.hostedIn !== "background") {
       this.detachView(wrapper);
       this.ensureBackgroundHost().contentView.addChildView(view);
@@ -640,6 +668,7 @@ export class BrowserPreviewController {
       this.detachView(wrapper);
       this.window.contentView.addChildView(view);
       wrapper.hostedIn = "main";
+      this.viewport.invalidateEmulation(tabId);
     }
     this.updateState(tabId, { ...(wrapper.background ? { backgroundOwned: true, background: false } : {}) });
   }
@@ -714,6 +743,10 @@ export class BrowserPreviewController {
     wrapper.seeded = true;
 
     const contents = view.webContents;
+    this.viewport.onViewCreated(tabId, contents);
+    if (wrapper.hostedIn === "background") {
+      this.viewport.suspendForBackground(tabId, contents);
+    }
     // 预置一个空文档（2026-09-16）：全新的 renderer 没有任何文档时，CDP 的
     // 文档类命令（Page.enable / Runtime.enable / Runtime.evaluate / DOM.enable /
     // DOM.getDocument / Accessibility.enable）**永不回包**（真 Electron 探针实测），
@@ -731,6 +764,12 @@ export class BrowserPreviewController {
     wrapper.seed = this.seedBlankDocument(contents);
     contents.on("dom-ready", () => {
       if (!contents.isDestroyed()) contents.send("browser-preview:selection-automation", Boolean(this.tabs.get(tabId)?.state.automating));
+      // Electron 43 跨文档导航后会重置渲染器侧设备仿真，在 dom-ready 时重套保证不丢。
+      const current = this.tabs.get(tabId);
+      if (current && current.hostedIn !== "background" && !this.isSeedPhase(tabId)) {
+        this.viewport.invalidateEmulation(tabId);
+        this.layoutTab(tabId);
+      }
     });
     contents.on("ipc-message", (_event, channel, payload) => {
       if (channel !== "browser-preview:pick-result" && channel !== "browser-preview:selection-result") return;
@@ -771,15 +810,24 @@ export class BrowserPreviewController {
     contents.on("did-stop-loading", () => {
       if (this.isSeedPhase(tabId)) return;
       this.refreshState(tabId, { loading: false });
-      this.scheduleContentMeasure(tabId, 250);
+      this.scheduleOverflowMeasure(tabId, 250);
     });
     contents.on("did-navigate", (_event, url) => {
       if (this.isSeedPhase(tabId)) return;
       const current = this.tabs.get(tabId);
       if (current) current.lastCrashReason = undefined;
+      this.viewport.resetMeasurement(tabId);
+      this.viewport.invalidateEmulation(tabId);
+      this.layoutTab(tabId);
       this.refreshState(tabId, { url, error: undefined });
     });
-    contents.on("did-navigate-in-page", (_event, url) => { if (this.isSeedPhase(tabId)) return; this.refreshState(tabId, { url, error: undefined }); });
+    contents.on("did-navigate-in-page", (_event, url) => {
+      if (this.isSeedPhase(tabId)) return;
+      this.viewport.resetMeasurement(tabId);
+      this.layoutTab(tabId);
+      this.refreshState(tabId, { url, error: undefined });
+      this.scheduleOverflowMeasure(tabId, 250);
+    });
     contents.on("page-title-updated", (event, title) => {
       event.preventDefault();
       if (this.isSeedPhase(tabId)) return;
@@ -1077,8 +1125,12 @@ export class BrowserPreviewController {
     // 真实导航开始：预置空白阶段结束，文档事件自此正常写进 state。
     wrapper.seeded = false;
     wrapper.lastCrashReason = undefined;
-    // 新页面内容未知：先清掉旧量测，等 did-stop-loading 后重测。
-    wrapper.measuredContent = undefined;
+    // 新页面内容未知：先清掉旧溢出量测并同步 UA，等 did-stop-loading 后按需重测。
+    this.viewport.resetMeasurement(tabId);
+    this.viewport.invalidateEmulation(tabId);
+    if (wrapper.hostedIn !== "background") {
+      this.viewport.syncUserAgentFor(tabId, wrapper.view?.webContents);
+    }
     this.updateState(tabId, { attached: true, url, title: "", loading: true, error: undefined, contentWidth: undefined, contentHeight: undefined });
     // 从「新标签页」进入真实页面：把此前保持隐藏的 native 视图上屏。
     this.layoutTab(tabId);
@@ -1116,39 +1168,22 @@ export class BrowserPreviewController {
     // 只是没人听结果，绝不能泄成 unhandled rejection。
   }
 
-  /** 内容尺寸量测防抖：resize 风暴/连续 zoom 只在安静后测一次。 */
-  private scheduleContentMeasure(tabId: string, delayMs: number): void {
+  /** 调度防抖的真实水平溢出探测（仅在前台桌面/自适应适应窗口模式下触发）。 */
+  private scheduleOverflowMeasure(tabId: string, delayMs: number): void {
     const wrapper = this.tabs.get(tabId);
-    if (!wrapper) return;
-    if (wrapper.measureTimer !== undefined) clearTimeout(wrapper.measureTimer);
-    wrapper.measureTimer = setTimeout(() => {
-      wrapper.measureTimer = undefined;
-      void this.measureContentSize(tabId);
-    }, delayMs);
-  }
-
-  /**
-   * 量测页面 scrollWidth/scrollHeight 并推送（适应窗口按真实内容宽缩放——
-   * 多画板导出页远宽于任何设备预设，只按预设宽缩放仍会内部溢出）。
-   * executeJavaScript 是特权调用，不受页面 CSP 限制；失败（页面崩溃等）静默。
-   */
-  private async measureContentSize(tabId: string): Promise<void> {
-    const wrapper = this.tabs.get(tabId);
-    const contents = wrapper?.view?.webContents;
-    if (!wrapper || !contents || contents.isDestroyed()) return;
-    try {
-      const size = await contents.executeJavaScript("(() => { const d = document.documentElement; const b = document.body; return [Math.max(d ? d.scrollWidth : 0, b ? b.scrollWidth : 0), Math.max(d ? d.scrollHeight : 0, b ? b.scrollHeight : 0)]; })()", false);
-      if (!Array.isArray(size)) return;
-      const width = Number(size[0]);
-      const height = Number(size[1]);
-      if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height)) return;
-      const prev = wrapper.measuredContent;
-      if (prev && Math.abs(prev.width - width) < 1 && Math.abs(prev.height - height) < 1) return;
-      wrapper.measuredContent = { width, height };
-      this.updateState(tabId, { contentWidth: width, contentHeight: height });
-    } catch {
-      // 渲染进程销毁/页面拒绝执行等——量测不可用，渲染端保持上次值。
-    }
+    if (!wrapper || wrapper.hostedIn === "background" || !this.hasNavigated(wrapper)) return;
+    this.viewport.scheduleOverflowMeasure(
+      tabId,
+      delayMs,
+      () => {
+        const current = this.tabs.get(tabId);
+        if (!current || current.hostedIn === "background" || !this.hasNavigated(current)) return undefined;
+        return current.view?.webContents;
+      },
+      () => {
+        this.layoutTab(tabId);
+      }
+    );
   }
 
   private disposeTab(tabId: string): void {
@@ -1157,7 +1192,7 @@ export class BrowserPreviewController {
       this.publish(emptyBrowserState(), tabId);
       return;
     }
-    if (tab.measureTimer !== undefined) clearTimeout(tab.measureTimer);
+    this.viewport.disposeTab(tabId);
     this.tabs.delete(tabId);
     this.downloadCounts.delete(tabId);
     this.downloadStarts.delete(tabId);
@@ -1210,10 +1245,7 @@ export class BrowserPreviewController {
     for (const record of this.pendingManual.values()) {
       if (record.tabId === tabId) return false;
     }
-    if (wrapper.measureTimer !== undefined) {
-      clearTimeout(wrapper.measureTimer);
-      wrapper.measureTimer = undefined;
-    }
+    this.viewport.suspendForBackground(tabId, wrapper.view.webContents);
     const { view } = wrapper;
     view.setVisible(false);
     this.detachView(wrapper);
@@ -1290,16 +1322,24 @@ export class BrowserPreviewController {
     return wrapper.state.url !== "";
   }
 
-  private layoutTab(tabId: string): void {
+  private layoutTab(tabId: string): boolean {
     const wrapper = this.tabs.get(tabId);
-    if (!wrapper?.view) return; // 休眠标签没有视图可布局
+    if (!wrapper?.view) return false; // 休眠标签没有视图可布局
     if (wrapper.hostedIn === "background") {
       wrapper.view.setBounds(BACKGROUND_VIEWPORT_BOUNDS);
       wrapper.view.setVisible(true);
-      return;
+      return false;
     }
-    if (wrapper.bounds) wrapper.view.setBounds(wrapper.bounds);
+    let uaApplied = false;
+    if (wrapper.bounds) {
+      const applied = this.viewport.applyForeground(tabId, wrapper.view, wrapper.bounds, wrapper.state.viewport);
+      uaApplied = applied.uaAppliedChange;
+      if (applied.stateChanged) {
+        this.updateState(tabId, { viewport: applied.state });
+      }
+    }
     wrapper.view.setVisible(wrapper.visible && Boolean(wrapper.bounds) && this.hasNavigated(wrapper));
+    return uaApplied;
   }
 
   private refreshState(tabId: string, update: Partial<BrowserPreviewState> = {}): void {

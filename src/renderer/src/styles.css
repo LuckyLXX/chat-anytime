@@ -3950,6 +3950,22 @@ html[data-theme-effective="dark"] .office-pptx-slide-card { box-shadow: 0 8px 28
 .preview-device-pop button kbd { flex: 0 0 auto; color: var(--text-muted); font-size: 10px; font-weight: 500; }
 .preview-device-pop button > svg:last-child { flex: 0 0 auto; color: var(--accent); }
 .preview-device-sep { height: 1px; margin: 4px 2px; background: var(--border); }
+.browser-viewport-pop { width: 252px; }
+.preview-zoom-bar { display: flex; align-items: center; gap: 4px; min-height: 30px; padding: 2px 6px 2px 8px; }
+.preview-zoom-label { flex: 1 1 auto; color: var(--text-muted); font-size: 11px; }
+.preview-zoom-bar button { min-height: 24px; padding: 0 6px; justify-content: center; }
+.preview-zoom-step { width: 24px; padding: 0 !important; border: 1px solid var(--border) !important; background: var(--surface-muted) !important; color: var(--text) !important; }
+.preview-zoom-step > svg:last-child { color: currentColor !important; }
+.preview-zoom-step:disabled { opacity: .4; cursor: default; }
+.preview-zoom-reset { min-width: 44px; font-variant-numeric: tabular-nums; font-weight: 600; color: var(--text) !important; }
+.preview-zoom-reset.active { color: var(--accent-text) !important; }
+.preview-site-bar { display: flex; align-items: center; gap: 6px; padding: 3px 6px 2px 8px; font-size: 10px; }
+.preview-site-host { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); }
+.preview-site-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.preview-site-actions button { min-height: 22px; padding: 0 6px; gap: 3px; font-size: 10px; border: 1px solid var(--border) !important; color: var(--text) !important; }
+.preview-site-actions button > span { flex: 0 0 auto; }
+.preview-site-actions button > svg:last-child { color: currentColor !important; }
+.preview-site-actions button:hover { background: var(--surface-button-hover) !important; }
 /* 浏览器工具栏书签菜单：星标 + 收藏当前页 / 书签列表（点击导航、hover 显现删除）。
    面板锚定在**工具栏右缘**（而不是星标本身）：面板宽 280px，而星标右侧还有两个
    按钮；若锚在星标上，窄面板（预览面板最小 310px）会把面板左缘推出面板外、被

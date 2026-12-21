@@ -1,11 +1,24 @@
 import { AlertCircle, ArrowLeft, ArrowRight, Crosshair, Download, ExternalLink, Globe2, Hand, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import {
+  browserOriginKey,
+  browserViewportConfigsEqual,
+  computeBrowserViewportPlan,
+  normalizeBrowserViewportConfig,
+  type BrowserViewportConfig
+} from "../../../shared/browser-viewport";
 import type { BrowserElementPick, BrowserTextSelection, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState } from "../../../shared/protocol";
-import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
 import { saveBrowserAddress, storedBrowserAddress } from "../lib/browser-address";
+import {
+  clearSiteBrowserViewport,
+  resolveBrowserViewportForUrl,
+  saveDefaultBrowserViewport,
+  saveSiteBrowserViewport,
+  storedDefaultBrowserViewport
+} from "../lib/browser-viewport-prefs";
 import { BrowserBookmarksMenu } from "./BrowserBookmarksMenu";
 import { BrowserDownloadMenu } from "./BrowserDownloadMenu";
-import { PreviewDeviceMenu } from "./PreviewDeviceMenu";
+import { BrowserViewportMenu } from "./BrowserViewportMenu";
 
 /** 下载卡片上的大小文案（与 SSH 文件面板同口径：整数 + 单位）。 */
 function formatDownloadSize(bytes: number): string {
@@ -32,6 +45,9 @@ const emptyState: BrowserPreviewState = {
   canGoForward: false
 };
 
+/** 本会话内每个标签页最近一次生效的视口配置（切标签回来不丢无域名/本地页的临时设置）。 */
+const tabViewportMemory = new Map<string, BrowserViewportConfig>();
+
 interface ViewportRect {
   left: number;
   top: number;
@@ -44,15 +60,20 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   const addressInputRef = useRef<HTMLInputElement>(null);
   const handledFocusTokenRef = useRef<number | undefined>(undefined);
   const addressFocusedRef = useRef(false);
-  const lastZoomRef = useRef(1);
-  const [address, setAddress] = useState(() => storedBrowserAddress(tabId));
+  const initialAddress = storedBrowserAddress(tabId);
+  const initialResolved = resolveBrowserViewportForUrl(initialAddress);
+  const initialViewport = initialResolved.siteMatched
+    ? initialResolved.config
+    : (tabViewportMemory.get(tabId) ?? initialResolved.config);
+  const lastOriginRef = useRef<string | undefined>(initialResolved.origin);
+  const [address, setAddress] = useState(() => initialAddress);
   const [state, setState] = useState<BrowserPreviewState>(emptyState);
   const [localError, setLocalError] = useState<string>();
   const [pickMode, setPickMode] = useState(false);
-  // 设备视口：responsive=填满面板（原行为）；设备预设=固定宽度框，超宽时靠
-  // zoom factor 等比缩小，「原始尺寸」则 1:1 封顶容器宽。
-  const [device, setDevice] = useState<PreviewDeviceId>(() => storedPreviewDevice());
-  const [fit, setFit] = useState(() => storedPreviewFit());
+  // 浏览器视口与设备仿真配置（主进程单一真值源，按域名记忆 + 全局默认回落）。
+  const [defaultViewport, setDefaultViewport] = useState<BrowserViewportConfig>(() => storedDefaultBrowserViewport());
+  const [viewportConfig, setViewportConfig] = useState<BrowserViewportConfig>(() => initialViewport);
+  const [siteMatched, setSiteMatched] = useState<boolean>(() => initialResolved.siteMatched);
   const [viewportRect, setViewportRect] = useState<ViewportRect>();
   const [viewportReady, setViewportReady] = useState(false);
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
@@ -82,8 +103,17 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   }
 
   // 导航的唯一实现：地址栏表单提交与书签点击共用（成功后同步地址栏与该标签页
-  // 的记忆地址）。
+  // 的记忆地址）。若目标域名命中站点视口记忆，先下发 viewport 再 navigate，
+  // 首次请求即携带正确的 Mobile/Desktop UA，无需加载后再二次刷新。
   async function navigateTo(url: string): Promise<void> {
+    const resolved = resolveBrowserViewportForUrl(url);
+    if (resolved.origin && resolved.siteMatched) {
+      lastOriginRef.current = resolved.origin;
+      tabViewportMemory.set(tabId, resolved.config);
+      setViewportConfig(resolved.config);
+      setSiteMatched(true);
+      await send({ type: "viewport", config: resolved.config, reloadOnUaChange: false });
+    }
     const next = await send({ type: "navigate", url });
     if (!next?.url) return;
     setAddress(next.url);
@@ -120,14 +150,33 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     void send({ type: "pick-mode", enabled: next });
   }
 
-  function changeDevice(id: PreviewDeviceId): void {
-    setDevice(id);
-    storePreviewDevice(id);
+  function updateViewport(patch: Partial<BrowserViewportConfig>): void {
+    const next = normalizeBrowserViewportConfig(patch, viewportConfig);
+    tabViewportMemory.set(tabId, next);
+    setViewportConfig(next);
+    const activeUrl = state.url || undefined;
+    if (browserOriginKey(activeUrl)) {
+      setSiteMatched(saveSiteBrowserViewport(activeUrl, next));
+    }
   }
 
-  function changeFit(next: boolean): void {
-    setFit(next);
-    storePreviewFit(next);
+  function resetSiteViewport(): void {
+    const activeUrl = state.url || undefined;
+    clearSiteBrowserViewport(activeUrl);
+    const defaults = storedDefaultBrowserViewport();
+    tabViewportMemory.set(tabId, defaults);
+    setDefaultViewport(defaults);
+    setViewportConfig(defaults);
+    setSiteMatched(false);
+  }
+
+  function saveViewportAsDefault(): void {
+    saveDefaultBrowserViewport(viewportConfig);
+    tabViewportMemory.set(tabId, viewportConfig);
+    setDefaultViewport(viewportConfig);
+    // 已成为全局默认后，当前域名不再需要冗余的站点覆盖条目。
+    if (state.url) clearSiteBrowserViewport(state.url);
+    setSiteMatched(false);
   }
 
   /** 人工下载决策（保存 / 另存为… / 取消）——落盘与搬移全在主进程。 */
@@ -192,11 +241,47 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   // changes): reset the stale address/state of the previous tab until the
   // controller pushes the new tab's snapshot.
   useEffect(() => {
+    const saved = storedBrowserAddress(tabId);
+    const resolved = resolveBrowserViewportForUrl(saved);
+    const restored = resolved.siteMatched ? resolved.config : (tabViewportMemory.get(tabId) ?? resolved.config);
+    lastOriginRef.current = resolved.origin;
     setState(emptyState);
     setLocalError(undefined);
-    setAddress(storedBrowserAddress(tabId));
+    setAddress(saved);
     setPickMode(false);
+    setDefaultViewport(storedDefaultBrowserViewport());
+    setViewportConfig(restored);
+    setSiteMatched(resolved.siteMatched);
   }, [tabId]);
+
+  // 域名变化时自动应用目标站点的记忆视口：
+  // - 新域名有专属记忆 → 立即切换到该站点记忆；
+  // - 从一个真实域名跳到另一个无记忆的域名 → 恢复全局默认，避免前一站的桌面/手机配置泄漏；
+  // - 从新标签页（无域名）首次进入无记忆域名 → 保留用户刚在工具栏选好的配置。
+  useEffect(() => {
+    const nextOrigin = browserOriginKey(state.url);
+    if (!nextOrigin || nextOrigin === lastOriginRef.current) return;
+    const prevOrigin = lastOriginRef.current;
+    lastOriginRef.current = nextOrigin;
+    const resolved = resolveBrowserViewportForUrl(state.url);
+    if (resolved.siteMatched) {
+      tabViewportMemory.set(tabId, resolved.config);
+      setViewportConfig((prev) => (browserViewportConfigsEqual(prev, resolved.config) ? prev : resolved.config));
+      setSiteMatched(true);
+      return;
+    }
+    if (prevOrigin) {
+      tabViewportMemory.set(tabId, resolved.config);
+      setViewportConfig((prev) => (browserViewportConfigsEqual(prev, resolved.config) ? prev : resolved.config));
+      setSiteMatched(false);
+    } else if (!browserViewportConfigsEqual(viewportConfig, resolved.config)) {
+      // 用户在空页先选好形态再导航到首个站点：顺手为该站点记住。
+      tabViewportMemory.set(tabId, viewportConfig);
+      setSiteMatched(saveSiteBrowserViewport(state.url, viewportConfig));
+    } else {
+      setSiteMatched(false);
+    }
+  }, [state.url, tabId, viewportConfig]);
 
   // 作品「运行」的一次性导航：主进程通过 tab-meta 下达 initialUrl，本组件负责
   // 消费一次。这里**主动读回**（而不是从 state 推送上读）以免与上面的 tabId 重置
@@ -313,57 +398,66 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     };
   }, [tabId]);
 
-  const layout = useMemo(
-    () => (viewportRect ? layoutDeviceFrame(viewportRect, device, { fit, clampWidth: true, contentWidth: state.contentWidth }) : undefined),
-    [viewportRect, device, fit, state.contentWidth]
-  );
   // 原生 WebContentsView 位于所有 DOM 之上。下拉菜单打开时不再把页面完全隐藏，
   // 而是从页面顶部让出一段菜单空间，页面仍保持可渲染，browser_screenshot 不会因
   // 工具栏菜单打开而等待到超时。
   const menuOcclusionTop = Math.max(
-    deviceMenuOpen ? 244 : 0,
+    deviceMenuOpen ? 350 : 0,
     bookmarksMenuOpen ? 360 : 0,
     downloadMenuOpen ? 280 : 0
   );
-  const nativeLayout = useMemo(() => {
-    if (!layout || !viewportRect) return undefined;
+  const availableRect = useMemo(() => {
+    if (!viewportRect) return undefined;
     return {
-      ...layout,
-      offsetY: menuOcclusionTop,
-      frameHeight: Math.max(1, layout.frameHeight - menuOcclusionTop)
+      x: viewportRect.left,
+      y: viewportRect.top + menuOcclusionTop,
+      width: viewportRect.width,
+      height: Math.max(1, viewportRect.height - menuOcclusionTop)
     };
-  }, [layout, viewportRect, menuOcclusionTop]);
+  }, [viewportRect, menuOcclusionTop]);
 
-  // zoom 换新视图时从 1 重新起步（先于下方 effects 执行），老标签的缩放值不串台。
+  // 视口配置变化 → 下发给主进程（单一真值源，由主进程落地 enableDeviceEmulation + UA）。
   useLayoutEffect(() => {
-    lastZoomRef.current = 1;
-  }, [tabId]);
+    void send({ type: "viewport", config: viewportConfig });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewportConfig, tabId]);
 
-  // 设备框变化 → 上报 frame 矩形为 native 视图 bounds（先建/定位），再套
-  // 缩放系数（适应窗口按实测内容宽把超宽页面整体缩小）。量测推送驱动的
-  // 重算带 0.2% 死带，配合主进程 1px 量测死带，收敛不振荡。
+  // 容器可用矩形变化 → 原样上报主进程，由主进程按当前视口计划计算居中/缩放后的最终 view bounds。
   useLayoutEffect(() => {
-    if (!nativeLayout || !viewportRect) return;
-    const bounds: BrowserPreviewBounds = {
-      x: viewportRect.left + nativeLayout.offsetX,
-      y: viewportRect.top + nativeLayout.offsetY,
-      width: nativeLayout.frameWidth,
-      height: nativeLayout.frameHeight
-    };
+    if (!availableRect) return;
+    const bounds: BrowserPreviewBounds = availableRect;
     void send({ type: "bounds", bounds });
-    if (Math.abs(nativeLayout.scale - lastZoomRef.current) > 0.002) {
-      lastZoomRef.current = nativeLayout.scale;
-      void send({ type: "zoom", factor: nativeLayout.scale });
-    }
-    // layout/viewportRect/menu state 均由 useMemo/量测节流保证值不变时引用稳定。
-  }, [nativeLayout, viewportRect, tabId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableRect, tabId]);
+
+  // 优先展示主进程回推的真实视口态，首帧尚未回推时用纯函数做零闪烁本地投影。
+  const fallbackPlan = useMemo(
+    () => (availableRect ? computeBrowserViewportPlan({ width: availableRect.width, height: availableRect.height }, viewportConfig) : undefined),
+    [availableRect, viewportConfig]
+  );
+  const activeViewport = state.viewport && browserViewportConfigsEqual(state.viewport.config, viewportConfig)
+    ? state.viewport
+    : fallbackPlan
+      ? {
+          config: viewportConfig,
+          scale: fallbackPlan.scale,
+          viewportWidth: fallbackPlan.viewportWidth,
+          viewportHeight: fallbackPlan.viewportHeight,
+          frameWidth: fallbackPlan.frameWidth,
+          offsetX: fallbackPlan.offsetX,
+          letterboxed: fallbackPlan.letterboxed,
+          useMobileUa: fallbackPlan.useMobileUa,
+          overflowDetected: fallbackPlan.overflowDetected
+        }
+      : undefined;
 
   const error = localError ?? state.error;
   const pendingDownloads = state.pendingDownloads ?? [];
   const pending = pendingDownloads[0];
   const notice = state.downloadNotice && state.downloadNotice.at !== hiddenNoticeAt ? state.downloadNotice : undefined;
   const secondsLeft = pending ? Math.max(0, Math.ceil((pending.deadlineAt - Date.now()) / 1000)) : 0;
-  const showDeviceFrame = device !== "responsive" && layout !== undefined && layout.offsetX > 0;
+  const showDeviceFrame = Boolean(activeViewport?.letterboxed && availableRect);
+  const currentOrigin = browserOriginKey(state.url);
   return (
     <div className="browser-preview">
       {/* 横幅统一收进一个容器：grid 的行定义只需认容器，多条横幅（AI 操作中 /
@@ -450,7 +544,17 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
         <button type="button" title="后退" aria-label="后退" disabled={!state.canGoBack} onClick={() => void send({ type: "back" })}><ArrowLeft size={15} /></button>
         <button type="button" title="前进" aria-label="前进" disabled={!state.canGoForward} onClick={() => void send({ type: "forward" })}><ArrowRight size={15} /></button>
         <button type="button" title={state.loading ? "停止加载" : "刷新"} aria-label={state.loading ? "停止加载" : "刷新"} disabled={!state.attached} onClick={() => void send({ type: state.loading ? "stop" : "reload" })}>{state.loading ? <X size={15} /> : <RefreshCw size={15} />}</button>
-        <PreviewDeviceMenu device={device} fit={fit} scalePercent={(layout?.scale ?? 1) * 100} onDeviceChange={changeDevice} onFitChange={changeFit} onMenuOpenChange={setDeviceMenuOpen} />
+        <BrowserViewportMenu
+          config={viewportConfig}
+          defaultConfig={defaultViewport}
+          scale={activeViewport?.scale ?? 1}
+          siteOrigin={currentOrigin}
+          siteMatched={siteMatched}
+          onChange={updateViewport}
+          onResetSite={resetSiteViewport}
+          onSetAsDefault={saveViewportAsDefault}
+          onMenuOpenChange={setDeviceMenuOpen}
+        />
         <label className="browser-address"><Globe2 size={14} /><input ref={addressInputRef} value={address} aria-label="浏览器地址" placeholder="输入网址，或用 browser_navigate 让 AI 打开页面" spellCheck={false} onFocus={() => { addressFocusedRef.current = true; }} onBlur={() => { addressFocusedRef.current = false; }} onChange={(event) => setAddress(event.target.value)} /></label>
         <BrowserBookmarksMenu currentUrl={state.url} currentTitle={state.title} onNavigate={(url) => void navigateTo(url)} onMenuOpenChange={setBookmarksMenuOpen} />
         <BrowserDownloadMenu prefs={state.downloadPrefs} onSetPrefs={setDownloadPrefs} onMenuOpenChange={toggleDownloadMenu} />
@@ -467,7 +571,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
       <div className={`browser-preview-viewport${showDeviceFrame ? " letterboxed" : ""}`} ref={viewportRef}>
           {suspended && state.attached && !error && <div className="browser-preview-empty"><LoaderCircle className="spinning" size={24} /><strong>浏览器预览已临时暂停</strong></div>}
         {!state.attached && <div className={`browser-preview-empty${error ? " error" : ""}`}>{state.loading ? <LoaderCircle className="spinning" size={24} /> : <Globe2 size={28} />}<strong>{error ?? "新标签页"}</strong></div>}
-        {showDeviceFrame && nativeLayout && <div className="browser-device-frame" style={{ left: nativeLayout.offsetX, top: nativeLayout.offsetY, width: nativeLayout.frameWidth, height: nativeLayout.frameHeight }} aria-hidden="true" />}
+        {showDeviceFrame && activeViewport && availableRect && <div className="browser-device-frame" style={{ left: activeViewport.offsetX, top: menuOcclusionTop, width: activeViewport.frameWidth, height: availableRect.height }} aria-hidden="true" />}
       </div>
     </div>
   );

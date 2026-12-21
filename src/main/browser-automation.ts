@@ -2911,9 +2911,11 @@ export class BrowserAutomationController {
         });
       }
       // 真实鼠标事件派发：先 mouseMoved 让页面 hover 态就位（与 click 同口径）。
-      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+      // 开启设备仿真缩放时，CDP Input.dispatchMouseEvent 需按仿真 scale 换算视觉坐标。
+      const pt = this.cdpMouseCoords(tabId, x, y);
+      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
       if (action.kind === "click") {
         return { ok: true, data: { kind: "jevAct", description: located.description ?? `#${nodeId}` } };
       }
@@ -3056,9 +3058,10 @@ export class BrowserAutomationController {
       });
       const x = located.x ?? 0;
       const y = located.y ?? 0;
-      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+      const pt = this.cdpMouseCoords(tabId, x, y);
+      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
+      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+      await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
       return { ok: true, data: { kind: "click", description: located.description ?? targetLabel } };
     } finally {
       this.preview.setAutomating(tabId, undefined);
@@ -3092,8 +3095,9 @@ export class BrowserAutomationController {
         const x = located.x ?? 0;
         const y = located.y ?? 0;
         if (x > 0 || y > 0) {
-          await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
-          await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
+          const pt = this.cdpMouseCoords(tabId, x, y);
+          await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+          await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
         }
         await this.selectAllAndClearViaKeyboard(contents);
       }
@@ -3108,6 +3112,13 @@ export class BrowserAutomationController {
     } finally {
       this.preview.setAutomating(tabId, undefined);
     }
+  }
+
+  /** 依据当前标签页的设备仿真缩放比，将 CSS 视口坐标换算为 CDP 鼠标事件坐标。 */
+  private cdpMouseCoords(tabId: string, cssX: number, cssY: number): { x: number; y: number } {
+    const scale = this.preview.inputScaleFor?.(tabId) ?? 1;
+    if (!Number.isFinite(scale) || Math.abs(scale - 1) < 0.002) return { x: cssX, y: cssY };
+    return { x: Math.round(cssX * scale), y: Math.round(cssY * scale) };
   }
 
   private async press(tabId: string, contents: WebContents, key: string): Promise<BrowserAutomationResult> {

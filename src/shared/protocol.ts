@@ -24,6 +24,8 @@ export type { MemoryDuplicateGroup, MemoryHealth, MemoryHealthIssue, MemoryHealt
 import type { ThemeImportOutcome } from "./theme-assets.js";
 import type { SshTriageCommand, SshTriageCommandResult } from "./ssh-triage.js";
 import type { SshBatchCommand, SshBatchCommandResult, SshBatchDetail, SshBatchSummary } from "./ssh-batch.js";
+import type { BrowserViewportConfig, BrowserViewportPresetId, BrowserViewportState } from "./browser-viewport.js";
+export type { BrowserViewportConfig, BrowserViewportPresetId, BrowserViewportState } from "./browser-viewport.js";
 import type { SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSource } from "./skill-store.js";
 export type { SkillStoreCategory, SkillStoreCommand, SkillStoreDetail, SkillStoreFile, SkillStoreInstallOutcome, SkillStoreInstallSummary, SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSkill, SkillStoreSort, SkillStoreSource, SkillStoreUninstallOutcome, SkillStoreVersion } from "./skill-store.js";
 import type { IntranetUpdateCommand, IntranetUpdateNotice, IntranetUpdateSettings, IntranetUpdateState, RuntimePackRuntimeBridge } from "./intranet-update.js";
@@ -1483,9 +1485,11 @@ export interface BrowserPreviewState {
   backgroundOwned?: boolean;
   /** 该标签页当前是否正托管在隐藏后台宿主中（false/缺省表示在主窗口前台或未挂载）。 */
   background?: boolean;
-  /** 页面实测内容尺寸（scrollWidth/Height，主进程 executeJavaScript 量测后推送）；缺省=未量测。 */
+  /** 页面实测内容尺寸（旧字段保留向后兼容；浏览器视口真值统一由 viewport 承载）。 */
   contentWidth?: number;
   contentHeight?: number;
+  /** 浏览器视口与设备仿真生效状态（主进程单一真值源）。 */
+  viewport?: BrowserViewportState;
   /**
    * 作品「运行」的一次性导航目标（tab-meta 命令写入，随状态推送）。渲染端只
    * 消费一次（sessionStorage 标记）——切标签/折叠面板回来不重复导航，也不会
@@ -1551,8 +1555,10 @@ export type BrowserPreviewCommand =
   | { type: "stop"; tabId?: string }
   | { type: "open-external"; tabId?: string }
   | { type: "close"; tabId?: string }
-  /** 设备视口缩放（适应窗口）：页面 CSS 视口 = bounds 宽 / factor，1 = 原始尺寸。 */
+  /** 设备视口缩放（旧协议兼容入口；新调用请走 viewport 命令）。 */
   | { type: "zoom"; tabId?: string; factor: number }
+  /** 浏览器视口与设备仿真配置（主进程单一真值源，按标签页隔离）。 */
+  | { type: "viewport"; tabId?: string; config: Partial<BrowserViewportConfig>; reloadOnUaChange?: boolean }
   /** 手动元素选择模式：开启后用户点击页面元素会被捕获并推送给渲染端。 */
   | { type: "pick-mode"; tabId?: string; enabled: boolean }
   /** 页面就地选区输入的发送结果；只回已存在的标签页。 */

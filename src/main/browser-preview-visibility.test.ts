@@ -37,11 +37,19 @@ const hoisted = vi.hoisted(() => {
   class FakeWebContents {
     destroyed = false;
     url = "";
+    userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) DesktopTest/1.0";
+    zoomFactor = 1;
     session = { setPermissionCheckHandler: vi.fn(), setPermissionRequestHandler: vi.fn(), on: vi.fn(), removeListener: vi.fn() };
     private readonly listeners = new Map<string, Array<(...args: unknown[]) => void>>();
     setWindowOpenHandler = vi.fn();
     send = vi.fn();
-    setZoomFactor = vi.fn();
+    setZoomFactor = vi.fn((factor: number) => { this.zoomFactor = factor; });
+    getZoomFactor = vi.fn(() => this.zoomFactor);
+    enableDeviceEmulation = vi.fn();
+    disableDeviceEmulation = vi.fn();
+    getUserAgent = vi.fn(() => this.userAgent);
+    setUserAgent = vi.fn((ua: string) => { this.userAgent = ua; });
+    reload = vi.fn();
     executeJavaScript = vi.fn(async () => [0, 0]);
     navigationHistory = { canGoBack: () => false, canGoForward: () => false };
     on = vi.fn((channel: string, listener: (...args: unknown[]) => void) => {
@@ -343,6 +351,176 @@ describe("preview tab visibility contract", () => {
     const host = hoisted.bgHosts[0]!;
     await controller.handle({ type: "close", tabId: "bg-only" });
     expect(host.destroy).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+});
+
+describe("browser viewport & emulation controller", () => {
+  it("未知标签发 viewport 不创建视图，但记忆配置并在 visible 后生效", async () => {
+    const controller = makeController();
+    await controller.handle({ type: "viewport", tabId: "pre-cfg", config: { preset: "desktop-compact", fit: true } });
+    expect(controller.tabIds()).toEqual([]);
+    expect(hoisted.views).toHaveLength(0);
+
+    await controller.handle({ type: "bounds", tabId: "pre-cfg", bounds: RECT });
+    const state = await controller.handle({ type: "visible", tabId: "pre-cfg", visible: true });
+    const view = hoisted.views[0]!;
+    expect(state.viewport?.config.preset).toBe("desktop-compact");
+    expect(state.viewport?.scale).toBeCloseTo(480 / 1280);
+    expect(view.webContents.enableDeviceEmulation).toHaveBeenCalledWith(expect.objectContaining({
+      screenPosition: "desktop",
+      viewSize: expect.objectContaining({ width: 1280 }),
+      scale: 480 / 1280
+    }));
+    expect(controller.inputScaleFor("pre-cfg")).toBeCloseTo(480 / 1280);
+    controller.dispose();
+  });
+
+  it("防自锁回归：宽屏桌面 1440 触发仿真后测得 scrollWidth===clientWidth，切回自适应立即退出仿真", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = makeController();
+      await controller.handle({ type: "bounds", tabId: "t-lock", bounds: RECT });
+      await controller.handle({ type: "visible", tabId: "t-lock", visible: true });
+      await controller.handle({ type: "navigate", tabId: "t-lock", url: "https://example.com/" });
+      const wc = hoisted.views[0]!.webContents;
+      // 仿真 1440 宽时，正常页面的 clientWidth 和 scrollWidth 均为 1440（未额外溢出）。
+      wc.executeJavaScript.mockResolvedValue([1440, 1440]);
+
+      const desktopState = await controller.handle({ type: "viewport", tabId: "t-lock", config: { preset: "desktop", fit: true } });
+      expect(desktopState.viewport?.scale).toBeCloseTo(480 / 1440);
+      await vi.advanceTimersByTimeAsync(350);
+
+      // 切回自适应：旧版本会把 1440 当成内容宽永久锁死在 33%；新架构必须立刻解除仿真恢复 100%。
+      const responsiveState = await controller.handle({ type: "viewport", tabId: "t-lock", config: { preset: "responsive", fit: true } });
+      expect(responsiveState.viewport?.scale).toBe(1);
+      expect(responsiveState.viewport?.viewportWidth).toBe(480);
+      expect(wc.disableDeviceEmulation).toHaveBeenCalledTimes(1);
+      expect(controller.inputScaleFor("t-lock")).toBe(1);
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("真实水平溢出自动缩放，页内跳转 / SPA 路由 / 刷新时清空旧溢出量测", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = makeController();
+      await controller.handle({ type: "bounds", tabId: "t-ovf", bounds: RECT });
+      await controller.handle({ type: "visible", tabId: "t-ovf", visible: true });
+      await controller.handle({ type: "navigate", tabId: "t-ovf", url: "https://example.com/wide" });
+      const wc = hoisted.views[0]!.webContents;
+      // 页面在 480px 视口中真实溢出到 1200px
+      wc.executeJavaScript.mockResolvedValue([480, 1200]);
+      wc.emit("did-stop-loading");
+      await vi.advanceTimersByTimeAsync(300);
+
+      expect(controller.snapshot("t-ovf").viewport?.overflowDetected).toBe(true);
+      expect(controller.snapshot("t-ovf").viewport?.scale).toBeCloseTo(480 / 1200);
+
+      // 点击站内链接跳转到正常页面（did-navigate）：必须清空旧溢出，恢复 1:1
+      wc.executeJavaScript.mockResolvedValue([480, 480]);
+      wc.url = "https://example.com/normal";
+      wc.emit("did-navigate", {}, "https://example.com/normal");
+      expect(controller.snapshot("t-ovf").viewport?.scale).toBe(1);
+      expect(controller.snapshot("t-ovf").viewport?.overflowDetected).toBe(false);
+
+      // 再次触发溢出，验证 SPA 路由（did-navigate-in-page）也会清空旧溢出
+      wc.executeJavaScript.mockResolvedValue([480, 960]);
+      wc.emit("did-stop-loading");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(controller.snapshot("t-ovf").viewport?.scale).toBeCloseTo(0.5);
+
+      wc.executeJavaScript.mockResolvedValue([480, 480]);
+      wc.emit("did-navigate-in-page", {}, "https://example.com/normal#tab2");
+      expect(controller.snapshot("t-ovf").viewport?.scale).toBe(1);
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("手机模式启用 mobile 仿真与移动版 UA 并在已加载页面自动刷新，切回桌面还原默认 UA", async () => {
+    const controller = makeController();
+    const wideRect = { x: 100, y: 60, width: 600, height: 720 };
+    await controller.handle({ type: "bounds", tabId: "t-mob", bounds: wideRect });
+    await controller.handle({ type: "visible", tabId: "t-mob", visible: true });
+    await controller.handle({ type: "navigate", tabId: "t-mob", url: "https://example.com/" });
+    const view = hoisted.views[0]!;
+    const wc = view.webContents;
+    const defaultUa = wc.userAgent;
+
+    const phoneState = await controller.handle({ type: "viewport", tabId: "t-mob", config: { preset: "phone", fit: true } });
+    expect(phoneState.viewport?.useMobileUa).toBe(true);
+    expect(phoneState.viewport?.letterboxed).toBe(true);
+    expect(view.bounds).toEqual({ x: 100 + 105, y: 60, width: 390, height: 720 });
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledWith(expect.objectContaining({
+      screenPosition: "mobile",
+      deviceScaleFactor: 2,
+      viewSize: { width: 390, height: 720 },
+      scale: 1
+    }));
+    expect(wc.setUserAgent).toHaveBeenCalledWith(expect.stringContaining("iPhone"));
+    expect(wc.reload).toHaveBeenCalledTimes(1);
+
+    // 跨文档导航（dom-ready）自动重套仿真（Electron 43 导航会重置仿真）
+    wc.enableDeviceEmulation.mockClear();
+    wc.emit("dom-ready");
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledTimes(1);
+
+    // 切回自适应：还原原始桌面 UA 并自动刷新
+    await controller.handle({ type: "viewport", tabId: "t-mob", config: { preset: "responsive", fit: true } });
+    expect(wc.userAgent).toBe(defaultUa);
+    expect(wc.disableDeviceEmulation).toHaveBeenCalled();
+    expect(wc.reload).toHaveBeenCalledTimes(2);
+    controller.dispose();
+  });
+
+  it("后台托管暂停前台仿真避免污染自动化 1280×800，拉回前台围观后自动恢复", async () => {
+    const controller = makeController();
+    controller.ensureTab("bg-vp", { background: true });
+    const view = hoisted.views[0]!;
+    const wc = view.webContents;
+
+    // 拉到前台围观并切「标准桌面 1280」
+    await controller.handle({ type: "bounds", tabId: "bg-vp", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "bg-vp", visible: true });
+    await controller.handle({ type: "viewport", tabId: "bg-vp", config: { preset: "desktop-compact", fit: true } });
+    expect(controller.inputScaleFor("bg-vp")).toBeCloseTo(480 / 1280);
+    expect(wc.enableDeviceEmulation).toHaveBeenCalled();
+
+    // 放回后台：必须暂停仿真、恢复 1280×800 原生矩形，inputScale 回到 1
+    await controller.handle({ type: "visible", tabId: "bg-vp", visible: false });
+    expect(wc.disableDeviceEmulation).toHaveBeenCalledTimes(1);
+    expect(view.bounds).toEqual({ x: 0, y: 0, width: 1280, height: 800 });
+    expect(controller.inputScaleFor("bg-vp")).toBe(1);
+
+    // 再次拉到前台：自动恢复「标准桌面 1280」仿真
+    wc.enableDeviceEmulation.mockClear();
+    await controller.handle({ type: "visible", tabId: "bg-vp", visible: true });
+    expect(wc.enableDeviceEmulation).toHaveBeenCalledTimes(1);
+    expect(controller.inputScaleFor("bg-vp")).toBeCloseTo(480 / 1280);
+    controller.dispose();
+  });
+
+  it("休眠复活后保留原视口配置并自动重套到重建的视图上", async () => {
+    const controller = makeController();
+    await controller.handle({ type: "bounds", tabId: "t-hib", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "t-hib", visible: true });
+    await controller.handle({ type: "viewport", tabId: "t-hib", config: { preset: "desktop-compact", fit: true } });
+    landOnPage(hoisted.views[0]!);
+    await controller.handle({ type: "visible", tabId: "t-hib", visible: false });
+    expect(controller.hibernateTab("t-hib")).toBe(true);
+
+    // 用户重新切回该标签：重建视图并自动应用之前配置的「标准桌面 1280」
+    await controller.handle({ type: "bounds", tabId: "t-hib", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "t-hib", visible: true });
+    const revived = hoisted.views[1]!;
+    expect(revived.webContents.enableDeviceEmulation).toHaveBeenCalledWith(expect.objectContaining({
+      screenPosition: "desktop",
+      viewSize: expect.objectContaining({ width: 1280 })
+    }));
     controller.dispose();
   });
 });

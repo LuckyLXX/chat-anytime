@@ -1,4 +1,16 @@
 import { describe, expect, it } from "vitest";
+import {
+  browserOriginKey,
+  computeBrowserViewportPlan,
+  stepBrowserZoom
+} from "../../../shared/browser-viewport";
+import {
+  clearSiteBrowserViewport,
+  resolveBrowserViewportForUrl,
+  saveDefaultBrowserViewport,
+  saveSiteBrowserViewport,
+  storedDefaultBrowserViewport
+} from "./browser-viewport-prefs";
 import { layoutDeviceFrame, previewDevicePreset } from "./preview-device";
 
 describe("previewDevicePreset", () => {
@@ -86,5 +98,172 @@ describe("layoutDeviceFrame", () => {
   it("实测内容不宽于容器时布局不变（scale=1）", () => {
     const layout = layoutDeviceFrame({ width: 900, height: 800 }, "responsive", { fit: true, clampWidth: true, contentWidth: 900 });
     expect(layout).toMatchObject({ frameWidth: 900, frameHeight: 800, contentWidth: 900, contentHeight: 800, scale: 1, offsetX: 0 });
+  });
+});
+
+function createMemoryStorage(initial: Record<string, string> = {}): Storage {
+  const map = new Map(Object.entries(initial));
+  return {
+    get length() { return map.size; },
+    clear: () => map.clear(),
+    getItem: (key: string) => map.get(key) ?? null,
+    key: (index: number) => [...map.keys()][index] ?? null,
+    removeItem: (key: string) => { map.delete(key); },
+    setItem: (key: string, value: string) => { map.set(key, value); }
+  };
+}
+
+describe("computeBrowserViewportPlan", () => {
+  it("自适应默认 1:1 不启用仿真，无溢出时原生贴合容器", () => {
+    const plan = computeBrowserViewportPlan({ width: 520, height: 700 }, { preset: "responsive", fit: true, manualZoom: 1 });
+    expect(plan).toMatchObject({
+      frameWidth: 520,
+      frameHeight: 700,
+      viewportWidth: 520,
+      viewportHeight: 700,
+      scale: 1,
+      emulate: false,
+      useMobileUa: false,
+      inputScale: 1,
+      letterboxed: false,
+      overflowDetected: false
+    });
+  });
+
+  it("自适应 + 真实水平溢出时启用桌面仿真缩小，且封顶 3840、下限 0.25", () => {
+    const fit1200 = computeBrowserViewportPlan({ width: 480, height: 700 }, { preset: "responsive", fit: true, manualZoom: 1 }, 1200);
+    expect(fit1200.emulate).toBe(true);
+    expect(fit1200.scale).toBeCloseTo(0.4);
+    expect(fit1200.viewportWidth).toBe(1200);
+    expect(fit1200.viewportHeight).toBe(1750);
+    expect(fit1200.inputScale).toBeCloseTo(0.4);
+    expect(fit1200.overflowDetected).toBe(true);
+    expect(fit1200.emulation?.screenPosition).toBe("desktop");
+
+    // 极端超宽页面触底 MIN_FIT_SCALE=0.25，并保证 viewSize.width * scale <= frameWidth 不裁切
+    const extreme = computeBrowserViewportPlan({ width: 400, height: 700 }, { preset: "responsive", fit: true, manualZoom: 1 }, 99999);
+    expect(extreme.scale).toBe(0.25);
+    expect(extreme.viewportWidth).toBe(1600);
+    expect(Math.round(extreme.viewportWidth * extreme.scale)).toBeLessThanOrEqual(extreme.frameWidth);
+  });
+
+  it("标准桌面 1280 与宽屏桌面 1440：窄栏缩小仿真、宽栏居中原生展示", () => {
+    const narrow = computeBrowserViewportPlan({ width: 512, height: 700 }, { preset: "desktop-compact", fit: true, manualZoom: 1 });
+    expect(narrow.emulate).toBe(true);
+    expect(narrow.scale).toBeCloseTo(0.4);
+    expect(narrow.viewportWidth).toBe(1280);
+    expect(narrow.frameWidth).toBe(512);
+    expect(narrow.offsetX).toBe(0);
+    expect(narrow.emulation?.viewSize.width).toBe(1280);
+
+    const wide = computeBrowserViewportPlan({ width: 1600, height: 900 }, { preset: "desktop-compact", fit: true, manualZoom: 1 });
+    expect(wide.emulate).toBe(false);
+    expect(wide.scale).toBe(1);
+    expect(wide.frameWidth).toBe(1280);
+    expect(wide.offsetX).toBe(160);
+    expect(wide.letterboxed).toBe(true);
+  });
+
+  it("手机 390 与平板 768 启用 mobile 仿真；手机默认开移动 UA、平板默认关且可手动开", () => {
+    const phone = computeBrowserViewportPlan({ width: 600, height: 800 }, { preset: "phone", fit: true, manualZoom: 1 });
+    expect(phone.emulate).toBe(true);
+    expect(phone.emulation?.screenPosition).toBe("mobile");
+    expect(phone.emulation?.deviceScaleFactor).toBe(2);
+    expect(phone.frameWidth).toBe(390);
+    expect(phone.offsetX).toBe(105);
+    expect(phone.letterboxed).toBe(true);
+    expect(phone.useMobileUa).toBe(true);
+    expect(phone.inputScale).toBe(1);
+
+    const tabletNarrow = computeBrowserViewportPlan({ width: 480, height: 700 }, { preset: "tablet", fit: true, manualZoom: 1 });
+    expect(tabletNarrow.emulate).toBe(true);
+    expect(tabletNarrow.emulation?.screenPosition).toBe("mobile");
+    expect(tabletNarrow.scale).toBeCloseTo(480 / 768);
+    expect(tabletNarrow.inputScale).toBeCloseTo(480 / 768);
+    expect(tabletNarrow.useMobileUa).toBe(false);
+
+    const tabletMobileUa = computeBrowserViewportPlan({ width: 480, height: 700 }, { preset: "tablet", fit: true, manualZoom: 1, mobileUa: true });
+    expect(tabletMobileUa.useMobileUa).toBe(true);
+  });
+
+  it("手动缩放模式：缩小兼顾字号清晰与原生横滚，放大支持单标签隔离", () => {
+    // 500px 侧边栏里对 1280 桌面手动调 75% → 视口 667px（667*0.75=500），保留横向滚动绝不截断
+    const manual75 = computeBrowserViewportPlan({ width: 500, height: 700 }, { preset: "desktop-compact", fit: false, manualZoom: 0.75 });
+    expect(manual75.emulate).toBe(true);
+    expect(manual75.scale).toBe(0.75);
+    expect(manual75.frameWidth).toBe(500);
+    expect(manual75.viewportWidth).toBe(667);
+    expect(manual75.inputScale).toBe(0.75);
+
+    const zoomIn125 = computeBrowserViewportPlan({ width: 500, height: 700 }, { preset: "responsive", fit: false, manualZoom: 1.25 });
+    expect(zoomIn125.emulate).toBe(true);
+    expect(zoomIn125.scale).toBe(1.25);
+    expect(zoomIn125.viewportWidth).toBe(400);
+    expect(zoomIn125.viewportHeight).toBe(560);
+
+    // 100% 原始比例不启用多余仿真
+    const actual100 = computeBrowserViewportPlan({ width: 500, height: 700 }, { preset: "desktop-compact", fit: false, manualZoom: 1 });
+    expect(actual100.emulate).toBe(false);
+    expect(actual100.scale).toBe(1);
+    expect(actual100.viewportWidth).toBe(500);
+  });
+
+  it("stepBrowserZoom 与 browserOriginKey 正确处理阶梯与协议过滤", () => {
+    expect(stepBrowserZoom(1, "out")).toBe(0.85);
+    expect(stepBrowserZoom(1, "in")).toBe(1.15);
+    expect(stepBrowserZoom(0.4, "in")).toBe(0.5);
+    expect(stepBrowserZoom(0.35, "out")).toBe(0.35);
+
+    expect(browserOriginKey("https://OA.Corp.com:8443/home?a=1")).toBe("https://oa.corp.com:8443");
+    expect(browserOriginKey("http://127.0.0.1:3000/app")).toBe("http://127.0.0.1:3000");
+    expect(browserOriginKey("about:blank")).toBeUndefined();
+    expect(browserOriginKey("file:///C:/index.html")).toBeUndefined();
+  });
+});
+
+describe("browser viewport preferences", () => {
+  it("首次升级时兼容迁移旧 preview-device / preview-fit 存储键", () => {
+    const storage = createMemoryStorage({
+      "pidesktop.preview-device": "desktop",
+      "pidesktop.preview-fit": "0"
+    });
+    expect(storedDefaultBrowserViewport(storage)).toEqual({
+      preset: "desktop",
+      fit: false,
+      manualZoom: 1
+    });
+  });
+
+  it("按域名记住专属视口，与全局默认一致时自动清理冗余覆盖", () => {
+    const storage = createMemoryStorage();
+    expect(resolveBrowserViewportForUrl("https://oa.example.com/inbox", storage)).toMatchObject({
+      siteMatched: false,
+      config: { preset: "responsive", fit: true, manualZoom: 1 }
+    });
+
+    // 为老 OA 记住「标准桌面 1280」
+    expect(saveSiteBrowserViewport("https://oa.example.com/inbox", { preset: "desktop-compact", fit: true, manualZoom: 1 }, storage)).toBe(true);
+    expect(resolveBrowserViewportForUrl("https://oa.example.com/settings", storage)).toMatchObject({
+      siteMatched: true,
+      origin: "https://oa.example.com",
+      config: { preset: "desktop-compact", fit: true, manualZoom: 1 }
+    });
+    // 其他站点不受影响
+    expect(resolveBrowserViewportForUrl("https://docs.example.com/", storage).siteMatched).toBe(false);
+
+    // 改回与默认一致 → 自动删除该站点的冗余覆盖
+    expect(saveSiteBrowserViewport("https://oa.example.com/inbox", { preset: "responsive", fit: true, manualZoom: 1 }, storage)).toBe(false);
+    expect(resolveBrowserViewportForUrl("https://oa.example.com/inbox", storage).siteMatched).toBe(false);
+
+    // 非 HTTP(S) 页面不写入域名记忆
+    expect(saveSiteBrowserViewport("about:blank", { preset: "phone", fit: true, manualZoom: 1, mobileUa: true }, storage)).toBe(false);
+
+    // 显式清空与全局默认持久化
+    saveSiteBrowserViewport("https://m.example.com/", { preset: "phone", fit: true, manualZoom: 1, mobileUa: true }, storage);
+    clearSiteBrowserViewport("https://m.example.com/a", storage);
+    expect(resolveBrowserViewportForUrl("https://m.example.com/b", storage).siteMatched).toBe(false);
+
+    saveDefaultBrowserViewport({ preset: "desktop-compact", fit: true, manualZoom: 1 }, storage);
+    expect(storedDefaultBrowserViewport(storage)).toEqual({ preset: "desktop-compact", fit: true, manualZoom: 1 });
   });
 });

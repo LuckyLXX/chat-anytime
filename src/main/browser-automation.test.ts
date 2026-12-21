@@ -1353,7 +1353,7 @@ describe("input guard removal (T2 regression)", () => {
    * 其余 CDP 方法只记名字并返回空结果。签名用真实的 elementSignature 生成，
    * 所以走的是真链路（verifyRef 是同一份逻辑）。
    */
-  const makeRecorder = (): RecorderHarness => {
+  const makeRecorder = (inputScale = 1): RecorderHarness => {
     const preview = makeFakePreview(["default"]) as FakePreview & BrowserPreviewController;
     const methods: string[] = [];
     const mouseEvents: Array<Record<string, unknown>> = [];
@@ -1384,6 +1384,7 @@ describe("input guard removal (T2 regression)", () => {
       }
     };
     (preview as unknown as { webContentsFor: (id: string) => unknown }).webContentsFor = () => contents;
+    (preview as unknown as { inputScaleFor: (id: string) => number }).inputScaleFor = () => inputScale;
     const controller = new BrowserAutomationController(preview);
     controllers.push(controller);
     return { controller, methods, mouseEvents, keyEvents };
@@ -1413,6 +1414,18 @@ describe("input guard removal (T2 regression)", () => {
     for (const event of harness.mouseEvents) {
       expect(event.x).toBe(10);
       expect(event.y).toBe(20);
+    }
+  });
+
+  it("scales CDP mouse coordinates by preview.inputScaleFor under device emulation", async () => {
+    const harness = makeRecorder(0.5);
+    await harness.controller.handle("s1", { op: "snapshot" });
+    const result = await harness.controller.handle("s1", { op: "click", ref: "@e1" });
+    expect(result.ok).toBe(true);
+    expect(harness.mouseEvents.map((event) => event.type)).toEqual(["mouseMoved", "mousePressed", "mouseReleased"]);
+    for (const event of harness.mouseEvents) {
+      expect(event.x).toBe(5);
+      expect(event.y).toBe(10);
     }
   });
 });
