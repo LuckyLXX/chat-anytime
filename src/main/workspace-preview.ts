@@ -319,84 +319,654 @@ export function isArtifactProducingTool(toolName: string): boolean {
   return !nonProducingToolPrefixes.some((prefix) => toolName.startsWith(prefix));
 }
 
-/** 工具结果文本中可识别为“交付产物”的文件扩展名（图片优先，含常见交付格式）。 */
-const artifactExtensions = new Set([
+/**
+ * 资产型交付扩展名（被动文件系统监听 / 目录扫描用）：
+ * 聚焦图像、PDF、Office、演示/图表、音视频、压缩包、Markdown/HTML/CSV/3D/字体等
+ * 真实产物，故意排除 .json/.txt/.xml/.yaml/.js/.ts 等易被测试/构建/配置工具高频
+ * 触碰的工程文本文件（这些仍由显式命令参数与标准输出扫描识别）。
+ */
+export const passiveWatchArtifactExtensions = new Set([
   ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".ico", ".svg",
-  ".pdf", ".zip", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".md", ".markdown",
-  ".mp4", ".mov", ".mp3", ".wav", ".json", ".html", ".htm", ".csv", ".tsv", ".txt"
+  ".tif", ".tiff", ".heic", ".psd", ".ai", ".eps",
+  ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+  ".csv", ".tsv", ".md", ".markdown", ".mdx", ".html", ".htm",
+  ".epub", ".rtf", ".odt", ".ods", ".odp", ".tex",
+  ".drawio", ".excalidraw", ".mmd", ".puml",
+  ".zip", ".tar", ".gz", ".tgz", ".7z", ".rar",
+  ".mp4", ".m4v", ".webm", ".ogv", ".mov", ".avi", ".mkv",
+  ".mp3", ".m4a", ".aac", ".wav", ".ogg", ".oga", ".flac", ".opus",
+  ".geojson", ".ics",
+  ".glb", ".gltf", ".obj", ".stl", ".fbx", ".usdz",
+  ".ttf", ".otf", ".woff", ".woff2"
 ]);
 
-const artifactTokenPattern = /(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[^\s"'`<>\[\](){}|;，。；：、！？【】“”‘’*]+\.(?:png|jpe?g|webp|gif|bmp|avif|ico|svg|pdf|zip|docx?|xlsx?|pptx?|md|markdown|mp4|mov|mp3|wav|json|html?|csv|tsv|txt)(?![A-Za-z0-9])/giu;
+/** 工具命令/结果文本中可识别为“交付产物”的文件扩展名（含 JSON/XML/YAML/TXT 等显式产出）。 */
+const artifactExtensions = new Set([
+  ...passiveWatchArtifactExtensions,
+  ".json", ".jsonl", ".xml", ".yaml", ".yml", ".toml", ".sql", ".txt"
+]);
+
+/** 无论何种来源都绝不当作交付产物的工程依赖/版本控制/缓存目录。 */
+const hardIgnoredArtifactSegments = new Set([
+  "node_modules", ".git", ".svn", ".hg", ".next", ".nuxt", ".cache", ".turbo",
+  ".vite", ".parcel-cache", "__pycache__", ".pytest_cache", ".mypy_cache",
+  ".ruff_cache", ".venv", "venv", ".tox", ".gradle", ".DS_Store", "Thumbs.db"
+]);
+
+/** 被动监听与未显式点名目录扫描时的忽略目录：过滤构建产物目录与运行期内部目录，防 npm run build 等误报。 */
+const passiveWatchIgnoredSegments = new Set([
+  ...hardIgnoredArtifactSegments,
+  "dist", "out", "build", "coverage", "target", ".pidesktop",
+  "playwright-report", "test-results", ".idea", ".vscode"
+]);
+
+const PASSIVE_TEMP_SUFFIXES = [".tmp", ".temp", ".part", ".crdownload", ".swp", ".bak", ".pyc", ".pyo", ".map", ".tsbuildinfo", ".log", ".lock"];
+
+/** 判断路径是否属于「被动监听 / 目录扫描」可认领的交付资产（自动排除构建/缓存/隐藏/临时文件）。 */
+export function isPassiveWatchArtifactPath(relativePath: string, allowedRoots?: ReadonlySet<string>): boolean {
+  const normalized = relativePath.replaceAll("\\", "/").replace(/^\.\//u, "");
+  if (!normalized) return false;
+  const segments = normalized.split("/");
+  const fileName = segments.at(-1) ?? "";
+  if (!fileName || fileName.startsWith("~$") || fileName.startsWith(".")) return false;
+  const lowerName = fileName.toLowerCase();
+  if (PASSIVE_TEMP_SUFFIXES.some((suffix) => lowerName.endsWith(suffix))) return false;
+  if (segments.some((segment) => hardIgnoredArtifactSegments.has(segment))) return false;
+  const inAllowedRoot = allowedRoots && allowedRoots.size > 0
+    ? [...allowedRoots].some((dir) => normalized.toLowerCase().startsWith(`${dir.toLowerCase()}/`))
+    : false;
+  if (!inAllowedRoot) {
+    if (segments.some((segment) => passiveWatchIgnoredSegments.has(segment) || segment.startsWith("."))) return false;
+  } else {
+    if (segments.some((segment) => segment.startsWith("."))) return false;
+  }
+  return isDrawioFileName(fileName) || passiveWatchArtifactExtensions.has(extname(fileName).toLowerCase());
+}
+
+const artifactExtensionPattern = [...artifactExtensions]
+  .map((ext) => ext.slice(1))
+  .sort((a, b) => b.length - a.length)
+  .join("|");
+
+const ANSI_ESCAPE_PATTERN = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/gu;
+
+/** 去除终端 ANSI 颜色/超链接转义序列，避免 `\x1b[32mreport.pdf\x1b[0m` 把 `32m` 粘到路径前。 */
+function stripAnsiEscapes(text: string): string {
+  return text.includes("\x1b") ? text.replace(ANSI_ESCAPE_PATTERN, "") : text;
+}
+
+/** 还原 Python `json.dumps` 默认产生的 `\uXXXX` 与双反斜杠 Windows 路径。 */
+function decodeJsonEscapedPath(raw: string): string {
+  let value = raw;
+  if (value.includes("\\u")) {
+    value = value.replace(/\\u([0-9a-fA-F]{4})/gu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+  }
+  if (value.includes("\\\\")) {
+    value = value.replace(/\\{2,}/gu, "\\");
+  }
+  return value;
+}
+
+/** 把 `file:///D:/a/b%20c.pdf` 解码为本地路径；非 file URI 原样返回。 */
+function normalizeFileUri(raw: string): string {
+  if (!/^file:\/\//iu.test(raw)) return raw;
+  let pathPart = raw.replace(/^file:\/\/(?:localhost)?/iu, "");
+  try {
+    pathPart = decodeURIComponent(pathPart);
+  } catch {
+    // 保留原样
+  }
+  if (/^\/[A-Za-z]:[\\/]/u.test(pathPart)) pathPart = pathPart.slice(1);
+  return pathPart;
+}
+
+/** 剥离 `saved:outputs/a.png` / `out:D:\work\a.png` 类键前缀；保留 Windows 盘符与 file://，过滤 http(s) URL。 */
+function stripKeyPrefix(raw: string): string {
+  if (/^[A-Za-z]:[\\/]/u.test(raw) || /^file:\/\//iu.test(raw)) return raw;
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(raw)) return "";
+  const colon = raw.indexOf(":");
+  if (colon > 0) {
+    const after = raw.slice(colon + 1);
+    return after;
+  }
+  return raw;
+}
+
+const artifactTokenPattern = new RegExp(
+  `(?:file:\\/\\/[^\\s"'\`<>\\[\\](){}|;,=→➜➔✔✓✅•，。；：、！？【】“”‘’*]+|(?:[A-Za-z]:[\\\\/]|\\.{0,2}[\\\\/])?[^\\s"'\`<>\\[\\](){}|;,=→➜➔✔✓✅•，。；：、！？【】“”‘’*]+)\\.(?:${artifactExtensionPattern})(?![A-Za-z0-9])`,
+  "giu"
+);
+
+const quotedSpanPattern = /"([^"\r\n]{1,360})"|'([^'\r\n]{1,360})'|`([^`\r\n]{1,360})`/gu;
+const outputLinePrefixPattern = /^\s*(?:[-*•✔✓✅>→➜]\s+|\[[^\]]{1,16}\]\s+|(?:(?:saved|output|out|written|wrote|generated|created|exported|rendered|file|path|pdf|image|result)(?:\s+(?:to|at|as))?|(?:已保存|保存到|保存至|输出路径|已输出|输出|已生成|生成|已导出|导出))(?:\s*[:：=→]\s*|\s+))+/iu;
+const lineArtifactEndPattern = new RegExp(`^([^"'\`<>\\[\\]{}|;*?=]+?\\.(?:${artifactExtensionPattern}))(?![A-Za-z0-9])`, "iu");
+const illegalPathCharsPattern = /["'`<>{}|*?\x00-\x1f]/u;
+
+const SHELL_PATH_TOKEN = `(?:"([^"\\r\\n]+)"|'([^'\\r\\n]+)'|\`([^\`\\r\\n]+)\`|([^\\s;&|()<>"'\`]+))`;
 
 /**
  * 命令文本中显式写出的输出路径：-o/--output/--save* 的值、> / >> 重定向目标、
- * cp/mv/convert/tee 的目标参数（bash 与 powershell 通吃——PS 原生支持 >/>>
- * 重定向，CLI 工具的输出旗标也不随外壳变化）。
- * 这是“脚本把文件写到哪”的最强信号。
+ * cp/mv/convert/tee/Copy-Item/Move-Item/Out-File/Set-Content 的目标参数（bash 与 powershell 通吃，
+ * 支持单双引号与含空格/中文路径）。这是“脚本把文件写到哪”的最强信号。
  */
-const bashOutputFlagPattern = /(?:^|[\s;&|(])(?:-o|-O|--output|--save|--save-to|--out|--outdir|--export|--download|--write)(?:\s*=\s*|\s+)([^\s;&|()<>"'`]+)/giu;
-const bashRedirectPattern = /(?:^|[;&|]\s*)[^;&|()<>"'`]*>{1,2}\s*([^\s;&|()<>"'`]+)/giu;
-const bashCopyTargetPattern = /\b(?:cp|mv|move|copy|convert|tee)\s+[^\s;&|()<>"'`]+\s+([^\s;&|()<>"'`]+)/giu;
-/** PowerShell 专属写文件 cmdlet（Out-File/Set-Content/Add-Content，-FilePath/-Path 可省略走位置参数）。 */
-const powershellCmdletOutputPattern = /\b(?:Out-File|Set-Content|Add-Content)\s+(?:-(?:FilePath|Path)\s+)?([^\s;&|()<>"'`]+)/giu;
+const bashOutputFlagPattern = new RegExp(
+  `(?:^|[\\s;&|(])(?:-o|-O|--output|--output-file|--output-path|--out-file|--outfile|--save|--save-to|--save-path|--out|--outdir|--out-dir|--output-dir|--export|--download|--write|--dest|--destination|--target)(?:\\s*=\\s*|\\s+)${SHELL_PATH_TOKEN}`,
+  "giu"
+);
+const bashRedirectPattern = new RegExp(
+  `(?<![2&\\-=<>])(?:1)?>>?\\s*${SHELL_PATH_TOKEN}`,
+  "giu"
+);
+
+function pickRegexToken(match: RegExpMatchArray): string {
+  return match[1] ?? match[2] ?? match[3] ?? match[4] ?? "";
+}
+
+/** 按顶层分隔符（`&&`/`||`/`;`/`|`/`\n`）切分命令段，尊重单双引号内的字符。 */
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "\"" | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === "\\" && quote === "\"" && i + 1 < command.length) {
+        current += command[i + 1]!;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\n" || ch === "\r" || ch === ";" || ch === "|") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      if (ch === "|" && command[i + 1] === "|") i += 1;
+      continue;
+    }
+    if (ch === "&" && command[i + 1] === "&") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) segments.push(current.trim());
+  return segments;
+}
+
+/** 轻量引号感知参数切分（剥离外层单/双引号，保留路径中的空格与反斜杠）。 */
+function tokenizeShellArgs(segment: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let hasToken = false;
+  let quote: "\"" | "'" | null = null;
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (quote) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === "\"" || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+const NON_ARTIFACT_GIT_SUBCOMMANDS = new Set([
+  "checkout", "switch", "pull", "fetch", "merge", "rebase", "reset", "restore",
+  "stash", "clone", "cherry-pick", "apply", "submodule", "status", "diff", "log", "show", "branch"
+]);
+const NON_ARTIFACT_PKG_MANAGERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const NON_ARTIFACT_PKG_SUBCOMMANDS = new Set(["install", "i", "ci", "add", "remove", "rm", "uninstall", "update", "up", "upgrade", "prune"]);
+const NON_ARTIFACT_PY_MANAGERS = new Set(["pip", "pip3", "uv", "poetry", "conda"]);
+const NON_ARTIFACT_PY_SUBCOMMANDS = new Set(["install", "sync", "uninstall", "add", "remove", "lock"]);
+const NEUTRAL_SHELL_PREFIXES = new Set(["cd", "pushd", "popd", "set-location", "sl", "export", "set", "echo", "pwd", "get-location"]);
+
+/**
+ * 判定一条 shell 命令是否纯粹是版本控制同步或依赖包安装命令（如 `git pull` / `npm install`）。
+ * 这类命令会批量改写工作区已有资源，被动文件系统监听必须跳过它们，避免把仓库旧图/依赖误认成 AI 交付产物。
+ */
+export function isNonArtifactShellCommand(toolName: string, args: unknown): boolean {
+  if (toolName !== "bash" && toolName !== "powershell") return false;
+  const command = (args as { command?: unknown } | undefined)?.command;
+  if (typeof command !== "string" || !command.trim()) return false;
+  const segments = splitShellSegments(command);
+  if (segments.length === 0) return false;
+  let sawMeaningful = false;
+  for (const segment of segments) {
+    const tokens = tokenizeShellArgs(segment);
+    if (tokens.length === 0) continue;
+    const head = tokens[0]!.toLowerCase().replace(/\.exe$/u, "");
+    if (NEUTRAL_SHELL_PREFIXES.has(head)) continue;
+    sawMeaningful = true;
+    // 跳过如 `git -C dir pull` 里的旗标，找到第一个非旗标子命令
+    const firstSub = tokens.slice(1).find((tok) => !tok.startsWith("-"))?.toLowerCase() ?? "";
+    if (head === "git" && NON_ARTIFACT_GIT_SUBCOMMANDS.has(firstSub)) continue;
+    if (NON_ARTIFACT_PKG_MANAGERS.has(head) && NON_ARTIFACT_PKG_SUBCOMMANDS.has(firstSub)) continue;
+    if (NON_ARTIFACT_PY_MANAGERS.has(head) && NON_ARTIFACT_PY_SUBCOMMANDS.has(firstSub)) continue;
+    return false;
+  }
+  return sawMeaningful;
+}
+
+interface PushCandidateOptions {
+  /** 允许 `out/`/`dist/`/`build/`（显式命令目标或落在显式输出目录下时开启）。 */
+  allowBuildDirs?: boolean;
+  /** 允许的额外目录前缀（如 `--outdir out/icons`），其子文件跳过 `ignoredWorkspaceEntries` 的构建目录限制。 */
+  allowedDirRoots?: ReadonlySet<string>;
+  /** 精确当前工作目录（用于命令段内的 `cd subdir && ...`，相对路径只相对该目录解析）。 */
+  exactBaseDir?: string;
+  /** 除工作区根目录外，也尝试相对这些目录解析（用于 stdout 输出里的裸文件名补全）。 */
+  baseDirs?: readonly string[];
+}
+
+function isIgnoredForArtifact(relativePath: string, options?: PushCandidateOptions): boolean {
+  const segments = relativePath.split("/");
+  if (segments.some((segment) => hardIgnoredArtifactSegments.has(segment))) return true;
+  if (segments[0] === ".pidesktop" && segments[1] !== "downloads") return true;
+  if (options?.allowBuildDirs) return false;
+  if (options?.allowedDirRoots && options.allowedDirRoots.size > 0) {
+    const lower = relativePath.toLowerCase();
+    for (const dir of options.allowedDirRoots) {
+      if (lower.startsWith(`${dir.toLowerCase()}/`)) return false;
+    }
+  }
+  return segments.some((segment) => ignoredWorkspaceEntries.has(segment));
+}
 
 /**
  * 把单个疑似路径的 token 归一成工作区相对路径候选：工作区内、非忽略目录、
  * 扩展名属常见产物格式，去重并计入 totalCap 上限。
  */
-function pushArtifactCandidate(root: string, rawToken: string, seen: Set<string>, candidates: string[], totalCap: number): void {
+function pushArtifactCandidate(
+  root: string,
+  rawToken: string,
+  seen: Set<string>,
+  candidates: string[],
+  totalCap: number,
+  options?: PushCandidateOptions
+): void {
   if (candidates.length >= totalCap) return;
-  let raw = rawToken.trim();
+  let raw = stripKeyPrefix(normalizeFileUri(decodeJsonEscapedPath(rawToken.trim())));
   // 去掉结尾可能粘连的标点/引号（如 “已保存 fox.png。”）。
-  raw = raw.replace(/[^A-Za-z0-9_.\\/-]+$/u, "");
-  if (!raw) return;
-  const relativePath = safeRelativePath(root, raw);
-  if (!relativePath) return;
-  const key = relativePath.toLowerCase();
-  if (seen.has(key)) return;
-  if (relativePath.split("/").some((segment) => ignoredWorkspaceEntries.has(segment))) return;
-  const extension = extname(relativePath).toLowerCase();
-  if (!artifactExtensions.has(extension)) return;
-  seen.add(key);
-  candidates.push(relativePath);
+  raw = raw.replace(/[^A-Za-z0-9_.\\/\-\u4e00-\u9fff() ]+$/u, "").trim();
+  // 兜底去掉扩展名后残余的非 ASCII 尾缀或空白/括号
+  raw = raw.replace(/(\.[A-Za-z0-9]{1,10})[^A-Za-z0-9]+$/u, "$1");
+  if (!raw || illegalPathCharsPattern.test(raw)) return;
+  const bases = isAbsolute(raw)
+    ? [root]
+    : options?.exactBaseDir
+      ? [resolve(root, ...options.exactBaseDir.split("/"))]
+      : options?.baseDirs?.length
+        ? [root, ...options.baseDirs.map((dir) => resolve(root, ...dir.split("/")))]
+        : [root];
+  for (const base of bases) {
+    const candidatePath = base === root ? raw : resolve(base, raw);
+    const relativePath = safeRelativePath(root, candidatePath);
+    if (!relativePath) continue;
+    const key = relativePath.toLowerCase();
+    if (seen.has(key)) continue;
+    if (isIgnoredForArtifact(relativePath, options)) continue;
+    const extension = extname(relativePath).toLowerCase();
+    if (!artifactExtensions.has(extension) && !isDrawioFileName(relativePath)) continue;
+    seen.add(key);
+    candidates.push(relativePath);
+    if (candidates.length >= totalCap) return;
+  }
+}
+
+function pushDirectoryHint(root: string, rawToken: string, seen: Set<string>, dirs: string[], baseDirs?: readonly string[]): void {
+  if (dirs.length >= 12) return;
+  let raw = stripKeyPrefix(normalizeFileUri(decodeJsonEscapedPath(rawToken.trim())));
+  raw = raw.replace(/[\\/]+$/u, "").trim();
+  if (!raw || raw === "." || raw === "./") return;
+  // 若有明确文件扩展名（如 .png / .pdf / .py），不算目录线索
+  if (extname(raw)) return;
+  const bases = isAbsolute(raw) || !baseDirs?.length ? [root] : [root, ...baseDirs.map((dir) => resolve(root, ...dir.split("/")))];
+  for (const base of bases) {
+    const candidatePath = base === root ? raw : resolve(base, raw);
+    const relativePath = safeRelativePath(root, candidatePath);
+    if (!relativePath) continue;
+    if (relativePath.split("/").some((segment) => hardIgnoredArtifactSegments.has(segment))) continue;
+    if (relativePath.split("/")[0] === ".pidesktop") continue;
+    const key = relativePath.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    dirs.push(relativePath);
+    return;
+  }
+}
+
+interface CommandArtifactAnalysis {
+  /** 显式输出目标文件（-o/--output/重定向/cp/mv/Out-File 等，跳过 mtime 门槛）。 */
+  explicitFiles: string[];
+  /** 命令中显式给出的输出目录（--outdir/--output-dir/-o <dir>/cp <src> <dir>）。 */
+  outputDirs: string[];
+  /** 命令中 `cd` / `pushd` / `Set-Location` 切换的工作区子目录。 */
+  workingDirs: string[];
+  /** 命令中作为位置参数或内联脚本文本提及的工作区产物路径（需过 mtime 门槛）。 */
+  mentionedFiles: string[];
+}
+
+function analyzeBashCommandArtifacts(workspace: string, command: string): CommandArtifactAnalysis {
+  const root = resolve(workspace);
+  const workingDirSeen = new Set<string>();
+  const workingDirs: string[] = [];
+  const outputDirSeen = new Set<string>();
+  const outputDirs: string[] = [];
+  const fileSeen = new Set<string>();
+  const explicitFiles: string[] = [];
+  const segments = splitShellSegments(command);
+
+  // 第一遍：收集 cd / pushd / Set-Location 切换的子目录（供后续相对路径解析）。
+  let activeWorkingDir: string | undefined;
+  const segmentWorkingDirs: Array<string | undefined> = [];
+  for (const segment of segments) {
+    const tokens = tokenizeShellArgs(segment);
+    const head = tokens[0]?.toLowerCase().replace(/\.exe$/u, "") ?? "";
+    if (head === "cd" || head === "pushd" || head === "set-location" || head === "sl") {
+      let target: string | undefined;
+      for (let i = 1; i < tokens.length; i += 1) {
+        const tok = tokens[i]!;
+        if (tok === "-Path" || tok === "-LiteralPath" || tok === "-path" || tok === "-literalpath") {
+          target = tokens[i + 1];
+          break;
+        }
+        if (!tok.startsWith("-")) {
+          target = tok;
+          break;
+        }
+      }
+      if (target) {
+        const base = activeWorkingDir ? resolve(root, ...activeWorkingDir.split("/")) : root;
+        const resolved = safeRelativePath(root, isAbsolute(target) ? target : resolve(base, target));
+        activeWorkingDir = resolved;
+        if (resolved && !workingDirSeen.has(resolved.toLowerCase())) {
+          workingDirSeen.add(resolved.toLowerCase());
+          workingDirs.push(resolved);
+        }
+      }
+    }
+    segmentWorkingDirs.push(activeWorkingDir);
+  }
+
+  const explicitOpts = (segDir?: string): PushCandidateOptions => ({
+    allowBuildDirs: true,
+    ...(segDir ? { exactBaseDir: segDir } : {})
+  });
+
+  // 逐段解析显式输出旗标与重定向（按当前段 cd 后的工作目录精确定位，支持引号与含空格路径）。
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const segment = segments[idx]!;
+    const segDir = segmentWorkingDirs[idx];
+    const opts = explicitOpts(segDir);
+    for (const pattern of [bashOutputFlagPattern, bashRedirectPattern]) {
+      for (const match of segment.matchAll(pattern)) {
+        const token = pickRegexToken(match);
+        if (!token) continue;
+        const beforeCount = explicitFiles.length;
+        pushArtifactCandidate(root, token, fileSeen, explicitFiles, 32, opts);
+        if (explicitFiles.length === beforeCount) {
+          pushDirectoryHint(root, token, outputDirSeen, outputDirs, segDir ? [segDir] : workingDirs);
+        }
+        if (explicitFiles.length >= 32) break;
+      }
+    }
+  }
+
+  // 命令段级语义解析：cp/mv/copy/move/Copy-Item/Move-Item/convert/magick/tee/Out-File/Set-Content/Add-Content。
+  for (let idx = 0; idx < segments.length; idx += 1) {
+    const tokens = tokenizeShellArgs(segments[idx]!);
+    if (tokens.length < 2) continue;
+    const head = tokens[0]!.toLowerCase().replace(/\.exe$/u, "");
+    const segDir = segmentWorkingDirs[idx];
+    const opts = explicitOpts(segDir);
+
+    if (head === "out-file" || head === "set-content" || head === "add-content") {
+      let target: string | undefined;
+      for (let i = 1; i < tokens.length; i += 1) {
+        const lower = tokens[i]!.toLowerCase();
+        if (lower === "-filepath" || lower === "-path" || lower === "-literalpath") {
+          target = tokens[i + 1];
+          break;
+        }
+      }
+      if (!target) {
+        for (let i = 1; i < tokens.length; i += 1) {
+          const tok = tokens[i]!;
+          if (tok.startsWith("-")) {
+            // 跳过带值参数（如 -Encoding utf8）
+            const lower = tok.toLowerCase();
+            if (lower === "-encoding" || lower === "-width" || lower === "-value" || lower === "-stream") i += 1;
+            continue;
+          }
+          target = tok;
+          break;
+        }
+      }
+      if (target) pushArtifactCandidate(root, target, fileSeen, explicitFiles, 32, opts);
+      continue;
+    }
+
+    if (head === "tee") {
+      for (let i = 1; i < tokens.length; i += 1) {
+        const tok = tokens[i]!;
+        if (tok.startsWith("-")) continue;
+        pushArtifactCandidate(root, tok, fileSeen, explicitFiles, 32, opts);
+      }
+      continue;
+    }
+
+    if (head === "cp" || head === "mv" || head === "copy" || head === "move" || head === "copy-item" || head === "move-item" || head === "convert" || head === "magick") {
+      let dest: string | undefined;
+      const positionals: string[] = [];
+      for (let i = 1; i < tokens.length; i += 1) {
+        const tok = tokens[i]!;
+        const lower = tok.toLowerCase();
+        if (lower === "-destination" || lower === "-t" || lower === "--target-directory") {
+          dest = tokens[i + 1];
+          i += 1;
+          continue;
+        }
+        if (lower === "-path" || lower === "-literalpath") {
+          const src = tokens[i + 1];
+          if (src) positionals.push(src);
+          i += 1;
+          continue;
+        }
+        if (tok.startsWith("-")) continue;
+        // 去掉命令末尾的重定向标记之后的参数
+        if (tok === ">" || tok === ">>" || tok === "2>" || tok.startsWith(">")) break;
+        positionals.push(tok);
+      }
+      const target = dest ?? (positionals.length >= 2 ? positionals.at(-1) : undefined);
+      if (target) {
+        const beforeCount = explicitFiles.length;
+        pushArtifactCandidate(root, target, fileSeen, explicitFiles, 32, opts);
+        if (explicitFiles.length === beforeCount) {
+          pushDirectoryHint(root, target, outputDirSeen, outputDirs, segDir ? [segDir] : workingDirs);
+          // cp/mv <src.png> <outputs/>：把源文件名拼到目标目录
+          const sources = dest ? positionals : positionals.slice(0, -1);
+          for (const src of sources) {
+            const name = basename(src.replaceAll("\\", "/"));
+            if (name && artifactExtensions.has(extname(name).toLowerCase())) {
+              pushArtifactCandidate(root, `${target.replace(/[\\/]+$/u, "")}/${name}`, fileSeen, explicitFiles, 32, opts);
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    // 通用脚本位置目录线索（如 `python slice_icons.py raw.png outputs/icons`）：收集看起来像工作区目录的位置参数
+    for (let i = 1; i < tokens.length; i += 1) {
+      const tok = tokens[i]!;
+      if (tok.startsWith("-")) continue;
+      if (tok.includes("/") || tok.includes("\\")) {
+        pushDirectoryHint(root, tok, outputDirSeen, outputDirs, segDir ? [segDir] : workingDirs);
+      }
+    }
+  }
+
+  // 命令里任意提及的产物路径（如 `python -c "plt.savefig('outputs/chart.png')"` 或位置参数）：
+  // 仅作 mtime 候选，不污染 explicitFiles（避免影响 runtime-checkpoint 的写前快照精度）。
+  const mentionedSeen = new Set<string>();
+  const mentionedFiles: string[] = [];
+  const allowedDirRoots = new Set(outputDirs);
+  const mentionOpts: PushCandidateOptions = {
+    allowedDirRoots,
+    baseDirs: workingDirs
+  };
+  for (const match of command.matchAll(quotedSpanPattern)) {
+    const inner = match[1] ?? match[2] ?? match[3] ?? "";
+    if (!inner) continue;
+    pushArtifactCandidate(root, inner, mentionedSeen, mentionedFiles, 48, mentionOpts);
+    for (const sub of inner.matchAll(artifactTokenPattern)) {
+      pushArtifactCandidate(root, sub[0], mentionedSeen, mentionedFiles, 48, mentionOpts);
+    }
+  }
+  for (const match of command.matchAll(artifactTokenPattern)) {
+    pushArtifactCandidate(root, match[0], mentionedSeen, mentionedFiles, 48, mentionOpts);
+  }
+
+  return { explicitFiles, outputDirs, workingDirs, mentionedFiles };
 }
 
 /**
- * 从 bash 命令文本中提取“脚本显式写文件”的路径候选（-o/--output/重定向/cp/mv/tee）。
+ * 从 bash/powershell 命令文本中提取“脚本显式写文件”的路径候选（-o/--output/重定向/cp/mv/tee/Out-File）。
  * 纯函数不做磁盘校验，存在性由调用方异步 stat 完成。
  */
 export function artifactCandidatesFromBashCommand(workspace: string | undefined, command: string): string[] {
   if (!workspace || !command) return [];
-  const root = resolve(workspace);
-  const seen = new Set<string>();
-  const candidates: string[] = [];
-  for (const pattern of [bashOutputFlagPattern, bashRedirectPattern, bashCopyTargetPattern, powershellCmdletOutputPattern]) {
-    for (const match of command.matchAll(pattern)) {
-      pushArtifactCandidate(root, match[1] ?? "", seen, candidates, 16);
-      if (candidates.length >= 16) break;
-    }
-    if (candidates.length >= 16) break;
-  }
-  return candidates;
+  return analyzeBashCommandArtifacts(workspace, command).explicitFiles;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+interface OutputArtifactScanOptions {
+  baseDirs?: readonly string[];
+  allowedDirRoots?: ReadonlySet<string>;
 }
 
 /**
  * 从工具结果文本中提取“看起来像已落盘文件路径”的候选（相对路径或绝对路径均可，
  * 不做措辞判断——技能脚本常打印裸路径或 “[OK] 报告.pdf” 这类无保存指示词的行）。
+ * 支持：ANSI 色彩转义清洗、JSON `\uXXXX`/`\\` 解码、`file://` URI、带空格/括号的
+ * 引号路径与工作区前缀路径、以及 `cd`/输出目录相对路径补全。
  * cat 内容/git log/目录清单里的提及也在此阶段放行，误报由 existingWorkspaceFiles
- * 的 mtime 门槛剔除：本次调用没写过的文件修改时间早于执行开始。纯函数不做磁盘
- * 校验：候选需在工作区内、非忽略目录、扩展名属常见产物格式，去重并限制数量。
+ * 的 mtime 门槛剔除：本次调用没写过的文件修改时间早于执行开始。
  */
-export function artifactCandidatesFromOutput(workspace: string | undefined, output: string): string[] {
+export function artifactCandidatesFromOutput(
+  workspace: string | undefined,
+  output: string,
+  options?: OutputArtifactScanOptions
+): string[] {
   if (!workspace || !output) return [];
   const root = resolve(workspace);
+  const cleaned = stripAnsiEscapes(output);
   const seen = new Set<string>();
-  const candidates: string[] = [];
-  for (const match of output.matchAll(artifactTokenPattern)) {
-    if (candidates.length >= 24) break;
-    pushArtifactCandidate(root, match[0], seen, candidates, 24);
+  const allCandidates: string[] = [];
+  const candidateOpts: PushCandidateOptions = {
+    ...(options?.baseDirs?.length ? { baseDirs: options.baseDirs } : {}),
+    ...(options?.allowedDirRoots?.size ? { allowedDirRoots: options.allowedDirRoots } : {})
+  };
+  const scanCap = 400;
+
+  // 1. 逐行识别：命中「工作区根路径前缀（兼容工作区路径与文件名含空格/括号）」或「去前缀裸行路径」。
+  const rootSlashes = root.replaceAll("\\", "/").replace(/\/+$/u, "");
+  const rootPrefixPattern = new RegExp(
+    `${escapeRegExp(rootSlashes).replaceAll("/", "[\\\\/]")}[\\\\/][^\\r\\n"'\`<>|*?;]+?\\.(?:${artifactExtensionPattern})(?![A-Za-z0-9])`,
+    "giu"
+  );
+  for (const line of cleaned.split(/\r?\n/u)) {
+    if (allCandidates.length >= scanCap) break;
+    if (!line.trim()) continue;
+    const decodedLine = line.includes("\\u") || line.includes("\\\\") ? decodeJsonEscapedPath(line) : line;
+    for (const variant of decodedLine === line ? [line] : [line, decodedLine]) {
+      for (const match of variant.matchAll(rootPrefixPattern)) {
+        pushArtifactCandidate(root, match[0], seen, allCandidates, scanCap, candidateOpts);
+      }
+      const trimmedLine = variant.trim();
+      const stripped = variant.replace(outputLinePrefixPattern, "").trim();
+      const prefixStripped = stripped.length > 0 && stripped !== trimmedLine;
+      if (stripped) {
+        const lineMatch = lineArtifactEndPattern.exec(stripped);
+        const matched = lineMatch?.[1]?.trim();
+        if (matched) {
+          const looksLikePath = prefixStripped
+            || /^(?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|file:\/\/)/iu.test(matched)
+            || !matched.includes(" ")
+            || (/[\\/]/u.test(matched) && !matched.slice(0, matched.search(/[\\/]/u)).includes(" "));
+          if (looksLikePath) {
+            pushArtifactCandidate(root, matched, seen, allCandidates, scanCap, candidateOpts);
+          }
+        }
+      }
+    }
   }
-  return candidates;
+
+  // 2. 引号内路径（支持含空格/括号的相对或绝对路径，以及 JSON 字符串里的 Windows/Unicode 路径）。
+  for (const match of cleaned.matchAll(quotedSpanPattern)) {
+    if (allCandidates.length >= scanCap) break;
+    const inner = match[1] ?? match[2] ?? match[3] ?? "";
+    if (!inner || !inner.includes(".") || /[,;!?，。；！？]/u.test(inner)) continue;
+    pushArtifactCandidate(root, inner, seen, allCandidates, scanCap, candidateOpts);
+  }
+
+  // 3. 常规无空格 token 扫描（含 file:// URI 与剥离 key:/= 粘连前缀）。
+  for (const match of cleaned.matchAll(artifactTokenPattern)) {
+    if (allCandidates.length >= scanCap) break;
+    pushArtifactCandidate(root, match[0], seen, allCandidates, scanCap, candidateOpts);
+  }
+
+  // 若超长日志里提及了上百个旧文件，保留前 40 + 后 80（脚本汇总与最终落盘路径通常在末尾）。
+  if (allCandidates.length > 120) {
+    return [...allCandidates.slice(0, 40), ...allCandidates.slice(-80)];
+  }
+  return allCandidates;
+}
+
+/** 从输出文本里提取形如 `outputs/icons` 的工作区子目录线索（用于静默批处理脚本的兜底扫描）。 */
+function directoryHintsFromOutput(workspace: string, output: string, baseDirs?: readonly string[]): string[] {
+  if (!output) return [];
+  const root = resolve(workspace);
+  const cleaned = stripAnsiEscapes(output);
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+  const dirPattern = /(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?(?:[^\s"'`<>\[\](){}|;,=→➜➔✔✓✅•，。；：、！？【】“”‘’*]+[\\/])+[^\s"'`<>\[\](){}|;,=→➜➔✔✓✅•，。；：、！？【】“”‘’*.]*/gu;
+  for (const match of cleaned.matchAll(dirPattern)) {
+    if (dirs.length >= 12) break;
+    pushDirectoryHint(root, match[0], seen, dirs, baseDirs);
+  }
+  return dirs;
 }
 
 /**
@@ -409,52 +979,153 @@ export function artifactCandidatesFromOutput(workspace: string | undefined, outp
 export async function existingWorkspaceFiles(
   workspace: string | undefined,
   candidates: string[],
-  options?: { minModifiedAt?: number }
+  options?: { minModifiedAt?: number; maxResults?: number; bypassMtimeKeys?: ReadonlySet<string> }
 ): Promise<{ relativePath: string }[]> {
-  if (!workspace) return [];
-  const rootReal = await realpath(resolve(workspace));
+  if (!workspace || candidates.length === 0) return [];
+  const rootReal = await realpath(resolve(workspace)).catch(() => undefined);
+  if (!rootReal) return [];
+  const maxResults = options?.maxResults ?? 32;
   const found: { relativePath: string }[] = [];
+  const seen = new Set<string>();
   for (const relativePath of candidates) {
-    if (found.length >= 12) break;
+    if (found.length >= maxResults) break;
+    const key = relativePath.toLowerCase();
+    if (seen.has(key)) continue;
     const candidate = resolve(rootReal, ...relativePath.split("/"));
     const info = await stat(candidate).catch(() => undefined);
     if (!info?.isFile()) continue;
-    if (options?.minModifiedAt !== undefined && info.mtimeMs < options.minModifiedAt) continue;
+    const bypassMtime = options?.bypassMtimeKeys?.has(key) === true;
+    if (!bypassMtime && options?.minModifiedAt !== undefined && info.mtimeMs < options.minModifiedAt) continue;
     const real = await realpath(candidate).catch(() => candidate);
     if (real !== rootReal && !safeRelativePath(rootReal, real)) continue;
+    seen.add(key);
     found.push({ relativePath });
   }
   return found;
 }
 
 /** mtime 门槛的回退量：容忍事件时间戳与文件系统时间戳之间的微小偏差。 */
-const ARTIFACT_MTIME_SLACK_MS = 5_000;
+export const ARTIFACT_MTIME_SLACK_MS = 5_000;
+
+/** 实时文件系统监听捕获的单条产物候选。 */
+export interface WatchedArtifactCandidate {
+  relativePath: string;
+  /** `"rename"` 表示新建/改名/移入（如 unzip/mv/临时文件 rename 落盘，可放行保留旧 mtime 的文件）。 */
+  eventType?: string;
+}
+
+/** 扫描指定工作区目录（浅层，最多 2 层）里在本次执行窗口内落盘的资产文件。 */
+async function scanDirectoriesForRecentArtifacts(
+  workspace: string,
+  dirs: readonly string[],
+  minModifiedAt: number,
+  allowedDirRoots: ReadonlySet<string>,
+  maxResults = 32
+): Promise<{ relativePath: string }[]> {
+  if (dirs.length === 0) return [];
+  const rootReal = await realpath(resolve(workspace)).catch(() => undefined);
+  if (!rootReal) return [];
+  const found: { relativePath: string }[] = [];
+  const seen = new Set<string>();
+  const queue: Array<{ rel: string; depth: number }> = dirs.map((rel) => ({ rel, depth: 0 }));
+  let inspected = 0;
+
+  while (queue.length > 0 && found.length < maxResults && inspected < 1_000) {
+    const { rel, depth } = queue.shift()!;
+    const dirAbs = resolve(rootReal, ...rel.split("/"));
+    const dirReal = await realpath(dirAbs).catch(() => undefined);
+    if (!dirReal || (dirReal !== rootReal && !safeRelativePath(rootReal, dirReal))) continue;
+    const dirents = await readdir(dirAbs, { withFileTypes: true }).catch(() => []);
+    for (const dirent of dirents) {
+      if (found.length >= maxResults || inspected >= 1_000) break;
+      inspected += 1;
+      if (!dirent.name || dirent.name.startsWith(".") || hardIgnoredArtifactSegments.has(dirent.name)) continue;
+      const childRel = rel ? `${rel}/${dirent.name}` : dirent.name;
+      if (dirent.isDirectory()) {
+        if (depth < 2) queue.push({ rel: childRel, depth: depth + 1 });
+        continue;
+      }
+      if (!dirent.isFile()) continue;
+      if (!isPassiveWatchArtifactPath(childRel, allowedDirRoots)) continue;
+      const key = childRel.toLowerCase();
+      if (seen.has(key)) continue;
+      const info = await stat(resolve(rootReal, ...childRel.split("/"))).catch(() => undefined);
+      if (!info?.isFile() || info.mtimeMs < minModifiedAt) continue;
+      seen.add(key);
+      found.push({ relativePath: childRel });
+    }
+  }
+  return found;
+}
 
 /**
  * 工具调用的交付产物判定（产出型工具专用，实时路径与会话恢复路径共用）：
- * bash 命令里显式写出的路径（-o/--output/重定向/cp/mv/tee）只做存在性校验；
- * 输出文本扫描到的候选还要通过 mtime 门槛——修改时间落在本次执行窗口内才算
- * 本调用写出的文件。返回去重后的工作区相对路径。
+ * 1. bash/powershell 命令里显式写出的路径（-o/--output/重定向/cp/mv/tee/Out-File）只做存在性校验；
+ * 2. 命令提及路径（如内联脚本/位置参数）与输出文本扫描到的候选须通过 mtime 门槛；
+ * 3. 命令/输出点名的目标目录（如 `--outdir outputs/icons`）做浅层新鲜文件扫描；
+ * 4. 实时文件系统监听捕获的新落盘资产（跳过 git pull / npm install 等非产物命令）一并核验合并。
+ * 返回去重后的工作区相对路径。
  */
 export async function collectProducedArtifacts(
   workspace: string | undefined,
   toolName: string,
   args: unknown,
   output: string | undefined,
-  startedAt: number
+  startedAt: number,
+  options?: { watchedCandidates?: readonly WatchedArtifactCandidate[]; maxResults?: number }
 ): Promise<{ relativePath: string }[]> {
   if (!workspace || !isArtifactProducingTool(toolName)) return [];
-  const command = toolName === "bash" ? (args as { command?: unknown } | undefined)?.command : undefined;
-  const commandCandidates = typeof command === "string" ? artifactCandidatesFromBashCommand(workspace, command) : [];
-  const outputCandidates = artifactCandidatesFromOutput(workspace, output ?? "");
-  const [commandFiles, outputFiles] = await Promise.all([
-    commandCandidates.length > 0 ? existingWorkspaceFiles(workspace, commandCandidates) : Promise.resolve([]),
-    outputCandidates.length > 0
-      ? existingWorkspaceFiles(workspace, outputCandidates, { minModifiedAt: startedAt - ARTIFACT_MTIME_SLACK_MS })
+  const maxResults = options?.maxResults ?? 32;
+  const minModifiedAt = startedAt - ARTIFACT_MTIME_SLACK_MS;
+  const command = (toolName === "bash" || toolName === "powershell")
+    ? (args as { command?: unknown } | undefined)?.command
+    : undefined;
+  const analysis = typeof command === "string" ? analyzeBashCommandArtifacts(workspace, command) : undefined;
+  const commandCandidates = analysis?.explicitFiles ?? [];
+  const commandMentioned = analysis?.mentionedFiles ?? [];
+  const outputDirs = analysis?.outputDirs ?? [];
+  const workingDirs = analysis?.workingDirs ?? [];
+  const allowedDirRoots = new Set(outputDirs);
+  const outputDirHints = directoryHintsFromOutput(workspace, output ?? "", workingDirs);
+  const baseDirs = [...new Set([...workingDirs, ...outputDirs, ...outputDirHints])];
+  const outputCandidates = artifactCandidatesFromOutput(workspace, output ?? "", {
+    baseDirs,
+    allowedDirRoots
+  });
+
+  // 仅当不是纯版本同步 / 依赖安装命令时，才合并目录兜底扫描与实时监听产物。
+  const skipPassive = isNonArtifactShellCommand(toolName, args);
+  const scanDirs = skipPassive
+    ? []
+    : [...new Set([...outputDirs, ...outputDirHints])];
+  const watchedCandidates = skipPassive ? [] : (options?.watchedCandidates ?? []);
+  const watchedPaths: string[] = [];
+  const watchedBypassMtime = new Set<string>();
+  for (const item of watchedCandidates) {
+    if (!isPassiveWatchArtifactPath(item.relativePath, allowedDirRoots)) continue;
+    watchedPaths.push(item.relativePath);
+    if (item.eventType === "rename") watchedBypassMtime.add(item.relativePath.toLowerCase());
+  }
+
+  const freshMentioned = [...new Set([...commandMentioned, ...outputCandidates])];
+  const [commandFiles, outputFiles, dirFiles, watchedFiles] = await Promise.all([
+    commandCandidates.length > 0 ? existingWorkspaceFiles(workspace, commandCandidates, { maxResults }) : Promise.resolve([]),
+    freshMentioned.length > 0
+      ? existingWorkspaceFiles(workspace, freshMentioned, { minModifiedAt, maxResults })
+      : Promise.resolve([]),
+    scanDirs.length > 0
+      ? scanDirectoriesForRecentArtifacts(workspace, scanDirs, minModifiedAt, allowedDirRoots, maxResults)
+      : Promise.resolve([]),
+    watchedPaths.length > 0
+      ? existingWorkspaceFiles(workspace, watchedPaths, { minModifiedAt, maxResults, bypassMtimeKeys: watchedBypassMtime })
       : Promise.resolve([])
   ]);
   const merged = new Map<string, { relativePath: string }>();
-  for (const item of [...commandFiles, ...outputFiles]) merged.set(item.relativePath.toLowerCase(), item);
+  for (const item of [...commandFiles, ...outputFiles, ...dirFiles, ...watchedFiles]) {
+    if (merged.size >= maxResults) break;
+    const key = item.relativePath.toLowerCase();
+    if (!merged.has(key)) merged.set(key, item);
+  }
   return [...merged.values()];
 }
 

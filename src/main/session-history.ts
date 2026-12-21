@@ -3,9 +3,11 @@ import type { ChatMessage, DelegationProgress, ToolExecution } from "../shared/p
 import { isDelegationProgress } from "../shared/protocol.js";
 import { normalizeMessages } from "./message-normalize.js";
 import { isAbortedOutcome } from "./run-outcome.js";
-import { changedWorkspaceFile, changedWorkspaceFiles } from "./workspace-preview.js";
+import { changedWorkspaceFile, changedWorkspaceFiles, safeRelativePath } from "./workspace-preview.js";
 
 export const PI_DESKTOP_CONTROL_ENTRY_TYPE = "pidesktop-control";
+/** 会话级产物持久化条目（CustomEntry，不进模型上下文、不影响前缀缓存）。 */
+export const PI_DESKTOP_ARTIFACTS_ENTRY_TYPE = "pidesktop-artifacts";
 
 export interface PersistedSessionEntry {
   id: string;
@@ -74,6 +76,62 @@ export function restoreControlMessages(entries: readonly PersistedSessionEntry[]
     const isDesktopControl = entry.type === "custom" && entry.customType === PI_DESKTOP_CONTROL_ENTRY_TYPE;
     if (!isDesktopControl || !isCompactControlEntryData(entry.data)) return [];
     return [controlMessageFromEntry(entry, entry.data)];
+  });
+}
+
+/**
+ * 从会话分支的 `pidesktop-artifacts` 自定义条目还原实时检测到的交付产物（按 executionId 聚合）。
+ * 脚本静默写盘（未在 stdout 打印路径）的产物在实时阶段落盘到 CustomEntry，重启/切会话恢复时
+ * 由本函数读回，避免仅靠 stdout 回填丢失产物；同时不进入 LLM 上下文。
+ */
+export function restorePersistedArtifacts(
+  entries: readonly PersistedSessionEntry[],
+  workspace?: string
+): Map<string, { relativePath: string }[]> {
+  const byExecution = new Map<string, Map<string, { relativePath: string }>>();
+  for (const entry of entries) {
+    if (entry.type !== "custom" || entry.customType !== PI_DESKTOP_ARTIFACTS_ENTRY_TYPE) continue;
+    if (!entry.data || typeof entry.data !== "object") continue;
+    const { executionId, files } = entry.data as { executionId?: unknown; files?: unknown };
+    if (typeof executionId !== "string" || !executionId.trim() || !Array.isArray(files) || files.length === 0) continue;
+    let bucket = byExecution.get(executionId);
+    for (const item of files) {
+      if (typeof item !== "string" || !item.trim()) continue;
+      const relativePath = workspace
+        ? safeRelativePath(workspace, item)
+        : item.trim().replaceAll("\\", "/").replace(/^\.\//u, "");
+      if (!relativePath || relativePath.startsWith("/") || /^[A-Za-z]:/u.test(relativePath) || relativePath.split("/").includes("..")) continue;
+      if (!bucket) {
+        bucket = new Map();
+        byExecution.set(executionId, bucket);
+      }
+      const key = relativePath.toLowerCase();
+      if (!bucket.has(key)) bucket.set(key, { relativePath });
+    }
+  }
+  const result = new Map<string, { relativePath: string }[]>();
+  for (const [id, bucket] of byExecution.entries()) {
+    if (bucket.size > 0) result.set(id, [...bucket.values()]);
+  }
+  return result;
+}
+
+/** 把持久化的实时产物合并进恢复出的执行记录（仅补齐 completed 执行，按小写路径去重）。 */
+export function mergePersistedArtifacts(
+  executions: readonly ToolExecution[],
+  persisted: ReadonlyMap<string, { relativePath: string }[]>
+): ToolExecution[] {
+  if (persisted.size === 0) return [...executions];
+  return executions.map((execution) => {
+    if (execution.status !== "completed") return execution;
+    const extra = persisted.get(execution.id);
+    if (!extra || extra.length === 0) return execution;
+    const merged = new Map<string, { relativePath: string }>();
+    for (const item of [...(execution.changedFiles ?? []), ...(execution.changedFile ? [execution.changedFile] : []), ...extra]) {
+      const key = item.relativePath.toLowerCase();
+      if (!merged.has(key)) merged.set(key, item);
+    }
+    return { ...execution, changedFiles: [...merged.values()] };
   });
 }
 

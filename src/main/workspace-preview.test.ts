@@ -2,7 +2,7 @@ import { access, mkdir, mkdtemp, symlink, utimes, writeFile } from "node:fs/prom
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { artifactCandidatesFromBashCommand, artifactCandidatesFromOutput, changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, existingWorkspaceFiles, filterExistingWorkspacePaths, isArtifactProducingTool, listWorkspaceDirectory, parseByteRange, previewFileMimeType, previewFileResponse, pruneExecutionMissingFiles, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
+import { artifactCandidatesFromBashCommand, artifactCandidatesFromOutput, changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, createWorkspaceDirectory, createWorkspaceFile, deleteWorkspaceEntry, existingWorkspaceFiles, filterExistingWorkspacePaths, isArtifactProducingTool, isNonArtifactShellCommand, listWorkspaceDirectory, parseByteRange, previewFileMimeType, previewFileResponse, pruneExecutionMissingFiles, readWorkspaceFilePreview, renameWorkspaceEntry, resolveWorkspaceEntry, searchWorkspaceFiles, statWorkspaceFile, workspaceDirectoryExists, writeWorkspaceFile } from "./workspace-preview.js";
 import { IMAGE_PREVIEW_LIMIT_BYTES } from "../shared/protocol.js";
 
 const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
@@ -350,6 +350,142 @@ describe("workspace file preview", () => {
       .resolves.toEqual([]);
     await expect(collectProducedArtifacts(undefined, "bash", { command: "python gen.py" }, "", startedAt))
       .resolves.toEqual([]);
+  });
+
+  it("extracts quoted, spaced, parenthesized, cd-relative, Copy-Item, and out-dir command targets", () => {
+    const workspace = "C:/My Projects/demo";
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'python md_to_pdf.py --input "docs/演讲稿.md" --output "outputs/季度 报告 (最终).pdf" --pages 2'
+    )).toEqual(["outputs/季度 报告 (最终).pdf"]);
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'python gen.py --output="outputs/海报.png"'
+    )).toEqual(["outputs/海报.png"]);
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'echo "hello world" > "notes/my note.md"'
+    )).toEqual(["notes/my note.md"]);
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'cp -f "raw/a.png" "outputs/"'
+    )).toEqual(["outputs/a.png"]);
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'Copy-Item -Path "raw/a.png" -Destination "outputs/hero.png"'
+    )).toEqual(["outputs/hero.png"]);
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'Get-Process | Out-File -Encoding utf8 -FilePath "reports/procs list.txt"'
+    )).toEqual(["reports/procs list.txt"]);
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'cd reports && python gen.py -o "q4 summary.pdf"'
+    )).toEqual(["reports/q4 summary.pdf"]);
+    // 显式写到 out/ 目录的目标文件放行（不同于 npm run build 的被动输出）
+    expect(artifactCandidatesFromBashCommand(
+      workspace,
+      'python gen.py -o out/poster.png'
+    )).toEqual(["out/poster.png"]);
+  });
+
+  it("parses ANSI colored, JSON-escaped, file:// URI, delimited, spaced, and long-tail tool outputs", () => {
+    const workspace = "C:/My Work/demo";
+    const lines = [
+      ...Array.from({ length: 50 }, (_, i) => `reading old_${i}.png`),
+      "\x1b[32moutputs/colored.pdf\x1b[0m",
+      '{"path": "C:\\\\My Work\\\\demo\\\\outputs\\\\\\u62a5\\u544a.pdf"}',
+      "file:///C:/My%20Work/demo/outputs/Q1%20Report.pdf",
+      "saved:outputs/a.png,outputs/b.drawio.xml",
+      "output=outputs/c.webm →outputs/d.7z",
+      "Saved to: C:/My Work/demo/outputs/Q1 Chart (v2).png — 120KB",
+      "out/renderer/index.html 1.24 kB"
+    ];
+    const candidates = artifactCandidatesFromOutput(workspace, lines.join("\n"));
+    expect(candidates).toContain("outputs/colored.pdf");
+    expect(candidates).toContain("outputs/报告.pdf");
+    expect(candidates).toContain("outputs/Q1 Report.pdf");
+    expect(candidates).toContain("outputs/a.png");
+    expect(candidates).toContain("outputs/b.drawio.xml");
+    expect(candidates).toContain("outputs/c.webm");
+    expect(candidates).toContain("outputs/d.7z");
+    expect(candidates).toContain("outputs/Q1 Chart (v2).png");
+    // 构建日志打印的 out/renderer/index.html 仍被拦截，不误报为交付产物
+    expect(candidates).not.toContain("out/renderer/index.html");
+  });
+
+  it("collects powershell, inline script, directory-batch, and watched artifacts while skipping git/pkg sync commands", async () => {
+    const workspace = await mkdtemp(join(tmpdir(), "pidesktop-artifact-v2-"));
+    await mkdir(join(workspace, "outputs", "icons"), { recursive: true });
+    await mkdir(join(workspace, "out", "pack"), { recursive: true });
+    await writeFile(join(workspace, "outputs", "ps-report.pdf"), "pdf", "utf8");
+    await writeFile(join(workspace, "outputs", "inline-chart.png"), "png", "utf8");
+    for (let i = 1; i <= 16; i += 1) {
+      await writeFile(join(workspace, "outputs", "icons", `icon_${i}.png`), "png", "utf8");
+    }
+    await writeFile(join(workspace, "out", "pack", "sheet.png"), "png", "utf8");
+    const startedAt = Date.now() - 2_000;
+
+    // 1) PowerShell 工具命令显式输出（含引号）
+    await expect(collectProducedArtifacts(
+      workspace,
+      "powershell",
+      { command: 'python md_to_pdf.py --output "outputs/ps-report.pdf"' },
+      "OK",
+      startedAt
+    )).resolves.toEqual([{ relativePath: "outputs/ps-report.pdf" }]);
+
+    // 2) 内联 python -c 静默写图（无 -o、无 stdout）
+    await expect(collectProducedArtifacts(
+      workspace,
+      "bash",
+      { command: "python -c \"plt.savefig('outputs/inline-chart.png')\"" },
+      "",
+      startedAt
+    )).resolves.toEqual([{ relativePath: "outputs/inline-chart.png" }]);
+
+    // 3) 位置参数/目录输出批量生成 16 个图标（不再被 12 条上限截断）
+    const icons = await collectProducedArtifacts(
+      workspace,
+      "bash",
+      { command: "python slice_icons.py raw.png outputs/icons --grid 4" },
+      "Sliced 16 icons.",
+      startedAt
+    );
+    expect(icons).toHaveLength(16);
+
+    // 4) 显式 --outdir out/pack 放行该目录下的产物
+    const outPack = await collectProducedArtifacts(
+      workspace,
+      "bash",
+      { command: "python export.py --outdir out/pack" },
+      "done",
+      startedAt
+    );
+    expect(outPack).toEqual([{ relativePath: "out/pack/sheet.png" }]);
+
+    // 5) 非产物同步命令（git pull / npm install）拒绝被动监听产物；普通脚本放行
+    expect(isNonArtifactShellCommand("bash", { command: "git pull origin main" })).toBe(true);
+    expect(isNonArtifactShellCommand("powershell", { command: "npm install" })).toBe(true);
+    expect(isNonArtifactShellCommand("bash", { command: "git pull && python gen.py" })).toBe(false);
+
+    await expect(collectProducedArtifacts(
+      workspace,
+      "bash",
+      { command: "git pull origin main" },
+      "Updating..",
+      startedAt,
+      { watchedCandidates: [{ relativePath: "outputs/inline-chart.png", eventType: "change" }] }
+    )).resolves.toEqual([]);
+
+    await expect(collectProducedArtifacts(
+      workspace,
+      "bash",
+      { command: "python silent_build.py" },
+      "",
+      startedAt,
+      { watchedCandidates: [{ relativePath: "outputs/inline-chart.png", eventType: "change" }] }
+    )).resolves.toEqual([{ relativePath: "outputs/inline-chart.png" }]);
   });
 
   it("writes a new markdown file (creating parent dirs) and overwrites existing files inside the workspace", async () => {

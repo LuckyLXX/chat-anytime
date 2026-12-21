@@ -20,6 +20,8 @@ import { createCheckpointExtension, snapshotTargetsFor, type CheckpointExtension
 import { summarizeArgs } from "./runtime-permissions.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
 import { buildKillableShellTools } from "./runtime-shell-kill.js";
+import { WorkspaceArtifactTracker } from "./workspace-artifact-tracker.js";
+import { collectProducedArtifacts, isArtifactProducingTool, isNonArtifactShellCommand } from "./workspace-preview.js";
 
 /**
  * Self-built subagent delegation. Replaces the old `pi-subagents` CLI shim that
@@ -235,6 +237,30 @@ export function createChildPermissionExtension(
   };
 }
 
+function childToolResultText(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") return undefined;
+  const content = (result as { content?: unknown }).content;
+  if (!Array.isArray(content)) return undefined;
+  const text = content
+    .filter((part): part is { type: "text"; text: string } => Boolean(part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string"))
+    .map((part) => part.text)
+    .join("\n");
+  return text || undefined;
+}
+
+function childChangedFilesFromResult(result: unknown): string[] {
+  if (!result || typeof result !== "object") return [];
+  const details = (result as { details?: unknown }).details;
+  if (!details || typeof details !== "object") return [];
+  const raw = (details as { changedFiles?: unknown }).changedFiles;
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((item) => (item && typeof item === "object" && typeof (item as { relativePath?: unknown }).relativePath === "string"
+      ? (item as { relativePath: string }).relativePath.trim()
+      : ""))
+    .filter(Boolean);
+}
+
 function runChildToCompletion(
   child: AgentSession,
   goal: string,
@@ -247,7 +273,10 @@ function runChildToCompletion(
   return new Promise((resolve, reject) => {
     let settled = false;
     let lastText = "";
-    const pendingWrites = new Map<string, string[]>();
+    const pendingTools = new Map<string, { args: Record<string, unknown>; startedAt: number; targets: string[] }>();
+    const artifactProbes = new Set<Promise<void>>();
+    const artifactTracker = onChangedFile && workspace ? new WorkspaceArtifactTracker() : undefined;
+    artifactTracker?.start(workspace);
     // 每次 tracker 变更后转发一次：content=累计日志行（UI 兜底文本），details=结构化进度。
     const emit = (): void => {
       if (!onUpdate || settled) return;
@@ -261,15 +290,23 @@ function runChildToCompletion(
     const onAbort = (): void => {
       tracker.seal();
       emit();
-      finish(() => { void child.abort(); reject(new Error("子代理被中止")); });
+      finish(() => { void child.abort(); reject(new Error("子代理被中止")); }, true);
     };
-    const finish = (action: () => void): void => {
+    const finish = (action: () => void, immediateStop = false): void => {
       if (settled) return;
       settled = true;
       if (timeout !== undefined) clearTimeout(timeout);
       signal?.removeEventListener("abort", onAbort);
       unsubscribe?.();
-      action();
+      if (immediateStop || artifactProbes.size === 0) {
+        artifactTracker?.stop();
+        action();
+        return;
+      }
+      void Promise.allSettled([...artifactProbes]).finally(() => {
+        artifactTracker?.stop();
+        action();
+      });
     };
     // 事件白名单（其余事件忽略，控制推送频率）：工具 start/end 驱动步骤列表，
     // message_end 只取最终文本，agent_end/agent_settled 封口并结算。
@@ -277,10 +314,14 @@ function runChildToCompletion(
       switch (event.type) {
         case "tool_execution_start": {
           const args = (event.args ?? {}) as Record<string, unknown>;
-          tracker.onToolStart(event.toolCallId, event.toolName, summarizeArgs(event.toolName, args), Date.now());
+          const startedAt = Date.now();
+          tracker.onToolStart(event.toolCallId, event.toolName, summarizeArgs(event.toolName, args), startedAt);
           if (onChangedFile && workspace) {
             const targets = snapshotTargetsFor(workspace, event.toolName, args).map((item) => item.relativePath);
-            if (targets.length > 0) pendingWrites.set(event.toolCallId, targets);
+            if (event.toolName === "write" || event.toolName === "edit") {
+              for (const rel of targets) artifactTracker?.recordExplicitWrite(rel, startedAt);
+            }
+            pendingTools.set(event.toolCallId, { args, startedAt, targets });
           }
           emit();
           break;
@@ -288,10 +329,30 @@ function runChildToCompletion(
         case "tool_execution_end": {
           const isError = Boolean(event.isError);
           tracker.onToolEnd(event.toolCallId, isError);
-          const targets = pendingWrites.get(event.toolCallId);
-          pendingWrites.delete(event.toolCallId);
-          if (!isError && targets && onChangedFile) {
-            for (const relativePath of targets) onChangedFile(relativePath);
+          const pending = pendingTools.get(event.toolCallId);
+          pendingTools.delete(event.toolCallId);
+          if (!isError && onChangedFile && workspace) {
+            if (pending) {
+              for (const relativePath of pending.targets) onChangedFile(relativePath);
+            }
+            for (const relativePath of childChangedFilesFromResult(event.result)) {
+              onChangedFile(relativePath);
+            }
+            if (isArtifactProducingTool(event.toolName)) {
+              const args = pending?.args ?? {};
+              const startedAt = pending?.startedAt ?? Date.now();
+              const output = childToolResultText(event.result);
+              const probe = (async () => {
+                const watchedCandidates = artifactTracker && !isNonArtifactShellCommand(event.toolName, args)
+                  ? await artifactTracker.collectSince(startedAt, { workspace })
+                  : undefined;
+                const artifacts = await collectProducedArtifacts(workspace, event.toolName, args, output, startedAt, { watchedCandidates });
+                for (const item of artifacts) onChangedFile(item.relativePath);
+              })().catch(() => undefined).finally(() => {
+                artifactProbes.delete(probe);
+              });
+              artifactProbes.add(probe);
+            }
           }
           emit();
           break;
@@ -318,14 +379,14 @@ function runChildToCompletion(
     timeout = setTimeout(() => {
       tracker.seal();
       emit();
-      finish(() => { void child.abort(); reject(new Error("子代理执行超时（30 分钟）")); });
+      finish(() => { void child.abort(); reject(new Error("子代理执行超时（30 分钟）")); }, true);
     }, DELEGATION_TIMEOUT_MS);
     timeout.unref?.();
     signal?.addEventListener("abort", onAbort, { once: true });
     void child.prompt(goal).catch((error) => {
       tracker.seal();
       emit();
-      finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+      finish(() => reject(error instanceof Error ? error : new Error(String(error))), true);
     });
   });
 }

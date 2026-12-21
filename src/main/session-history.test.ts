@@ -3,7 +3,17 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it } from "vitest";
-import { PI_DESKTOP_CONTROL_ENTRY_TYPE, restoreControlMessages, restoreToolExecutions, transcriptBundleFromEntries, transcriptMessagesFromEntries, type PersistedSessionMessage } from "./session-history.js";
+import {
+  PI_DESKTOP_ARTIFACTS_ENTRY_TYPE,
+  PI_DESKTOP_CONTROL_ENTRY_TYPE,
+  mergePersistedArtifacts,
+  restoreControlMessages,
+  restorePersistedArtifacts,
+  restoreToolExecutions,
+  transcriptBundleFromEntries,
+  transcriptMessagesFromEntries,
+  type PersistedSessionMessage
+} from "./session-history.js";
 
 describe("persisted activity history", () => {
   it("restores completed tool calls with their output and patch", () => {
@@ -182,6 +192,38 @@ describe("persisted desktop control messages", () => {
     expect(messages).toMatchObject([
       { id: "pidesktop-control-entry-command", role: "user", control: "compact", blocks: [{ type: "text", text: "/compact 保留当前修改" }] },
       { id: "pidesktop-control-entry-result", role: "assistant", control: "compact", blocks: [{ type: "text", text: "已压缩上下文。" }] }
+    ]);
+  });
+
+  it("persists and restores live-detected execution artifacts outside model context", () => {
+    const manager = SessionManager.inMemory("C:/work/demo");
+    manager.appendCustomEntry(PI_DESKTOP_ARTIFACTS_ENTRY_TYPE, {
+      executionId: "bash-1",
+      files: ["outputs/报告.pdf", "../outside.png", "outputs/chart.png"]
+    });
+    manager.appendCustomEntry(PI_DESKTOP_ARTIFACTS_ENTRY_TYPE, {
+      executionId: "bash-1",
+      files: ["outputs/Chart.png", "outputs/extra.svg"]
+    });
+
+    // 自定义条目不进入 LLM 上下文（零前缀缓存影响）
+    expect(manager.buildSessionContext().messages).toEqual([]);
+    const persisted = restorePersistedArtifacts(manager.getBranch(), "C:/work/demo");
+    expect(persisted.get("bash-1")).toEqual([
+      { relativePath: "outputs/报告.pdf" },
+      { relativePath: "outputs/chart.png" },
+      { relativePath: "outputs/extra.svg" }
+    ]);
+
+    const restored = restoreToolExecutions([
+      { role: "assistant", timestamp: 100, content: [{ type: "toolCall", id: "bash-1", name: "bash", arguments: { command: "python gen.py" } }] },
+      { role: "toolResult", timestamp: 200, toolCallId: "bash-1", toolName: "bash", content: [{ type: "text", text: "Done." }], isError: false }
+    ], "C:/work/demo");
+    const merged = mergePersistedArtifacts(restored, persisted);
+    expect(merged[0]?.changedFiles).toEqual([
+      { relativePath: "outputs/报告.pdf" },
+      { relativePath: "outputs/chart.png" },
+      { relativePath: "outputs/extra.svg" }
     ]);
   });
 });

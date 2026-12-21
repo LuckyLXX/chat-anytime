@@ -31,8 +31,11 @@ export function changedFilesForMessage(message: ChatMessage, executions: ToolExe
   for (const execution of executions) {
     // 中止（aborted）同样不算成功产物：回滚/展示只认真正落盘的调用。
     if (!callIds.has(execution.id) || execution.status === "error" || execution.status === "aborted") continue;
-    const paths = execution.changedFiles?.map((item) => item.relativePath)
-      ?? (execution.changedFile ? [execution.changedFile.relativePath] : []);
+    const paths = execution.changedFiles && execution.changedFiles.length > 0
+      ? execution.changedFiles.map((item) => item.relativePath)
+      : execution.changedFile
+        ? [execution.changedFile.relativePath]
+        : [];
     for (const relativePath of paths) {
       const key = relativePath.toLowerCase();
       const existing = files.get(key);

@@ -247,14 +247,18 @@ import { isDesktopConfiguredProvider } from "./model-catalog.js";
 import { BUILTIN_TOOLS, createDefaultAgent, defaultTools, ensureDefaultWorkspaceDir, isPositiveInt, mergeBrowserSettings, mergeProviderModels, resolveDefaultWorkspace, resolveStartupWorkspace } from "./settings.js";
 import { buildMultiInvocationPrompt, composeInvocationBody, parseInvocationPrompt, sameInvocations, type InvocationSegment } from "./invocation-prompt.js";
 import {
+  PI_DESKTOP_ARTIFACTS_ENTRY_TYPE,
   PI_DESKTOP_CONTROL_ENTRY_TYPE,
+  mergePersistedArtifacts,
+  restorePersistedArtifacts,
   restoreToolExecutions,
   transcriptBundleFromEntries,
   transcriptMessagesFromEntries,
   type PersistedSessionEntry,
   type PersistedSessionMessage
 } from "./session-history.js";
-import { changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, filterExistingWorkspacePaths, isArtifactProducingTool, pruneExecutionMissingFiles } from "./workspace-preview.js";
+import { WorkspaceArtifactTracker } from "./workspace-artifact-tracker.js";
+import { changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, filterExistingWorkspacePaths, isArtifactProducingTool, isNonArtifactShellCommand, pruneExecutionMissingFiles } from "./workspace-preview.js";
 import { createToolAudit } from "./tool-audit.js";
 import { createShellNormalizeExtension } from "./runtime-shell-normalize.js";
 import {
@@ -499,6 +503,10 @@ interface SessionRuntimeRecord {
   status: string;
   turnTiming?: TurnTiming;
   executions: Map<string, ToolExecution>;
+  /** 回合级工作区文件系统产物追踪器（空闲态关闭，避免锁目录）。 */
+  artifactTracker: WorkspaceArtifactTracker;
+  /** 正在进行中的产物探测 Promise，供回合收口与自动化结算等待。 */
+  pendingArtifactProbes: Set<Promise<void>>;
   displayHistory: ReturnType<typeof createSessionDisplay>;
   todoStore: TodoStore;
   /** Per-session tool-call pacer backing the todo_write anti-batching reminder. */
@@ -2634,6 +2642,9 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   automationSupersededContexts.delete(task.id);
   personalReliability?.deleteReworkContext(task.id);
   const liveRunRecord = finalSessionId ? liveSessions.get(finalSessionId) : undefined;
+  if (liveRunRecord && liveRunRecord.pendingArtifactProbes.size > 0) {
+    await Promise.allSettled([...liveRunRecord.pendingArtifactProbes]);
+  }
   const executionPaths: string[] = [];
   if (liveRunRecord) {
     for (const execution of liveRunRecord.executions.values()) {
@@ -5134,6 +5145,7 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
   // 团队先停：成员子会话不随 Lead 的 dispose 自动结束（Pi 没有父子生命周期绑定），
   // 必须在轮到 Lead 之前 abort + disconnect，否则后台成员会继续跑并继续付费。
   runtimeHooks.disposeHookProcesses(record.session.sessionId);
+  record.artifactTracker.stop();
   record.teamRuntime?.dispose();
   record.unsubscribe();
   try {
@@ -6429,6 +6441,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       record.status = "CA 正在工作";
       record.abortRequested = false;
       record.runStatus = "running";
+      if (record.workspace) record.artifactTracker.start(record.workspace);
       // 新回合开始：若计划模式仍开启且无待注入叙事，安排一段短提醒（完整
       // 指引只在进入时注入一次；regenerate/截断重放不携带注入，需重新提示）。
       if (record.planState.enabled && record.planState.narrate === undefined) {
@@ -6477,8 +6490,8 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       refreshContextBreakdown(record);
       // 落盘本回合检测到的模型自动触发 Skill（已排除手动重计与编辑态），并重置回合追踪状态。
       flushTurnSkillUsage(record);
-      // 回合定稿后复核交付产物：中途新建、收尾前又被删掉的临时文件从交付面板剔除。
-      void pruneMissingDeliverables(record);
+      // 回合定稿后等待在途产物探测完成、复核磁盘存在性，并在空闲后释放工作区监听句柄。
+      void settleTurnArtifacts(record);
       // Personal 主线本轮定稿：关闭本轮隐式派发批次，检查是否有极速完成的批次或忙期间攒下的 Outbox 需合并投递。
       if (record.personalMode) {
         const finishedBatchId = record.personalDispatchTurnBatchId;
@@ -6541,15 +6554,24 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       // 完成时就出现，无需等回合收官。
       if (event.message.role === "assistant") scheduleSessionsRefresh();
       break;
-    case "tool_execution_start":
+    case "tool_execution_start": {
+      const startedAt = Date.now();
+      const changedFile = changedWorkspaceFile(record.workspace, event.toolName, event.args);
+      const changedFiles = changedWorkspaceFiles(record.workspace, event.toolName, event.args);
+      if (record.workspace) {
+        record.artifactTracker.start(record.workspace);
+        if (changedFile?.relativePath) {
+          record.artifactTracker.recordExplicitWrite(changedFile.relativePath, startedAt);
+        }
+      }
       record.executions.set(event.toolCallId, {
         id: event.toolCallId,
         name: event.toolName,
         args: event.args,
         status: "running",
-        startedAt: Date.now(),
-        changedFile: changedWorkspaceFile(record.workspace, event.toolName, event.args),
-        changedFiles: changedWorkspaceFiles(record.workspace, event.toolName, event.args),
+        startedAt,
+        changedFile,
+        changedFiles,
         // codemode 脚本内的嵌套调用：标记父调用，渲染端加「脚本内」标签；
         // 状态栏不跟随嵌套调用（并行脚本会把它抢成刷屏）。
         ...(event.parentToolCallId ? { parentToolCallId: event.parentToolCallId } : {})
@@ -6557,6 +6579,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       if (!event.parentToolCallId) record.status = `正在${toolLabel(event.toolName)}`;
       if (record.origin?.kind === "automation" && automationRunSessions.size > 0) scheduleAutomationQueueEmit();
       break;
+    }
     case "tool_execution_update": {
       // Partial tool output; high frequency — throttle.
       const current = record.executions.get(event.toolCallId);
@@ -6590,12 +6613,21 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       // 工具耗时累计（dsh 口径：单次调用 end − start；与 LLM 耗时互斥配对）。
       record.speedStats = speedStats.addSpeedToolMs(record.speedStats, completedAt - startedAt);
       const detailChangedFiles = changedFilesFromToolResult(event.result);
-      const changedFiles = detailChangedFiles
-        ?? current?.changedFiles
-        ?? (current?.changedFile
-          ? [current.changedFile]
-          : changedWorkspaceFiles(record.workspace, event.toolName, current?.args));
+      const baseChangedFile = current?.changedFile ?? changedWorkspaceFile(record.workspace, event.toolName, current?.args);
+      const mergedInitialMap = new Map<string, { relativePath: string }>();
+      for (const item of [
+        ...(current?.changedFiles ?? []),
+        ...(baseChangedFile ? [baseChangedFile] : []),
+        ...(detailChangedFiles ?? [])
+      ]) {
+        const key = item.relativePath.toLowerCase();
+        if (!mergedInitialMap.has(key)) mergedInitialMap.set(key, item);
+      }
+      const changedFiles = mergedInitialMap.size > 0
+        ? [...mergedInitialMap.values()]
+        : changedWorkspaceFiles(record.workspace, event.toolName, current?.args);
       const delegation = delegationFromToolResult(event.result) ?? current?.delegation;
+      const parentToolCallId = event.parentToolCallId ?? current?.parentToolCallId;
       record.executions.set(event.toolCallId, {
         id: event.toolCallId,
         name: event.toolName,
@@ -6605,18 +6637,35 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
         status: aborted ? "aborted" : event.isError ? "error" : "completed",
         output,
         patch: patchFromToolResult(event.result),
-        changedFile: current?.changedFile ?? changedWorkspaceFile(record.workspace, event.toolName, current?.args),
+        changedFile: baseChangedFile,
         changedFiles,
+        ...(parentToolCallId ? { parentToolCallId } : {}),
         ...(delegation ? { delegation } : {})
       });
       if (record.origin?.kind === "automation" && automationRunSessions.size > 0) scheduleAutomationQueueEmit();
-      // 产出型工具（bash 落盘、MCP 生图、扩展工具等）可能生成工作区文件：
-      // bash 优先从命令参数（-o/重定向/cp/mv）解析显式输出路径，再补扫描结果
-      // 文本中的路径；输出扫描候选经 mtime 门槛（本次执行窗口内写出的才算）+
-      // 异步 stat 存在性校验后回填。
-      if (!event.isError && current && record.workspace && isArtifactProducingTool(event.toolName)) {
-        void collectProducedArtifacts(record.workspace, event.toolName, current.args, output, current.startedAt)
-          .then((artifacts) => applyArtifactBackfill(record, event.toolCallId, artifacts));
+      // codemode 脚本内嵌套调用落盘的文件同步汇总到父调用，确保交付产物面板可见且重启可恢复。
+      if (!event.isError && !aborted && parentToolCallId && changedFiles && changedFiles.length > 0) {
+        applyArtifactBackfill(record, parentToolCallId, changedFiles, { persist: true, allowRunning: true });
+      }
+      // 产出型工具（bash/powershell 落盘、MCP 生图、扩展工具等）可能生成工作区文件：
+      // 融合显式命令参数、stdout/stderr 路径解析、目标目录扫描与实时文件系统监听，
+      // 异步存在性校验后回填并持久化到会话自定义条目。
+      if (!event.isError && !aborted && current && record.workspace && isArtifactProducingTool(event.toolName)) {
+        const toolWorkspace = record.workspace;
+        const toolArgs = current.args;
+        const toolStartedAt = current.startedAt;
+        const toolCallId = event.toolCallId;
+        const toolName = event.toolName;
+        const probe = (async () => {
+          const watchedCandidates = !isNonArtifactShellCommand(toolName, toolArgs)
+            ? await record.artifactTracker.collectSince(toolStartedAt, { workspace: toolWorkspace })
+            : undefined;
+          const artifacts = await collectProducedArtifacts(toolWorkspace, toolName, toolArgs, output, toolStartedAt, { watchedCandidates });
+          applyArtifactBackfill(record, toolCallId, artifacts, { persist: true });
+        })().catch(() => undefined).finally(() => {
+          record.pendingArtifactProbes.delete(probe);
+        });
+        record.pendingArtifactProbes.add(probe);
       }
       // AI 通过 write/edit 新建或更新了全局/项目 Skill 文件：立刻刷新目录缓存并推送，
       // 不打断进行中的回合、不重建会话（不破 KV 缓存），但 `/` 菜单与设置页即刻可见。
@@ -6719,19 +6768,61 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
 }
 
 /** 把存在性校验通过的产物合并进执行记录并推送刷新（活动会话全量推，分屏格走 pane 通道）。 */
-function applyArtifactBackfill(record: SessionRuntimeRecord, executionId: string, artifacts: { relativePath: string }[]): void {
+function applyArtifactBackfill(
+  record: SessionRuntimeRecord,
+  executionId: string,
+  artifacts: { relativePath: string }[],
+  options?: { persist?: boolean; allowRunning?: boolean }
+): void {
   if (artifacts.length === 0) return;
   const execution = record.executions.get(executionId);
-  if (!execution || execution.status !== "completed") return;
+  if (!execution) return;
+  if (execution.status !== "completed" && !(options?.allowRunning && execution.status === "running")) return;
+  const existingKeys = new Set<string>();
   const merged = new Map<string, { relativePath: string }>();
-  for (const item of [...(execution.changedFiles ?? []), ...(execution.changedFile ? [execution.changedFile] : []), ...artifacts]) {
-    merged.set(item.relativePath.toLowerCase(), item);
+  for (const item of [...(execution.changedFiles ?? []), ...(execution.changedFile ? [execution.changedFile] : [])]) {
+    const key = item.relativePath.toLowerCase();
+    existingKeys.add(key);
+    merged.set(key, item);
   }
+  const newlyAdded: string[] = [];
+  for (const item of artifacts) {
+    const key = item.relativePath.toLowerCase();
+    if (!merged.has(key)) {
+      merged.set(key, item);
+      if (!existingKeys.has(key)) newlyAdded.push(item.relativePath);
+    }
+  }
+  if (newlyAdded.length === 0) return;
   execution.changedFiles = [...merged.values()];
+  if (options?.persist && liveSessions.get(record.session.sessionId) === record) {
+    try {
+      record.session.sessionManager.appendCustomEntry(PI_DESKTOP_ARTIFACTS_ENTRY_TYPE, {
+        executionId,
+        files: newlyAdded
+      });
+    } catch {
+      // 产物元数据持久化失败不阻断当前会话渲染
+    }
+  }
+  if (execution.parentToolCallId) {
+    applyArtifactBackfill(record, execution.parentToolCallId, artifacts, { ...options, allowRunning: true });
+  }
   if (record === activeRuntime) {
     emitState();
   } else if (renderedSessions.has(record.session.sessionId)) {
     schedulePaneEmit(record, true);
+  }
+}
+
+/** 回合收口：等待异步产物探测完成、剔除运行中途删掉的临时文件，并在空闲后释放工作区监听句柄。 */
+async function settleTurnArtifacts(record: SessionRuntimeRecord): Promise<void> {
+  if (record.pendingArtifactProbes.size > 0) {
+    await Promise.allSettled([...record.pendingArtifactProbes]);
+  }
+  await pruneMissingDeliverables(record);
+  if (!record.busy) {
+    record.artifactTracker.stop();
   }
 }
 
@@ -6749,7 +6840,7 @@ function backfillRestoredArtifacts(record: SessionRuntimeRecord): void {
     .slice(-30);
   for (const execution of producing) {
     void collectProducedArtifacts(workspace, execution.name, execution.args, execution.output, execution.startedAt)
-      .then((artifacts) => applyArtifactBackfill(record, execution.id, artifacts));
+      .then((artifacts) => applyArtifactBackfill(record, execution.id, artifacts, { persist: false }));
   }
 }
 
@@ -7998,6 +8089,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       status: "",
       turnTiming: undefined,
       executions: new Map(),
+      artifactTracker: new WorkspaceArtifactTracker(),
+      pendingArtifactProbes: new Set(),
       displayHistory,
       todoStore: recordTodoStore,
       todoPace: recordTodoPace,
@@ -8241,7 +8334,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     result.session.setActiveToolsByName(toolNamesFor(record, !hasImageInput(result.session.model)));
     // 工具活动集在此定型；三段明细的首次重算放在 record 进入 liveSessions 之后
     // （applyToolSetChange），与后续的工具事件走同一条路径。
-    record.executions = new Map(restoreToolExecutions(record.displayHistory.committedMessages() as readonly PersistedSessionMessage[], recordWorkspace).map((execution) => [execution.id, execution]));
+    const restoredExecutions = restoreToolExecutions(record.displayHistory.committedMessages() as readonly PersistedSessionMessage[], recordWorkspace);
+    const persistedArtifacts = restorePersistedArtifacts(record.session.sessionManager.getBranch() as readonly PersistedSessionEntry[], recordWorkspace);
+    record.executions = new Map(mergePersistedArtifacts(restoredExecutions, persistedArtifacts).map((execution) => [execution.id, execution]));
     backfillRestoredArtifacts(record);
     // Background processes launched by earlier sessions keep running across
     // restarts; rediscover them from the session's bash history (throttled).
