@@ -534,25 +534,25 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
     }
     const titleLen = charLength(fields.title);
     if (titleLen > MEMORY_TITLE_MAX_CHARS) {
-      throw new Error(`title 共 ${titleLen} 字，超过 ${MEMORY_TITLE_MAX_CHARS} 字上限，请压成一句话结论`);
+      throw new Error(`title 共 ${titleLen} 字，超出 ${titleLen - MEMORY_TITLE_MAX_CHARS} 字（上限 ${MEMORY_TITLE_MAX_CHARS} 字），请压成 ≤60 字的一句话结论`);
     }
     if (!fields.body) {
       throw new Error("body（核心细节）不能为空");
     }
     const bodyLen = charLength(fields.body);
     if (bodyLen > MEMORY_BODY_MAX_CHARS) {
-      throw new Error(`body 共 ${bodyLen} 字，超过 ${MEMORY_BODY_MAX_CHARS} 字原子上限；请精简结论或拆成多条独立记忆`);
+      throw new Error(`body 共 ${bodyLen} 字，超出 ${bodyLen - MEMORY_BODY_MAX_CHARS} 字（原子上限 ${MEMORY_BODY_MAX_CHARS} 字）；请压至 650 字内或拆成多条独立记忆`);
     }
     if (!fields.evidence) {
       throw new Error("evidence（来源依据）不能为空：请写明用户原话/日期、实测命令或报错原文，无依据不入库");
     }
     const evidenceLen = charLength(fields.evidence);
     if (evidenceLen > MEMORY_EVIDENCE_MAX_CHARS) {
-      throw new Error(`evidence 共 ${evidenceLen} 字，超过 ${MEMORY_EVIDENCE_MAX_CHARS} 字上限`);
+      throw new Error(`evidence 共 ${evidenceLen} 字，超出 ${evidenceLen - MEMORY_EVIDENCE_MAX_CHARS} 字（上限 ${MEMORY_EVIDENCE_MAX_CHARS} 字），请压至 180 字内`);
     }
     const rejectedLen = charLength(fields.rejected);
     if (rejectedLen > MEMORY_REJECTED_MAX_CHARS) {
-      throw new Error(`rejected 共 ${rejectedLen} 字，超过 ${MEMORY_REJECTED_MAX_CHARS} 字上限`);
+      throw new Error(`rejected 共 ${rejectedLen} 字，超出 ${rejectedLen - MEMORY_REJECTED_MAX_CHARS} 字（上限 ${MEMORY_REJECTED_MAX_CHARS} 字）`);
     }
   }
 

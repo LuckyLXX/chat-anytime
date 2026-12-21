@@ -49,7 +49,7 @@ description: 整理、瘦身、去重、归档 CA v5 SQLite 原子长期记忆�
 
 | 情况 | 动作 |
 |---|---|
-| 过时/已修/重复/代码复述 | `memory_forget({ id, reason })`（默认软归档；确认为纯垃圾可传 `permanent: true`） |
+| 过时/已修/重复/代码复述 | `memory_forget({ id, reason })`（默认软归档；确认为纯垃圾可传 `permanent: true`；批量清理可用 `memory_forget({ ids: [...], reason })`，单次最多 30 条） |
 | 两条事实重叠 | 保留/新建更精炼的一条，用 `memory_save({ ..., supersedes: oldId })` 建立取代链 |
 | 锚点文件改名或结论微调 | `memory_save({ id, anchors: [...], body: "..." })` 局部更新，**不得丢弃实测数字与用户原话** |
 | 置顶过多（≥8 条） | 取消低频条目的 `pinned: false`，只把每会话必用红线留作常驻 |

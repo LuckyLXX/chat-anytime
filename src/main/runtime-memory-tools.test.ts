@@ -109,4 +109,52 @@ describe("runtime-memory-tools v5", () => {
     projectStore.close();
     agentStore.close();
   });
+
+  it("supports cross-workspace memory_search/memory_get and batch memory_forget(ids)", async () => {
+    const dir = makeTempDir();
+    const agentStore = createMemoryStore({ dbPath: join(dir, "agent.db"), library: "agent", agentId: "personal" });
+    const otherWsStore = createMemoryStore({ dbPath: join(dir, "other.db"), library: "project", workspace: "D:/work/other" });
+
+    try {
+      const saved = otherWsStore.save({
+        kind: "workflow",
+        title: "发版默认下载到 .pidesktop/downloads",
+        body: "下载校验后静默覆盖 D:/ChatAnyTime",
+        evidence: "用户 2026-12-16 明确指出"
+      });
+      const otherId = saved.saved ? saved.entry.id : "";
+      const agent1 = agentStore.save({ kind: "preference", title: "输出语言偏好简体中文", body: "回答使用中文", evidence: "用户要求" });
+      const agent2 = agentStore.save({ kind: "pitfall", title: "Windows Bash 下禁止遍历根目录", body: "避免 HKEY 泄露卡死", evidence: "实测踩坑" });
+      const id1 = agent1.saved ? agent1.entry.id : "";
+      const id2 = agent2.saved ? agent2.entry.id : "";
+      expect(id1).toBeTruthy();
+      expect(id2).toBeTruthy();
+
+      const tools = buildMemoryTools({
+        store: agentStore,
+        resolveWorkspaceStore: (ws) => (ws === "D:/work/other" ? otherWsStore : undefined),
+        enabled: () => true
+      });
+      const call = async (name: string, params: Record<string, unknown>) => {
+        const tool = tools.find((item) => item.name === name)!;
+        return tool.execute("t", params, undefined, undefined, {} as never);
+      };
+
+      const crossSearch = await call("memory_search", { query: "静默覆盖", workspace: "D:/work/other", scope: "project" });
+      expect((crossSearch.content[0] as { text: string }).text).toContain(otherId);
+
+      const crossGet = await call("memory_get", { ids: [otherId], workspace: "D:/work/other" });
+      expect((crossGet.content[0] as { text: string }).text).toContain("D:/ChatAnyTime");
+
+      const batchForget = await call("memory_forget", { ids: [id1, id2, "mem_missing"], reason: "批量清理" });
+      const batchText = (batchForget.content[0] as { text: string }).text;
+      expect(batchText).toContain("已归档（可恢复） 2 条记忆");
+      expect(batchText).toContain("mem_missing");
+      expect(agentStore.get(id1)?.status).toBe("archived");
+      expect(agentStore.get(id2)?.status).toBe("archived");
+    } finally {
+      agentStore.close();
+      otherWsStore.close();
+    }
+  });
 });

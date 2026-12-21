@@ -40,10 +40,10 @@ export const MEMORY_STATUSES: readonly MemoryStatus[] = ["active", "superseded",
 export type MemoryLibrary = "project" | "agent";
 
 /** 字段硬上限（Schema 门禁：超限直接拒写，绝不静默截断）。 */
-export const MEMORY_TITLE_MAX_CHARS = 80;
+export const MEMORY_TITLE_MAX_CHARS = 100;
 export const MEMORY_BODY_MAX_CHARS = 800;
 export const MEMORY_REJECTED_MAX_CHARS = 300;
-export const MEMORY_EVIDENCE_MAX_CHARS = 240;
+export const MEMORY_EVIDENCE_MAX_CHARS = 300;
 export const MEMORY_KEYWORD_MAX_CHARS = 16;
 export const MEMORY_KEYWORD_MAX_COUNT = 5;
 export const MEMORY_ANCHOR_MAX_COUNT = 6;

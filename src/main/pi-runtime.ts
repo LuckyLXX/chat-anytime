@@ -7928,6 +7928,19 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const memoryTools = runtimeMemoryTools.buildMemoryTools({
     store: recordMemoryStore,
     workspaceStore: recordWorkspaceMemoryStore,
+    resolveWorkspaceStore: (targetWorkspace) => {
+      const clean = targetWorkspace.trim();
+      if (!clean || !isAbsolute(clean)) return undefined;
+      const resolvedWs = resolve(clean);
+      const dbPath = workspaceMemoryDbPathFor(resolvedWs);
+      try {
+        if (!existsSync(resolvedWs) || !statSync(resolvedWs).isDirectory()) return undefined;
+        if (!existsSync(dbPath)) return undefined;
+      } catch {
+        return undefined;
+      }
+      return workspaceMemoryStoreFor(resolvedWs);
+    },
     enabled: () => settings?.memory?.enabled !== false
   });
   // 计划模式：会话级状态从磁盘恢复（enabled 保留，narrate 从空开始——

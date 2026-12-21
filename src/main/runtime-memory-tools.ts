@@ -69,6 +69,8 @@ export interface MemoryToolContext {
   store: MemoryStore;
   /** 当前工作区项目库（项目知识，跨助手共享）。 */
   workspaceStore?: MemoryStore;
+  /** 可选：按工作区绝对路径只读解析其他项目的记忆库（供总控跨项目检索，不建空库）。 */
+  resolveWorkspaceStore?: (workspacePath: string) => MemoryStore | undefined;
   /** 记忆总开关（实时判定，停用无需重建会话）。 */
   enabled: () => boolean;
 }
@@ -101,13 +103,28 @@ function formatFullEntry(entry: MemoryEntry): string {
   return lines.join("\n");
 }
 
-/** 构建 v5 精简 4 工具：memory_save / memory_search / memory_get / memory_forget。 */
-export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolContext): ToolDefinition[] {
-  const disabled = () => !enabled();
-  const stores = (): MemoryStore[] => (workspaceStore ? [workspaceStore, store] : [store]);
+const BATCH_FORGET_MAX_IDS = 30;
 
-  const locateById = (id: string): { store: MemoryStore; entry: MemoryEntry } | undefined => {
-    for (const candidate of stores()) {
+/** 构建 v5 精简 4 工具：memory_save / memory_search / memory_get / memory_forget。 */
+export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore, enabled }: MemoryToolContext): ToolDefinition[] {
+  const disabled = () => !enabled();
+  const stores = (workspaceOverride?: string): { list: MemoryStore[]; projectStore?: MemoryStore } => {
+    const ws = workspaceOverride?.trim();
+    if (ws) {
+      const targetProject = resolveWorkspaceStore?.(ws);
+      return {
+        list: targetProject ? [targetProject, store] : [store],
+        projectStore: targetProject
+      };
+    }
+    return {
+      list: workspaceStore ? [workspaceStore, store] : [store],
+      projectStore: workspaceStore
+    };
+  };
+
+  const locateById = (id: string, workspaceOverride?: string): { store: MemoryStore; entry: MemoryEntry } | undefined => {
+    for (const candidate of stores(workspaceOverride).list) {
       const entry = candidate.get(id);
       if (entry) return { store: candidate, entry };
     }
@@ -123,9 +140,9 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
       parameters: Type.Object({
         id: Type.Optional(Type.String({ description: "既有记忆 ID；传入则执行局部更新（未传字段保持原值）" })),
         kind: Type.Optional(Type.String({ description: `记忆类型（新增必填）：${MEMORY_KINDS.join(" | ")}` })),
-        title: Type.Optional(Type.String({ description: `一句话结论（新增必填，≤${MEMORY_TITLE_MAX_CHARS} 字）` })),
-        body: Type.Optional(Type.String({ description: `核心细节/数值/边界（新增必填，≤${MEMORY_BODY_MAX_CHARS} 字）` })),
-        evidence: Type.Optional(Type.String({ description: `来源依据（新增必填，≤${MEMORY_EVIDENCE_MAX_CHARS} 字：用户原话+日期 / 实测命令 / 报错原文）` })),
+        title: Type.Optional(Type.String({ description: `一句话结论（新增必填，建议 ≤60 字，上限 ${MEMORY_TITLE_MAX_CHARS} 字）` })),
+        body: Type.Optional(Type.String({ description: `核心细节/数值/边界（新增必填，建议 400–650 字，上限 ${MEMORY_BODY_MAX_CHARS} 字）` })),
+        evidence: Type.Optional(Type.String({ description: `来源依据（新增必填，建议 ≤180 字，上限 ${MEMORY_EVIDENCE_MAX_CHARS} 字：用户原话+日期 / 实测命令 / 报错原文）` })),
         rejected: Type.Optional(Type.String({ description: `被否决方案及原因（≤${MEMORY_REJECTED_MAX_CHARS} 字，推荐 decision/pitfall 填写）` })),
         anchors: Type.Optional(Type.Array(Type.String(), { description: `关联代码相对路径（≤${MEMORY_ANCHOR_MAX_COUNT} 个，如 src/main/ssh.ts）` })),
         keywords: Type.Optional(Type.Array(Type.String(), { description: `反直觉检索词/别名（≤${MEMORY_KEYWORD_MAX_COUNT} 个）` })),
@@ -198,7 +215,7 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
           : outcome.created
             ? "已新增记忆"
             : "已更新记忆";
-        const activeCount = stores().reduce((sum, item) => sum + item.countActive(), 0);
+        const activeCount = stores().list.reduce((sum, item) => sum + item.countActive(), 0);
         const text = `${verb} [${outcome.entry.id}] [${MEMORY_KIND_LABEL[outcome.entry.kind]}] ${outcome.entry.title}（${libraryLabel(outcome.entry)}${outcome.entry.pinned ? " · 常驻" : ""}，当前共 ${activeCount} 条活跃记忆）`;
         return {
           content: [{ type: "text" as const, text }],
@@ -217,6 +234,7 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
         kind: Type.Optional(Type.String({ description: `按类型过滤：${MEMORY_KINDS.join(" | ")}` })),
         anchor: Type.Optional(Type.String({ description: "按代码路径片段过滤（如 ssh.ts 或 src/main/）" })),
         scope: Type.Optional(Type.String({ description: "限定库：project | agent | all（默认 all）" })),
+        workspace: Type.Optional(Type.String({ description: "可选：指定其他项目工作区绝对路径检索其项目记忆库，适用于跨项目查询" })),
         include_archived: Type.Optional(Type.Boolean({ description: "true 时包含已归档与历史取代条目" })),
         limit: Type.Optional(Type.Number({ description: `返回条数，默认 ${MEMORY_SEARCH_LIMIT}，最多 ${MEMORY_SEARCH_LIMIT_MAX}` }))
       }),
@@ -228,12 +246,17 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
         if (kindRaw && !MEMORY_KINDS.includes(kindRaw)) {
           throw new Error(`kind 必须是 ${MEMORY_KINDS.join(" / ")} 之一`);
         }
+        const workspaceParam = params?.workspace ? String(params.workspace).trim() : undefined;
+        const resolved = stores(workspaceParam);
         const scopeFilter = String(params?.scope ?? "all").trim().toLowerCase();
         const selectedStores = scopeFilter === "project"
-          ? (workspaceStore ? [workspaceStore] : [])
+          ? (resolved.projectStore ? [resolved.projectStore] : [])
           : scopeFilter === "agent"
             ? [store]
-            : stores();
+            : resolved.list;
+        if (workspaceParam && !resolved.projectStore && scopeFilter === "project") {
+          return { content: [{ type: "text" as const, text: `工作区「${workspaceParam}」暂无项目记忆库（未找到 memory.db）。` }], details: { skipped: false, count: 0 } };
+        }
 
         const query = params?.query ? String(params.query).trim() : "";
         const anchor = params?.anchor ? String(params.anchor).trim() : undefined;
@@ -292,7 +315,8 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
       description: "按 ID 批量读取完整记忆详情（正文、被否决方案、来源依据、代码锚点）并记录命中次数。",
       promptSnippet: "memory_get: 按 ID 批量读取记忆完整详情",
       parameters: Type.Object({
-        ids: Type.Array(Type.String(), { description: "要读取的记忆 ID 列表（如 [\"mem_a1b2c3d4\"]）" })
+        ids: Type.Array(Type.String(), { description: "要读取的记忆 ID 列表（如 [\"mem_a1b2c3d4\"]）" }),
+        workspace: Type.Optional(Type.String({ description: "可选：读取其他项目工作区记忆库中的条目详情" }))
       }),
       execute: async (_id, params): Promise<{
         content: { type: "text"; text: string }[];
@@ -304,10 +328,11 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
         const ids = Array.isArray(params?.ids) ? params.ids.map((item) => String(item).trim()).filter(Boolean) : [];
         if (ids.length === 0) throw new Error("ids 不能为空");
 
+        const workspaceParam = params?.workspace ? String(params.workspace).trim() : undefined;
         const uniqueIds = [...new Set(ids)];
         const matchedById = new Map<string, MemoryEntry>();
         let remaining = uniqueIds;
-        for (const candidate of stores()) {
+        for (const candidate of stores(workspaceParam).list) {
           if (remaining.length === 0) break;
           const entries = candidate.getMany(remaining, { touch: true });
           for (const entry of entries) matchedById.set(entry.id, entry);
@@ -341,36 +366,71 @@ export function buildMemoryTools({ store, workspaceStore, enabled }: MemoryToolC
     defineTool({
       name: "memory_forget",
       label: "归档或删除记忆",
-      description: "按 ID 归档过时记忆（默认软归档可恢复；传 permanent=true 永久删除，删除前应有用户确认或整理授权）。",
-      promptSnippet: "memory_forget: 归档或删除指定 ID 的长期记忆",
+      description: "按 ID（或 ids 批量，最多 30 条）归档过时记忆（默认软归档可恢复；传 permanent=true 永久删除，删除前应有用户确认或整理授权）。",
+      promptSnippet: "memory_forget: 单个或批量归档/删除长期记忆",
       parameters: Type.Object({
-        id: Type.String({ description: "要归档或删除的记忆 ID" }),
+        id: Type.Optional(Type.String({ description: "要归档或删除的记忆 ID（与 ids 二选一）" })),
+        ids: Type.Optional(Type.Array(Type.String(), { description: `批量归档/删除的记忆 ID 列表（最多 ${BATCH_FORGET_MAX_IDS} 条，与 id 二选一）` })),
         reason: Type.Optional(Type.String({ description: "归档/删除原因（简述）" })),
         permanent: Type.Optional(Type.Boolean({ description: "true 时物理永久删除；缺省软归档（可恢复）" }))
       }),
       execute: async (_id, params): Promise<{
         content: { type: "text"; text: string }[];
-        details: { skipped: boolean; removed: boolean; permanent?: boolean; id?: string };
+        details: { skipped: boolean; removed: boolean; count?: number; missing?: string[]; permanent?: boolean; id?: string };
       }> => {
         if (disabled()) {
           return { content: [{ type: "text" as const, text: DISABLED_REPLY }], details: { skipped: true, removed: false } };
         }
-        const id = String(params?.id ?? "").trim();
-        if (!id) throw new Error("id 不能为空");
-        const found = locateById(id);
-        if (!found) throw new Error(`未找到记忆条目「${id}」；先用 memory_search 确认 ID`);
+        const rawIds: string[] = [];
+        if (typeof params?.id === "string" && params.id.trim()) rawIds.push(params.id.trim());
+        if (Array.isArray(params?.ids)) {
+          for (const item of params.ids) {
+            const clean = String(item ?? "").trim();
+            if (clean) rawIds.push(clean);
+          }
+        }
+        const uniqueIds = [...new Set(rawIds)];
+        if (uniqueIds.length === 0) throw new Error("请提供 id 或 ids（至少一条记忆 ID）");
+        if (uniqueIds.length > BATCH_FORGET_MAX_IDS) {
+          throw new Error(`单次批量最多操作 ${BATCH_FORGET_MAX_IDS} 条记忆（当前 ${uniqueIds.length} 条），请分批调用`);
+        }
+
         const permanent = params?.permanent === true;
-        const outcome = found.store.forget(id, {
-          permanent,
-          ...(params?.reason ? { reason: String(params.reason) } : {})
-        });
+        const reason = params?.reason ? String(params.reason) : undefined;
         const verb = permanent ? "已永久删除" : "已归档（可恢复）";
+
+        if (uniqueIds.length === 1) {
+          const id = uniqueIds[0]!;
+          const found = locateById(id);
+          if (!found) throw new Error(`未找到记忆条目「${id}」；先用 memory_search 确认 ID`);
+          const outcome = found.store.forget(id, { permanent, ...(reason ? { reason } : {}) });
+          return {
+            content: [{
+              type: "text" as const,
+              text: `${verb}记忆 [${found.entry.id}]「${found.entry.title}」（${libraryLabel(found.entry)}）`
+            }],
+            details: { skipped: false, removed: outcome.found, count: outcome.found ? 1 : 0, permanent, id: found.entry.id }
+          };
+        }
+
+        const succeeded: string[] = [];
+        const missing: string[] = [];
+        for (const id of uniqueIds) {
+          const found = locateById(id);
+          if (!found) {
+            missing.push(id);
+            continue;
+          }
+          const outcome = found.store.forget(id, { permanent, ...(reason ? { reason } : {}) });
+          if (outcome.found) succeeded.push(`[${found.entry.id}] ${found.entry.title}`);
+          else missing.push(id);
+        }
+        const lines = [`${verb} ${succeeded.length} 条记忆：`];
+        if (succeeded.length > 0) lines.push(...succeeded.map((item) => `- ${item}`));
+        if (missing.length > 0) lines.push(`未找到（${missing.length} 条）：${missing.join("、")}`);
         return {
-          content: [{
-            type: "text" as const,
-            text: `${verb}记忆 [${found.entry.id}]「${found.entry.title}」（${libraryLabel(found.entry)}）`
-          }],
-          details: { skipped: false, removed: outcome.found, permanent, id: found.entry.id }
+          content: [{ type: "text" as const, text: lines.join("\n") }],
+          details: { skipped: false, removed: succeeded.length > 0, count: succeeded.length, missing, permanent }
         };
       }
     })
