@@ -268,6 +268,11 @@ describe("buildAutomationTools", () => {
     const bgCron = await createCall({ name: "合规巡检", cron: "0 9 * * *", prompt: "巡检", target: "background", workspace: "D:/work/pay-svc", agentId: "coder" });
     expect(bgCron.details.id).toBeDefined();
     expect(ctx.listTasks().find((t) => t.name === "合规巡检")?.accessMode).toBe("read-only");
+
+    // target="session" 在 Personal 模式下不触发后台派单护栏，允许为总控自身会话创建延时复查提醒。
+    const sessionFollow = await createCall({ name: "复查发版状态", after_seconds: 240, prompt: "检查发版进度", target: "session" });
+    expect(sessionFollow.details.id).toBeDefined();
+    expect(sessionFollow.details.sessionId).toBe("sess-1");
   });
 
   it("blocks target:session creation and rebinding in unattended background worker sessions", async () => {

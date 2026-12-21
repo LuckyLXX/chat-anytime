@@ -1926,11 +1926,36 @@ function emitAutomationConfig(): void {
   post({ type: "automation-config", config: automationConfig });
 }
 
+/**
+ * 解析自动化/定时任务归属的角色档案：
+ * 1) 优先查用户配置的角色列表（未归档）；
+ * 2) 当 allowPersonalSession === true 且个人总控启用时，允许匹配内置虚拟角色 personal-concierge
+ *    （仅限 `target: "session"` 会话内投递与唤醒，后台派发/后台定时任务严禁指派总控自身）。
+ */
+function resolveAutomationAgentProfile(
+  agentId: string,
+  options?: { allowPersonalSession?: boolean }
+): AgentProfile | undefined {
+  const resolved = resolveAutomationAgent(settings?.agents ?? [], agentId);
+  if (resolved) return resolved;
+  if (options?.allowPersonalSession === true && agentId === PERSONAL_BUILTIN_AGENT_ID && settings?.personal?.enabled) {
+    return runtimePersonal.resolvePersonalAgent(settings.agents ?? [], settings.personal);
+  }
+  return undefined;
+}
+
+/** 队列/运行记录角色显示名解析（兼容 personal-concierge）。 */
+function resolveAutomationAgentDisplayName(agentId: string): string {
+  const profile = resolveAutomationAgentProfile(agentId, { allowPersonalSession: true });
+  if (profile) return profile.name;
+  return settings?.agents.find((item) => item.id === agentId)?.name ?? agentId;
+}
+
 /** 构建调度器实时队列快照（补充角色显示名、当前会话 id、尝试次数）。 */
 function buildAutomationQueueState(): AutomationQueueState {
   const snap = automationScheduler?.snapshot();
   if (!snap) return { active: [], queued: [], ...(personalReliability?.getState().paused ? { paused: true } : {}) };
-  const agentName = (agentId: string): string => settings?.agents.find((item) => item.id === agentId)?.name ?? agentId;
+  const agentName = (agentId: string): string => resolveAutomationAgentDisplayName(agentId);
   return {
     active: snap.active.map((entry) => {
       const attemptInfo = automationRunAttempts.get(entry.task.id);
@@ -2154,13 +2179,13 @@ function recordSkippedRun(task: AutomationTask, reason: string, at: number): voi
   // 同任务 1 小时内已有 skipped 记录：合并掉（高频任务不刷屏）。
   const recentSkip = automationRuns.some((run) => run.taskId === task.id && run.status === "skipped" && at - run.startedAt < SKIPPED_DEDUPE_WINDOW_MS);
   if (recentSkip) return;
-  const agent = resolveAutomationAgent(settings?.agents ?? [], task.agentId);
+  const agentName = resolveAutomationAgentDisplayName(task.agentId);
   automationRuns = appendAutomationRun(getAgentDir(), {
     id: randomUUID(),
     taskId: task.id,
     taskName: task.name,
     agentId: task.agentId,
-    agentName: agent?.name ?? task.agentId,
+    agentName,
     startedAt: at,
     durationMs: 0,
     status: "skipped",
@@ -2879,10 +2904,10 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   }
 }
 
-/** 解析自动化任务归属角色（归档/未知返回 undefined）。 */
+/** 解析自动化任务归属角色（归档/未知返回 undefined；会话绑定任务放行 personal-concierge）。 */
 function resolveAutomationTaskAgent(task: AutomationTask): AgentProfile {
   if (task.agentId) {
-    const resolved = resolveAutomationAgent(settings?.agents ?? [], task.agentId);
+    const resolved = resolveAutomationAgentProfile(task.agentId, { allowPersonalSession: Boolean(task.sessionId) });
     if (!resolved) throw new Error(`定时任务「${task.name}」归属的角色不存在或已归档（${task.agentId}），已跳过`);
     return resolved;
   }
@@ -3405,7 +3430,7 @@ function automationToolContextFor(
     getSession: () => ({ id: session.id, path: session.path, title: session.title, workspace: session.workspace }),
     addTask: (input: AutomationCreateInput) => {
       const targetAgentId = input.agentId?.trim() || agentId;
-      const targetAgent = resolveAutomationAgent(settings?.agents ?? [], targetAgentId);
+      const targetAgent = resolveAutomationAgentProfile(targetAgentId, { allowPersonalSession: input.target === "session" });
       if (!targetAgent) throw new Error(`目标角色不存在或已归档：${targetAgentId}`);
       const raw = {
         name: input.name,
