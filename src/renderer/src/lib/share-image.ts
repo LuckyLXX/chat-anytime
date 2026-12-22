@@ -1,9 +1,60 @@
-// html2canvas 只在用户点「分享为图片」时用一次：动态加载，不占首屏包体。
-async function loadHtml2Canvas(): Promise<typeof import("html2canvas-pro").default> {
-  return (await import("html2canvas-pro")).default;
+// html2canvas 只在用户点「分享为图片」时用一次：动态加载并缓存模块，不占首屏包体。
+let html2canvasPromise: Promise<typeof import("html2canvas-pro").default> | undefined;
+
+function loadHtml2Canvas(): Promise<typeof import("html2canvas-pro").default> {
+  if (!html2canvasPromise) {
+    html2canvasPromise = import("html2canvas-pro")
+      .then((mod) => mod.default)
+      .catch((error) => {
+        html2canvasPromise = undefined;
+        throw error;
+      });
+  }
+  return html2canvasPromise;
 }
 
+const DEFAULT_CAPTURE_SCALE = 2;
+/** 单边像素上限（低于 Chromium 16384px Canvas 上限，防止超长图黑屏/空图）。 */
+const MAX_CANVAS_EDGE = 14_000;
+/** 像素面积上限（约 1500×8000，4000px 以内长回复仍保持 2× 高清，超出平滑降档避免 PNG 编码卡死）。 */
+const MAX_CANVAS_PIXELS = 12_000_000;
+/** 单张图片加载等待上限（替代 html2canvas 默认的 15s 超时，防止外链慢图/裂图卡死分享）。 */
+const IMAGE_WAIT_TIMEOUT_MS = 3_000;
+/** 字体就绪等待上限（正常已加载字体是 0ms 微任务，防止异常远程字体拖住截图）。 */
+const FONT_WAIT_TIMEOUT_MS = 1_500;
+
 const shareExcludedSelectors = [".action-timeline", ".message-timing", ".inline-error"].join(",");
+
+/**
+ * 告诉 html2canvas 跳过 `document.body` 下与截图外壳无关的兄弟子树（主要是整棵
+ * `#root` 主应用 DOM 与其它弹层/portal）。`html2canvas` 默认从 `<html>` 深度克隆
+ * 整页 DOM、逐节点算计算样式、把整页所有 SVG 内联 300+ CSS 属性，并塞进隐藏
+ * iframe 全量重排与等待全页图片——会话越长越慢。
+ *
+ * 保留 `<html>`/`<head>`（完整样式表与主题属性）、`<body>`、`surface` 本身及后代、
+ * 以及可能直接挂在 `<body>` 下的 `<style>`/`<link>` 样式表节点。
+ */
+export function shouldIgnoreCaptureElement(element: Element, surface: HTMLElement): boolean {
+  const body = surface.ownerDocument?.body;
+  if (!body || element.parentElement !== body) return false;
+  if (element === surface) return false;
+  const tag = element.tagName.toUpperCase();
+  return tag !== "STYLE" && tag !== "LINK";
+}
+
+/**
+ * 按目标尺寸计算导出缩放比：常规与中等长度回复保持 2× 高清；超长回复按总像素与
+ * 单边上限平滑降档（最低 1×），避免千万级像素 PNG 编码过慢或触发 Canvas 尺寸上限。
+ */
+export function resolveCaptureScale(width: number, height: number): number {
+  const safeWidth = Math.max(1, width);
+  const safeHeight = Math.max(1, height);
+  const byEdge = Math.min(MAX_CANVAS_EDGE / safeWidth, MAX_CANVAS_EDGE / safeHeight);
+  const byArea = Math.sqrt(MAX_CANVAS_PIXELS / (safeWidth * safeHeight));
+  const capped = Math.min(DEFAULT_CAPTURE_SCALE, byEdge, byArea);
+  if (!Number.isFinite(capped)) return 1;
+  return Math.max(1, Math.floor(capped * 100) / 100);
+}
 
 /**
  * 分享取景判据。回复里只要渲染出了 Div 气泡（`<assistant_html>` 或裸 HTML 片段
@@ -50,14 +101,39 @@ function copyCanvasPixels(source: HTMLElement, clone: HTMLElement): void {
   });
 }
 
-async function waitForImages(root: HTMLElement): Promise<void> {
+async function waitForImages(root: HTMLElement, timeoutMs = IMAGE_WAIT_TIMEOUT_MS): Promise<void> {
   await Promise.all(Array.from(root.querySelectorAll("img")).map((image) => {
     if (image.complete) return Promise.resolve();
     return new Promise<void>((resolve) => {
-      image.addEventListener("load", () => resolve(), { once: true });
-      image.addEventListener("error", () => resolve(), { once: true });
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        image.removeEventListener("load", done);
+        image.removeEventListener("error", done);
+        resolve();
+      };
+      const timer = window.setTimeout(done, timeoutMs);
+      image.addEventListener("load", done, { once: true });
+      image.addEventListener("error", done, { once: true });
     });
   }));
+}
+
+async function waitForFonts(timeoutMs = FONT_WAIT_TIMEOUT_MS): Promise<void> {
+  if (!document.fonts?.ready) return;
+  let timer: number | undefined;
+  try {
+    await Promise.race([
+      document.fonts.ready.catch(() => undefined),
+      new Promise<void>((resolve) => {
+        timer = window.setTimeout(resolve, timeoutMs);
+      })
+    ]);
+  } finally {
+    if (timer !== undefined) window.clearTimeout(timer);
+  }
 }
 
 function createCaptureSurface(): HTMLElement {
@@ -161,25 +237,31 @@ export async function shareElementAsImage(root: HTMLElement): Promise<void> {
   document.body.appendChild(surface);
 
   try {
-    await waitForImages(clone);
-    if (document.fonts?.ready) {
-      try { await document.fonts.ready; } catch { /* ignore font loading failures */ }
-    }
+    // 并发等待图片、字体与 html2canvas 模块加载，避免首次点击串行叠加等待。
+    const [, , html2canvas] = await Promise.all([
+      waitForImages(clone),
+      waitForFonts(),
+      loadHtml2Canvas()
+    ]);
     await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
     const captureRect = surface.getBoundingClientRect();
-    const html2canvas = await loadHtml2Canvas();
+    const captureWidth = Math.max(1, Math.ceil(captureRect.width));
+    const captureHeight = Math.max(1, Math.ceil(captureRect.height));
     const canvas = await html2canvas(surface, {
       useCORS: true,
       backgroundColor: null,
-      scale: 2,
+      scale: resolveCaptureScale(captureWidth, captureHeight),
+      logging: false,
+      imageTimeout: IMAGE_WAIT_TIMEOUT_MS,
+      ignoreElements: (element) => shouldIgnoreCaptureElement(element, surface),
       x: 0,
       y: 0,
-      width: Math.max(1, Math.ceil(captureRect.width)),
-      height: Math.max(1, Math.ceil(captureRect.height)),
+      width: captureWidth,
+      height: captureHeight,
       scrollX: 0,
       scrollY: 0,
-      windowWidth: Math.max(1, Math.ceil(captureRect.width)),
-      windowHeight: Math.max(1, Math.ceil(captureRect.height)),
+      windowWidth: captureWidth,
+      windowHeight: captureHeight,
       foreignObjectRendering: false
     });
     await copyPngToClipboard(await canvasToBlob(canvas));
