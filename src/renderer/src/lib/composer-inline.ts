@@ -466,6 +466,42 @@ function findInlineMatches(
     }
   }
 
+  // 超长粘贴文本（> 12,000 字）发送时落盘为 `.pidesktop/attachments/<hash>-<标题>.txt` 进 fileAttachments，
+  // 而正文仍保留 `粘贴文本「<标题>」`：若 pastedTexts 未匹配，回退按落盘的 .txt 文件名/去扩展名匹配为可点击文件芯片。
+  const pastedFileByLabel = new Map<string, number[]>();
+  fileList.forEach((item, index) => {
+    const labels = new Set<string>([item.name]);
+    if (item.name.toLowerCase().endsWith(".txt") && item.name.length > 4) {
+      labels.add(item.name.slice(0, -4));
+    }
+    for (const label of labels) {
+      if (pastedByName.has(label)) continue;
+      const bucket = pastedFileByLabel.get(label) ?? [];
+      bucket.push(index);
+      pastedFileByLabel.set(label, bucket);
+    }
+  });
+  for (const label of [...pastedFileByLabel.keys()].sort((a, b) => b.length - a.length)) {
+    const needle = `粘贴文本「${label}」`;
+    const indices = pastedFileByLabel.get(label) ?? [];
+    let occurrence = 0;
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(needle, from);
+      if (idx < 0) break;
+      const matchedIdx = indices[Math.min(occurrence, indices.length - 1)]!;
+      const item = fileList[matchedIdx]!;
+      candidates.push({
+        start: idx,
+        end: idx + needle.length,
+        part: { type: "fileAttachment", name: label, relativePath: item.relativePath },
+        fileAttachmentIndex: matchedIdx
+      });
+      occurrence += 1;
+      from = idx + needle.length;
+    }
+  }
+
   const imageNames = attachmentContext?.imageNames ?? [];
   const imageByName = new Map<string, number[]>();
   imageNames.forEach((name, index) => {

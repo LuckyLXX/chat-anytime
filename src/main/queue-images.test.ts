@@ -177,4 +177,15 @@ describe("imageAttachmentsFrom", () => {
       { kind: "image", name: "图片 2.jpg", mimeType: "image/jpeg", size: 3, data: "BBBB" }
     ]);
   });
+
+  it("preserves original names and relativePaths when existing queued image paths are provided", () => {
+    const attachments = imageAttachmentsFrom(
+      [image("AA==", "image/png"), image("BBBB", "image/png")],
+      [".pidesktop/attachments/1111111111111111-image.png", ".pidesktop/attachments/2222222222222222-image-2.png"]
+    );
+    expect(attachments).toEqual([
+      { kind: "image", name: "image.png", mimeType: "image/png", size: 1, data: "AA==", relativePath: ".pidesktop/attachments/1111111111111111-image.png" },
+      { kind: "image", name: "image-2.png", mimeType: "image/png", size: 3, data: "BBBB", relativePath: ".pidesktop/attachments/2222222222222222-image-2.png" }
+    ]);
+  });
 });

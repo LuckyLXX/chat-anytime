@@ -168,4 +168,23 @@ describe("composer-inline 有序行内芯片模型", () => {
       { type: "text", text: "检查" }
     ]);
   });
+
+  it("超长粘贴文本落盘为 .txt 文件后，气泡仍把 粘贴文本「标题」 识别为可点击文件胶囊不重复挂顶部", () => {
+    const tokenized = tokenizeUserMessageInline(
+      "帮我分析 粘贴文本「超长日志」 里的超时报错",
+      [],
+      {
+        pastedTexts: [],
+        fileAttachments: [
+          { kind: "file", name: "超长日志.txt", relativePath: ".pidesktop/attachments/0123456789abcdef-超长日志.txt" }
+        ]
+      }
+    );
+    expect(tokenized.leadingFileAttachments).toEqual([]);
+    expect(tokenized.parts).toEqual([
+      { type: "text", text: "帮我分析 " },
+      { type: "fileAttachment", name: "超长日志", relativePath: ".pidesktop/attachments/0123456789abcdef-超长日志.txt" },
+      { type: "text", text: " 里的超时报错" }
+    ]);
+  });
 });

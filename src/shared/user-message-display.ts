@@ -36,6 +36,14 @@ export interface QueuedMessageDisplay {
   invocationNames: string[];
 }
 
+export interface QueuedMessageForEdit {
+  text: string;
+  invocationNames: string[];
+  fileAttachments: NormalizedFileAttachment[];
+  pastedTexts: NormalizedPastedTextAttachment[];
+  imagePaths: string[];
+}
+
 const IMPORTED_ATTACHMENT_PATH_PATTERN = /^\.pidesktop\/attachments\/[a-f0-9]{16}-(.+)$/u;
 const FILE_ATTACHMENTS_BLOCK_PATTERN = /(?:^|\r?\n\r?\n)项目文件附件（请使用 read 工具按需读取）：\r?\n((?:- [^\r\n]+(?:\r?\n)?)+)\s*$/u;
 const IMAGE_ATTACHMENTS_BLOCK_PATTERN = /(?:^|\r?\n\r?\n)图片附件本地路径（已附带图片内容，如需写入文档或脚本引用可直接使用以下工作区路径）：\r?\n((?:- [^\r\n]+(?:\r?\n)?)+)\s*$/u;
@@ -329,9 +337,35 @@ function decodeBase64UrlUtf8(encoded: string): string | undefined {
   }
 }
 
-export function formatQueuedMessageDisplay(rawText: string): QueuedMessageDisplay {
+/** 仅剥离尾部「图片附件本地路径」清单并提取其中的相对路径，保留正文、粘贴文本块与文件附件清单。 */
+export function stripTrailingImageAttachmentsBlock(text: string): {
+  text: string;
+  imagePaths: string[];
+} {
+  if (!text) return { text, imagePaths: [] };
+  let remaining = text;
+  const imagePaths: string[] = [];
+  const seen = new Set<string>();
+  while (remaining) {
+    const match = IMAGE_ATTACHMENTS_BLOCK_PATTERN.exec(remaining);
+    if (!match) break;
+    const parsed = parseBulletPaths(match[1] ?? "");
+    if (parsed.length === 0) break;
+    for (const relativePath of parsed) {
+      if (seen.has(relativePath)) continue;
+      seen.add(relativePath);
+      imagePaths.push(relativePath);
+    }
+    remaining = remaining.slice(0, match.index).replace(/\s+$/u, "");
+  }
+  return { text: remaining, imagePaths };
+}
+
+export function parseQueuedMessageForEdit(rawText: string): QueuedMessageForEdit {
   let working = stripPiImageHints(rawText).replace(VISION_HINT_SUFFIX_PATTERN, "");
   const invocationNames: string[] = [];
+  const outer = extractFileAttachmentsBlock(working);
+  working = outer.text;
 
   const multiMatch = MULTI_INVOKE_MARKER_PATTERN.exec(working);
   if (multiMatch?.[1]) {
@@ -375,10 +409,36 @@ export function formatQueuedMessageDisplay(rawText: string): QueuedMessageDispla
     }
   }
 
-  const stripped = extractFileAttachmentsBlock(working);
+  const inner = extractFileAttachmentsBlock(working);
+  const seenFiles = new Set(inner.attachments.map((item) => item.relativePath));
+  const fileAttachments = [
+    ...inner.attachments,
+    ...outer.attachments.filter((item) => !seenFiles.has(item.relativePath))
+  ];
+  const seenPasted = new Set(inner.pastedTexts.map((item) => item.id));
+  const pastedTexts = [
+    ...inner.pastedTexts,
+    ...outer.pastedTexts.filter((item) => !seenPasted.has(item.id))
+  ];
+  const seenImages = new Set(inner.imagePaths);
+  const imagePaths = [
+    ...inner.imagePaths,
+    ...outer.imagePaths.filter((path) => !seenImages.has(path))
+  ];
   return {
-    text: stripped.text,
-    fileCount: stripped.attachments.length + stripped.pastedTexts.length,
-    invocationNames
+    text: inner.text,
+    invocationNames,
+    fileAttachments,
+    pastedTexts,
+    imagePaths
+  };
+}
+
+export function formatQueuedMessageDisplay(rawText: string): QueuedMessageDisplay {
+  const parsed = parseQueuedMessageForEdit(rawText);
+  return {
+    text: parsed.text,
+    fileCount: parsed.fileAttachments.length + parsed.pastedTexts.length,
+    invocationNames: parsed.invocationNames
   };
 }

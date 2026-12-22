@@ -4,6 +4,7 @@ import { buildCommandPrompt } from "./command-catalog.js";
 import { buildMultiInvocationPrompt, composeInvocationBody } from "./invocation-prompt.js";
 import { displaySessionTitle } from "./session-title-display.js";
 import { buildSkillPrompt } from "./skill-prompt.js";
+import { formatPastedTextBlock, IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
 
 /**
  * 侧栏标题的展示归一化：用户消息气泡早就能解析 marker，但标题取自
@@ -95,6 +96,25 @@ describe("displaySessionTitle", () => {
     expect(displaySessionTitle("置顶标题", prompt)).toBe("置顶标题");
     expect(displaySessionTitle(undefined, "", prompt)).toBe(USER_TEXT);
     expect(displaySessionTitle(undefined, "")).toBeUndefined();
+  });
+
+  it("strips trailing pasted-text blocks and attachment lists from sidebar titles", () => {
+    const withPastedAndImage = [
+      "请对比 粘贴文本「演练说明」 和 图片「image.png」",
+      "",
+      formatPastedTextBlock({ id: "pt-1", name: "演练说明", content: "完整正文内容" }),
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/1111111111111111-image.png"
+    ].join("\n");
+    expect(displaySessionTitle(withPastedAndImage)).toBe("请对比 粘贴文本「演练说明」 和 图片「image.png」");
+
+    const skillWithPasted = [
+      buildSkillPrompt(SKILL, "结合 粘贴文本「演练说明」 审查", skillBody(SKILL, "结合 粘贴文本「演练说明」 审查")),
+      "",
+      formatPastedTextBlock({ id: "pt-1", name: "演练说明", content: "完整正文内容" })
+    ].join("\n");
+    expect(displaySessionTitle(skillWithPasted)).toBe("结合 粘贴文本「演练说明」 审查");
   });
 });
 

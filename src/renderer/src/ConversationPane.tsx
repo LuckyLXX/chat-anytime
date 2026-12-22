@@ -130,6 +130,7 @@ import {
   isImageOnlyQueuePlaceholder,
   parseBrowserPickText,
   parsePreviewSelectionText,
+  parseQueuedMessageForEdit,
   type NormalizedFileAttachment,
   type NormalizedPastedTextAttachment
 } from "../../shared/user-message-display";
@@ -3037,15 +3038,52 @@ export const ConversationPane = memo(function ConversationPane({
     window.setTimeout(() => editorRef.current?.focus(true), 0);
   }, [onActionError]);
 
-  /** 编辑排队消息：文本与行内芯片回填输入框（剥离调用 marker 与文件附件提示词），同时从队列移除。 */
+  /** 编辑排队消息：文本、行内芯片与粘贴文本/文件附件完整回填输入框，同时从队列移除。 */
   function editQueuedMessage(item: QueuedMessage): void {
-    const formatted = formatQueuedMessageDisplay(item.text);
-    const restoredInvocations: SlashInvocation[] = formatted.invocationNames.map((label) => (
+    const parsed = parseQueuedMessageForEdit(item.text);
+    const restoredInvocations: SlashInvocation[] = parsed.invocationNames.map((label) => (
       label.startsWith("/") ? { kind: "command", name: label.slice(1) } : { kind: "skill", name: label }
     ));
-    attachmentsRef.current = [];
-    setAttachments([]);
-    editorRef.current?.setSegments(messageToComposerSegments(formatted.text, restoredInvocations), true);
+    const restoredEntries: ComposerAttachmentEntry[] = [];
+    const restoreFileEntries: Array<NormalizedFileAttachment & { attachmentId: string }> = [];
+    const restorePastedEntries: Array<NormalizedPastedTextAttachment & { attachmentId: string; badge?: string }> = [];
+    for (const file of parsed.fileAttachments) {
+      const id = nextComposerAttachmentId("file");
+      restoredEntries.push({
+        id,
+        attachment: {
+          kind: "file",
+          name: file.name,
+          path: file.relativePath,
+          relativePath: file.relativePath,
+          size: 0
+        }
+      });
+      restoreFileEntries.push({ ...file, attachmentId: id });
+    }
+    for (const pasted of parsed.pastedTexts) {
+      const id = nextComposerAttachmentId("pt");
+      restoredEntries.push({
+        id,
+        attachment: {
+          kind: "text",
+          id,
+          name: pasted.name,
+          content: pasted.content,
+          size: new TextEncoder().encode(pasted.content).byteLength
+        }
+      });
+      restorePastedEntries.push({ ...pasted, attachmentId: id, badge: formatPastedTextBadge(pasted.content) });
+    }
+    attachmentsRef.current = restoredEntries;
+    setAttachments(restoredEntries);
+    editorRef.current?.setSegments(
+      messageToComposerSegments(parsed.text, restoredInvocations, {
+        fileAttachments: restoreFileEntries,
+        pastedTexts: restorePastedEntries
+      }),
+      true
+    );
     setEditingMessageTimestamp(undefined);
     removeQueuedMessage(item);
     window.setTimeout(() => editorRef.current?.focus(true), 0);

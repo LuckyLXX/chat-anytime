@@ -714,6 +714,34 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
       editor.dataset.empty = segmentsRef.current.length === 0 ? "true" : "false";
     }, []);
 
+    // 切换模型（如多模态 ↔ 非多模态视觉兜底）或工作区变更时，就地刷新既有附件胶囊的提示徽标与 tooltip，不动光标。
+    useEffect(() => {
+      const editor = editorRef.current;
+      if (!editor || !resolveAttachmentVisual) return;
+      const chipEls = editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"][data-chip-kind="attachment"]');
+      for (const chipEl of chipEls) {
+        const attachmentId = chipEl.dataset.attachmentId;
+        if (!attachmentId) continue;
+        const visual = resolveAttachmentVisual(attachmentId);
+        if (!visual) continue;
+        if (visual.tooltip) chipEl.title = visual.tooltip;
+        const existingNote = chipEl.querySelector<HTMLElement>(".attachment-chip-note");
+        if (visual.note) {
+          if (existingNote) {
+            existingNote.textContent = visual.note;
+          } else {
+            const note = editor.ownerDocument.createElement("small");
+            note.className = "attachment-chip-note";
+            note.textContent = visual.note;
+            const removeBtn = chipEl.querySelector('[data-chip-remove="true"]');
+            chipEl.insertBefore(note, removeBtn);
+          }
+        } else if (existingNote) {
+          existingNote.remove();
+        }
+      }
+    }, [resolveAttachmentVisual]);
+
     // 监听文档 selectionchange：点击/方向键移动光标时刷新活跃 @ / 触发器。
     useEffect(() => {
       const onSelectionChange = (): void => {

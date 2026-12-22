@@ -100,7 +100,7 @@ import { THINKING_LEVELS, clampThinkingLevel, supportedThinkingLevels } from "..
 import { toolLabel } from "../shared/locale.js";
 import { PANEL_TODO_LIMIT, isPanelEntryFile, summarizeTodos } from "../shared/panel.js";
 import { mirrorPromptAttachmentsToWorkspace, preparePromptAttachments, workspaceRelativeAttachment } from "./attachments.js";
-import { extractFileAttachmentsBlock } from "../shared/user-message-display.js";
+import { extractFileAttachmentsBlock, stripTrailingImageAttachmentsBlock } from "../shared/user-message-display.js";
 import { downloadDirFor } from "./browser-downloads.js";
 import { saveBrowserScreenshot } from "./browser-screenshot.js";
 import { autoCompactionFailureNotice, runManualCompaction } from "./compaction-lifecycle.js";
@@ -10103,10 +10103,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         // 排队瞬间回合恰好结束：直接按普通消息发送，避免消息滞留队列。文件附件
         // 已折叠进 prompt.text，只回传图片附件，防第二次折叠；hint 先剥一次让
         // session.prompt 管线重新追加，避免重复拼接。
+        const strippedQueue = stripTrailingImageAttachmentsBlock(runtimeVision.stripVisionHint(queueMessage));
         await handleCommand({
           type: "session.prompt",
-          text: runtimeVision.stripVisionHint(queueMessage),
-          attachments: prompt.images.length ? imageAttachmentsFrom(prompt.images) : undefined,
+          text: strippedQueue.text,
+          attachments: prompt.images.length ? imageAttachmentsFrom(prompt.images, strippedQueue.imagePaths) : undefined,
           sessionId: command.sessionId
         });
       }
@@ -10145,10 +10146,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         // 回合已结束（如失败收尾后队列仍在）：立即发送退化为直接开新回合，
         // 目标带图时还原为附件载荷走完整发送管线（hint 剥一次让管线重新
         // 追加，避免与排队时已拼入的提示重复）。
+        const strippedTarget = stripTrailingImageAttachmentsBlock(runtimeVision.stripVisionHint(outcome.target.text));
         await handleCommand({
           type: "session.prompt",
-          text: runtimeVision.stripVisionHint(outcome.target.text),
-          attachments: outcome.target.images.length ? imageAttachmentsFrom(outcome.target.images) : undefined,
+          text: strippedTarget.text,
+          attachments: outcome.target.images.length ? imageAttachmentsFrom(outcome.target.images, strippedTarget.imagePaths) : undefined,
           sessionId: command.sessionId
         });
       }

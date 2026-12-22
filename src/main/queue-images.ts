@@ -14,6 +14,7 @@
  */
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { QueuedMessage } from "../shared/protocol.js";
+import { cleanAttachmentDisplayName } from "../shared/user-message-display.js";
 
 /** 与 Pi 队列文本数组 index 对齐的图片镜像；无图项 = 空数组。 */
 export interface QueueImageMirror {
@@ -159,16 +160,25 @@ const IMAGE_EXT_BY_MIME: Record<string, string> = {
   "image/gif": "gif"
 };
 
-/** 排队图片转 PromptAttachment（回合已结束时直接发送用）：占位文件名 + mime 推导扩展名。 */
-export function imageAttachmentsFrom(images: readonly ImageContent[]): { kind: "image"; name: string; mimeType: string; size: number; data: string }[] {
+/**
+ * 排队图片转 PromptAttachment（回合已结束时直接发送用）：
+ * 若传入排队时已落盘的 `existingPaths`，保留原始文件名与 `relativePath`，避免二次落盘改名成 `图片 1.png` 导致行内芯片失配。
+ */
+export function imageAttachmentsFrom(
+  images: readonly ImageContent[],
+  existingPaths?: readonly string[]
+): { kind: "image"; name: string; mimeType: string; size: number; data: string; relativePath?: string }[] {
   return images.map((image, index) => {
     const padding = image.data.endsWith("==") ? 2 : image.data.endsWith("=") ? 1 : 0;
+    const relativePath = existingPaths?.[index]?.trim() || undefined;
+    const name = (relativePath ? cleanAttachmentDisplayName(relativePath) : "") || `图片 ${index + 1}.${IMAGE_EXT_BY_MIME[image.mimeType] ?? "png"}`;
     return {
       kind: "image" as const,
-      name: `图片 ${index + 1}.${IMAGE_EXT_BY_MIME[image.mimeType] ?? "png"}`,
+      name,
       mimeType: image.mimeType,
       size: Math.floor((image.data.length * 3) / 4) - padding,
-      data: image.data
+      data: image.data,
+      ...(relativePath ? { relativePath } : {})
     };
   });
 }

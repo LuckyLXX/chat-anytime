@@ -1,4 +1,5 @@
 import type { SlashInvocation } from "../shared/protocol.js";
+import { extractFileAttachmentsBlock, FILE_ATTACHMENTS_HEADER, IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
 import { parseInvocationPrompt } from "./invocation-prompt.js";
 
 /**
@@ -61,13 +62,33 @@ export function displaySessionTitle(...candidates: Array<string | undefined | nu
   return undefined;
 }
 
+function stripTrailingAttachmentNoise(raw: string): string {
+  if (
+    !raw.includes("<!-- pidesktop-pasted-text:") &&
+    !raw.includes(FILE_ATTACHMENTS_HEADER) &&
+    !raw.includes(IMAGE_ATTACHMENTS_HEADER) &&
+    !raw.includes("【附带 ") &&
+    !raw.includes("[Image:")
+  ) {
+    return raw;
+  }
+  const stripped = extractFileAttachmentsBlock(raw);
+  if (stripped.text.trim()) return stripped.text;
+  if (stripped.pastedTexts.length > 0) return `粘贴文本「${stripped.pastedTexts[0]!.name}」`;
+  if (stripped.attachments.length > 0) return `附件「${stripped.attachments[0]!.name}」`;
+  return stripped.text;
+}
+
 function displayOne(candidate: string | undefined | null): string | undefined {
   const raw = typeof candidate === "string" ? candidate.trim() : "";
   if (!raw) return undefined;
-  if (!raw.startsWith(MARKER_PREFIX) && !raw.startsWith(LEGACY_SKILL_PREFIX)) return raw;
-  const display = parseInvocationPrompt(raw);
+  const cleanedRaw = stripTrailingAttachmentNoise(raw);
+  if (!cleanedRaw.startsWith(MARKER_PREFIX) && !cleanedRaw.startsWith(LEGACY_SKILL_PREFIX)) {
+    return cleanedRaw || undefined;
+  }
+  const display = parseInvocationPrompt(cleanedRaw);
   if (display) {
-    const body = compact(display.text);
+    const body = compact(stripTrailingAttachmentNoise(display.text));
     // 单个 Skill：正文就是用户的原意；其余（命令 / 多调用）调用名是必要上下文。
     if (body && display.invocations.length === 1 && display.invocations[0]!.kind === "skill") return body;
     const label = invocationLabel(display.invocations);
@@ -75,7 +96,7 @@ function displayOne(candidate: string | undefined | null): string | undefined {
     return label ?? body;
   }
   // 坏 marker（base64 坏掉、模板改过版本）：剥掉模板行再取正文，绝不显示 marker。
-  return stripTemplateNoise(raw);
+  return stripTemplateNoise(cleanedRaw);
 }
 
 function invocationLabel(invocations: readonly SlashInvocation[]): string | undefined {

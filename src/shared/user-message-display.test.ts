@@ -8,7 +8,9 @@ import {
   isImageOnlyQueuePlaceholder,
   parseBrowserPickText,
   parsePreviewSelectionText,
-  stripPiImageHints
+  parseQueuedMessageForEdit,
+  stripPiImageHints,
+  stripTrailingImageAttachmentsBlock
 } from "./user-message-display.js";
 import { derivePastedTextTitle, normalizePastedTextFoldSettings, shouldFoldPastedText } from "./pasted-text.js";
 
@@ -222,5 +224,31 @@ describe("user-message-display", () => {
       lineThreshold: 500
     });
     expect(derivePastedTextTitle("# 【支付清分改造方案】\n正文内容", 1)).toBe("支付清分改造方案");
+  });
+
+  it("排队消息编辑解析保留粘贴文本与文件附件，且仅剥图片路径清单时保留正文与粘贴文本", () => {
+    const pasted = formatPastedTextBlock({ id: "pt-9", name: "排查步骤", content: "步骤一\n步骤二" });
+    const raw = [
+      "请看 粘贴文本「排查步骤」 和 附件「a.ts」 以及 图片「shot.png」",
+      "",
+      pasted,
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- src/a.ts",
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/1111111111111111-shot.png"
+    ].join("\n");
+    const forEdit = parseQueuedMessageForEdit(raw);
+    expect(forEdit.text).toBe("请看 粘贴文本「排查步骤」 和 附件「a.ts」 以及 图片「shot.png」");
+    expect(forEdit.pastedTexts).toEqual([{ kind: "text", id: "pt-9", name: "排查步骤", content: "步骤一\n步骤二" }]);
+    expect(forEdit.fileAttachments).toEqual([{ kind: "file", name: "a.ts", relativePath: "src/a.ts" }]);
+    expect(forEdit.imagePaths).toEqual([".pidesktop/attachments/1111111111111111-shot.png"]);
+
+    const imgOnly = stripTrailingImageAttachmentsBlock(raw);
+    expect(imgOnly.imagePaths).toEqual([".pidesktop/attachments/1111111111111111-shot.png"]);
+    expect(imgOnly.text).toContain("<!-- pidesktop-pasted-text:start:pt-9:");
+    expect(imgOnly.text).toContain("- src/a.ts");
+    expect(imgOnly.text).not.toContain(IMAGE_ATTACHMENTS_HEADER);
   });
 });
