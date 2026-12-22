@@ -147,6 +147,7 @@ import { collectRunningSessions, hasRunningSession } from "./lib/running-session
 import { collectRecentCompletedSessions } from "./lib/recent-completions";
 import { resolveThemeAssetUrls } from "../../shared/theme-assets";
 import { resolveActiveThemeAssetScope } from "./lib/theme-store";
+import { AI_PHASE_SETTLE_PULSE_MS, deriveBgActivity, deriveLiveAiPhase, resolveSettledAiPhase, type AiPhase, type LiveAiPhase } from "./lib/theme-atmosphere";
 import { bubbleOpacityCss, chatStyleOverrideCss, collectThemeLayers, panelOpacityCss, scopeCustomThemeCss, themePresetCss, wallpaperOpacityCss } from "./lib/theme-presets";
 import { panePermissionRequest, paneQuestionRequest, dropPaneStates, pruneParkedPanels, useDesktopStore } from "./store";
 import { ConversationPane, type PaneComposerApi, type PaneDraftStore } from "./ConversationPane";
@@ -795,6 +796,8 @@ export function App(): ReactNode {
   // 派生布尔选择器：返回原始值，Object.is 比较，仅状态真正翻转时重渲染。
   // 主题根属性（data-ui-*）反映焦点格（分屏下即激活会话）的状态。
   const isGenerating = useDesktopStore((state) => Boolean(state.snapshot.busy && state.snapshot.turnTiming && state.snapshot.turnTiming.completedAt === undefined));
+  const liveAiPhase = useDesktopStore((state) => deriveLiveAiPhase(state.snapshot));
+  const hasTeamRunning = useDesktopStore((state) => (state.snapshot.team?.running ?? 0) > 0);
   const isChatEmpty = useDesktopStore((state) => !state.snapshot.workspace || (state.snapshot.messages.length === 0 && !(state.snapshot.busy && state.snapshot.turnTiming && state.snapshot.turnTiming.completedAt === undefined)));
   // 分屏布局：tree 为递归二叉分割树，focusedPane 是焦点格（= 激活会话）。
   // 权限/提问按格子集合过滤（焦点格优先），store 的数组跨会话累积，直接取
@@ -2163,6 +2166,51 @@ export function App(): ReactNode {
     };
   }, []);
 
+  const [settledAiPhase, setSettledAiPhase] = useState<"settled-ok" | "settled-error" | undefined>(undefined);
+  const prevAiPhaseRef = useRef<{ sessionId?: string; phase: LiveAiPhase }>({ sessionId: activeSessionId, phase: liveAiPhase });
+  useEffect(() => {
+    const prev = prevAiPhaseRef.current;
+    prevAiPhaseRef.current = { sessionId: activeSessionId, phase: liveAiPhase };
+    if (activeSessionId !== prev.sessionId || liveAiPhase !== "idle") {
+      setSettledAiPhase(undefined);
+      return;
+    }
+    if (prev.phase === "idle") {
+      return;
+    }
+    const storeState = useDesktopStore.getState();
+    const lastMessage = storeState.snapshot.messages[storeState.snapshot.messages.length - 1];
+    const pulse = resolveSettledAiPhase({
+      error: storeState.error,
+      sessionRunStatus: activeSessionSummary?.runStatus,
+      lastMessageAborted: lastMessage?.role === "assistant" ? lastMessage.aborted : undefined,
+      completedAt: storeState.snapshot.turnTiming?.completedAt
+    });
+    if (!pulse) {
+      setSettledAiPhase(undefined);
+      return;
+    }
+    setSettledAiPhase(pulse);
+    const timer = window.setTimeout(() => setSettledAiPhase(undefined), AI_PHASE_SETTLE_PULSE_MS);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only fire pulse on liveAiPhase transition within same session
+  }, [liveAiPhase, activeSessionId]);
+  const aiPhase: AiPhase = liveAiPhase === "idle" ? (settledAiPhase ?? "idle") : liveAiPhase;
+  const bgActivity = useMemo(
+    () => deriveBgActivity({
+      activeSessionId,
+      sessions: sessionSummaries,
+      permissionsCount: permissions.length,
+      questionsCount: questions.length,
+      personalPendingApprovalCount,
+      automationActiveCount: automationQueue.active.length,
+      automationQueuedCount: automationQueue.queued.length,
+      automationRunning: automationRun?.status === "running",
+      teamRunning: hasTeamRunning
+    }),
+    [activeSessionId, sessionSummaries, permissions.length, questions.length, personalPendingApprovalCount, automationQueue.active.length, automationQueue.queued.length, automationRun?.status, hasTeamRunning]
+  );
+
   // Project UI state onto the document root so custom themes can react to
   // settings/preview/chat state without observing the DOM. Attribute presence
   // means true; these names are part of the stable theme-hook contract.
@@ -2199,7 +2247,9 @@ export function App(): ReactNode {
       // 每帧重算整屏模糊，实测把带壁纸主题的设置页滚动从 12fps 拉到 57fps。
       // auto 由检测决定，on/off 是用户强制；data-ui-render 只声明事实，供主题/诊断读。
       ["data-ui-blur", blurEnabled ? undefined : "off"],
-      ["data-ui-render", softwareRendering ? "software" : undefined]
+      ["data-ui-render", softwareRendering ? "software" : undefined],
+      ["data-ui-ai-phase", aiPhase],
+      ["data-ui-bg-activity", bgActivity]
     ];
     for (const [name, active] of states) {
       if (active) root.setAttribute(name, "");
@@ -2213,7 +2263,7 @@ export function App(): ReactNode {
       for (const [name] of states) root.removeAttribute(name);
       for (const [name] of valueStates) root.removeAttribute(name);
     };
-  }, [settingsOpen, activeWorkspace, isChatEmpty, isGenerating, previewOpened, previewFullscreen, permission, question, paneIds.length, sidebarView, settings.appearance.tune, settings.appearance.motion, settings.appearance.themePreset, settings.appearance.customCss, blurEnabled, softwareRendering, personalModeActive, sessionMultiSelect, sessionView]);
+  }, [settingsOpen, activeWorkspace, isChatEmpty, isGenerating, aiPhase, bgActivity, previewOpened, previewFullscreen, permission, question, paneIds.length, sidebarView, settings.appearance.tune, settings.appearance.motion, settings.appearance.themePreset, settings.appearance.customCss, blurEnabled, softwareRendering, personalModeActive, sessionMultiSelect, sessionView]);
 
   async function openWorkspace(): Promise<void> {
     const path = await window.piDesktop.chooseWorkspace();

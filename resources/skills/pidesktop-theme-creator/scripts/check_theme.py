@@ -261,6 +261,8 @@ VALUE_UI_STATES = {
     "data-ui-radius": frozenset({"square", "small", "medium", "round"}),
     "data-ui-chat-style": frozenset({"editorial", "bubble"}),
     "data-ui-motion": frozenset({"off"}),
+    "data-ui-ai-phase": frozenset({"idle", "thinking", "tooling", "streaming", "settled-ok", "settled-error"}),
+    "data-ui-bg-activity": frozenset({"idle", "running", "attention"}),
 }
 # 需要取值的钩子 -> 合法取值集合（与 AGENTS.md 的公开契约同步）。
 # 未登记的 data-control（rail-topics / rail-search / rail-agents / sidebar-collapse /

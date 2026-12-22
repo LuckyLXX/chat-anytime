@@ -264,7 +264,9 @@ export const THEME_CONTRACT = {
     "data-ui-density": ["compact", "comfortable", "relaxed"],
     "data-ui-radius": ["square", "small", "medium", "round"],
     "data-ui-chat-style": ["editorial", "bubble"],
-    "data-ui-motion": ["off"]
+    "data-ui-motion": ["off"],
+    "data-ui-ai-phase": ["idle", "thinking", "tooling", "streaming", "settled-ok", "settled-error"],
+    "data-ui-bg-activity": ["idle", "running", "attention"]
   } as const,
 
   publicLayoutTokens: [
