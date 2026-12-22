@@ -262,6 +262,50 @@ describe("Skill 商店页", () => {
     expect(container.textContent).toContain("3 个文件");
     expect(container.textContent).toContain("用户全局");
   });
+
+  it("安装成功提示 5 秒后自动消失，也可点关闭按钮立即收起；错误提示不自动消失", async () => {
+    vi.useFakeTimers();
+    try {
+      await render();
+      const errId = "req-err-keep";
+      useDesktopStore.setState((state) => ({ skillStore: { ...state.skillStore, installing: { requestId: errId, slug: "demo-skill" } } }));
+      await act(async () => {
+        useDesktopStore.getState().handleRuntimeMessage({
+          type: "skill-store-result",
+          result: { kind: "install", source: "public", requestId: errId, ok: false, error: "下载超时" }
+        });
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+      });
+      expect(container.textContent).toContain("下载超时");
+      // 手动点关闭立刻消失
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[aria-label="关闭提示"]')!.click();
+      });
+      expect(container.textContent).not.toContain("下载超时");
+
+      const okId = "req-ok-auto";
+      useDesktopStore.setState((state) => ({ skillStore: { ...state.skillStore, installing: { requestId: okId, slug: "demo-skill" } } }));
+      await act(async () => {
+        useDesktopStore.getState().handleRuntimeMessage({
+          type: "skill-store-result",
+          result: {
+            kind: "install", source: "public", requestId: okId, ok: true,
+            outcome: { slug: "demo-skill", scope: "global", sourceId: "public", targetRoot: "D:/agent/pidesktop-skills", installDir: "D:/agent/pidesktop-skills/demo-skill", version: "1.0.0", fileCount: 2, totalBytes: 100 },
+            installs: [{ slug: "demo-skill", sourceId: "public", scope: "global", version: "1.0.0", installedAt: 1, installDir: "D:/agent/pidesktop-skills/demo-skill" }]
+          }
+        });
+      });
+      expect(container.textContent).toContain("2 个文件");
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(container.textContent).not.toContain("2 个文件");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("applySkillStoreResult 的 requestId 认领", () => {

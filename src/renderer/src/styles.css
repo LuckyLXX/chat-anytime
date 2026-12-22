@@ -6741,6 +6741,9 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .skill-store-pager { display: flex; align-items: center; gap: 9px; color: var(--text-muted); font-size: 10.5px; }
 .skill-store-error { margin: 0 !important; }
 .skill-store-result { margin: 0 !important; padding: 8px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--text-muted); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
+.skill-store-result-banner { display: flex; align-items: flex-start; gap: 8px; }
+.skill-store-result-copy { flex: 1 1 auto; min-width: 0; }
+.skill-store-result-close { flex: 0 0 auto; width: 20px; height: 20px; margin-top: -1px; color: var(--text-muted); }
 .skill-store-result.ok { border-color: var(--success); color: var(--text); }
 .skill-store-result.error { border-color: var(--danger); color: var(--danger); }
 .skill-store-result em { color: var(--text-muted); font-style: normal; }

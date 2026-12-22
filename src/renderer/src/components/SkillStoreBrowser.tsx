@@ -89,7 +89,9 @@ export function SkillStoreBrowser({ source, state, scope, showTop, sortOptions, 
   const [batchQueue, setBatchQueue] = useState<{ slug: string; scope: "global" | "project"; version?: string }[]>([]);
   const [batchTotal, setBatchTotal] = useState(0);
   const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const patch = useCallback((next: Partial<SkillStoreState>) => onPatch(next), [onPatch]);
+  const onPatchRef = useRef(onPatch);
+  onPatchRef.current = onPatch;
+  const patch = useCallback((next: Partial<SkillStoreState>) => onPatchRef.current(next), []);
 
   const fetchList = useCallback((next?: { keyword?: string; category?: string; sortBy?: SkillStoreSort; order?: "asc" | "desc"; page?: number; bypassCache?: boolean }) => {
     const requestId = newStoreRequestId();
@@ -137,6 +139,22 @@ export function SkillStoreBrowser({ source, state, scope, showTop, sortOptions, 
 
   useEffect(() => () => {
     if (searchTimer.current) clearTimeout(searchTimer.current);
+  }, []);
+
+  // 成功安装/卸载提示自动消失（普通成功 5 秒，含备份路径或延迟刷新提示 8 秒）；错误提示保留待用户处理。
+  useEffect(() => {
+    const notice = state.lastInstall;
+    if (!notice || !notice.ok) return;
+    const delayMs = notice.message.includes("备份") || notice.message.includes("下次重建会话") ? 8_000 : 5_000;
+    const timer = setTimeout(() => {
+      onPatchRef.current({ lastInstall: undefined });
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [state.lastInstall]);
+
+  // 切换设置 tab 或关闭弹窗再回来时，不残留上次的旧提示框（仅在组件卸载时清理）。
+  useEffect(() => () => {
+    onPatchRef.current({ lastInstall: undefined });
   }, []);
 
   const openDetail = useCallback((skill: SkillStoreSkill) => {
@@ -391,20 +409,29 @@ export function SkillStoreBrowser({ source, state, scope, showTop, sortOptions, 
       </section>
 
       {state.lastInstall && (
-        <p className={`skill-store-result${state.lastInstall.ok ? " ok" : " error"}`} role="status">
-          {state.lastInstall.ok ? "✓" : "✕"} {state.lastInstall.ok ? state.lastInstall.message : `${state.lastInstall.slug ? `${state.lastInstall.slug}：` : ""}${state.lastInstall.message}`}
-          {state.lastInstall.installDir && <em> · {state.lastInstall.installDir}</em>}
-          {!state.lastInstall.ok && state.lastInstall.kind === "install" && state.lastInstall.message.includes("手工放置或非本商店安装") && state.detail && state.detail.slug === state.lastInstall.slug && (
-            <>
-              {" "}
-              <button
-                type="button"
-                className="skill-store-inline-btn"
-                onClick={() => setPendingInstall({ skill: state.detail!, keepBackup: true })}
-              >确认覆盖（自动备份原目录）</button>
-            </>
-          )}
-        </p>
+        <div className={`skill-store-result skill-store-result-banner${state.lastInstall.ok ? " ok" : " error"}`} role="status">
+          <span className="skill-store-result-copy">
+            {state.lastInstall.ok ? "✓" : "✕"} {state.lastInstall.ok ? state.lastInstall.message : `${state.lastInstall.slug ? `${state.lastInstall.slug}：` : ""}${state.lastInstall.message}`}
+            {state.lastInstall.installDir && <em> · {state.lastInstall.installDir}</em>}
+            {!state.lastInstall.ok && state.lastInstall.kind === "install" && state.lastInstall.message.includes("手工放置或非本商店安装") && state.detail && state.detail.slug === state.lastInstall.slug && (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="skill-store-inline-btn"
+                  onClick={() => setPendingInstall({ skill: state.detail!, keepBackup: true })}
+                >确认覆盖（自动备份原目录）</button>
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            className="icon-button skill-store-result-close"
+            aria-label="关闭提示"
+            title="关闭提示"
+            onClick={() => patch({ lastInstall: undefined })}
+          ><X size={13} /></button>
+        </div>
       )}
 
       {openSlug && (
