@@ -4,7 +4,7 @@ import { buildCommandPrompt } from "./command-catalog.js";
 import { buildMultiInvocationPrompt } from "./invocation-prompt.js";
 import { buildSkillPrompt } from "./skill-prompt.js";
 import { normalizeMessages, resetNormalizeCacheForTest } from "./message-normalize.js";
-import { IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
+import { formatPastedTextBlock, IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
 
 function user(text: string, timestamp: number): AgentMessage {
   return { role: "user", content: text, timestamp } as unknown as AgentMessage;
@@ -214,6 +214,9 @@ describe("normalizeMessages 斜杠调用徽标", () => {
       { type: "image", data: "YWJj", mimeType: "image/png" }
     ]);
     expect(result[0]?.attachments).toBeUndefined();
+    expect(result[0]?.imageAttachments).toEqual([
+      { name: "剪贴板图片.png", relativePath: ".pidesktop/attachments/0123456789abcdef-剪贴板图片.png" }
+    ]);
   });
 
   it("带超大图缩放提示词时，仍能剥离图片路径与视觉提示并把文件附件提成卡片", () => {
@@ -245,6 +248,47 @@ describe("normalizeMessages 斜杠调用徽标", () => {
     ]);
     expect(result[0]?.attachments).toEqual([
       { kind: "file", name: "重点工作.pdf", relativePath: ".pidesktop/attachments/2f6e23a3663afd9f-重点工作.pdf" }
+    ]);
+    expect(result[0]?.imageAttachments).toEqual([
+      { name: "image.png", relativePath: ".pidesktop/attachments/48a38566c8a60ce4-image.png" }
+    ]);
+  });
+
+  it("尾部粘贴文本块与多张图片路径被归一到 pastedTexts 与 imageAttachments，供气泡行内胶囊渲染", () => {
+    const prompt = [
+      "服务器清单 图片「image.png」 ，告警信息 图片「image-2.png」 ，结合 粘贴文本「演练说明」 排查原因",
+      "",
+      formatPastedTextBlock({
+        id: "pt-1",
+        name: "演练说明",
+        content: "故障注入时间：15:30\n影响节点：node-1"
+      }),
+      "",
+      IMAGE_ATTACHMENTS_HEADER,
+      "- .pidesktop/attachments/1111111111111111-image.png",
+      "- .pidesktop/attachments/2222222222222222-image-2.png"
+    ].join("\n");
+    const withImages = {
+      role: "user",
+      content: [
+        { type: "text", text: prompt },
+        { type: "image", data: "AAAA", mimeType: "image/png" },
+        { type: "image", data: "BBBB", mimeType: "image/png" }
+      ],
+      timestamp: 7
+    } as unknown as AgentMessage;
+    const result = normalizeMessages([withImages]);
+    expect(result[0]?.blocks).toEqual([
+      { type: "text", text: "服务器清单 图片「image.png」 ，告警信息 图片「image-2.png」 ，结合 粘贴文本「演练说明」 排查原因" },
+      { type: "image", data: "AAAA", mimeType: "image/png" },
+      { type: "image", data: "BBBB", mimeType: "image/png" }
+    ]);
+    expect(result[0]?.pastedTexts).toEqual([
+      { id: "pt-1", name: "演练说明", content: "故障注入时间：15:30\n影响节点：node-1" }
+    ]);
+    expect(result[0]?.imageAttachments).toEqual([
+      { name: "image.png", relativePath: ".pidesktop/attachments/1111111111111111-image.png" },
+      { name: "image-2.png", relativePath: ".pidesktop/attachments/2222222222222222-image-2.png" }
     ]);
   });
 });

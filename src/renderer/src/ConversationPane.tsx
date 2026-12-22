@@ -264,10 +264,25 @@ function nextComposerAttachmentId(prefix = "att"): string {
   return `${prefix}-${Date.now().toString(36)}-${composerAttachmentIdSeq}`;
 }
 
+function disambiguateAttachmentName(name: string, usedNames: ReadonlySet<string>, kind: PromptAttachment["kind"]): string {
+  if (!usedNames.has(name)) return name;
+  if (kind === "image") {
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    let n = 2;
+    while (usedNames.has(`${stem}-${n}${ext}`)) n += 1;
+    return `${stem}-${n}${ext}`;
+  }
+  let n = 2;
+  while (usedNames.has(`${name} (${n})`)) n += 1;
+  return `${name} (${n})`;
+}
+
 function attachmentKey(attachment: PromptAttachment): string {
   if (attachment.kind === "text") return `text:${attachment.id}`;
   if (attachment.kind === "file") return attachment.relativePath;
-  return attachment.relativePath ? `image:${attachment.relativePath}` : `${attachment.name}:${attachment.size}`;
+  return attachment.relativePath ? `image:${attachment.relativePath}` : `${attachment.name}:${attachment.size}:${attachment.data.slice(0, 64)}`;
 }
 
 function composerChipFromAttachmentEntry(entry: ComposerAttachmentEntry): ComposerChip {
@@ -1427,6 +1442,27 @@ function fileAttachmentSubtitle(relativePath: string, name: string): string {
   return ext ?? "工作区文件";
 }
 
+function pastedTextsForMessage(
+  message: ChatMessage,
+  rawPastedTexts: readonly NormalizedPastedTextAttachment[]
+): NormalizedPastedTextAttachment[] {
+  const fromField: NormalizedPastedTextAttachment[] = (message.pastedTexts ?? []).map((item) => ({
+    kind: "text" as const,
+    id: item.id,
+    name: item.name,
+    content: item.content
+  }));
+  if (rawPastedTexts.length === 0) return fromField;
+  const seen = new Set(fromField.map((item) => item.id));
+  const merged = [...fromField];
+  for (const item of rawPastedTexts) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
 function cleanUserDisplayText(message: ChatMessage): {
   text: string;
   fileAttachments: NormalizedFileAttachment[];
@@ -1437,15 +1473,26 @@ function cleanUserDisplayText(message: ChatMessage): {
   const stripped = extractFileAttachmentsBlock(raw);
   const hasImages = message.blocks.some((block) => block.type === "image");
   const clean = isImageOnlyQueuePlaceholder(stripped.text, hasImages) ? "" : stripped.text;
+  const imagePathsFromField = (message.imageAttachments ?? []).map((item) => item.relativePath);
+  const seenImagePaths = new Set(imagePathsFromField);
+  const mergedImagePaths = [...imagePathsFromField];
+  for (const path of stripped.imagePaths) {
+    if (seenImagePaths.has(path)) continue;
+    seenImagePaths.add(path);
+    mergedImagePaths.push(path);
+  }
   return {
     text: clean,
     fileAttachments: fileAttachmentsForMessage(message),
-    pastedTexts: stripped.pastedTexts,
-    imagePaths: stripped.imagePaths
+    pastedTexts: pastedTextsForMessage(message, stripped.pastedTexts),
+    imagePaths: mergedImagePaths
   };
 }
 
 function imageNamesForMessage(message: ChatMessage, imagePaths: readonly string[]): string[] {
+  if (message.imageAttachments && message.imageAttachments.length > 0) {
+    return message.imageAttachments.map((item) => item.name || cleanAttachmentDisplayName(item.relativePath) || item.relativePath);
+  }
   const fromField = (message.attachments ?? [])
     .filter((item) => item.kind === "image")
     .map((item) => item.name || cleanAttachmentDisplayName(item.relativePath ?? ""));
@@ -3117,10 +3164,30 @@ export const ConversationPane = memo(function ConversationPane({
     const notes = [warning?.trim(), skipped].filter((note): note is string => Boolean(note));
     if (notes.length) setAttachmentError(notes.join("；"));
     if (accepted.length === 0) return;
-    const newEntries: ComposerAttachmentEntry[] = accepted.map((attachment) => ({
-      id: attachment.kind === "text" ? attachment.id : nextComposerAttachmentId(attachment.kind === "image" ? "img" : "file"),
-      attachment
-    }));
+    // 同名剪贴板图片（浏览器默认全叫 image.png）或同标题粘贴文本自动编号区分，
+    // 让行内胶囊与发给模型的正文都能明确区分多张截图/多段文本。
+    const usedImageNames = new Set(
+      current.filter((entry) => entry.attachment.kind === "image").map((entry) => entry.attachment.name)
+    );
+    const usedTextNames = new Set(
+      current.filter((entry) => entry.attachment.kind === "text").map((entry) => entry.attachment.name)
+    );
+    const newEntries: ComposerAttachmentEntry[] = accepted.map((rawAttachment) => {
+      let attachment = rawAttachment;
+      if (attachment.kind === "image") {
+        const nextName = disambiguateAttachmentName(attachment.name, usedImageNames, "image");
+        usedImageNames.add(nextName);
+        if (nextName !== attachment.name) attachment = { ...attachment, name: nextName };
+      } else if (attachment.kind === "text") {
+        const nextName = disambiguateAttachmentName(attachment.name, usedTextNames, "text");
+        usedTextNames.add(nextName);
+        if (nextName !== attachment.name) attachment = { ...attachment, name: nextName };
+      }
+      return {
+        id: attachment.kind === "text" ? attachment.id : nextComposerAttachmentId(attachment.kind === "image" ? "img" : "file"),
+        attachment
+      };
+    });
     // ref 与 state 同步落地：连续两次导入（拖一批再拖一批）时第二次的“当前”不能是旧值。
     const next = [...current, ...newEntries];
     attachmentsRef.current = next;

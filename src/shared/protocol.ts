@@ -936,6 +936,10 @@ export interface ChatMessage {
    */
   invocations?: SlashInvocation[];
   attachments?: Array<{ kind: PromptAttachment["kind"]; name: string; relativePath?: string }>;
+  /** 粘贴文本附件（由 message-normalize 从尾部具名块提取，供气泡行内胶囊点击查看与重新编辑还原）。 */
+  pastedTexts?: Array<{ id: string; name: string; content: string }>;
+  /** 图片附件元数据（按 image block 顺序对应，供气泡行内 `图片「name」` 胶囊定位并放大对应图片）。 */
+  imageAttachments?: Array<{ name: string; relativePath: string }>;
   streaming?: boolean;
   error?: string;
   /**

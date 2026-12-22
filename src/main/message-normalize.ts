@@ -17,7 +17,14 @@ import { messageUuid } from "./message-identity.js";
 import { isAbortedOutcome } from "./run-outcome.js";
 import { parseInvocationPrompt, type InvocationDisplay } from "./invocation-prompt.js";
 import { stripVisionHint } from "./runtime-vision.js";
-import { extractFileAttachmentsBlock, isImageOnlyQueuePlaceholder, stripPiImageHints, type NormalizedFileAttachment } from "../shared/user-message-display.js";
+import {
+  cleanAttachmentDisplayName,
+  extractFileAttachmentsBlock,
+  isImageOnlyQueuePlaceholder,
+  stripPiImageHints,
+  type NormalizedFileAttachment,
+  type NormalizedPastedTextAttachment
+} from "../shared/user-message-display.js";
 import type { ChatMessage, MessageBlock } from "../shared/protocol.js";
 
 interface RuntimeCustomMessage {
@@ -60,12 +67,41 @@ function mergeFileAttachments(
   return merged;
 }
 
+function mergePastedTexts(
+  first: readonly NormalizedPastedTextAttachment[],
+  second: readonly NormalizedPastedTextAttachment[]
+): NormalizedPastedTextAttachment[] {
+  if (second.length === 0) return [...first];
+  const seen = new Set(first.map((item) => item.id));
+  const merged = [...first];
+  for (const item of second) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function mergeImagePaths(first: readonly string[], second: readonly string[]): string[] {
+  if (second.length === 0) return [...first];
+  const seen = new Set(first);
+  const merged = [...first];
+  for (const path of second) {
+    if (seen.has(path)) continue;
+    seen.add(path);
+    merged.push(path);
+  }
+  return merged;
+}
+
 function normalizeUserParts(
   message: AgentMessage
 ): {
   blocks: MessageBlock[];
   invocation: InvocationDisplay | undefined;
   attachments: NormalizedFileAttachment[];
+  pastedTexts: Array<{ id: string; name: string; content: string }>;
+  imageAttachments: Array<{ name: string; relativePath: string }>;
 } {
   const user = message as UserMessage;
   const rawText = userMessageText(message);
@@ -79,10 +115,14 @@ function normalizeUserParts(
 
   let cleanText = outer.text;
   let attachments = outer.attachments;
+  let pastedTexts = outer.pastedTexts;
+  let imagePaths = outer.imagePaths;
   if (invocation) {
     const inner = extractFileAttachmentsBlock(invocation.text);
     cleanText = inner.text;
     attachments = mergeFileAttachments(inner.attachments, outer.attachments);
+    pastedTexts = mergePastedTexts(inner.pastedTexts, outer.pastedTexts);
+    imagePaths = mergeImagePaths(inner.imagePaths, outer.imagePaths);
   }
 
   const blocks: MessageBlock[] = [];
@@ -90,7 +130,16 @@ function normalizeUserParts(
     blocks.push({ type: "text", text: cleanText });
   }
   blocks.push(...imageBlocks);
-  return { blocks, invocation, attachments };
+  return {
+    blocks,
+    invocation,
+    attachments,
+    pastedTexts: pastedTexts.map(({ id, name, content }) => ({ id, name, content })),
+    imageAttachments: imagePaths.map((relativePath) => ({
+      name: cleanAttachmentDisplayName(relativePath) || relativePath,
+      relativePath
+    }))
+  };
 }
 
 function blocksFromMessage(message: AgentMessage): MessageBlock[] {
@@ -183,6 +232,8 @@ function normalizeOne(message: AgentMessage, index: number, streaming: boolean):
     extension: message.role === "custom" ? { customType: (message as unknown as RuntimeCustomMessage).customType, details: cloneProtocolValue((message as unknown as RuntimeCustomMessage).details) } : undefined,
     invocations: userParts?.invocation?.invocations,
     attachments: userParts && userParts.attachments.length > 0 ? userParts.attachments : undefined,
+    pastedTexts: userParts && userParts.pastedTexts.length > 0 ? userParts.pastedTexts : undefined,
+    imageAttachments: userParts && userParts.imageAttachments.length > 0 ? userParts.imageAttachments : undefined,
     streaming,
     error: message.role === "assistant" && !aborted ? (message as AssistantMessage).errorMessage : undefined,
     aborted: aborted || undefined

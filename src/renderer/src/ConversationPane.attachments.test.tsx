@@ -306,7 +306,70 @@ describe("附件来源不受工作区限制", () => {
     expect(editor.querySelectorAll('[data-attachment-kind="text"]')).toHaveLength(1);
     expect(editor.textContent).toContain("关闭开关后的长文本");
 
+    act(() => root.unmount());
     useDesktopStore.setState({ settings: prevSettings });
+  });
+
+  it("连续粘贴两张同名剪贴板截图时自动编号区分，且已发送消息气泡把图片与粘贴文本渲染为行内胶囊而非纯文本", async () => {
+    const { root } = render();
+    const editor = container.querySelector<HTMLElement>('[data-composer-input="true"]')!;
+
+    const shot1 = new File([new Uint8Array([1, 2, 3])], "image.png", { type: "image/png" });
+    const shot2 = new File([new Uint8Array([4, 5, 6, 7])], "image.png", { type: "image/png" });
+    const paste1 = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    Object.defineProperty(paste1, "clipboardData", { value: { files: [shot1], items: [], getData: () => "" } });
+    const paste2 = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    Object.defineProperty(paste2, "clipboardData", { value: { files: [shot2], items: [], getData: () => "" } });
+
+    await act(async () => { editor.dispatchEvent(paste1); });
+    await flushUntil(() => attachmentChips().includes("image.png"));
+    await act(async () => { editor.dispatchEvent(paste2); });
+    await flushUntil(() => attachmentChips().includes("image-2.png"));
+
+    expect(attachmentChips()).toContain("image.png");
+    expect(attachmentChips()).toContain("image-2.png");
+
+    // 渲染归一化后的已发送用户消息：图片与粘贴文本都应成为可点击行内胶囊，不露原始 `图片「...」` / `粘贴文本「...」` 字面量
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: snapshot({
+          messages: [
+            {
+              id: "u-1",
+              uuid: "u-1",
+              role: "user",
+              timestamp: 100,
+              blocks: [
+                { type: "text", text: "服务器清单 图片「image.png」 ，告警信息 图片「image-2.png」 ，结合 粘贴文本「演练说明」 排查原因" },
+                { type: "image", mimeType: "image/png", data: "AQID" },
+                { type: "image", mimeType: "image/png", data: "BAUGBw==" }
+              ],
+              imageAttachments: [
+                { name: "image.png", relativePath: ".pidesktop/attachments/1111111111111111-image.png" },
+                { name: "image-2.png", relativePath: ".pidesktop/attachments/2222222222222222-image-2.png" }
+              ],
+              pastedTexts: [
+                { id: "pt-1", name: "演练说明", content: "故障注入时间：15:30" }
+              ]
+            }
+          ]
+        })
+      });
+    });
+
+    const userText = container.querySelector(".message-user .user-text");
+    expect(userText).not.toBeNull();
+    expect(userText?.textContent).not.toContain("图片「");
+    expect(userText?.textContent).not.toContain("粘贴文本「");
+    const inlineImgChips = Array.from(userText!.querySelectorAll(".msg-chip.is-attachment-image"));
+    expect(inlineImgChips.map((el) => el.textContent)).toEqual(["image.png", "image-2.png"]);
+    const inlinePastedChip = userText!.querySelector<HTMLButtonElement>(".msg-chip.is-pasted-text");
+    expect(inlinePastedChip?.textContent).toContain("演练说明");
+
+    // 点击已发送气泡里的粘贴文本胶囊 → 打开只读预览弹窗
+    await act(async () => { inlinePastedChip!.click(); });
+    expect(document.body.querySelector(".text-attachment-modal-viewer")?.textContent).toBe("故障注入时间：15:30");
+
     act(() => root.unmount());
   });
 });
