@@ -66,6 +66,11 @@ export interface SkillStoreSkill {
   pricingType?: string;
   /** 未文档化字段容错读取：`@owner/slug` 形态的规范名（安装冲突判定用）。 */
   canonicalName?: string;
+  /** 内网商店可选字段：维护人 / 推荐置顶 / 最新变更说明 / 内容指纹。 */
+  author?: string;
+  pinned?: boolean;
+  latestChangelog?: string;
+  manifestHash?: string;
   updatedAt?: number;
   createdAt?: number;
 }
@@ -104,6 +109,42 @@ export interface SkillStoreFile {
   sha256: string;
 }
 
+/** 批量检查更新的单条结果（内网 POST /api/v1/skills/check-updates 或公开商店并发查详情）。 */
+export interface SkillStoreUpdateItem {
+  slug: string;
+  exists: boolean;
+  name?: string;
+  version?: string;
+  changelog?: string;
+  manifestHash?: string;
+  author?: string;
+  fileCount?: number;
+  totalBytes?: number;
+  updatedAt?: number;
+}
+
+/** 版本差异中的单文件变更项。 */
+export interface SkillStoreDiffFile {
+  path: string;
+  status: "added" | "modified" | "removed";
+  beforeSize?: number;
+  afterSize?: number;
+  beforeSha256?: string;
+  afterSha256?: string;
+}
+
+/** 两个版本之间的文件增删改差异。 */
+export interface SkillStoreVersionDiff {
+  slug: string;
+  fromVersion: string;
+  toVersion: string;
+  added: number;
+  modified: number;
+  removed: number;
+  unchanged: number;
+  files: SkillStoreDiffFile[];
+}
+
 /** 安装结果（skill-store-result ok=true 且 kind=install 时 data 的形状）。 */
 export interface SkillStoreInstallOutcome {
   slug: string;
@@ -113,14 +154,18 @@ export interface SkillStoreInstallOutcome {
   /** 安装目录（绝对路径 = targetRoot/slug）。 */
   installDir: string;
   version: string;
+  /** 覆盖升级/回滚前的旧版本号（有账本记录时给出）。 */
+  previousVersion?: string;
   /** 落盘文件数。 */
   fileCount: number;
   /** 落盘总字节数。 */
   totalBytes: number;
-  /** 来源（账本归属；跨源同名目录会被拒绝覆盖）。 */
+  /** 来源（账本归属；跨源同名目录默认拒绝覆盖，需显式 allowSourceSwitch）。 */
   sourceId: SkillStoreSource;
-  /** 覆盖旧安装时给出（已备份为 <slug>.bak-<时间戳>）。 */
+  /** 覆盖旧安装时给出。 */
   replaced?: boolean;
+  /** 当旧目录有本地修改 / 非本商店托管 / 显式保留备份时，保留下来的备份目录绝对路径。 */
+  backupDir?: string;
   /** 会话忙碌时未重建：新技能下次重建会话后对模型可见。 */
   sessionRefreshDeferred?: boolean;
 }
@@ -136,7 +181,7 @@ export interface SkillStoreUninstallOutcome {
   sessionRefreshDeferred?: boolean;
 }
 
-/** 安装账本快照（渲染端「已安装 / 有更新」徒标用；不含 files 明细）。 */
+/** 安装账本快照（渲染端「已安装 / 有更新」徽标用；不含 files 明细）。 */
 export interface SkillStoreInstallSummary {
   slug: string;
   scope: SkillStoreScope;
@@ -146,6 +191,10 @@ export interface SkillStoreInstallSummary {
   installDir: string;
   /** 来源（徽标只统计同源安装；缺省视为 public，兼容旧账本）。 */
   sourceId: SkillStoreSource;
+  /** 内网商店来源地址（诊断与多地址区分用）。 */
+  sourceUrl?: string;
+  /** true = 磁盘文件相对账本 sha256 已有本地修改（覆盖前提醒并保留 .bak 备份）。 */
+  locallyModified?: boolean;
 }
 
 /**
@@ -166,6 +215,12 @@ export type SkillStoreResult =
   | { kind: "install"; source: SkillStoreSource; requestId: string; ok: false; error: string }
   | { kind: "uninstall"; source: SkillStoreSource; requestId: string; ok: true; outcome: SkillStoreUninstallOutcome; installs: SkillStoreInstallSummary[] }
   | { kind: "uninstall"; source: SkillStoreSource; requestId: string; ok: false; error: string }
+  /** 批量更新检查结果。 */
+  | { kind: "check-updates"; source: SkillStoreSource; requestId: string; ok: true; items: SkillStoreUpdateItem[]; checkedAt: number; installs: SkillStoreInstallSummary[] }
+  | { kind: "check-updates"; source: SkillStoreSource; requestId: string; ok: false; error: string }
+  /** 两版本之间的文件增删改差异。 */
+  | { kind: "diff"; source: SkillStoreSource; requestId: string; ok: true; diff: SkillStoreVersionDiff }
+  | { kind: "diff"; source: SkillStoreSource; requestId: string; ok: false; error: string }
   /** 内网商店配置的保存/清除结果（主进程直接产生，不经 utility）。 */
   | { kind: "source"; requestId: string; ok: true; config?: SkillStoreIntranetSettings }
   | { kind: "source"; requestId: string; ok: false; error: string }
@@ -175,12 +230,14 @@ export type SkillStoreResult =
 
 /** utility 内部的命令形状（RuntimeCommand 联合成员，此处仅供客户端函数复用参数形状）。 */
 export type SkillStoreCommand =
-  | { type: "skill-store.list"; requestId: string; source: SkillStoreSource; baseUrl?: string; query: SkillStoreQuery }
-  | { type: "skill-store.top"; requestId: string; source: SkillStoreSource; baseUrl?: string }
-  | { type: "skill-store.categories"; requestId: string; source: SkillStoreSource; baseUrl?: string }
-  | { type: "skill-store.detail"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; version?: string }
-  | { type: "skill-store.install"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; scope: SkillStoreScope; version?: string; confirmReplace?: boolean }
+  | { type: "skill-store.list"; requestId: string; source: SkillStoreSource; baseUrl?: string; query: SkillStoreQuery; bypassCache?: boolean }
+  | { type: "skill-store.top"; requestId: string; source: SkillStoreSource; baseUrl?: string; bypassCache?: boolean }
+  | { type: "skill-store.categories"; requestId: string; source: SkillStoreSource; baseUrl?: string; bypassCache?: boolean }
+  | { type: "skill-store.detail"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; version?: string; bypassCache?: boolean }
+  | { type: "skill-store.install"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; scope: SkillStoreScope; version?: string; confirmReplace?: boolean; allowSourceSwitch?: boolean; keepBackup?: boolean }
   | { type: "skill-store.uninstall"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; scope: SkillStoreScope }
+  | { type: "skill-store.check-updates"; requestId: string; source: SkillStoreSource; baseUrl?: string; slugs?: string[] }
+  | { type: "skill-store.diff"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; fromVersion?: string; toVersion?: string }
   | { type: "skill-store.source.save"; requestId: string; baseUrl: string; name?: string }
   | { type: "skill-store.source.clear"; requestId: string }
   | { type: "skill-store.source.test"; requestId: string; baseUrl?: string };

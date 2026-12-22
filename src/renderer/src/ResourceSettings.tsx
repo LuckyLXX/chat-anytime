@@ -1,8 +1,9 @@
-import { AlertTriangle, BarChart3, Copy, File, FileCode2, FileText, FolderOpen, Image as ImageIcon, KeyRound, Paperclip, Pencil, Plus, Puzzle, RefreshCw, Search, Server, Sparkles, Trash2, Wrench, X, Zap } from "lucide-react";
+import { AlertTriangle, BarChart3, Copy, Download, File, FileCode2, FileText, FolderOpen, Image as ImageIcon, KeyRound, Paperclip, Pencil, Plus, Puzzle, RefreshCw, Search, Server, Sparkles, Trash2, Wrench, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { resourceScopeLabels, skillScopeLabel } from "../../shared/locale";
-import type { CommandDraft, CommandSummary, McpServerConfigDraft, McpServerStatus, McpServerSummary, ResourceCatalog, RuntimeCommand, SkillSummary, SkillUsageEntry } from "../../shared/protocol";
+import type { CommandDraft, CommandSummary, McpServerConfigDraft, McpServerStatus, McpServerSummary, ResourceCatalog, RuntimeCommand, SkillStoreInstallSummary, SkillStoreSource, SkillStoreUpdateItem, SkillSummary, SkillUsageEntry } from "../../shared/protocol";
 import { MarkdownPreviewContent } from "./components/RichContent";
+import { newStoreRequestId } from "./components/SkillStoreBrowser";
 import { SkillUsageBoard } from "./components/SkillUsageBoard";
 import { formatLastUsed } from "./lib/usage-format";
 import { clearSkillDetails, useDesktopStore } from "./store";
@@ -592,6 +593,9 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
   const requestSkillUsage = useDesktopStore((state) => state.requestSkillUsage);
   const backfillSkillUsage = useDesktopStore((state) => state.backfillSkillUsage);
   const clearSkillUsage = useDesktopStore((state) => state.clearSkillUsage);
+  const intranetConfig = useDesktopStore((state) => state.intranetSource.config);
+  const intranetStore = useDesktopStore((state) => state.intranetStore);
+  const publicStore = useDesktopStore((state) => state.skillStore);
 
   useEffect(() => {
     setViewMode(initialView);
@@ -600,6 +604,65 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
   useEffect(() => {
     requestSkillUsage(usageDays, usageAgentId || undefined);
   }, [usageDays, usageAgentId, requestSkillUsage]);
+
+  // 进入 Skill 页时若已配置内网商店且 5 分钟内未检查过，自动发起一次轻量批量更新检查（只提醒不静默覆盖）。
+  useEffect(() => {
+    if (!intranetConfig || intranetStore.updatesChecking) return;
+    if (intranetStore.updatesCheckedAt && Date.now() - intranetStore.updatesCheckedAt < 5 * 60_000) return;
+    useDesktopStore.setState((state) => ({ intranetStore: { ...state.intranetStore, updatesChecking: true, updatesError: undefined } }));
+    void window.piDesktop.send({ type: "skill-store.check-updates", requestId: newStoreRequestId(), source: "intranet" });
+  }, [intranetConfig, intranetStore.updatesCheckedAt, intranetStore.updatesChecking]);
+
+  const storeInstallByKey = useMemo(() => {
+    const map = new Map<string, SkillStoreInstallSummary>();
+    for (const record of [...publicStore.installs, ...intranetStore.installs]) {
+      map.set(`${record.scope}:${record.slug.toLowerCase()}`, record);
+    }
+    return map;
+  }, [intranetStore.installs, publicStore.installs]);
+
+  function storeMetaForSkill(skill: SkillSummary): { install?: SkillStoreInstallSummary; update?: SkillStoreUpdateItem; hasUpdate: boolean } {
+    if (!skill.slug || (skill.scope !== "global" && skill.scope !== "project")) return { hasUpdate: false };
+    const install = storeInstallByKey.get(`${skill.scope}:${skill.slug.toLowerCase()}`);
+    if (!install) return { hasUpdate: false };
+    const updatesMap = (install.sourceId === "intranet" ? intranetStore.updates : publicStore.updates) ?? {};
+    const update = updatesMap[install.slug];
+    const hasUpdate = Boolean(update?.exists && update.version && update.version !== install.version);
+    return { install, update, hasUpdate };
+  }
+
+  function triggerStoreUpdateCheck(): void {
+    if (intranetConfig) {
+      useDesktopStore.setState((state) => ({ intranetStore: { ...state.intranetStore, updatesChecking: true, updatesError: undefined } }));
+      void window.piDesktop.send({ type: "skill-store.check-updates", requestId: newStoreRequestId(), source: "intranet" });
+    }
+    if (publicStore.installs.some((record) => record.sourceId === "public")) {
+      useDesktopStore.setState((state) => ({ skillStore: { ...state.skillStore, updatesChecking: true, updatesError: undefined } }));
+      void window.piDesktop.send({ type: "skill-store.check-updates", requestId: newStoreRequestId(), source: "public" });
+    }
+  }
+
+  function upgradeInstalledSkill(install: SkillStoreInstallSummary, latestVersion: string): void {
+    const source: SkillStoreSource = install.sourceId;
+    const requestId = newStoreRequestId();
+    if (install.locallyModified) {
+      if (!window.confirm(`检测到 ${install.slug} 存在本地修改。升级到 v${latestVersion} 时将自动把当前目录备份为 ${install.slug}.bak-<时间戳>，确认继续？`)) return;
+    }
+    if (source === "intranet") {
+      useDesktopStore.setState((state) => ({ intranetStore: { ...state.intranetStore, installing: { requestId, slug: install.slug }, lastInstall: undefined } }));
+    } else {
+      useDesktopStore.setState((state) => ({ skillStore: { ...state.skillStore, installing: { requestId, slug: install.slug }, lastInstall: undefined } }));
+    }
+    void window.piDesktop.send({
+      type: "skill-store.install",
+      requestId,
+      source,
+      slug: install.slug,
+      scope: install.scope,
+      version: latestVersion,
+      confirmReplace: true
+    });
+  }
 
   const usageByKey = useMemo(() => {
     const map = new Map<string, SkillUsageEntry>();
@@ -638,6 +701,8 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
 
   const selected: SkillSummary | undefined = skills.find((skill) => skill.id === selectedId) ?? skills[0];
   const selectedUsage = selected ? usageForSkill(selected) : undefined;
+  const selectedStore = selected ? storeMetaForSkill(selected) : { hasUpdate: false };
+  const storeInstallingSlug = intranetStore.installing?.slug ?? publicStore.installing?.slug;
   // 正文与附件清单按需读取（目录推送不带正文）：缓存放在 store，按 id 归位。
   const detail = useDesktopStore((state) => (selected ? state.skillDetails[selected.id] : undefined));
   const filePreviewKey = selected && previewFilePath ? `${selected.id}:${previewFilePath}` : undefined;
@@ -662,6 +727,7 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
   const railItems = visibleSkills.map((skill) => {
     const stat = skillUsage ? usageForSkill(skill) : undefined;
     const count = stat?.total ?? 0;
+    const storeMeta = storeMetaForSkill(skill);
     return (
       <SplitRailItem
         key={skill.id}
@@ -670,9 +736,10 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
         subtitle={skill.description || "未填写说明"}
         active={viewMode === "detail" && selected?.id === skill.id}
         muted={!skill.enabled}
-        // 保持 .resource-split-rail-badge 纯粹展示作用域/停用；频次独立放旁侧小标签，直观又不破坏样式与契约。
+        // 保持 .resource-split-rail-badge 纯粹展示作用域/停用；频次与更新独立放旁侧小标签，直观又不破坏样式与契约。
         badge={(
           <span className="skill-rail-badges">
+            {storeMeta.hasUpdate && <span className="skill-rail-update-dot" title={`商店有新版 v${storeMeta.update?.version}`}>有更新</span>}
             {skillUsage && <span className={count === 0 ? "skill-rail-count is-zero" : "skill-rail-count"}>{count}次</span>}
             <em
               className={skill.enabled ? "resource-split-rail-badge scope" : "resource-split-rail-badge off"}
@@ -817,10 +884,31 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
           <div className="skill-meta">
             <span><em>来源</em>{selected.source}</span>
             <span title={selected.workspacePath}><em>作用域</em>{skillScopeLabel(selected, activeWorkspace)}</span>
+            {selectedStore.install && (
+              <span><em>商店版本</em>v{selectedStore.install.version}（{selectedStore.install.sourceId === "intranet" ? "内网商店" : "公开 SkillHub"}{selectedStore.install.locallyModified ? " · 本地已改" : ""}）</span>
+            )}
             {selected.slug && selected.slug !== selected.name && <span><em>目录</em><code>{selected.slug}</code></span>}
             <span><em>调用</em><code>{`/skill:${selected.name}`}</code></span>
             {selected.disableModelInvocation && <span><em>模型调用</em>仅手动</span>}
           </div>
+          {selectedStore.install && selectedStore.hasUpdate && selectedStore.update?.version && (
+            <div className="skill-store-update-strip">
+              <div>
+                <strong>发现新版本：v{selectedStore.install.version} → v{selectedStore.update.version}</strong>
+                {selectedStore.update.changelog && <small>变更说明：{selectedStore.update.changelog}</small>}
+                {selectedStore.install.locallyModified && <small>检测到本地修改，升级时将自动保留旧目录备份。</small>}
+              </div>
+              <button
+                className="primary-button compact-button"
+                type="button"
+                disabled={controlsBusy || Boolean(storeInstallingSlug)}
+                onClick={() => upgradeInstalledSkill(selectedStore.install!, selectedStore.update!.version!)}
+              ><Download size={13} />{storeInstallingSlug === selectedStore.install.slug ? "升级中…" : `升级到 v${selectedStore.update.version}`}</button>
+            </div>
+          )}
+          {selectedStore.install && selectedStore.update && !selectedStore.update.exists && (
+            <p className="skill-note">该技能在来源商店中已不存在或已下架，本地副本仍可正常使用。</p>
+          )}
           {selectedUsage && (
             <div className="skill-usage-strip">
               <span><strong>{usageDays > 0 ? `近 ${usageDays} 天` : "累计"} {selectedUsage.total} 次</strong>{usageDays > 0 && selectedUsage.allTimeTotal > selectedUsage.total ? `（总计 ${selectedUsage.allTimeTotal} 次）` : ""}</span>
@@ -950,8 +1038,8 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
       count={skills.length}
       controlsBusy={controlsBusy}
       localError={localError}
-      // SKILL.md 可能刚在外部改过：重载资源前先清详情缓存，选中效应会重新读取。
-      onReload={() => { clearSkillDetails(); void run({ type: "resources.reload" }); requestSkillUsage(usageDays, usageAgentId || undefined); }}
+      // SKILL.md 可能刚在外部改过：重载资源前先清详情缓存，选中效应会重新读取；同时刷新商店更新检查。
+      onReload={() => { clearSkillDetails(); void run({ type: "resources.reload" }); requestSkillUsage(usageDays, usageAgentId || undefined); triggerStoreUpdateCheck(); }}
       query={query}
       onQuery={setQuery}
       searchPlaceholder="搜索 Skill 名称、目录或说明"

@@ -15,10 +15,13 @@
 import type {
   SkillStoreCategory,
   SkillStoreDetail,
+  SkillStoreDiffFile,
   SkillStoreFile,
   SkillStoreQuery,
   SkillStoreSkill,
-  SkillStoreVersion
+  SkillStoreUpdateItem,
+  SkillStoreVersion,
+  SkillStoreVersionDiff
 } from "../shared/skill-store.js";
 
 /** 单次请求超时（毫秒）。内网服务，失败重试比挂死好。 */
@@ -35,10 +38,15 @@ export type IntranetFetchResponse = {
   arrayBuffer: () => Promise<ArrayBuffer>;
 };
 
-export type IntranetFetch = (url: string, signal: AbortSignal) => Promise<IntranetFetchResponse>;
+export type IntranetFetch = (url: string, signal: AbortSignal, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<IntranetFetchResponse>;
 
-export const defaultIntranetFetch: IntranetFetch = async (url, signal) => {
-  const response = await fetch(url, { method: "GET", headers: { Accept: "application/json" }, signal });
+export const defaultIntranetFetch: IntranetFetch = async (url, signal, init) => {
+  const response = await fetch(url, {
+    method: init?.method ?? "GET",
+    headers: { Accept: "application/json", ...(init?.headers ?? {}) },
+    ...(init?.body !== undefined ? { body: init.body } : {}),
+    signal
+  });
   return {
     status: response.status,
     json: () => response.json() as Promise<unknown>,
@@ -170,6 +178,40 @@ async function getJson(
   return payload.data;
 }
 
+async function postJson(
+  base: string,
+  path: string,
+  label: string,
+  body: unknown,
+  fetchImpl: IntranetFetch
+): Promise<unknown> {
+  const url = buildIntranetUrl(base, path);
+  let response: IntranetFetchResponse;
+  try {
+    response = await fetchImpl(url, AbortSignal.timeout(REQUEST_TIMEOUT_MS), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+  } catch (error) {
+    if (timeoutName(error)) throw new Error(`内网商店请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒）：${url}`);
+    throw new Error(`无法连接内网商店（${base}）：${error instanceof Error ? error.message : String(error)}。请检查地址与网络后重试。`);
+  }
+  if (response.status >= 400) throw mapHttpError(response.status, await response.text().catch(() => ""), label);
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw new Error("内网商店返回的不是合法 JSON（地址可能指向了别的服务或反向代理错误页）。");
+  }
+  if (!isPlainRecord(payload) || payload.ok !== true) {
+    const error = isPlainRecord(payload) && isPlainRecord(payload.error) ? payload.error : undefined;
+    const message = error && typeof error.message === "string" ? error.message : "内网商店响应形状不符（缺少 ok/data）";
+    throw new Error(message);
+  }
+  return payload.data;
+}
+
 export interface IntranetPingResult {
   name: string;
   version: string;
@@ -202,15 +244,22 @@ export function normalizeIntranetSkill(raw: unknown): SkillStoreSkill | undefine
   const slug = asString(raw.slug);
   const name = asString(raw.name);
   if (!slug || !name) return undefined;
+  const author = asString(raw.author);
+  const latestChangelog = asString(raw.latestChangelog);
+  const manifestHash = asString(raw.manifestHash);
   return {
     slug,
     name,
     description: asString(raw.description) ?? "",
     ...(asString(raw.category) ? { category: asString(raw.category) } : {}),
     ...(asString(raw.version) ? { version: asString(raw.version) } : {}),
+    ...(author ? { author, ownerName: author } : {}),
+    ...(raw.pinned === true ? { pinned: true } : {}),
+    ...(latestChangelog ? { latestChangelog } : {}),
+    ...(manifestHash ? { manifestHash } : {}),
     tags: asStringArray(raw.tags),
     subCategories: [],
-    downloads: 0,
+    downloads: asNumber(raw.downloads),
     stars: 0,
     installs: 0,
     score: 0,
@@ -224,9 +273,9 @@ const SORT_MAP: Record<string, string> = {
   updated_at: "updated_at",
   created_at: "created_at",
   name: "name",
+  downloads: "downloads",
   // 公开商店专有的排序键在内网商店没有对应维度：退回最近更新（UI 不会发这些值）
   score: "updated_at",
-  downloads: "updated_at",
   stars: "updated_at",
   installs: "updated_at"
 };
@@ -367,4 +416,106 @@ export async function intranetFileBytes(
   if (response.status === 413) throw new Error(`文件 ${path} 超过内网商店的单文件上限（HTTP 413），该技能暂不支持面板安装。`);
   if (response.status >= 400) throw mapHttpError(response.status, await response.text().catch(() => ""), `文件 ${path}`);
   return new Uint8Array(await response.arrayBuffer());
+}
+
+/**
+ * 批量检查更新：优先调新接口 `POST /api/v1/skills/check-updates`；
+ * 若服务端还是旧版 LanSkills（404），自动降级为拉列表按 slug 匹配，保证平滑兼容。
+ */
+export async function intranetCheckUpdates(
+  base: string,
+  slugs: readonly string[],
+  fetchImpl: IntranetFetch = defaultIntranetFetch
+): Promise<{ items: SkillStoreUpdateItem[]; checkedAt: number }> {
+  const unique = [...new Set(slugs.map((item) => item.trim()).filter(Boolean))];
+  if (unique.length === 0) return { items: [], checkedAt: Date.now() };
+  try {
+    const data = await postJson(base, "/api/v1/skills/check-updates", "更新检查", { slugs: unique }, fetchImpl);
+    if (!isPlainRecord(data) || !Array.isArray(data.items)) throw new Error("内网商店更新检查响应形状不符");
+    const items: SkillStoreUpdateItem[] = [];
+    for (const raw of data.items) {
+      if (!isPlainRecord(raw)) continue;
+      const slug = asString(raw.slug);
+      if (!slug) continue;
+      items.push({
+        slug,
+        exists: raw.exists === true,
+        ...(asString(raw.name) ? { name: asString(raw.name) } : {}),
+        ...(asString(raw.version) ? { version: asString(raw.version) } : {}),
+        ...(asString(raw.changelog) ? { changelog: asString(raw.changelog) } : {}),
+        ...(asString(raw.manifestHash) ? { manifestHash: asString(raw.manifestHash) } : {}),
+        ...(asString(raw.author) ? { author: asString(raw.author) } : {}),
+        ...(typeof raw.fileCount === "number" ? { fileCount: raw.fileCount } : {}),
+        ...(typeof raw.totalBytes === "number" ? { totalBytes: raw.totalBytes } : {}),
+        ...(typeof raw.updatedAt === "number" ? { updatedAt: raw.updatedAt } : {})
+      });
+    }
+    return { items, checkedAt: typeof data.checkedAt === "number" ? data.checkedAt : Date.now() };
+  } catch (error) {
+    if (error instanceof StoreHttpError && error.status === 404) {
+      const { skills } = await intranetList(base, { sortBy: "updated_at", order: "desc", page: 1, pageSize: 100 }, fetchImpl);
+      const bySlug = new Map(skills.map((skill) => [skill.slug.toLowerCase(), skill]));
+      return {
+        items: unique.map((slug): SkillStoreUpdateItem => {
+          const found = bySlug.get(slug.toLowerCase());
+          if (!found) return { slug, exists: false };
+          return {
+            slug: found.slug,
+            exists: true,
+            name: found.name,
+            ...(found.version ? { version: found.version } : {}),
+            ...(found.latestChangelog ? { changelog: found.latestChangelog } : {}),
+            ...(found.manifestHash ? { manifestHash: found.manifestHash } : {}),
+            ...(found.author ? { author: found.author } : {}),
+            ...(found.updatedAt ? { updatedAt: found.updatedAt } : {})
+          };
+        }),
+        checkedAt: Date.now()
+      };
+    }
+    throw error;
+  }
+}
+
+/** 查询两个版本之间的文件差异（`GET /api/v1/skills/:slug/diff`）。 */
+export async function intranetDiff(
+  base: string,
+  slug: string,
+  fromVersion: string | undefined,
+  toVersion: string | undefined,
+  fetchImpl: IntranetFetch = defaultIntranetFetch
+): Promise<SkillStoreVersionDiff> {
+  const data = await getJson(base, `/api/v1/skills/${encodeURIComponent(slug)}/diff`, "版本差异", fetchImpl, {
+    from: fromVersion,
+    to: toVersion
+  });
+  if (!isPlainRecord(data) || !isPlainRecord(data.diff)) throw new Error("内网商店版本差异响应形状不符");
+  const diff = data.diff;
+  const filesRaw = Array.isArray(diff.files) ? diff.files : [];
+  const files: SkillStoreDiffFile[] = filesRaw
+    .filter(isPlainRecord)
+    .map((item): SkillStoreDiffFile | undefined => {
+      const path = asString(item.path);
+      const status = item.status === "added" || item.status === "modified" || item.status === "removed" ? item.status : undefined;
+      if (!path || !status) return undefined;
+      return {
+        path,
+        status,
+        ...(typeof item.beforeSize === "number" ? { beforeSize: item.beforeSize } : {}),
+        ...(typeof item.afterSize === "number" ? { afterSize: item.afterSize } : {}),
+        ...(asString(item.beforeSha256) ? { beforeSha256: asString(item.beforeSha256) } : {}),
+        ...(asString(item.afterSha256) ? { afterSha256: asString(item.afterSha256) } : {})
+      };
+    })
+    .filter((item): item is SkillStoreDiffFile => item !== undefined);
+  return {
+    slug: asString(diff.slug) ?? slug,
+    fromVersion: asString(diff.fromVersion) ?? fromVersion ?? "",
+    toVersion: asString(diff.toVersion) ?? toVersion ?? "",
+    added: asNumber(diff.added),
+    modified: asNumber(diff.modified),
+    removed: asNumber(diff.removed),
+    unchanged: asNumber(diff.unchanged),
+    files
+  };
 }

@@ -6780,6 +6780,29 @@ html[data-ui-motion="off"] .automation-center, html[data-ui-motion="off"] .ui-pr
 .skill-store-confirm p { margin: 0; color: var(--text); font-size: 11.5px; }
 .skill-store-confirm ul { display: grid; gap: 3px; margin: 0; padding-left: 16px; color: var(--text-muted); font-size: 10.5px; line-height: 1.45; }
 .skill-store-uninstall { color: var(--danger); }
+.skill-store-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
+.skill-store-filter-pill { padding: 3px 9px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-raised); color: var(--text-muted); font-size: 10.5px; cursor: pointer; }
+.skill-store-filter-pill:hover { border-color: var(--accent); color: var(--text); }
+.skill-store-filter-pill.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 600; }
+.skill-store-filter-spacer { flex: 1 1 auto; }
+.skill-store-version-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 2px 0; }
+.skill-store-version-copy { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.skill-store-inline-btn { padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--accent-text); font-size: 10px; cursor: pointer; }
+.skill-store-inline-btn:hover { border-color: var(--accent); background: var(--accent-soft); }
+.skill-store-inline-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.skill-store-diff-box { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); font-size: 10.5px; }
+.skill-store-diff-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.skill-store-diff-list { display: grid; gap: 3px; margin: 0; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
+.skill-store-diff-list li { display: flex; align-items: center; gap: 6px; }
+.skill-store-diff-tag { padding: 0 5px; border-radius: 4px; font-size: 9.5px; font-weight: 600; }
+.skill-store-diff-tag.added { background: color-mix(in srgb, var(--success) 18%, transparent); color: var(--success); }
+.skill-store-diff-tag.modified { background: color-mix(in srgb, var(--warning) 18%, transparent); color: var(--warning); }
+.skill-store-diff-tag.removed { background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); }
+.skill-store-warn-note { margin: 0; padding: 6px 8px; border: 1px solid var(--warning); border-radius: 6px; background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--text); font-size: 10.5px; line-height: 1.45; }
+.skill-store-source-switch { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.skill-store-update-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--accent-soft); font-size: 11px; color: var(--text); }
+.skill-store-update-strip small { color: var(--text-muted); display: block; margin-top: 2px; }
+.skill-rail-update-dot { flex: 0 0 auto; padding: 0 5px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent-soft); color: var(--accent-text); font-size: 9.5px; font-weight: 600; line-height: 16px; }
 
 /* 内网 Skill 商店（LanSkills）：地址配置卡 + 状态条；浏览区复用 .skill-store-* 骨架 */
 .intranet-store-form { display: grid; gap: 10px; max-width: 560px; }

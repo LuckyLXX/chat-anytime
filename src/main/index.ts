@@ -1389,6 +1389,8 @@ function enrichSkillStoreCommand(command: RuntimeCommand): RuntimeCommand {
     case "skill-store.detail":
     case "skill-store.install":
     case "skill-store.uninstall":
+    case "skill-store.check-updates":
+    case "skill-store.diff":
       return command.source === "intranet" ? { ...command, baseUrl: loadSettings().intranetStore?.baseUrl } : command;
     case "skill-store.source.test":
       return { ...command, baseUrl: command.baseUrl?.trim() || loadSettings().intranetStore?.baseUrl };

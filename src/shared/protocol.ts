@@ -29,7 +29,7 @@ import type { SshBatchCommand, SshBatchCommandResult, SshBatchDetail, SshBatchSu
 import type { BrowserViewportConfig, BrowserViewportPresetId, BrowserViewportState } from "./browser-viewport.js";
 export type { BrowserViewportConfig, BrowserViewportPresetId, BrowserViewportState } from "./browser-viewport.js";
 import type { SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSource } from "./skill-store.js";
-export type { SkillStoreCategory, SkillStoreCommand, SkillStoreDetail, SkillStoreFile, SkillStoreInstallOutcome, SkillStoreInstallSummary, SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSkill, SkillStoreSort, SkillStoreSource, SkillStoreUninstallOutcome, SkillStoreVersion } from "./skill-store.js";
+export type { SkillStoreCategory, SkillStoreCommand, SkillStoreDetail, SkillStoreDiffFile, SkillStoreFile, SkillStoreInstallOutcome, SkillStoreInstallSummary, SkillStoreIntranetSettings, SkillStoreQuery, SkillStoreResult, SkillStoreScope, SkillStoreSkill, SkillStoreSort, SkillStoreSource, SkillStoreUninstallOutcome, SkillStoreUpdateItem, SkillStoreVersion, SkillStoreVersionDiff } from "./skill-store.js";
 import type { IntranetUpdateCommand, IntranetUpdateNotice, IntranetUpdateSettings, IntranetUpdateState, RuntimePackRuntimeBridge } from "./intranet-update.js";
 export type { AppUpdateStatus, IntranetUpdateCommand, IntranetUpdateNotice, IntranetUpdateSettings, IntranetUpdateState, PkgStoreItem, PkgStoreListResponse, RuntimeEnvironmentStatus, RuntimePackComponentSpec, RuntimePackManifest, RuntimePackRuntimeBridge, RuntimePackSourceKind, RuntimePackTransferStatus, RuntimeToolProbe, RuntimeToolSource } from "./intranet-update.js";
 export type {
@@ -4059,14 +4059,18 @@ export type RuntimeCommand =
   // 渲染端；requestId 由渲染端生成并原样带回，避免列表/详情/安装并发时状态串台。 ——
   // `source` 判别公开 SkillHub / 自建内网商店；`baseUrl` 由主进程在转发前注入
   // （utility 没有 Electron API，读不到 settings），渲染端不要自己填。
-  | { type: "skill-store.list"; requestId: string; source: SkillStoreSource; baseUrl?: string; query: SkillStoreQuery }
-  | { type: "skill-store.top"; requestId: string; source: SkillStoreSource; baseUrl?: string }
-  | { type: "skill-store.categories"; requestId: string; source: SkillStoreSource; baseUrl?: string }
-  | { type: "skill-store.detail"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; version?: string }
-  /** 安装到指定作用域；目标目录已存在同源安装时需 confirmReplace=true（旧目录先备份）；异源同名目录拒绝覆盖。 */
-  | { type: "skill-store.install"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; scope: SkillStoreScope; version?: string; confirmReplace?: boolean }
+  | { type: "skill-store.list"; requestId: string; source: SkillStoreSource; baseUrl?: string; query: SkillStoreQuery; bypassCache?: boolean }
+  | { type: "skill-store.top"; requestId: string; source: SkillStoreSource; baseUrl?: string; bypassCache?: boolean }
+  | { type: "skill-store.categories"; requestId: string; source: SkillStoreSource; baseUrl?: string; bypassCache?: boolean }
+  | { type: "skill-store.detail"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; version?: string; bypassCache?: boolean }
+  /** 安装到指定作用域；目标目录已存在（同源或手工放置）时需 confirmReplace=true；异源同名目录需显式 allowSourceSwitch=true。 */
+  | { type: "skill-store.install"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; scope: SkillStoreScope; version?: string; confirmReplace?: boolean; allowSourceSwitch?: boolean; keepBackup?: boolean }
   /** 只能卸载本商店账本记录在案的目录（不误删手工放置的同名 skill；异源安装拒绝卸载）。 */
   | { type: "skill-store.uninstall"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; scope: SkillStoreScope }
+  /** 批量检查已安装技能在商店中的最新版本与变更说明。 */
+  | { type: "skill-store.check-updates"; requestId: string; source: SkillStoreSource; baseUrl?: string; slugs?: string[] }
+  /** 对比一个技能两个版本间的文件差异（目前内网 LanSkills 支持）。 */
+  | { type: "skill-store.diff"; requestId: string; source: SkillStoreSource; baseUrl?: string; slug: string; fromVersion?: string; toVersion?: string }
   /** 内网商店地址保存/清除（主进程处理：落 settings.json + 回推结果，不转发 utility）。 */
   | { type: "skill-store.source.save"; requestId: string; baseUrl: string; name?: string }
   | { type: "skill-store.source.clear"; requestId: string }

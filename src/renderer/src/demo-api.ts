@@ -1598,8 +1598,25 @@ export function createDemoApi(): DesktopApi {
         case "skill-store.categories":
         case "skill-store.detail":
         case "skill-store.install":
-        case "skill-store.uninstall": {
-          const kind = command.type === "skill-store.install" ? "install" : command.type === "skill-store.uninstall" ? "uninstall" : command.type === "skill-store.detail" ? "detail" : command.type === "skill-store.top" ? "top" : command.type === "skill-store.categories" ? "categories" : "list";
+        case "skill-store.uninstall":
+        case "skill-store.check-updates":
+        case "skill-store.diff": {
+          const kind =
+            command.type === "skill-store.install"
+              ? "install"
+              : command.type === "skill-store.uninstall"
+                ? "uninstall"
+                : command.type === "skill-store.detail"
+                  ? "detail"
+                  : command.type === "skill-store.top"
+                    ? "top"
+                    : command.type === "skill-store.categories"
+                      ? "categories"
+                      : command.type === "skill-store.check-updates"
+                        ? "check-updates"
+                        : command.type === "skill-store.diff"
+                          ? "diff"
+                          : "list";
           emit({
             type: "skill-store-result",
             result: { kind, source: command.source, requestId: command.requestId, ok: false, error: "演示环境不支持 Skill 商店（需要真实文件系统与本地网络）；请在桌面应用里使用。" } as SkillStoreResult

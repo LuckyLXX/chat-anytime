@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   buildIntranetUrl,
   intranetCategories,
+  intranetCheckUpdates,
   intranetDetail,
+  intranetDiff,
   intranetFileBytes,
   intranetFiles,
   intranetList,
@@ -239,6 +241,80 @@ describe("intranetPing", () => {
     const ping = await intranetPing(BASE, fetchImpl);
     expect(ping).toMatchObject({ name: "内网技能库", version: "0.1.0", skillCount: 7 });
     expect(ping.limits?.maxFileBytes).toBe(1048576);
+  });
+});
+
+describe("intranetCheckUpdates / intranetDiff", () => {
+  it("批量检查更新走 POST /api/v1/skills/check-updates", async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      {
+        body: {
+          ok: true,
+          data: {
+            checkedAt: 999,
+            items: [
+              { slug: "alpha", exists: true, name: "Alpha", version: "1.0.2", changelog: "修复问题", author: "平台组" },
+              { slug: "gone", exists: false }
+            ]
+          }
+        }
+      }
+    ]);
+    const result = await intranetCheckUpdates(BASE, ["alpha", "gone"], fetchImpl);
+    expect(calls[0]).toBe(`${BASE}/api/v1/skills/check-updates`);
+    expect(result.checkedAt).toBe(999);
+    expect(result.items).toEqual([
+      { slug: "alpha", exists: true, name: "Alpha", version: "1.0.2", changelog: "修复问题", author: "平台组" },
+      { slug: "gone", exists: false }
+    ]);
+  });
+
+  it("旧版服务端返回 404 时自动降级走列表匹配", async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      { status: 404, text: '{"ok":false,"error":{"code":"not_found","message":"接口不存在"}}' },
+      {
+        body: {
+          ok: true,
+          data: {
+            total: 1,
+            skills: [{ slug: "alpha", name: "Alpha", description: "", version: "1.0.1", tags: [] }]
+          }
+        }
+      }
+    ]);
+    const result = await intranetCheckUpdates(BASE, ["alpha", "missing"], fetchImpl);
+    expect(calls).toHaveLength(2);
+    expect(result.items[0]).toMatchObject({ slug: "alpha", exists: true, version: "1.0.1" });
+    expect(result.items[1]).toEqual({ slug: "missing", exists: false });
+  });
+
+  it("intranetDiff 解析版本增删改文件清单", async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      {
+        body: {
+          ok: true,
+          data: {
+            diff: {
+              slug: "demo",
+              fromVersion: "1.0.0",
+              toVersion: "1.0.1",
+              added: 1,
+              modified: 1,
+              removed: 0,
+              unchanged: 2,
+              files: [
+                { path: "SKILL.md", status: "modified", beforeSize: 10, afterSize: 20 },
+                { path: "scripts/new.py", status: "added", afterSize: 15 }
+              ]
+            }
+          }
+        }
+      }
+    ]);
+    const diff = await intranetDiff(BASE, "demo", "1.0.0", "1.0.1", fetchImpl);
+    expect(calls[0]).toContain("/api/v1/skills/demo/diff?from=1.0.0&to=1.0.1");
+    expect(diff).toMatchObject({ slug: "demo", fromVersion: "1.0.0", toVersion: "1.0.1", added: 1, modified: 1, removed: 0, unchanged: 2 });
+    expect(diff.files).toHaveLength(2);
   });
 });
 

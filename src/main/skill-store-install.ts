@@ -87,6 +87,12 @@ export interface SkillStoreInstallPlan {
   totalBytes: number;
   /** 现有同名目录（覆盖时先备份；false = 全新安装）。 */
   existing: boolean;
+  /** 现有目录不在商店账本中（手工放置 / 复制覆写）：覆盖时必须保留 .bak 备份。 */
+  unmanagedExisting?: boolean;
+  /** 覆盖前的旧安装版本号（账本有记录时填）。 */
+  previousVersion?: string;
+  /** 现有商店安装的文件相对账本 sha256 是否已被本地修改（覆盖时保留 .bak 备份）。 */
+  locallyModified?: boolean;
 }
 
 /** 安装计划失败的结构化原因（渲染端内联展示）。 */
@@ -209,6 +215,52 @@ export function listInstallRecords(agentDir: string): StoreInstallRecord[] {
   return Object.values(readStoreMetadata(agentDir).installs);
 }
 
+/** 递归列出目录下的所有相对文件路径（正斜杠；跳过点开头的隐藏目录如 .git）。 */
+function listRelativeFiles(root: string, prefix = ""): string[] {
+  const result: string[] = [];
+  let entries: { isDirectory(): boolean; isFile(): boolean; name: string }[];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return result;
+  }
+  for (const entry of entries) {
+    if (entry.name === ".DS_Store" || entry.name === "Thumbs.db") continue;
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      if (entry.name.startsWith(".")) continue;
+      result.push(...listRelativeFiles(join(root, entry.name), rel));
+    } else if (entry.isFile()) {
+      result.push(rel);
+    }
+  }
+  return result;
+}
+
+/**
+ * 检测商店安装的本地技能目录是否被用户手工修改过：
+ * - 任一账本文件丢失或 sha256 不一致 → true；
+ * - 目录下新增了账本未登记的文件 → true；
+ * - 目录本身已不存在或账本未记录文件清单 → false（不误报）。
+ */
+export function detectLocalSkillModifications(record: Pick<StoreInstallRecord, "installDir" | "files">): boolean {
+  if (!existsSync(record.installDir) || record.files.length === 0) return false;
+  const recorded = new Map(record.files.map((file) => [file.path, file.sha256.toLowerCase()]));
+  const diskFiles = listRelativeFiles(record.installDir);
+  if (diskFiles.length !== recorded.size) return true;
+  for (const rel of diskFiles) {
+    const expected = recorded.get(rel);
+    if (!expected) return true;
+    try {
+      const actual = createHash("sha256").update(readFileSync(join(record.installDir, ...rel.split("/")))).digest("hex");
+      if (actual !== expected) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** 旧安装的备份目录名（覆盖前 rename 的同一形态）。 */
 export function backupDirName(slug: string, now = Date.now()): string {
   return `${slug}.bak-${now}`;
@@ -231,6 +283,7 @@ export function planInstall(options: {
   canonicalName?: string;
   metadataDir: string;
   confirmReplace?: boolean;
+  allowSourceSwitch?: boolean;
 }): SkillStoreInstallPlan {
   const slug = validateSlugDirName(options.slug);
   if (!slug) throw new SkillStorePlanError(`技能标识不安全，无法作为目录名：${options.slug}`, "path");
@@ -271,24 +324,44 @@ export function planInstall(options: {
   const installDir = join(targetRoot, slug);
 
   // 冲突判定：同名目录已存在时——
-  //  1. 异源（账本记录的 canonicalName 与本次不同）→ 拒绝；
-  //  2. 同源/无记录但未确认 → 要求显式 confirmReplace（commit 阶段会先备份旧目录）。
-  if (existsSync(installDir)) {
+  //  1. 异源（不同 sourceId 或 canonicalName 不一致）→ 默认拒绝；仅当同时显式传入 allowSourceSwitch + confirmReplace 时允许切换来源并覆盖；
+  //  2. 同源已安装但未确认 → 要求显式 confirmReplace；
+  //  3. 目录存在但账本无记录（手工放置/复制的本地技能）→ 同样要求显式 confirmReplace（绝不静默覆盖），且落盘时强制保留 .bak 备份。
+  let unmanagedExisting = false;
+  let previousVersion: string | undefined;
+  let locallyModified = false;
+  const dirExists = existsSync(installDir);
+  if (dirExists) {
     const existingRecord = findInstallRecord(options.metadataDir, options.scope, installDir);
-    // 异源冲突优先判定：公开商店与内网商店可能有同名技能，静默覆盖会让人分不清装的是哪个源。
-    const existingSource: SkillStoreSource = existingRecord?.sourceId ?? "public";
-    if (existingRecord && existingSource !== sourceId) {
-      const labels: Record<SkillStoreSource, string> = { public: "公开 SkillHub", intranet: "内网 Skill 商店" };
-      throw new SkillStorePlanError(
-        `目录 ${slug} 已由「${labels[existingSource]}」安装${existingRecord.sourceUrl ? `（${existingRecord.sourceUrl}）` : ""}；本次来自「${labels[sourceId]}」的安装被拒绝。请先在对应商店里卸载它，或手动删除该目录。`,
-        "conflict"
-      );
-    }
-    if (existingRecord?.canonicalName && options.canonicalName && existingRecord.canonicalName !== options.canonicalName) {
-      throw new SkillStorePlanError(`目录 ${slug} 已被另一个来源的安装占用（${existingRecord.canonicalName}），本次安装（${options.canonicalName}）被拒绝。请先卸载它或手动删除该目录。`, "conflict");
-    }
-    if (existingRecord && !options.confirmReplace) {
-      throw new SkillStorePlanError(`技能 ${slug} 已安装（版本 ${existingRecord.version}）。重复安装会覆盖现有目录（旧目录会先备份为 ${slug}.bak-<时间戳>），请确认后重试。`, "conflict");
+    if (existingRecord) {
+      previousVersion = existingRecord.version;
+      locallyModified = detectLocalSkillModifications(existingRecord);
+      // 异源冲突优先判定：公开商店与内网商店可能有同名技能，静默覆盖会让人分不清装的是哪个源。
+      const existingSource: SkillStoreSource = existingRecord.sourceId ?? "public";
+      if (existingSource !== sourceId && !(options.allowSourceSwitch && options.confirmReplace)) {
+        const labels: Record<SkillStoreSource, string> = { public: "公开 SkillHub", intranet: "内网 Skill 商店" };
+        throw new SkillStorePlanError(
+          `目录 ${slug} 已由「${labels[existingSource]}」安装${existingRecord.sourceUrl ? `（${existingRecord.sourceUrl}）` : ""}；本次来自「${labels[sourceId]}」的安装被拒绝。请先在对应商店里卸载它，或确认切换来源覆盖。`,
+          "conflict"
+        );
+      }
+      if (existingRecord.canonicalName && options.canonicalName && existingRecord.canonicalName !== options.canonicalName && !(options.allowSourceSwitch && options.confirmReplace)) {
+        throw new SkillStorePlanError(`目录 ${slug} 已被另一个来源的安装占用（${existingRecord.canonicalName}），本次安装（${options.canonicalName}）被拒绝。请先卸载它或手动删除该目录。`, "conflict");
+      }
+      if (!options.confirmReplace) {
+        throw new SkillStorePlanError(
+          `技能 ${slug} 已安装（版本 ${existingRecord.version}${locallyModified ? "，检测到本地修改" : ""}）。重复安装会覆盖现有目录${locallyModified ? "（旧目录将自动保留备份）" : `（旧目录会先备份为 ${slug}.bak-<时间戳>）`}，请确认后重试。`,
+          "conflict"
+        );
+      }
+    } else {
+      unmanagedExisting = true;
+      if (!options.confirmReplace) {
+        throw new SkillStorePlanError(
+          `目录 ${slug} 已存在（手工放置或非本商店安装）。覆盖会替换现有目录并把旧目录保留为 ${slug}.bak-<时间戳>，请确认后重试。`,
+          "conflict"
+        );
+      }
     }
   }
 
@@ -301,7 +374,10 @@ export function planInstall(options: {
     installDir,
     files,
     totalBytes,
-    existing: existsSync(installDir)
+    existing: dirExists,
+    ...(unmanagedExisting ? { unmanagedExisting: true } : {}),
+    ...(previousVersion ? { previousVersion } : {}),
+    ...(locallyModified ? { locallyModified: true } : {})
   };
 }
 
@@ -380,7 +456,7 @@ function countFilesRecursive(root: string): number {
  *   旧安装 rename 备份 → 临时目录 rename 为正式目录 → 写元数据（最后一步）。
  * 中间任何一步抛错：清掉临时目录后原样上抛（旧安装未被动过 = 零残留）。
  */
-export function commitInstall(options: { plan: SkillStoreInstallPlan; contents: Map<string, Uint8Array>; metadataDir: string; canonicalName?: string; sourceUrl?: string; now?: () => number }): SkillStoreInstallOutcome {
+export function commitInstall(options: { plan: SkillStoreInstallPlan; contents: Map<string, Uint8Array>; metadataDir: string; canonicalName?: string; sourceUrl?: string; keepBackup?: boolean; now?: () => number }): SkillStoreInstallOutcome {
   const { plan, contents } = options;
   const now = options.now ?? (() => Date.now());
   if (!plan.existing && existsSync(plan.installDir)) {
@@ -419,9 +495,15 @@ export function commitInstall(options: { plan: SkillStoreInstallPlan; contents: 
       installedAt: now(),
       scope: plan.scope,
       installDir: plan.installDir,
-      files: plan.files.map((file) => ({ path: file.path, sha256: file.sha256 }))
+      files: plan.files.map((file) => {
+        const bytes = contents.get(file.path);
+        return { path: file.path, sha256: bytes ? createHash("sha256").update(bytes).digest("hex") : file.sha256 };
+      })
     });
-    if (backupDir) {
+    // 仅当旧目录无本地修改、且非手工托管、且未要求保留备份时才自动清理 .bak；
+    // 只要检测到本地改动或手工目录被覆盖，就保留 .bak 供用户恢复，不静默丢数据。
+    const shouldKeepBackup = Boolean(backupDir && (options.keepBackup || plan.unmanagedExisting || plan.locallyModified));
+    if (backupDir && !shouldKeepBackup) {
       try {
         removeDirTree(backupDir);
       } catch {
@@ -435,9 +517,11 @@ export function commitInstall(options: { plan: SkillStoreInstallPlan; contents: 
       targetRoot: plan.targetRoot,
       installDir: plan.installDir,
       version: plan.version,
+      ...(plan.previousVersion ? { previousVersion: plan.previousVersion } : {}),
       fileCount: plan.files.length,
       totalBytes: plan.totalBytes,
-      ...(plan.existing ? { replaced: true } : {})
+      ...(plan.existing ? { replaced: true } : {}),
+      ...(shouldKeepBackup && backupDir ? { backupDir } : {})
     };
   } catch (error) {
     removeDirTree(tempDir);
@@ -516,6 +600,8 @@ export async function installSkillFromStore(options: {
   workspace: string | undefined;
   canonicalName?: string;
   confirmReplace?: boolean;
+  allowSourceSwitch?: boolean;
+  keepBackup?: boolean;
   files: readonly SkillStoreFile[];
   fetchBytes?: FetchStoreBytes;
 }): Promise<SkillStoreInstallOutcome> {
@@ -529,7 +615,8 @@ export async function installSkillFromStore(options: {
     targetRoot,
     metadataDir: options.agentDir,
     ...(options.canonicalName ? { canonicalName: options.canonicalName } : {}),
-    ...(options.confirmReplace !== undefined ? { confirmReplace: options.confirmReplace } : {})
+    ...(options.confirmReplace !== undefined ? { confirmReplace: options.confirmReplace } : {}),
+    ...(options.allowSourceSwitch !== undefined ? { allowSourceSwitch: options.allowSourceSwitch } : {})
   });
   const contents = await downloadAndVerify({ plan, ...(options.fetchBytes ? { fetchBytes: options.fetchBytes } : {}) });
   return commitInstall({
@@ -537,6 +624,7 @@ export async function installSkillFromStore(options: {
     contents,
     metadataDir: options.agentDir,
     ...(options.canonicalName ? { canonicalName: options.canonicalName } : {}),
-    ...(options.sourceUrl ? { sourceUrl: options.sourceUrl } : {})
+    ...(options.sourceUrl ? { sourceUrl: options.sourceUrl } : {}),
+    ...(options.keepBackup !== undefined ? { keepBackup: options.keepBackup } : {})
   });
 }

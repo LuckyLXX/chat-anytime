@@ -9,6 +9,7 @@ import {
   SKILL_TOTAL_MAX_BYTES,
   backupDirName,
   commitInstall,
+  detectLocalSkillModifications,
   downloadAndVerify,
   findInstallRecord,
   installRecordKey,
@@ -412,5 +413,61 @@ describe("来源归属（sourceId：公开商店 / 内网商店）", () => {
     expect(outcome.sourceId).toBe("intranet");
     expect(outcome.removedFiles).toBe(1);
     expect(findInstallRecord(agentDir, "global", plan.installDir)).toBeUndefined();
+  });
+
+  it("手工放置的同名本地目录未确认时拒绝静默覆盖；确认后覆盖并保留 .bak 备份", () => {
+    const manualDir = join(targetRoot, "handcrafted");
+    mkdirSync(manualDir, { recursive: true });
+    writeFileSync(join(manualDir, "SKILL.md"), "# my custom local skill\n");
+
+    expect(() => planInstall({ slug: "handcrafted", version: "1.0.0", scope: "global", sourceId: "intranet", files, targetRoot, metadataDir: agentDir })).toThrow(/手工放置或非本商店安装/);
+
+    const plan = planInstall({ slug: "handcrafted", version: "1.0.0", scope: "global", sourceId: "intranet", files, targetRoot, metadataDir: agentDir, confirmReplace: true });
+    expect(plan.unmanagedExisting).toBe(true);
+    const outcome = commitInstall({ plan, contents, metadataDir: agentDir, now: () => 55555 });
+    expect(outcome.replaced).toBe(true);
+    expect(outcome.backupDir).toBe(join(targetRoot, "handcrafted.bak-55555"));
+    expect(existsSync(outcome.backupDir!)).toBe(true);
+    expect(readFileSync(join(outcome.backupDir!, "SKILL.md"), "utf8")).toBe("# my custom local skill\n");
+    expect(readFileSync(join(manualDir, "SKILL.md"), "utf8")).toBe("hi!");
+  });
+
+  it("检测本地修改并在升级覆盖时自动保留 .bak 备份", () => {
+    const v1Bytes = text("v1");
+    const v1File: SkillStoreFile = { path: "SKILL.md", size: v1Bytes.byteLength, sha256: createHash("sha256").update(v1Bytes).digest("hex") };
+    const plan1 = planInstall({ slug: "editable", version: "1.0.0", scope: "global", sourceId: "intranet", files: [v1File], targetRoot, metadataDir: agentDir });
+    commitInstall({ plan: plan1, contents: new Map([["SKILL.md", v1Bytes]]), metadataDir: agentDir });
+
+    const rec1 = findInstallRecord(agentDir, "global", plan1.installDir)!;
+    expect(detectLocalSkillModifications(rec1)).toBe(false);
+
+    // 用户手工修改了 SKILL.md
+    writeFileSync(join(plan1.installDir, "SKILL.md"), "user customized");
+    expect(detectLocalSkillModifications(rec1)).toBe(true);
+
+    const v2Bytes = text("v2");
+    const v2File: SkillStoreFile = { path: "SKILL.md", size: v2Bytes.byteLength, sha256: createHash("sha256").update(v2Bytes).digest("hex") };
+    const plan2 = planInstall({ slug: "editable", version: "1.0.1", scope: "global", sourceId: "intranet", files: [v2File], targetRoot, metadataDir: agentDir, confirmReplace: true });
+    expect(plan2.locallyModified).toBe(true);
+    expect(plan2.previousVersion).toBe("1.0.0");
+
+    const outcome = commitInstall({ plan: plan2, contents: new Map([["SKILL.md", v2Bytes]]), metadataDir: agentDir, now: () => 66666 });
+    expect(outcome.previousVersion).toBe("1.0.0");
+    expect(outcome.backupDir).toBe(join(targetRoot, "editable.bak-66666"));
+    expect(existsSync(outcome.backupDir!)).toBe(true);
+    expect(readFileSync(join(outcome.backupDir!, "SKILL.md"), "utf8")).toBe("user customized");
+  });
+
+  it("显式 allowSourceSwitch + confirmReplace 允许跨源切换并覆盖", () => {
+    const plan1 = planInstall({ slug: "cross", version: "1.0.0", scope: "global", sourceId: "public", files, targetRoot, metadataDir: agentDir });
+    commitInstall({ plan: plan1, contents, metadataDir: agentDir });
+
+    expect(() => planInstall({ slug: "cross", version: "2.0.0", scope: "global", sourceId: "intranet", files, targetRoot, metadataDir: agentDir, confirmReplace: true })).toThrow(/已由「公开 SkillHub」安装/);
+
+    const plan2 = planInstall({ slug: "cross", version: "2.0.0", scope: "global", sourceId: "intranet", files, targetRoot, metadataDir: agentDir, confirmReplace: true, allowSourceSwitch: true });
+    const outcome = commitInstall({ plan: plan2, contents, metadataDir: agentDir, sourceUrl: "http://skills.corp.local:8880", keepBackup: true, now: () => 77777 });
+    expect(outcome.sourceId).toBe("intranet");
+    expect(outcome.backupDir).toBe(join(targetRoot, "cross.bak-77777"));
+    expect(findInstallRecord(agentDir, "global", plan2.installDir)?.sourceId).toBe("intranet");
   });
 });

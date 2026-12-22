@@ -184,7 +184,7 @@ import { deleteLocalSkill, forkSkillToGlobal, inspectSkillFile } from "./skill-i
 import { aggregateSkillUsage, appendSkillUsageEvent, backfillSkillUsageFromSessions, clearSkillUsageEvents, isMetaSkillCreatorSlug, readSkillUsageEvents, readSkillUsageMeta, resolveSkillFromFilePath, skillUsagePaths, type SkillUsageEvent } from "./skill-usage.js";
 import * as skillStoreClient from "./skill-store-client.js";
 import * as intranetSkillStoreClient from "./skill-store-intranet-client.js";
-import { installSkillFromStore, listInstallRecords, removeInstallRecord, storeScopeRoot, uninstall as uninstallStoreSkill } from "./skill-store-install.js";
+import { detectLocalSkillModifications, installSkillFromStore, listInstallRecords, removeInstallRecord, storeScopeRoot, uninstall as uninstallStoreSkill } from "./skill-store-install.js";
 import * as commandCatalog from "./command-catalog.js";
 import { COMMAND_NAME_PATTERN, type DiscoveredCommand } from "./command-catalog.js";
 import { createTodoStore, migrateLegacyTodoFile, type TodoStore } from "./todo-store.js";
@@ -8890,10 +8890,14 @@ const SKILL_STORE_CACHE_TTL_MS = 30_000;
 const skillStoreQueryCache = new Map<string, { at: number; payload: unknown }>();
 const skillStoreInFlight = new Map<string, Promise<unknown>>();
 
-async function withSkillStoreCache<T>(key: string, producer: () => Promise<T>): Promise<T> {
-  const cached = skillStoreQueryCache.get(key);
-  if (cached && Date.now() - cached.at < SKILL_STORE_CACHE_TTL_MS) return cached.payload as T;
-  const inFlight = skillStoreInFlight.get(key);
+async function withSkillStoreCache<T>(key: string, producer: () => Promise<T>, bypassCache = false): Promise<T> {
+  if (!bypassCache) {
+    const cached = skillStoreQueryCache.get(key);
+    if (cached && Date.now() - cached.at < SKILL_STORE_CACHE_TTL_MS) return cached.payload as T;
+  } else {
+    skillStoreQueryCache.delete(key);
+  }
+  const inFlight = !bypassCache ? skillStoreInFlight.get(key) : undefined;
   if (inFlight) return inFlight as Promise<T>;
   const promise = producer()
     .then((payload) => {
@@ -8901,23 +8905,36 @@ async function withSkillStoreCache<T>(key: string, producer: () => Promise<T>): 
       return payload;
     })
     .finally(() => {
-      skillStoreInFlight.delete(key);
+      if (skillStoreInFlight.get(key) === promise) skillStoreInFlight.delete(key);
     });
   skillStoreInFlight.set(key, promise);
   return promise;
 }
 
-/** 账本快照（渲染端「已安装 / 有更新」徽标用；不带 files 明细，减小推送体积）。 */
-function skillStoreInstalls(): { slug: string; scope: "global" | "project"; version: string; installedAt: number; installDir: string; sourceId: "public" | "intranet" }[] {
-  return listInstallRecords(getAgentDir()).map((record) => ({
-    slug: record.slug,
-    scope: record.scope,
-    version: record.version,
-    installedAt: record.installedAt,
-    installDir: record.installDir,
-    // 旧账本没有 sourceId：那些记录都是公开商店装的。
-    sourceId: record.sourceId ?? "public"
-  }));
+/** 安装/卸载或手动刷新时按来源清掉短 TTL 缓存，确保刚发的新版立即可见。 */
+function invalidateSkillStoreCache(source: "public" | "intranet"): void {
+  const prefix = `${source}:`;
+  for (const key of skillStoreQueryCache.keys()) {
+    if (key.startsWith(prefix)) skillStoreQueryCache.delete(key);
+  }
+}
+
+/** 账本快照（渲染端「已安装 / 有更新 / 本地已修改」徽标用；不带 files 明细，减小推送体积）。 */
+function skillStoreInstalls(): { slug: string; scope: "global" | "project"; version: string; installedAt: number; installDir: string; sourceId: "public" | "intranet"; sourceUrl?: string; locallyModified?: boolean }[] {
+  return listInstallRecords(getAgentDir()).map((record) => {
+    const modified = detectLocalSkillModifications(record);
+    return {
+      slug: record.slug,
+      scope: record.scope,
+      version: record.version,
+      installedAt: record.installedAt,
+      installDir: record.installDir,
+      // 旧账本没有 sourceId：那些记录都是公开商店装的。
+      sourceId: record.sourceId ?? "public",
+      ...(record.sourceUrl ? { sourceUrl: record.sourceUrl } : {}),
+      ...(modified ? { locallyModified: true } : {})
+    };
+  });
 }
 
 /** 一次安装/卸载后刷新技能清单并尽量重建空闲会话（忙碌则只提示）。 */
@@ -8943,6 +8960,10 @@ function skillStoreResultKind(command: Extract<RuntimeCommand, { type: `skill-st
       return "top";
     case "skill-store.categories":
       return "categories";
+    case "skill-store.check-updates":
+      return "check-updates";
+    case "skill-store.diff":
+      return "diff";
     case "skill-store.source.test":
       return "source-test";
     default:
@@ -8988,28 +9009,32 @@ function runSkillStoreCommand(command: Extract<RuntimeCommand, { type: `skill-st
 
       switch (command.type) {
         case "skill-store.list": {
+          const bypass = command.bypassCache === true;
           const { skills, total } = intranet
-            ? await withSkillStoreCache(cacheKey(`list:${JSON.stringify(command.query)}`), () => intranetSkillStoreClient.intranetList(requireBase(), command.query))
-            : await withSkillStoreCache(cacheKey(`list:${JSON.stringify(command.query)}`), () => skillStoreClient.storeListSkills(command.query));
+            ? await withSkillStoreCache(cacheKey(`list:${JSON.stringify(command.query)}`), () => intranetSkillStoreClient.intranetList(requireBase(), command.query), bypass)
+            : await withSkillStoreCache(cacheKey(`list:${JSON.stringify(command.query)}`), () => skillStoreClient.storeListSkills(command.query), bypass);
           post({ type: "skill-store-result", result: { kind: "list", source, requestId, ok: true, query: command.query, total, skills, installs: skillStoreInstalls() } });
           break;
         }
         case "skill-store.top": {
+          const bypass = command.bypassCache === true;
           // 内网商店没有「下载量/评分」维度：用最近更新的前 20 个兜底（UI 隐藏了入口）。
           const skills = intranet
-            ? (await withSkillStoreCache(cacheKey("top"), () => intranetSkillStoreClient.intranetList(requireBase(), { sortBy: "updated_at", order: "desc", page: 1, pageSize: 20 }))).skills
-            : await withSkillStoreCache(cacheKey("top"), () => skillStoreClient.storeTopSkills());
+            ? (await withSkillStoreCache(cacheKey("top"), () => intranetSkillStoreClient.intranetList(requireBase(), { sortBy: "updated_at", order: "desc", page: 1, pageSize: 20 }), bypass)).skills
+            : await withSkillStoreCache(cacheKey("top"), () => skillStoreClient.storeTopSkills(), bypass);
           post({ type: "skill-store-result", result: { kind: "top", source, requestId, ok: true, skills } });
           break;
         }
         case "skill-store.categories": {
+          const bypass = command.bypassCache === true;
           const categories = intranet
-            ? await withSkillStoreCache(cacheKey("categories"), () => intranetSkillStoreClient.intranetCategories(requireBase()))
-            : await withSkillStoreCache(cacheKey("categories"), () => skillStoreClient.storeCategories());
+            ? await withSkillStoreCache(cacheKey("categories"), () => intranetSkillStoreClient.intranetCategories(requireBase()), bypass)
+            : await withSkillStoreCache(cacheKey("categories"), () => skillStoreClient.storeCategories(), bypass);
           post({ type: "skill-store-result", result: { kind: "categories", source, requestId, ok: true, categories } });
           break;
         }
         case "skill-store.detail": {
+          const bypass = command.bypassCache === true;
           const detailKey = cacheKey(`detail:${command.slug}:${command.version ?? ""}`);
           const { detail, versions, files, totalBytes, readme } = await withSkillStoreCache(detailKey, async () => {
             if (intranet) {
@@ -9035,7 +9060,7 @@ function runSkillStoreCommand(command: Extract<RuntimeCommand, { type: `skill-st
               // SKILL.md 拉不到时用详情自带的 overviewMd 兜底（实测字段），避免预览一直空着。
               ...(readme !== undefined ? { readme } : detail.overviewMd ? { readme: detail.overviewMd } : {})
             };
-          });
+          }, bypass);
           post({ type: "skill-store-result", result: { kind: "detail", source, requestId, ok: true, detail, versions, files, totalBytes, ...(readme !== undefined ? { readme } : {}), installs: skillStoreInstalls() } });
           break;
         }
@@ -9060,9 +9085,12 @@ function runSkillStoreCommand(command: Extract<RuntimeCommand, { type: `skill-st
             workspace: targetWorkspace,
             ...(detail?.canonicalName ? { canonicalName: detail.canonicalName } : {}),
             confirmReplace: command.confirmReplace === true,
+            allowSourceSwitch: command.allowSourceSwitch === true,
+            keepBackup: command.keepBackup === true,
             files: filesInfo.files,
             ...(intranet ? { fetchBytes: (slug: string, fileVersion: string | undefined, path: string) => intranetSkillStoreClient.intranetFileBytes(baseUrl, slug, fileVersion, path) } : {})
           });
+          invalidateSkillStoreCache(source);
           const sessionRefreshDeferred = !(await refreshSkillsAfterStoreChange(command.scope, targetWorkspace));
           post({ type: "skill-store-result", result: { kind: "install", source, requestId, ok: true, outcome: { ...outcome, ...(sessionRefreshDeferred ? { sessionRefreshDeferred: true } : {}) }, installs: skillStoreInstalls() } });
           break;
@@ -9077,8 +9105,56 @@ function runSkillStoreCommand(command: Extract<RuntimeCommand, { type: `skill-st
             targetRoot: storeScopeRoot(command.scope, getAgentDir(), targetWorkspace),
             metadataDir: getAgentDir()
           });
+          invalidateSkillStoreCache(source);
           const sessionRefreshDeferred = !(await refreshSkillsAfterStoreChange(command.scope, targetWorkspace));
           post({ type: "skill-store-result", result: { kind: "uninstall", source, requestId, ok: true, outcome: { ...outcome, ...(sessionRefreshDeferred ? { sessionRefreshDeferred: true } : {}) }, installs: skillStoreInstalls() } });
+          break;
+        }
+        case "skill-store.check-updates": {
+          const installs = skillStoreInstalls();
+          const targetSlugs = command.slugs && command.slugs.length > 0
+            ? [...new Set(command.slugs.map((item) => item.trim()).filter(Boolean))]
+            : [...new Set(installs.filter((record) => record.sourceId === source).map((record) => record.slug))];
+          if (targetSlugs.length === 0) {
+            post({ type: "skill-store-result", result: { kind: "check-updates", source, requestId, ok: true, items: [], checkedAt: Date.now(), installs } });
+            break;
+          }
+          if (intranet) {
+            const { items, checkedAt } = await intranetSkillStoreClient.intranetCheckUpdates(requireBase(), targetSlugs);
+            post({ type: "skill-store-result", result: { kind: "check-updates", source, requestId, ok: true, items, checkedAt, installs } });
+          } else {
+            // 公开商店逐个查详情（并发 ≤4），单条 404/失败按不存在处理，不拖垮整批检查。
+            const queue = [...targetSlugs];
+            const items: { slug: string; exists: boolean; name?: string; version?: string; changelog?: string; updatedAt?: number }[] = [];
+            const worker = async (): Promise<void> => {
+              for (;;) {
+                const slug = queue.shift();
+                if (!slug) return;
+                try {
+                  const detail = await skillStoreClient.storeSkillDetail(slug);
+                  const version = detail.latestVersion?.version ?? detail.version;
+                  items.push({
+                    slug,
+                    exists: true,
+                    name: detail.name,
+                    ...(version ? { version } : {}),
+                    ...(detail.latestVersion?.changelog ? { changelog: detail.latestVersion.changelog } : {}),
+                    ...(detail.updatedAt ? { updatedAt: detail.updatedAt } : {})
+                  });
+                } catch {
+                  items.push({ slug, exists: false });
+                }
+              }
+            };
+            await Promise.all(Array.from({ length: Math.min(4, targetSlugs.length) }, () => worker()));
+            post({ type: "skill-store-result", result: { kind: "check-updates", source, requestId, ok: true, items, checkedAt: Date.now(), installs } });
+          }
+          break;
+        }
+        case "skill-store.diff": {
+          if (!intranet) throw new Error("公开 SkillHub 暂不支持版本文件差异对比");
+          const diff = await intranetSkillStoreClient.intranetDiff(requireBase(), command.slug, command.fromVersion, command.toVersion);
+          post({ type: "skill-store-result", result: { kind: "diff", source, requestId, ok: true, diff } });
           break;
         }
       }
@@ -11502,6 +11578,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "skill-store.detail":
     case "skill-store.install":
     case "skill-store.uninstall":
+    case "skill-store.check-updates":
+    case "skill-store.diff":
       runSkillStoreCommand(command);
       break;
     case "subagent.save": {

@@ -61,7 +61,9 @@ import type {
   SkillStoreQuery,
   SkillStoreResult,
   SkillStoreSkill,
+  SkillStoreUpdateItem,
   SkillStoreVersion,
+  SkillStoreVersionDiff,
   TeamSnapshot,
   Todo,
   ToolExecution,
@@ -461,8 +463,18 @@ export interface SkillStoreState {
   detailError?: string;
   /** 正在安装（卸载共用 busy）：requestId → slug。 */
   installing?: { requestId: string; slug: string };
-  /** 安装账本快照（list/detail/install/uninstall 结果顺带更新；「已安装 / 有更新」徒标用）。 */
+  /** 安装账本快照（list/detail/install/uninstall/check-updates 结果顺带更新；「已安装 / 有更新」徽标用）。 */
   installs: SkillStoreInstallSummary[];
+  /** 最近一次批量更新检查结果（按 slug 索引）。 */
+  updates?: Record<string, SkillStoreUpdateItem>;
+  updatesChecking?: boolean;
+  updatesCheckedAt?: number;
+  updatesError?: string;
+  /** 详情抽屉内当前查看的版本差异。 */
+  detailDiffRequestId?: string;
+  detailDiffLoading?: boolean;
+  detailDiff?: SkillStoreVersionDiff;
+  detailDiffError?: string;
   /** 最近一次安装/卸载的终态反馈（面板内联展示；at 供 effect 触发）。 */
   lastInstall?: { ok: boolean; kind: "install" | "uninstall"; slug: string; message: string; scope?: string; installDir?: string; at: number };
 }
@@ -507,16 +519,47 @@ export function applySkillStoreResult(state: SkillStoreState, result: SkillStore
       if (result.requestId !== state.detailRequestId) return {};
       return {
         skillStore: result.ok
-          ? { ...state, detailLoading: false, detail: result.detail, detailVersions: result.versions, detailFiles: result.files, detailTotalBytes: result.totalBytes, detailReadme: result.readme, detailError: undefined, installs: result.installs }
+          ? { ...state, detailLoading: false, detail: result.detail, detailVersions: result.versions, detailFiles: result.files, detailTotalBytes: result.totalBytes, detailReadme: result.readme, detailError: undefined, detailDiff: undefined, detailDiffError: undefined, detailDiffLoading: false, installs: result.installs }
           : { ...state, detailLoading: false, detailError: result.error }
+      };
+    case "check-updates": {
+      if (!result.ok) {
+        return { skillStore: { ...state, updatesChecking: false, updatesError: result.error } };
+      }
+      const updates: Record<string, SkillStoreUpdateItem> = { ...(state.updates ?? {}) };
+      for (const item of result.items) updates[item.slug] = item;
+      return {
+        skillStore: {
+          ...state,
+          updatesChecking: false,
+          updatesCheckedAt: result.checkedAt,
+          updatesError: undefined,
+          updates,
+          installs: result.installs
+        }
+      };
+    }
+    case "diff":
+      if (state.detailDiffRequestId && result.requestId !== state.detailDiffRequestId) return {};
+      return {
+        skillStore: result.ok
+          ? { ...state, detailDiffLoading: false, detailDiff: result.diff, detailDiffError: undefined }
+          : { ...state, detailDiffLoading: false, detailDiffError: result.error }
       };
     case "install":
     case "uninstall": {
       const pendingSlug = state.installing?.requestId === result.requestId ? state.installing.slug : undefined;
       if (result.ok) {
         const scopeLabel = result.outcome.scope === "project" ? "当前项目" : "用户全局";
+        const versionTransition =
+          result.kind === "install" && result.outcome.previousVersion && result.outcome.previousVersion !== result.outcome.version
+            ? `已更新 v${result.outcome.previousVersion} → v${result.outcome.version}`
+            : result.kind === "install"
+              ? `已安装 v${result.outcome.version} 到${scopeLabel}`
+              : "";
+        const backupHint = result.kind === "install" && result.outcome.backupDir ? `；旧目录已备份至 ${result.outcome.backupDir}` : "";
         const message = result.kind === "install"
-          ? `已安装到${scopeLabel} · ${result.outcome.fileCount} 个文件 · 清单已更新${result.outcome.sessionRefreshDeferred ? "；当前对话正在回复，新技能将在下次重建会话后可用" : ""}`
+          ? `${versionTransition}（${scopeLabel} · ${result.outcome.fileCount} 个文件）· 清单已更新${backupHint}${result.outcome.sessionRefreshDeferred ? "；当前对话正在回复，新技能将在下次重建会话后可用" : ""}`
           : `已卸载（${result.outcome.removedFiles} 个文件）· 清单已更新${result.outcome.sessionRefreshDeferred ? "；当前对话正在回复，下次重建会话后移除" : ""}`;
         return {
           skillStore: {
@@ -1329,8 +1372,8 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   paletteOpenTick: 0,
   galleryApps: [],
   galleryServices: [],
-  skillStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [] },
-  intranetStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [] },
+  skillStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [], updates: {}, updatesChecking: false, detailDiffLoading: false },
+  intranetStore: { listLoading: false, listSkills: [], listTotal: 0, topSkills: [], topLoading: false, categories: [], categoriesLoading: false, detailLoading: false, detailVersions: [], detailFiles: [], detailTotalBytes: 0, installs: [], updates: {}, updatesChecking: false, detailDiffLoading: false },
   intranetSource: { saving: false },
   galleryMarket: { ...EMPTY_GALLERY_MARKET_STATE },
   galleryMarketSource: { saving: false },

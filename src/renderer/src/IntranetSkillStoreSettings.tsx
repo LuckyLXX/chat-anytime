@@ -19,6 +19,7 @@ import { useDesktopStore } from "./store";
 
 const INTRANET_SORT_OPTIONS: { value: SkillStoreSort; label: string }[] = [
   { value: "updated_at", label: "最近更新" },
+  { value: "downloads", label: "最多拉取" },
   { value: "name", label: "名称" }
 ];
 
