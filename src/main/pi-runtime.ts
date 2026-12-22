@@ -105,6 +105,7 @@ import { downloadDirFor } from "./browser-downloads.js";
 import { saveBrowserScreenshot } from "./browser-screenshot.js";
 import { autoCompactionFailureNotice, runManualCompaction } from "./compaction-lifecycle.js";
 import { normalizeCompactionSettings } from "../shared/compaction.js";
+import { normalizePastedTextFoldSettings } from "../shared/pasted-text.js";
 import { isAbortErrorMessage, resolveRunOutcomeStatus, type OutcomeMessageLike, type TerminalRunStatus } from "./run-outcome.js";
 import { readGitBranch, watchGitBranch, type GitBranchWatchHandle } from "./git-branch.js";
 import { builtinProviderOverlay, buildFetchedProviderModels, resolveBuiltinOverlayAction, resolveCustomProviderRegistration } from "./custom-provider.js";
@@ -11133,6 +11134,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       // 全局快捷键只有主进程消费；utility 镜像一份只为满足 settings.save 的三处镜像契约。
       settings.shortcuts = command.settings.shortcuts;
       settings.compaction = normalizeCompactionSettings(command.settings.compaction);
+      settings.pastedTextFold = normalizePastedTextFoldSettings(command.settings.pastedTextFold);
       thinkingLevel = command.settings.thinkingLevel;
       accessMode = command.settings.accessMode;
       if (accessModeTightened) {

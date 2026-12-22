@@ -133,6 +133,7 @@ describe("diffSettings", () => {
       appearance: (settings) => ({ ...settings, appearance: { ...settings.appearance, showThinking: false } }),
       shortcuts: (settings) => ({ ...settings, shortcuts: { paletteHotkey: "CommandOrControl+Shift+Space" } }),
       compaction: (settings) => ({ ...settings, compaction: { enabled: true, mode: "percent", thresholdPercent: 80 } }),
+      pastedTextFold: (settings) => ({ ...settings, pastedTextFold: { enabled: true, charThreshold: 800, lineThreshold: 20 } }),
       // Codex CLI 接入：独立写入口（codex.settings.save），但落盘仍是 settings.json 的顶层键——
       // 脏判定漏了它就会出现「设置页显示已保存、重启后回到未启用」。
       codex: (settings) => ({ ...settings, codex: { enabled: true, access: "read-only" } }),

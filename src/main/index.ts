@@ -13,6 +13,7 @@ import { isDrawioAssetUrl, serveDrawioAsset } from "./drawio-protocol.js";
 import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeThemeMarket, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeCompactionSettings } from "../shared/compaction.js";
+import { normalizePastedTextFoldSettings } from "../shared/pasted-text.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
 import { normalizePersonalSettings, normalizePersonalWorkspaceKey } from "../shared/personal.js";
 import { manualDownloadPrefs } from "./browser-manual-download.js";
@@ -725,7 +726,7 @@ function updateSettings(command: RuntimeCommand): void {
     // 镜像必须与 protocol 的 settings.save Pick 逐字段对齐：漏一个字段就是「保存后重启即丢」
     // （ssh 曾因这个 Pick 里有、这里没镜像而中招，2026-09）。jev 同时把用户填的密钥写进
     // credentials.json 的 safeStorage 通道（配置进 settings.json、密钥不进）。
-    case "settings.save": settings.model = command.settings.model; settings.thinkingLevel = command.settings.thinkingLevel; settings.accessMode = command.settings.accessMode; settings.appearance = mergeSavedAppearance(command.settings.appearance, settings.appearance); settings.browser = mergeBrowserSettings(command.settings.browser, settings.browser); settings.jev = normalizeJev(command.settings.jev); settings.computer = command.settings.computer; settings.ssh = command.settings.ssh; settings.defaultWorkspace = command.settings.defaultWorkspace; settings.shortcuts = command.settings.shortcuts; settings.compaction = normalizeCompactionSettings(command.settings.compaction); break;
+    case "settings.save": settings.model = command.settings.model; settings.thinkingLevel = command.settings.thinkingLevel; settings.accessMode = command.settings.accessMode; settings.appearance = mergeSavedAppearance(command.settings.appearance, settings.appearance); settings.browser = mergeBrowserSettings(command.settings.browser, settings.browser); settings.jev = normalizeJev(command.settings.jev); settings.computer = command.settings.computer; settings.ssh = command.settings.ssh; settings.defaultWorkspace = command.settings.defaultWorkspace; settings.shortcuts = command.settings.shortcuts; settings.compaction = normalizeCompactionSettings(command.settings.compaction); settings.pastedTextFold = normalizePastedTextFoldSettings(command.settings.pastedTextFold); break;
     // 渲染端手里的主题已没有 assets（见 appearance-assets.ts）：按 id 把主进程存的
     // 那份保留回来，只有携带了 assets 的那条（外观页保存主题）才覆盖。
     case "appearance.save": settings.appearance = mergeSavedAppearance(command.appearance, settings.appearance); break;

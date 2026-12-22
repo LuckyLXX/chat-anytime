@@ -20,11 +20,21 @@ export interface ActiveInlineToken {
   caretAtEnd: boolean;
 }
 
+export interface AttachmentChipVisual {
+  thumbnailSrc?: string;
+  note?: string;
+  tooltip?: string;
+}
+
 export interface ComposerInlineEditorHandle {
   focus(placeCaretAtEnd?: boolean): void;
   getSegments(): ComposerSegment[];
   setSegments(segments: readonly ComposerSegment[], focusEnd?: boolean): void;
   appendTextBlock(text: string, separator?: string, focusEnd?: boolean): void;
+  insertChipsAtCaret(chips: readonly ComposerChip[], focus?: boolean): void;
+  updateAttachmentChip(attachmentId: string, patch: { name?: string; badge?: string; tooltip?: string }): boolean;
+  replaceAttachmentChipWithText(attachmentId: string, text: string): boolean;
+  removeAttachmentChip(attachmentId: string): boolean;
   replaceActiveTokenWithChip(kind: "mention" | "slash", chip: ComposerChip): boolean;
   replaceActiveTokenWithText(kind: "mention" | "slash", replacement: string): boolean;
   getElement(): HTMLDivElement | null;
@@ -51,6 +61,8 @@ interface ComposerInlineEditorProps {
   onActiveTokenChange(token: ActiveInlineToken | undefined): void;
   onKeyDown?(event: KeyboardEvent<HTMLDivElement>): void;
   onPaste?(event: ClipboardEvent<HTMLDivElement>): void;
+  onChipClick?(chip: ComposerChip, chipId: string): void;
+  resolveAttachmentVisual?(attachmentId: string): AttachmentChipVisual | undefined;
   onSubmitRequest(): void;
 }
 
@@ -77,7 +89,7 @@ function createSvg(doc: Document, size: number, paths: string[], className?: str
   return svg;
 }
 
-function createChipIconElement(doc: Document, chip: ComposerChip): HTMLElement {
+function createChipIconElement(doc: Document, chip: ComposerChip, visual?: AttachmentChipVisual): HTMLElement {
   const wrap = doc.createElement("span");
   wrap.setAttribute("aria-hidden", "true");
   if (chip.kind === "skill") {
@@ -91,6 +103,42 @@ function createChipIconElement(doc: Document, chip: ComposerChip): HTMLElement {
     wrap.className = "composer-inline-chip-icon";
     wrap.appendChild(createSvg(doc, 12, [
       "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"
+    ]));
+    return wrap;
+  }
+  if (chip.kind === "attachment") {
+    if (chip.attachmentKind === "image") {
+      wrap.className = "composer-inline-chip-icon composer-inline-chip-thumb-wrap";
+      if (visual?.thumbnailSrc) {
+        const img = doc.createElement("img");
+        img.className = "composer-inline-chip-thumb";
+        img.src = visual.thumbnailSrc;
+        img.alt = "";
+        wrap.appendChild(img);
+      } else {
+        wrap.appendChild(createSvg(doc, 13, [
+          "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5Z",
+          "m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"
+        ]));
+      }
+      return wrap;
+    }
+    if (chip.attachmentKind === "text") {
+      wrap.className = "composer-inline-chip-icon is-pasted-text-icon";
+      wrap.appendChild(createSvg(doc, 13, [
+        "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z",
+        "M14 2v4a2 2 0 0 0 2 2h4",
+        "M10 9H8",
+        "M16 13H8",
+        "M16 17H8"
+      ]));
+      return wrap;
+    }
+    const visualKind = fileVisualKind(chip.relativePath || chip.name);
+    wrap.className = `composer-inline-chip-icon file-type-glyph file-type-${visualKind}`;
+    wrap.appendChild(createSvg(doc, 13, [
+      "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z",
+      "M14 2v4a2 2 0 0 0 2 2h4"
     ]));
     return wrap;
   }
@@ -110,10 +158,19 @@ function createChipIconElement(doc: Document, chip: ComposerChip): HTMLElement {
   return wrap;
 }
 
-function createChipElement(doc: Document, chip: ComposerChip, id: string): HTMLSpanElement {
+function createChipElement(
+  doc: Document,
+  chip: ComposerChip,
+  id: string,
+  resolveAttachmentVisual?: (attachmentId: string) => AttachmentChipVisual | undefined
+): HTMLSpanElement {
   const el = doc.createElement("span");
   const isFolder = chip.kind === "mention" && chip.entryKind === "directory";
-  el.className = `composer-skill-chip composer-inline-chip is-${chip.kind}${isFolder ? " is-folder" : ""}`;
+  const visual = chip.kind === "attachment" ? resolveAttachmentVisual?.(chip.attachmentId) : undefined;
+  const attachmentClasses = chip.kind === "attachment"
+    ? ` attachment-chip is-attachment-${chip.attachmentKind}${chip.attachmentKind === "image" ? " is-image" : ""}`
+    : "";
+  el.className = `composer-skill-chip composer-inline-chip is-${chip.kind}${isFolder ? " is-folder" : ""}${attachmentClasses}`;
   el.contentEditable = "false";
   el.dataset.composerChip = "true";
   el.dataset.chipId = id;
@@ -122,28 +179,57 @@ function createChipElement(doc: Document, chip: ComposerChip, id: string): HTMLS
   if (chip.kind === "mention") {
     el.dataset.chipPath = chip.relativePath;
     el.dataset.chipEntryKind = chip.entryKind;
+  } else if (chip.kind === "attachment") {
+    el.dataset.attachmentId = chip.attachmentId;
+    el.dataset.attachmentKind = chip.attachmentKind;
+    if (chip.relativePath) el.dataset.chipPath = chip.relativePath;
+    if (chip.badge) el.dataset.chipBadge = chip.badge;
   }
-  el.title = composerChipTooltip(chip);
+  el.title = visual?.tooltip || composerChipTooltip(chip);
 
-  el.appendChild(createChipIconElement(doc, chip));
+  el.appendChild(createChipIconElement(doc, chip, visual));
 
   const label = doc.createElement("strong");
   label.textContent = composerChipLabel(chip);
   el.appendChild(label);
 
+  if (chip.kind === "attachment" && chip.badge) {
+    const badge = doc.createElement("small");
+    badge.className = "composer-inline-chip-badge";
+    badge.textContent = chip.badge;
+    el.appendChild(badge);
+  }
+
+  if (chip.kind === "attachment" && visual?.note) {
+    const note = doc.createElement("small");
+    note.className = "attachment-chip-note";
+    note.textContent = visual.note;
+    el.appendChild(note);
+  }
+
   const removeBtn = doc.createElement("button");
   removeBtn.type = "button";
-  removeBtn.className = "composer-inline-chip-remove";
+  removeBtn.className = chip.kind === "attachment"
+    ? "composer-inline-chip-remove attachment-chip-remove"
+    : "composer-inline-chip-remove";
   removeBtn.dataset.chipRemove = "true";
   removeBtn.tabIndex = -1;
-  removeBtn.title = chip.kind === "mention" ? "移除引用" : chip.kind === "skill" ? "取消 Skill" : "取消命令";
+  removeBtn.title = chip.kind === "mention"
+    ? "移除引用"
+    : chip.kind === "skill"
+      ? "取消 Skill"
+      : chip.kind === "attachment"
+        ? "移除附件"
+        : "取消命令";
   removeBtn.setAttribute(
     "aria-label",
     chip.kind === "mention"
       ? `移除引用 ${chip.relativePath}`
       : chip.kind === "skill"
         ? `取消 Skill ${chip.name}`
-        : `取消命令 ${chip.name}`
+        : chip.kind === "attachment"
+          ? `移除 ${chip.name}`
+          : `取消命令 ${chip.name}`
   );
   removeBtn.appendChild(createSvg(doc, 11, ["M18 6 6 18", "m6 6 12 12"]));
   el.appendChild(removeBtn);
@@ -162,6 +248,25 @@ function readChipFromElement(el: HTMLElement): { id: string; chip: ComposerChip 
     const entryKind = el.dataset.chipEntryKind === "directory" ? "directory" : "file";
     if (!relativePath) return undefined;
     return { id, chip: { kind: "mention", relativePath, name: name || relativePath, entryKind } };
+  }
+  if (kind === "attachment") {
+    const attachmentId = el.dataset.attachmentId ?? "";
+    const rawKind = el.dataset.attachmentKind;
+    const attachmentKind = rawKind === "text" || rawKind === "image" || rawKind === "file" ? rawKind : undefined;
+    if (!attachmentId || !attachmentKind) return undefined;
+    const relativePath = el.dataset.chipPath || undefined;
+    const badge = el.dataset.chipBadge || undefined;
+    return {
+      id,
+      chip: {
+        kind: "attachment",
+        attachmentId,
+        attachmentKind,
+        name: name || relativePath || "附件",
+        ...(relativePath ? { relativePath } : {}),
+        ...(badge ? { badge } : {})
+      }
+    };
   }
   return undefined;
 }
@@ -254,7 +359,11 @@ function cleanupStaleSentinels(editor: HTMLElement): void {
   }
 }
 
-function writeSegmentsToEditor(editor: HTMLElement, segments: readonly ComposerSegment[]): void {
+function writeSegmentsToEditor(
+  editor: HTMLElement,
+  segments: readonly ComposerSegment[],
+  resolveAttachmentVisual?: (attachmentId: string) => AttachmentChipVisual | undefined
+): void {
   const doc = editor.ownerDocument;
   editor.textContent = "";
   const normalized = normalizeComposerSegments(segments);
@@ -264,7 +373,7 @@ function writeSegmentsToEditor(editor: HTMLElement, segments: readonly ComposerS
       appendTextWithLineBreaks(doc, editor, segment.text);
       endsWithNewline = segment.text.endsWith("\n");
     } else {
-      editor.appendChild(createChipElement(doc, segment.chip, segment.id));
+      editor.appendChild(createChipElement(doc, segment.chip, segment.id, resolveAttachmentVisual));
       endsWithNewline = false;
     }
   }
@@ -550,6 +659,8 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
       onActiveTokenChange,
       onKeyDown,
       onPaste,
+      onChipClick,
+      resolveAttachmentVisual,
       onSubmitRequest
     },
     ref
@@ -558,6 +669,10 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
     const segmentsRef = useRef<ComposerSegment[]>(normalizeComposerSegments(initialSegments ?? []));
     const activeAnchorRef = useRef<ActiveDomAnchor | undefined>(undefined);
     const isComposingRef = useRef(false);
+    const resolveAttachmentVisualRef = useRef(resolveAttachmentVisual);
+    resolveAttachmentVisualRef.current = resolveAttachmentVisual;
+    const onChipClickRef = useRef(onChipClick);
+    onChipClickRef.current = onChipClick;
     const editable = !disabled && !readOnly;
 
     const syncFromDom = useCallback((fallbackToEnd: boolean): void => {
@@ -595,7 +710,7 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
     useEffect(() => {
       const editor = editorRef.current;
       if (!editor) return;
-      writeSegmentsToEditor(editor, segmentsRef.current);
+      writeSegmentsToEditor(editor, segmentsRef.current, resolveAttachmentVisualRef.current);
       editor.dataset.empty = segmentsRef.current.length === 0 ? "true" : "false";
     }, []);
 
@@ -626,7 +741,7 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
         const normalized = normalizeComposerSegments(segments);
         segmentsRef.current = normalized;
         if (editor) {
-          writeSegmentsToEditor(editor, normalized);
+          writeSegmentsToEditor(editor, normalized, resolveAttachmentVisualRef.current);
           editor.dataset.empty = normalized.length === 0 ? "true" : "false";
           if (focusEnd) {
             editor.focus();
@@ -647,7 +762,7 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
         const normalized = normalizeComposerSegments(next);
         segmentsRef.current = normalized;
         if (editor) {
-          writeSegmentsToEditor(editor, normalized);
+          writeSegmentsToEditor(editor, normalized, resolveAttachmentVisualRef.current);
           editor.dataset.empty = normalized.length === 0 ? "true" : "false";
           if (focusEnd) {
             editor.focus();
@@ -657,6 +772,109 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
         activeAnchorRef.current = undefined;
         onSegmentsChange(normalized);
         onActiveTokenChange(undefined);
+      },
+      insertChipsAtCaret: (chips, focus = true) => {
+        if (chips.length === 0) return;
+        const editor = editorRef.current;
+        if (!editor) return;
+        const doc = editor.ownerDocument;
+        const selection = doc.getSelection();
+        let range: Range;
+        if (selection && selection.rangeCount > 0 && editor.contains(selection.getRangeAt(0).startContainer)) {
+          range = selection.getRangeAt(0);
+          range.deleteContents();
+        } else {
+          range = doc.createRange();
+          range.selectNodeContents(editor);
+          range.collapse(false);
+        }
+        let lastChipEl: HTMLSpanElement | undefined;
+        for (const chip of chips) {
+          const chipEl = createChipElement(doc, chip, createComposerChipId(), resolveAttachmentVisualRef.current);
+          range.insertNode(chipEl);
+          range.setStartAfter(chipEl);
+          range.collapse(true);
+          lastChipEl = chipEl;
+        }
+        if (focus) editor.focus();
+        if (lastChipEl) placeCaretAfterNode(editor, lastChipEl);
+        syncFromDom(false);
+      },
+      updateAttachmentChip: (attachmentId, patch) => {
+        const editor = editorRef.current;
+        if (!editor) return false;
+        const chipEls = Array.from(editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"][data-chip-kind="attachment"]'))
+          .filter((el) => el.dataset.attachmentId === attachmentId);
+        if (chipEls.length === 0) return false;
+        for (const chipEl of chipEls) {
+          if (patch.name !== undefined) {
+            chipEl.dataset.chipName = patch.name;
+            const strong = chipEl.querySelector("strong");
+            if (strong) strong.textContent = patch.name;
+            const removeBtn = chipEl.querySelector<HTMLButtonElement>('[data-chip-remove="true"]');
+            if (removeBtn) removeBtn.setAttribute("aria-label", `移除 ${patch.name}`);
+          }
+          if (patch.badge !== undefined) {
+            if (patch.badge) {
+              chipEl.dataset.chipBadge = patch.badge;
+              let badgeEl = chipEl.querySelector<HTMLElement>(".composer-inline-chip-badge");
+              if (!badgeEl) {
+                badgeEl = editor.ownerDocument.createElement("small");
+                badgeEl.className = "composer-inline-chip-badge";
+                const removeBtn = chipEl.querySelector('[data-chip-remove="true"]');
+                chipEl.insertBefore(badgeEl, removeBtn);
+              }
+              badgeEl.textContent = patch.badge;
+            } else {
+              delete chipEl.dataset.chipBadge;
+              chipEl.querySelector(".composer-inline-chip-badge")?.remove();
+            }
+          }
+          if (patch.tooltip !== undefined) {
+            chipEl.title = patch.tooltip;
+          } else {
+            const parsed = readChipFromElement(chipEl);
+            if (parsed) chipEl.title = composerChipTooltip(parsed.chip);
+          }
+        }
+        syncFromDom(false);
+        return true;
+      },
+      replaceAttachmentChipWithText: (attachmentId, text) => {
+        const editor = editorRef.current;
+        if (!editor) return false;
+        const chipEl = Array.from(editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"][data-chip-kind="attachment"]'))
+          .find((el) => el.dataset.attachmentId === attachmentId);
+        if (!chipEl) return false;
+        const doc = editor.ownerDocument;
+        const fragment = doc.createDocumentFragment();
+        const lastInserted = appendTextWithLineBreaks(doc, fragment, text);
+        chipEl.replaceWith(fragment);
+        editor.focus();
+        const selection = doc.getSelection();
+        if (lastInserted && selection) {
+          const caret = doc.createRange();
+          if (lastInserted.nodeType === Node.TEXT_NODE) {
+            caret.setStart(lastInserted, (lastInserted.nodeValue ?? "").length);
+          } else {
+            caret.setStartAfter(lastInserted);
+          }
+          caret.collapse(true);
+          selection.removeAllRanges();
+          selection.addRange(caret);
+        }
+        syncFromDom(false);
+        return true;
+      },
+      removeAttachmentChip: (attachmentId) => {
+        const editor = editorRef.current;
+        if (!editor) return false;
+        const chipEls = Array.from(editor.querySelectorAll<HTMLElement>('[data-composer-chip="true"][data-chip-kind="attachment"]'))
+          .filter((el) => el.dataset.attachmentId === attachmentId);
+        if (chipEls.length === 0) return false;
+        for (const chipEl of chipEls) chipEl.remove();
+        syncFromDom(false);
+        return true;
       },
       replaceActiveTokenWithChip: (kind, chip) => {
         const editor = editorRef.current;
@@ -675,7 +893,7 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
         if (!range.toString().startsWith(expectedPrefix)) return false;
 
         range.deleteContents();
-        const chipEl = createChipElement(doc, chip, createComposerChipId());
+        const chipEl = createChipElement(doc, chip, createComposerChipId(), resolveAttachmentVisualRef.current);
         range.insertNode(chipEl);
         editor.focus();
         placeCaretAfterNode(editor, chipEl);
@@ -899,6 +1117,14 @@ export const ComposerInlineEditor = forwardRef<ComposerInlineEditorHandle, Compo
 
       const chipEl = target?.closest<HTMLElement>('[data-composer-chip="true"]');
       if (chipEl && editor.contains(chipEl)) {
+        if (chipEl.dataset.chipKind === "attachment") {
+          const parsed = readChipFromElement(chipEl);
+          if (parsed && onChipClickRef.current) {
+            event.preventDefault();
+            onChipClickRef.current(parsed.chip, parsed.id);
+            return;
+          }
+        }
         const rect = chipEl.getBoundingClientRect();
         editor.focus();
         if (event.clientX < rect.left + rect.width / 2) {

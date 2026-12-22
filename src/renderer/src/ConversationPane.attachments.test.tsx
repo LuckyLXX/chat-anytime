@@ -219,4 +219,94 @@ describe("附件来源不受工作区限制", () => {
     expect(attachmentChips()).toBe("");
     act(() => root.unmount());
   });
+
+  it("粘贴超过阈值的长文本自动折叠为行内小文档附件，点击可展开编辑或就地展开为正文", async () => {
+    const { root } = render();
+    const editor = container.querySelector<HTMLElement>('[data-composer-input="true"]');
+    if (!editor) throw new Error("找不到输入框");
+
+    const longText = `支付清分需求文档\n${"细节说明内容。".repeat(90)}`;
+    const paste = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    Object.defineProperty(paste, "clipboardData", { value: { files: [], items: [], getData: (type: string) => (type === "text/plain" ? longText : "") } });
+
+    await act(async () => {
+      editor.dispatchEvent(paste);
+    });
+
+    const chip = editor.querySelector<HTMLElement>('[data-composer-chip="true"][data-attachment-kind="text"]');
+    expect(chip).not.toBeNull();
+    expect(chip?.textContent).toContain("支付清分需求文档");
+    expect(chip?.textContent).toContain(`${longText.length}字`);
+
+    // 点击行内小文档芯片 → 打开编辑弹窗
+    await act(async () => {
+      chip!.click();
+    });
+    const titleInput = document.body.querySelector<HTMLInputElement>('input[aria-label="文本附件标题"]');
+    const contentEditor = document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="粘贴文本内容"]');
+    expect(titleInput?.value).toBe("支付清分需求文档");
+    expect(contentEditor?.value).toBe(longText);
+
+    // 修改标题和正文并保存 → 行内胶囊实时更新
+    const setInputValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string): void => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    await act(async () => {
+      setInputValue(titleInput!, "改造清单 v2");
+      setInputValue(contentEditor!, "更新后的短正文");
+    });
+    const saveBtn = Array.from(document.body.querySelectorAll("button")).find((btn) => btn.textContent?.includes("保存修改"));
+    await act(async () => {
+      saveBtn?.click();
+    });
+    expect(chip?.textContent).toContain("改造清单 v2");
+    expect(chip?.textContent).toContain("7字");
+
+    // 再次点击并选择「就地展开为正文」 → 芯片替换为纯文本
+    await act(async () => {
+      chip!.click();
+    });
+    const inlineBtn = Array.from(document.body.querySelectorAll("button")).find((btn) => btn.textContent?.includes("就地展开为正文"));
+    await act(async () => {
+      inlineBtn?.click();
+    });
+    expect(editor.querySelector('[data-attachment-kind="text"]')).toBeNull();
+    expect(editor.textContent).toContain("更新后的短正文");
+
+    act(() => root.unmount());
+  });
+
+  it("遵循 settings.pastedTextFold 自定义阈值与总开关", async () => {
+    const prevSettings = useDesktopStore.getState().settings;
+    useDesktopStore.setState({
+      settings: { ...prevSettings, pastedTextFold: { enabled: true, charThreshold: 60, lineThreshold: 5 } }
+    });
+    const { root } = render();
+    const editor = container.querySelector<HTMLElement>('[data-composer-input="true"]')!;
+
+    const mediumText = `自定义阈值测试标题\n${"细节说明内容。".repeat(12)}`;
+    const paste1 = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    Object.defineProperty(paste1, "clipboardData", { value: { files: [], items: [], getData: (type: string) => (type === "text/plain" ? mediumText : "") } });
+    await act(async () => { editor.dispatchEvent(paste1); });
+    expect(editor.querySelector('[data-attachment-kind="text"]')).not.toBeNull();
+
+    // 关闭折叠开关 → 粘贴超长文本不再折叠，直接进正文
+    act(() => {
+      useDesktopStore.setState({
+        settings: { ...prevSettings, pastedTextFold: { enabled: false } }
+      });
+    });
+    const hugeRaw = "关闭开关后的长文本".repeat(80);
+    const paste2 = new Event("paste", { bubbles: true, cancelable: true }) as Event & { clipboardData: unknown };
+    Object.defineProperty(paste2, "clipboardData", { value: { files: [], items: [], getData: (type: string) => (type === "text/plain" ? hugeRaw : "") } });
+    await act(async () => { editor.dispatchEvent(paste2); });
+    expect(editor.querySelectorAll('[data-attachment-kind="text"]')).toHaveLength(1);
+    expect(editor.textContent).toContain("关闭开关后的长文本");
+
+    useDesktopStore.setState({ settings: prevSettings });
+    act(() => root.unmount());
+  });
 });

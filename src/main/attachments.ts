@@ -4,7 +4,8 @@ import { lstat, mkdir, readFile, realpath, stat, writeFile } from "node:fs/promi
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AttachmentImportOutcome, AttachmentImportRequest, PromptAttachment } from "../shared/protocol.js";
-import { FILE_ATTACHMENTS_HEADER, IMAGE_ATTACHMENTS_HEADER } from "../shared/user-message-display.js";
+import { PASTED_TEXT_INLINE_MODEL_LIMIT } from "../shared/pasted-text.js";
+import { FILE_ATTACHMENTS_HEADER, IMAGE_ATTACHMENTS_HEADER, formatPastedTextBlock, sanitizePastedTextId } from "../shared/user-message-display.js";
 
 const desktopDataDirectoryName = ".pidesktop";
 const attachmentImportDirectoryName = "attachments";
@@ -241,6 +242,21 @@ export async function importImageBuffer(workspace: string, data: Buffer, name: s
   return writeImportedAttachment(workspace, data, ensureImageFileName(name, mimeType));
 }
 
+function ensureTextFileName(name: string): string {
+  const safe = safeAttachmentName(name || "粘贴文本");
+  return extname(safe) ? safe : `${safe}.txt`;
+}
+
+/**
+ * 将超长粘贴文本落盘到 `.pidesktop/attachments/`（UTF-8，内容哈希命名，防上下文洪泛）。
+ */
+export async function importTextBuffer(workspace: string, content: string, name: string): Promise<string> {
+  const data = Buffer.from(content, "utf8");
+  if (data.byteLength === 0) throw new Error(`文本附件为空：${name}`);
+  if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new Error(`附件超过 20 MB 限制：${name}`);
+  return writeImportedAttachment(workspace, data, ensureTextFileName(name));
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -337,11 +353,40 @@ export async function preparePromptAttachments(
   const images: ImageContent[] = [];
   const fileRefs: string[] = [];
   const imageRefs: string[] = [];
+  const pastedTextBlocks: string[] = [];
   const seenFileRefs = new Set<string>();
   const seenImageRefs = new Set<string>();
+  const seenPastedIds = new Set<string>();
   let rootReal: string | undefined;
 
   for (const attachment of attachments) {
+    if (attachment.kind === "text") {
+      if (typeof attachment.content !== "string" || !attachment.content.trim()) {
+        throw new Error(`文本附件为空：${attachment.name}`);
+      }
+      const byteLength = Buffer.byteLength(attachment.content, "utf8");
+      if (byteLength > MAX_ATTACHMENT_BYTES) {
+        throw new Error(`附件超过 20 MB 限制：${attachment.name}`);
+      }
+      if (attachment.content.length > PASTED_TEXT_INLINE_MODEL_LIMIT) {
+        rootReal ??= await realpath(attachmentRoot);
+        const textPath = await importTextBuffer(rootReal, attachment.content, attachment.name);
+        if (!seenFileRefs.has(textPath)) {
+          seenFileRefs.add(textPath);
+          fileRefs.push(textPath);
+        }
+      } else {
+        let blockId = sanitizePastedTextId(attachment.id || `pt-${pastedTextBlocks.length + 1}`);
+        while (seenPastedIds.has(blockId)) blockId = `${blockId}_${seenPastedIds.size + 1}`;
+        seenPastedIds.add(blockId);
+        pastedTextBlocks.push(formatPastedTextBlock({
+          id: blockId,
+          name: attachment.name || "粘贴文本",
+          content: attachment.content
+        }));
+      }
+      continue;
+    }
     if (attachment.kind === "image") {
       if (!supportedImageMimeTypes.has(attachment.mimeType) || !attachment.data || !/^[A-Za-z0-9+/]+=*$/u.test(attachment.data)) {
         throw new Error(`图片附件无效：${attachment.name}`);
@@ -379,6 +424,9 @@ export async function preparePromptAttachments(
 
   const sections: string[] = [];
   if (text.trim()) sections.push(text);
+  if (pastedTextBlocks.length) {
+    sections.push(...pastedTextBlocks);
+  }
   if (fileRefs.length) {
     sections.push(`${FILE_ATTACHMENTS_HEADER}\n${fileRefs.map((path) => `- ${path}`).join("\n")}`);
   }

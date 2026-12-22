@@ -46,7 +46,7 @@ export interface RemoteChatMessage {
   role: "user" | "assistant" | "extension";
   timestamp: number;
   blocks: RemoteMessageBlock[];
-  attachments?: Array<{ kind: "image" | "file"; name: string; relativePath?: string }>;
+  attachments?: Array<{ kind: "image" | "file" | "text"; name: string; relativePath?: string }>;
   streaming?: boolean;
   error?: string;
   aborted?: boolean;

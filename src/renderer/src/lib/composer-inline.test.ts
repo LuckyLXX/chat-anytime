@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  collectInlineAttachmentIds,
   composerChipFromMention,
   deserializeComposerDraft,
   detectInlineTriggerAtText,
@@ -109,5 +110,62 @@ describe("composer-inline 有序行内芯片模型", () => {
     const serialized = serializeComposerSegments(segments);
     const editSegments = messageToComposerSegments(serialized.text, serialized.invocations);
     expect(serializeComposerSegments(editSegments)).toEqual(serialized);
+  });
+
+  it("行内附件（粘贴文本 / 图片 / 文件）与 Skill 交错保序序列化、气泡切分与重新编辑还原", () => {
+    const segments: ComposerSegment[] = [
+      { type: "text", text: "请对比" },
+      { type: "chip", id: "c1", chip: { kind: "attachment", attachmentId: "pt-1", attachmentKind: "text", name: "需求说明", badge: "520字" } },
+      { type: "text", text: "和" },
+      { type: "chip", id: "c2", chip: { kind: "attachment", attachmentId: "img-1", attachmentKind: "image", name: "设计稿.png" } },
+      { type: "text", text: "，对照" },
+      { type: "chip", id: "c3", chip: { kind: "attachment", attachmentId: "file-1", attachmentKind: "file", name: "schema.sql", relativePath: "db/schema.sql" } },
+      { type: "text", text: "用" },
+      { type: "chip", id: "c4", chip: { kind: "skill", name: "review" } },
+      { type: "text", text: "检查" }
+    ];
+    expect(collectInlineAttachmentIds(segments)).toEqual(["pt-1", "img-1", "file-1"]);
+    const serialized = serializeComposerSegments(segments);
+    expect(serialized).toEqual({
+      text: "请对比 粘贴文本「需求说明」 和 图片「设计稿.png」 ，对照 附件「schema.sql」 用 Skill「review」 检查",
+      invocations: [{ kind: "skill", name: "review" }],
+      hasContent: true,
+      hasChips: true
+    });
+
+    const tokenized = tokenizeUserMessageInline(serialized.text, serialized.invocations, {
+      pastedTexts: [{ kind: "text", id: "pt-1", name: "需求说明", content: "完整需求正文" }],
+      fileAttachments: [{ kind: "file", name: "schema.sql", relativePath: "db/schema.sql" }],
+      imageNames: ["设计稿.png"]
+    });
+    expect(tokenized.leadingInvocations).toEqual([]);
+    expect(tokenized.leadingPastedTexts).toEqual([]);
+    expect(tokenized.leadingFileAttachments).toEqual([]);
+    expect(tokenized.parts).toEqual([
+      { type: "text", text: "请对比 " },
+      { type: "pastedText", id: "pt-1", name: "需求说明", content: "完整需求正文" },
+      { type: "text", text: " 和 " },
+      { type: "imageAttachment", name: "设计稿.png", index: 0 },
+      { type: "text", text: " ，对照 " },
+      { type: "fileAttachment", name: "schema.sql", relativePath: "db/schema.sql" },
+      { type: "text", text: " 用 " },
+      { type: "invocation", kind: "skill", name: "review" },
+      { type: "text", text: " 检查" }
+    ]);
+
+    const restored = messageToComposerSegments(serialized.text, serialized.invocations, {
+      pastedTexts: [{ kind: "text", id: "pt-1", name: "需求说明", content: "完整需求正文", attachmentId: "pt-1", badge: "6字" }],
+      fileAttachments: [{ kind: "file", name: "schema.sql", relativePath: "db/schema.sql", attachmentId: "file-1" }],
+      imageAttachments: [{ attachmentId: "img-1", name: "设计稿.png" }]
+    });
+    expect(serializeComposerSegments(restored)).toEqual(serialized);
+    expect(collectInlineAttachmentIds(restored)).toEqual(["pt-1", "img-1", "file-1"]);
+
+    // 附件不进跨会话字符串草稿
+    expect(deserializeComposerDraft(serializeComposerDraft(segments))).toEqual([
+      { type: "text", text: "请对比和，对照用" },
+      { type: "chip", id: expect.any(String), chip: { kind: "skill", name: "review" } },
+      { type: "text", text: "检查" }
+    ]);
   });
 });

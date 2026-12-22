@@ -160,8 +160,8 @@ describe("通用页结构契约", () => {
     render();
     const rows = [...container.querySelectorAll(".general-switch-row")];
     // 3 个能力总闸（SSH 那行后面紧跟它的两个子开关）+「启用自动压缩」+「展示思考过程」+「空态展示作品墙」
-    // +「全局快捷键」共 9 行。
-    expect(rows).toHaveLength(9);
+    // +「粘贴长文本自动折叠」+「全局快捷键」共 10 行。
+    expect(rows).toHaveLength(10);
     const capRows = rows.filter((row) => row.querySelector("[data-control=\"capability-switch\"]"));
     const caps = capRows.map((row) => ({
       control: row.querySelector("[data-control=\"capability-switch\"]")?.getAttribute("data-capability"),
@@ -332,7 +332,7 @@ describe("保存与取消", () => {
     const payload = handlers.sends.find((command) => command.type === "settings.save") as { settings: Record<string, unknown> } | undefined;
     expect(payload).toBeDefined();
     expect(Object.keys(payload!.settings).sort()).toEqual([
-      "accessMode", "appearance", "browser", "compaction", "computer", "defaultWorkspace", "jev", "model", "shortcuts", "ssh", "thinkingLevel"
+      "accessMode", "appearance", "browser", "compaction", "computer", "defaultWorkspace", "jev", "model", "pastedTextFold", "shortcuts", "ssh", "thinkingLevel"
     ]);
     expect(handlers.saved).toHaveLength(1);
   });
@@ -431,5 +431,48 @@ describe("保存与取消", () => {
     await act(async () => { toggle.click(); });
     expect(card.querySelector("select")).toBeNull();
     expect(useDesktopStore.getState().settings.compaction).toEqual({ enabled: false, mode: "percent", thresholdPercent: 80 });
+  });
+
+  it("「界面」卡的粘贴长文本自动折叠开关与阈值可自定义并随「保存通用设置」提交", async () => {
+    const handlers = render();
+    const toggle = container.querySelector('input[aria-label="粘贴长文本自动折叠"]') as HTMLInputElement;
+    const charsInput = container.querySelector('input[aria-label="折叠字数阈值"]') as HTMLInputElement;
+    const linesInput = container.querySelector('input[aria-label="折叠行数阈值"]') as HTMLInputElement;
+    expect(toggle.checked).toBe(true);
+    expect(charsInput.value).toBe("500");
+    expect(linesInput.value).toBe("15");
+
+    const setInputValue = (el: HTMLInputElement, value: string): void => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    await act(async () => {
+      setInputValue(charsInput, "300");
+      setInputValue(linesInput, "8");
+    });
+    expect(useDesktopStore.getState().settings.pastedTextFold).toEqual({
+      enabled: true,
+      charThreshold: 300,
+      lineThreshold: 8
+    });
+
+    await act(async () => {
+      (container.querySelector(".general-settings-footer button[type=\"submit\"]") as HTMLButtonElement).click();
+      await Promise.resolve();
+    });
+    const payload = handlers.sends.find((command) => command.type === "settings.save") as { settings: { pastedTextFold?: Record<string, unknown> } } | undefined;
+    expect(payload?.settings.pastedTextFold).toEqual({ enabled: true, charThreshold: 300, lineThreshold: 8 });
+
+    // 关闭折叠开关 → 阈值输入框收起
+    await act(async () => { toggle.click(); });
+    expect(container.querySelector('input[aria-label="折叠字数阈值"]')).toBeNull();
+    expect(useDesktopStore.getState().settings.pastedTextFold).toEqual({
+      enabled: false,
+      charThreshold: 300,
+      lineThreshold: 8
+    });
   });
 });

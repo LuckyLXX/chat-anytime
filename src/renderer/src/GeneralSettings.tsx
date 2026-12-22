@@ -1,6 +1,6 @@
-import { Bot, Check, ChevronDown, Computer, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, Computer, FileText, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
-import type { AccessMode, CompactionMode, CompactionSettings, DesktopSettings, JevSettings, ModelOption, ProviderOption, ThinkingLevel } from "../../shared/protocol";
+import type { AccessMode, CompactionMode, CompactionSettings, DesktopSettings, JevSettings, ModelOption, PastedTextFoldSettings, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import {
   COMPACTION_DEFAULT_KEEP_RECENT_TOKENS,
   COMPACTION_DEFAULT_RESERVE_TOKENS,
@@ -9,6 +9,16 @@ import {
   COMPACTION_MIN_THRESHOLD_PERCENT,
   normalizeCompactionSettings
 } from "../../shared/compaction";
+import {
+  PASTED_TEXT_DEFAULT_CHAR_THRESHOLD,
+  PASTED_TEXT_DEFAULT_LINE_THRESHOLD,
+  PASTED_TEXT_MAX_CHAR_THRESHOLD,
+  PASTED_TEXT_MAX_LINE_THRESHOLD,
+  PASTED_TEXT_MIN_CHAR_THRESHOLD,
+  PASTED_TEXT_MIN_LINE_THRESHOLD,
+  normalizePastedTextFoldSettings,
+  resolveEffectivePastedTextFoldSettings
+} from "../../shared/pasted-text";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
 import { thinkingLevelLabels } from "../../shared/locale";
 import { PALETTE_HOTKEY, PALETTE_HOTKEY_LABEL } from "../../shared/shortcuts";
@@ -162,6 +172,75 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
   const [compactionPercentInput, setCompactionPercentInput] = useState(() => String(settings.compaction?.thresholdPercent ?? COMPACTION_DEFAULT_THRESHOLD_PERCENT));
   const [compactionReserveInput, setCompactionReserveInput] = useState(() => String(settings.compaction?.reserveTokens ?? COMPACTION_DEFAULT_RESERVE_TOKENS));
   const [compactionKeepRecentInput, setCompactionKeepRecentInput] = useState(() => (settings.compaction?.keepRecentTokens !== undefined ? String(settings.compaction.keepRecentTokens) : ""));
+
+  const effectivePastedTextFold = resolveEffectivePastedTextFoldSettings(settings.pastedTextFold);
+  const pastedTextFoldEnabled = effectivePastedTextFold.enabled;
+  const [pastedFoldCharsInput, setPastedFoldCharsInput] = useState(() => String(effectivePastedTextFold.charThreshold));
+  const [pastedFoldLinesInput, setPastedFoldLinesInput] = useState(() => String(effectivePastedTextFold.lineThreshold));
+
+  function updatePastedTextFold(next: PastedTextFoldSettings): void {
+    patchSettings({ pastedTextFold: normalizePastedTextFoldSettings(next) });
+  }
+
+  function togglePastedTextFoldEnabled(enabled: boolean): void {
+    updatePastedTextFold({
+      enabled,
+      charThreshold: effectivePastedTextFold.charThreshold,
+      lineThreshold: effectivePastedTextFold.lineThreshold
+    });
+  }
+
+  function onPastedFoldCharsChange(raw: string): void {
+    setPastedFoldCharsInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    updatePastedTextFold({
+      enabled: pastedTextFoldEnabled,
+      charThreshold: parsed,
+      lineThreshold: effectivePastedTextFold.lineThreshold
+    });
+  }
+
+  function onPastedFoldCharsBlur(): void {
+    const parsed = Number(pastedFoldCharsInput.trim());
+    const normalized = Number.isFinite(parsed)
+      ? Math.min(PASTED_TEXT_MAX_CHAR_THRESHOLD, Math.max(PASTED_TEXT_MIN_CHAR_THRESHOLD, Math.round(parsed)))
+      : PASTED_TEXT_DEFAULT_CHAR_THRESHOLD;
+    setPastedFoldCharsInput(String(normalized));
+    updatePastedTextFold({
+      enabled: pastedTextFoldEnabled,
+      charThreshold: normalized,
+      lineThreshold: effectivePastedTextFold.lineThreshold
+    });
+  }
+
+  function onPastedFoldLinesChange(raw: string): void {
+    setPastedFoldLinesInput(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) return;
+    updatePastedTextFold({
+      enabled: pastedTextFoldEnabled,
+      charThreshold: effectivePastedTextFold.charThreshold,
+      lineThreshold: parsed
+    });
+  }
+
+  function onPastedFoldLinesBlur(): void {
+    const parsed = Number(pastedFoldLinesInput.trim());
+    const normalized = Number.isFinite(parsed)
+      ? Math.min(PASTED_TEXT_MAX_LINE_THRESHOLD, Math.max(PASTED_TEXT_MIN_LINE_THRESHOLD, Math.round(parsed)))
+      : PASTED_TEXT_DEFAULT_LINE_THRESHOLD;
+    setPastedFoldLinesInput(String(normalized));
+    updatePastedTextFold({
+      enabled: pastedTextFoldEnabled,
+      charThreshold: effectivePastedTextFold.charThreshold,
+      lineThreshold: normalized
+    });
+  }
 
   function updateCompaction(next: CompactionSettings): void {
     patchSettings({ compaction: normalizeCompactionSettings(next) });
@@ -420,7 +499,8 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
       nextSettings.appearance = { ...committed, showThinking: settings.appearance.showThinking, showGalleryWall: settings.appearance.showGalleryWall };
     }
     nextSettings.compaction = normalizeCompactionSettings(nextSettings.compaction);
-    void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts, compaction: nextSettings.compaction } });
+    nextSettings.pastedTextFold = normalizePastedTextFoldSettings(nextSettings.pastedTextFold);
+    void window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: nextSettings.accessMode, appearance: nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts, compaction: nextSettings.compaction, pastedTextFold: nextSettings.pastedTextFold } });
     // 通知父级「已保存」：父级负责 markSettingsSaved（刷新取消回滚基线），弹窗不自动关闭（2026-12-15）。
     onSaved(nextSettings);
     markGeneralSaved();
@@ -571,6 +651,39 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
               {/* 缺省 = 展示（与运行时 showGalleryWallLanding 同一口径）：老配置里没这个字段，开关必须显示为开。 */}
               <input type="checkbox" className="general-switch" checked={settings.appearance.showGalleryWall !== false} onChange={(event) => patchSettings({ appearance: { ...settings.appearance, showGalleryWall: event.target.checked } })} />
             </label>
+            <label className="general-switch-row">
+              <span className="general-switch-icon"><FileText size={13} /></span>
+              <span className="general-switch-copy"><strong>粘贴长文本自动折叠</strong><small>粘贴文字超过设定字数或行数时折叠为行内小文档附件，点击可展开继续编辑</small></span>
+              <input type="checkbox" className="general-switch" aria-label="粘贴长文本自动折叠" checked={pastedTextFoldEnabled} onChange={(event) => togglePastedTextFoldEnabled(event.target.checked)} />
+            </label>
+            {pastedTextFoldEnabled && (
+              <div className="general-field-row">
+                <label className="general-field">
+                  <span>折叠字数阈值（字符）</span>
+                  <input
+                    inputMode="numeric"
+                    aria-label="折叠字数阈值"
+                    value={pastedFoldCharsInput}
+                    placeholder={String(PASTED_TEXT_DEFAULT_CHAR_THRESHOLD)}
+                    onChange={(event) => onPastedFoldCharsChange(event.target.value)}
+                    onBlur={onPastedFoldCharsBlur}
+                  />
+                  <small>{`${PASTED_TEXT_MIN_CHAR_THRESHOLD}–${PASTED_TEXT_MAX_CHAR_THRESHOLD} 字，默认 ${PASTED_TEXT_DEFAULT_CHAR_THRESHOLD} 字`}</small>
+                </label>
+                <label className="general-field">
+                  <span>折叠行数阈值（行）</span>
+                  <input
+                    inputMode="numeric"
+                    aria-label="折叠行数阈值"
+                    value={pastedFoldLinesInput}
+                    placeholder={String(PASTED_TEXT_DEFAULT_LINE_THRESHOLD)}
+                    onChange={(event) => onPastedFoldLinesChange(event.target.value)}
+                    onBlur={onPastedFoldLinesBlur}
+                  />
+                  <small>{`${PASTED_TEXT_MIN_LINE_THRESHOLD}–${PASTED_TEXT_MAX_LINE_THRESHOLD} 行，默认 ${PASTED_TEXT_DEFAULT_LINE_THRESHOLD} 行；字数或行数满足任一即折叠`}</small>
+                </label>
+              </div>
+            )}
           </div>
         </section>
 

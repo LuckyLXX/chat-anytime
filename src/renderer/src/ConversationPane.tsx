@@ -66,6 +66,7 @@ import type {
   SessionPaneSnapshot,
   SessionRunStatus,
   SlashInvocation,
+  TextAttachment,
   ThinkingLevel,
   ToolExecution,
   TurnTiming,
@@ -77,7 +78,8 @@ import { CodeBlock, RichContent } from "./components/RichContent";
 import { DelegationMissionCard, DelegationParallelDeck, type DelegationCardItem } from "./components/DelegationCard";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { FileTypeIcon, fileExtensionBadge } from "./components/FileTypeIcon";
-import { ImageLightbox } from "./components/ImageLightbox";
+import { ImageLightbox, type LightboxImage } from "./components/ImageLightbox";
+import { TextAttachmentModal, type TextAttachmentModalTarget } from "./components/TextAttachmentModal";
 import { SshBatchCallCard, parseSshBatchToolArgs } from "./components/SshBatchCallCard";
 import { ModelMenu } from "./components/ModelMenu";
 import { QuestionPanel } from "./components/QuestionPanel";
@@ -100,8 +102,9 @@ import { commandErrorTargetsPane, localTurnDeadline, localTurnForPane, type Loca
 import { buildTurnSummaries } from "./lib/turn-summary";
 import { TIMELINE_LIVE_MARGIN, TIMELINE_WINDOW_MIN_MESSAGES, createTimelineObserver, estimateMessageHeight, placeholderHeightFor, shouldRenderLive, type TimelineObserver } from "./lib/timeline-window";
 import { followTimelineBottom } from "./lib/timeline-scroll";
-import { ComposerInlineEditor, type ActiveInlineToken, type ComposerInlineEditorHandle } from "./components/ComposerInlineEditor";
+import { ComposerInlineEditor, type ActiveInlineToken, type AttachmentChipVisual, type ComposerInlineEditorHandle } from "./components/ComposerInlineEditor";
 import {
+  collectInlineAttachmentIds,
   composerChipFromMention,
   composerSegmentsHaveCommand,
   composerSegmentsHaveInvocation,
@@ -112,9 +115,12 @@ import {
   serializeComposerDraft,
   serializeComposerSegments,
   tokenizeUserMessageInline,
+  type ComposerChip,
   type ComposerSegment,
+  type MessageToSegmentsRestoreContext,
   type UserMessageInlinePart
 } from "./lib/composer-inline";
+import { derivePastedTextTitle, formatPastedTextBadge, shouldFoldPastedText } from "../../shared/pasted-text";
 import { findRevealMessage, findRevealTurnKey } from "./lib/reveal";
 import { buildEditDiffs, delegateArgsSummary, editArgsSummary, languageFromPath, parseDelegateCallArgs, parseEditCallArgs, parseReadCallArgs, parseWriteCallArgs, toolCallTargetSummary, writeArgsSummary, type EditCallPreview, type EditDiffBlock, type WriteCallPreview } from "./lib/tool-call-preview";
 import {
@@ -124,7 +130,8 @@ import {
   isImageOnlyQueuePlaceholder,
   parseBrowserPickText,
   parsePreviewSelectionText,
-  type NormalizedFileAttachment
+  type NormalizedFileAttachment,
+  type NormalizedPastedTextAttachment
 } from "../../shared/user-message-display";
 import {
   composeGalleryDevSubmission,
@@ -245,9 +252,50 @@ export interface PaneDraftStore {
   save(sessionId: string, text: string): void;
 }
 
+interface ComposerAttachmentEntry {
+  id: string;
+  attachment: PromptAttachment;
+}
+
+let composerAttachmentIdSeq = 0;
+
+function nextComposerAttachmentId(prefix = "att"): string {
+  composerAttachmentIdSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${composerAttachmentIdSeq}`;
+}
+
 function attachmentKey(attachment: PromptAttachment): string {
+  if (attachment.kind === "text") return `text:${attachment.id}`;
   if (attachment.kind === "file") return attachment.relativePath;
   return attachment.relativePath ? `image:${attachment.relativePath}` : `${attachment.name}:${attachment.size}`;
+}
+
+function composerChipFromAttachmentEntry(entry: ComposerAttachmentEntry): ComposerChip {
+  const { attachment } = entry;
+  if (attachment.kind === "text") {
+    return {
+      kind: "attachment",
+      attachmentId: entry.id,
+      attachmentKind: "text",
+      name: attachment.name,
+      badge: formatPastedTextBadge(attachment.content)
+    };
+  }
+  if (attachment.kind === "image") {
+    return {
+      kind: "attachment",
+      attachmentId: entry.id,
+      attachmentKind: "image",
+      name: attachment.name
+    };
+  }
+  return {
+    kind: "attachment",
+    attachmentId: entry.id,
+    attachmentKind: "file",
+    name: attachment.name,
+    relativePath: attachment.relativePath
+  };
 }
 
 function messageText(message: ChatMessage): string {
@@ -1382,6 +1430,8 @@ function fileAttachmentSubtitle(relativePath: string, name: string): string {
 function cleanUserDisplayText(message: ChatMessage): {
   text: string;
   fileAttachments: NormalizedFileAttachment[];
+  pastedTexts: NormalizedPastedTextAttachment[];
+  imagePaths: string[];
 } {
   const raw = messageText(message);
   const stripped = extractFileAttachmentsBlock(raw);
@@ -1389,14 +1439,24 @@ function cleanUserDisplayText(message: ChatMessage): {
   const clean = isImageOnlyQueuePlaceholder(stripped.text, hasImages) ? "" : stripped.text;
   return {
     text: clean,
-    fileAttachments: fileAttachmentsForMessage(message)
+    fileAttachments: fileAttachmentsForMessage(message),
+    pastedTexts: stripped.pastedTexts,
+    imagePaths: stripped.imagePaths
   };
+}
+
+function imageNamesForMessage(message: ChatMessage, imagePaths: readonly string[]): string[] {
+  const fromField = (message.attachments ?? [])
+    .filter((item) => item.kind === "image")
+    .map((item) => item.name || cleanAttachmentDisplayName(item.relativePath ?? ""));
+  if (fromField.length > 0) return fromField;
+  return imagePaths.map((relativePath) => cleanAttachmentDisplayName(relativePath) || relativePath);
 }
 
 // Memoized so an unchanged message bubble (stable ChatMessage reference from
 // the store's uuid-based reuse) is skipped during high-frequency streaming
 // updates that only mutate other bubbles.
-export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
+export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onOpenPastedText, onPreviewImage, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onOpenPastedText?(item: NormalizedPastedTextAttachment): void; onPreviewImage?(image: LightboxImage): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
   const text = messageText(message);
   const shareTargetRef = useRef<HTMLDivElement | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -1453,7 +1513,8 @@ export const MessageView = memo(function MessageView({ message, executions, work
         </article>
       );
     }
-    const { text: cleanBaseText, fileAttachments } = cleanUserDisplayText(message);
+    const { text: cleanBaseText, fileAttachments, pastedTexts, imagePaths } = cleanUserDisplayText(message);
+    const imageNames = imageNamesForMessage(message, imagePaths);
     // 定时任务 / 选区修改 / 浏览器拾取 / 继续开发作品先在完整原文上识别，再对其正文做行内芯片渲染。
     const scheduled = parseScheduledReminderText(cleanBaseText);
     const displayBody = scheduled ? scheduled.body : cleanBaseText;
@@ -1467,8 +1528,17 @@ export const MessageView = memo(function MessageView({ message, executions, work
         : galleryDev
           ? galleryDev.note
           : displayBody;
-    // @文件/目录引用与 Skill/命令按输入顺序渲染在正文中；未出现在正文里的历史调用仍在顶部兜底展示。
-    const { parts: inlineParts, leadingInvocations } = tokenizeUserMessageInline(bodyTextForInline, message.invocations);
+    // @文件/目录引用、Skill/命令、粘贴文本与附件按输入顺序渲染在正文中；未出现在正文里的历史项仍在顶部兜底展示。
+    const {
+      parts: inlineParts,
+      leadingInvocations,
+      leadingPastedTexts,
+      leadingFileAttachments
+    } = tokenizeUserMessageInline(bodyTextForInline, message.invocations, {
+      pastedTexts,
+      fileAttachments,
+      imageNames
+    });
     const hasMetaChips = Boolean(leadingInvocations.length > 0 || scheduled);
     const renderInlineParts = (parts: readonly UserMessageInlinePart[]): ReactNode => parts.map((part, index) => {
       if (part.type === "text") return <Fragment key={`t-${index}`}>{part.text}</Fragment>;
@@ -1490,6 +1560,56 @@ export const MessageView = memo(function MessageView({ message, executions, work
           >
             {part.isFolder ? <Folder size={13} className="mention-folder-icon" /> : <FileTypeIcon path={part.token} size={13} />}
             <strong>{part.label}</strong>
+          </button>
+        );
+      }
+      if (part.type === "pastedText") {
+        return (
+          <button
+            type="button"
+            className="message-skill-badge msg-chip is-pasted-text is-inline"
+            key={`pt-${index}-${part.id}`}
+            title={`${part.name}（${part.content.length} 字 · 点击查看全文）`}
+            onClick={() => onOpenPastedText?.({ kind: "text", id: part.id, name: part.name, content: part.content })}
+          >
+            <FileText size={12} />
+            <strong>{part.name}</strong>
+            <small className="msg-chip-badge">{formatPastedTextBadge(part.content)}</small>
+          </button>
+        );
+      }
+      if (part.type === "fileAttachment") {
+        return (
+          <button
+            type="button"
+            className="message-skill-badge msg-chip is-mention is-attachment-file is-inline"
+            key={`fa-${index}-${part.relativePath}`}
+            title={workspace ? `打开附件：${part.relativePath}` : part.relativePath}
+            onClick={() => { if (workspace) onOpenFile(part.relativePath, workspace); }}
+          >
+            <FileTypeIcon path={part.relativePath || part.name} size={13} />
+            <strong>{part.name}</strong>
+          </button>
+        );
+      }
+      if (part.type === "imageAttachment") {
+        const block = images[part.index];
+        return (
+          <button
+            type="button"
+            className="message-skill-badge msg-chip is-attachment-image is-inline"
+            key={`ia-${index}-${part.name}`}
+            title={block ? `点击放大预览：${part.name}` : part.name}
+            onClick={() => {
+              if (block && onPreviewImage) {
+                onPreviewImage({ src: cachedImageSrc(block, block.mimeType, block.data), alt: part.name });
+              }
+            }}
+          >
+            {block
+              ? <img className="msg-chip-thumb" src={cachedImageSrc(block, block.mimeType, block.data)} alt="" />
+              : <ImageIcon size={12} />}
+            <strong>{part.name}</strong>
           </button>
         );
       }
@@ -1520,9 +1640,9 @@ export const MessageView = memo(function MessageView({ message, executions, work
               )}
             </div>
           )}
-          {fileAttachments.length > 0 && (
+          {(leadingFileAttachments.length > 0 || leadingPastedTexts.length > 0) && (
             <div className="message-user-attachments">
-              {fileAttachments.map((file) => (
+              {leadingFileAttachments.map((file) => (
                 <button
                   type="button"
                   className="message-attachment-card"
@@ -1534,6 +1654,21 @@ export const MessageView = memo(function MessageView({ message, executions, work
                   <span className="message-attachment-meta">
                     <strong>{file.name}</strong>
                     <small>{fileAttachmentSubtitle(file.relativePath, file.name)}</small>
+                  </span>
+                </button>
+              ))}
+              {leadingPastedTexts.map((item) => (
+                <button
+                  type="button"
+                  className="message-attachment-card"
+                  key={item.id}
+                  title={`${item.name}（${item.content.length} 字 · 点击查看全文）`}
+                  onClick={() => onOpenPastedText?.(item)}
+                >
+                  <span className="message-pasted-text-tile" aria-hidden="true"><FileText size={16} /></span>
+                  <span className="message-attachment-meta">
+                    <strong>{item.name}</strong>
+                    <small>{`粘贴文本 · ${item.content.length} 字`}</small>
                   </span>
                 </button>
               ))}
@@ -1854,13 +1989,15 @@ export const ConversationPane = memo(function ConversationPane({
   // 最近一次「本格发送被运行时拒了」：就地内联提示（发送前已清空输入框，光靠
   // 右下角 toast 用户很容易错过）。只对本格生效，会切会话自动隐藏。
   const [sendFailure, setSendFailure] = useState<{ sessionId?: string; message: string; at: number }>();
-  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [attachments, setAttachments] = useState<ComposerAttachmentEntry[]>([]);
   const [attachmentError, setAttachmentError] = useState<string>();
   // composerBridge 跨层合并附件时读取的镜像：api 闭包固定在首次挂载，状态经 ref 同步。
-  const attachmentsRef = useRef<PromptAttachment[]>([]);
+  const attachmentsRef = useRef<ComposerAttachmentEntry[]>([]);
   useEffect(() => { attachmentsRef.current = attachments; }, [attachments]);
-  // 输入框附件条里图片缩略图的放大预览（复用 image-lightbox 模式）。
-  const [previewingAttachment, setPreviewingAttachment] = useState<PromptAttachment | null>(null);
+  // 输入框行内图片胶囊或历史气泡图片胶囊的放大预览（复用 image-lightbox 模式）。
+  const [previewingLightboxImage, setPreviewingLightboxImage] = useState<LightboxImage | undefined>(undefined);
+  // 粘贴文本附件的展开编辑 / 只读查看弹窗。
+  const [textModalTarget, setTextModalTarget] = useState<TextAttachmentModalTarget | undefined>(undefined);
   const [accessModeMenuOpen, setAccessModeMenuOpen] = useState(false);
   const [composerMenu, setComposerMenu] = useState<"model" | "thinking" | "agent">();
   // 上下文占用明细卡（点击 chip 展开，dsh ContextMeter 同款三段构成）。
@@ -1927,6 +2064,15 @@ export const ConversationPane = memo(function ConversationPane({
   const handleComposerSegmentsChange = useCallback((segments: ComposerSegment[]): void => {
     composerSegmentsRef.current = segments;
     setComposerSegments(segments);
+    // 行内附件胶囊被 Backspace 或 × 删除后，同步清理已不再被引用的附件载荷。
+    const referencedIds = new Set(collectInlineAttachmentIds(segments));
+    const current = attachmentsRef.current;
+    if (current.length > 0 && current.some((entry) => !referencedIds.has(entry.id))) {
+      const next = current.filter((entry) => referencedIds.has(entry.id));
+      attachmentsRef.current = next;
+      setAttachments(next);
+      setTextModalTarget((modal) => (modal?.mode === "edit" && !referencedIds.has(modal.id) ? undefined : modal));
+    }
   }, []);
   const handleActiveTokenChange = useCallback((token: ActiveInlineToken | undefined): void => {
     setActiveToken((previous) => {
@@ -2530,7 +2676,8 @@ export const ConversationPane = memo(function ConversationPane({
     attachmentsRef.current = [];
     setAttachments([]);
     setAttachmentError(undefined);
-    setPreviewingAttachment(null);
+    setPreviewingLightboxImage(undefined);
+    setTextModalTarget(undefined);
   }, [sessionId, draftStore]);
 
   // 卸载时保存草稿。
@@ -2631,7 +2778,24 @@ export const ConversationPane = memo(function ConversationPane({
     }
     const currentSegments = editorRef.current?.getSegments() ?? composerSegmentsRef.current;
     const serialized = serializeComposerSegments(currentSegments);
-    if (!serialized.hasContent && attachments.length === 0 && !galleryContext) return;
+    const inlineOrder = collectInlineAttachmentIds(currentSegments);
+    const byId = new Map(attachmentsRef.current.map((entry) => [entry.id, entry.attachment]));
+    const orderedAttachments: PromptAttachment[] = [];
+    const seenOrdered = new Set<string>();
+    for (const id of inlineOrder) {
+      const found = byId.get(id);
+      if (found && !seenOrdered.has(id)) {
+        seenOrdered.add(id);
+        orderedAttachments.push(found);
+      }
+    }
+    for (const entry of attachmentsRef.current) {
+      if (!seenOrdered.has(entry.id)) {
+        seenOrdered.add(entry.id);
+        orderedAttachments.push(entry.attachment);
+      }
+    }
+    if (!serialized.hasContent && orderedAttachments.length === 0 && !galleryContext) return;
     const text = serialized.text;
     // 客户端执行的固定指令：不透传给 Pi（会话层会当噪声），直接发协议命令。
     // /new 在生成中也可用：新会话独立于正在运行的旧会话。
@@ -2639,6 +2803,7 @@ export const ConversationPane = memo(function ConversationPane({
       try {
         await onNewSession();
         editorRef.current?.setSegments([], false);
+        attachmentsRef.current = [];
         setAttachments([]);
         setGalleryContext(undefined);
         setEditingMessageTimestamp(undefined);
@@ -2652,6 +2817,7 @@ export const ConversationPane = memo(function ConversationPane({
       try {
         await window.piDesktop.send({ type: "session.compact", instructions, sessionId: data.sessionId });
         editorRef.current?.setSegments([], false);
+        attachmentsRef.current = [];
         setAttachments([]);
         setGalleryContext(undefined);
         setEditingMessageTimestamp(undefined);
@@ -2670,19 +2836,20 @@ export const ConversationPane = memo(function ConversationPane({
       : rawSkill
         ? [{ kind: "skill", name: rawSkill.name }]
         : rawCommandName ? [{ kind: "command", name: rawCommandName }] : [];
-    // @ 提及与 Skill/命令芯片已按输入顺序内联在 serialized.text 中；仅附带「继续开发」作品上下文块。
+    // @ 提及、Skill/命令与附件芯片已按输入顺序内联在 serialized.text 中；仅附带「继续开发」作品上下文块。
     const composedText = galleryContext ? composeGalleryDevSubmission(galleryContext.contextBlock, text) : text;
     // 行内芯片路径：带顺序的完整正文直接作为用户要求/命令参数；裸输入路径：取解析出的参数段。
     const invocationText = serialized.invocations.length > 0 ? composedText : rawSkill?.instructions ?? (commandMatch?.[2]?.trim() || "");
     const sendText = resolved.length > 0 ? invocationText : composedText;
-    if (attachments.some((item) => item.kind === "image") && !modelAcceptsImages && !visionFallbackAvailable) { setAttachmentError("当前模型不支持图片输入，请先切换多模态模型，或在设置的模型服务中启用视觉识别"); return; }
+    if (orderedAttachments.some((item) => item.kind === "image") && !modelAcceptsImages && !visionFallbackAvailable) { setAttachmentError("当前模型不支持图片输入，请先切换多模态模型，或在设置的模型服务中启用视觉识别"); return; }
     // 生成中回车不丢弃输入：进入输入框上方的待发送队列，默认在本轮回复
     // 结束后作为下一轮消息发出，可编辑、立即发送或删除。
     if (data.busy) {
       if (editingMessageTimestamp !== undefined) return; // 编辑重发要求会话空闲，不排队
       try {
-        await window.piDesktop.send({ type: "session.queue.add", text: sendText, invocations: resolved.length > 0 ? resolved : undefined, attachments, sessionId: data.sessionId });
+        await window.piDesktop.send({ type: "session.queue.add", text: sendText, invocations: resolved.length > 0 ? resolved : undefined, attachments: orderedAttachments, sessionId: data.sessionId });
         editorRef.current?.setSegments([], false);
+        attachmentsRef.current = [];
         setAttachments([]);
         setGalleryContext(undefined);
       } catch (error) {
@@ -2694,19 +2861,21 @@ export const ConversationPane = memo(function ConversationPane({
     setSendFailure(undefined);
     try {
       if (editingMessageTimestamp !== undefined) {
-        await window.piDesktop.send({ type: "session.regenerate", text: sendText, timestamp: editingMessageTimestamp, invocations: resolved.length > 0 ? resolved : undefined, attachments, sessionId: data.sessionId });
+        await window.piDesktop.send({ type: "session.regenerate", text: sendText, timestamp: editingMessageTimestamp, invocations: resolved.length > 0 ? resolved : undefined, attachments: orderedAttachments, sessionId: data.sessionId });
       } else if (resolved.length > 0) {
-        await window.piDesktop.send({ type: "session.invoke", invocations: resolved, text: sendText, attachments, sessionId: data.sessionId });
+        await window.piDesktop.send({ type: "session.invoke", invocations: resolved, text: sendText, attachments: orderedAttachments, sessionId: data.sessionId });
       } else {
-        await window.piDesktop.send({ type: "session.prompt", text: composedText, attachments, sessionId: data.sessionId });
+        await window.piDesktop.send({ type: "session.prompt", text: composedText, attachments: orderedAttachments, sessionId: data.sessionId });
       }
       editorRef.current?.setSegments([], false);
+      attachmentsRef.current = [];
       setAttachments([]);
       setGalleryContext(undefined);
       setActiveToken(undefined);
       setSlashDismissedToken(undefined);
       setMentionDismissedToken(undefined);
       setEditingMessageTimestamp(undefined);
+      setTextModalTarget(undefined);
     } catch (error) {
       setLocalTurn(undefined);
       setAttachmentError(error instanceof Error ? error.message : "附件发送失败");
@@ -2736,14 +2905,60 @@ export const ConversationPane = memo(function ConversationPane({
   }, [onActionError]);
 
   const editMessage = useCallback((message: ChatMessage): void => {
-    const { text: clean, fileAttachments } = cleanUserDisplayText(message);
-    const restoredAttachments: PromptAttachment[] = fileAttachments.map((file) => ({
-      kind: "file",
-      name: file.name,
-      path: file.relativePath,
-      relativePath: file.relativePath,
-      size: 0
-    }));
+    const { text: clean, fileAttachments, pastedTexts, imagePaths } = cleanUserDisplayText(message);
+    const imageBlocks = message.blocks.filter((block): block is Extract<import("../../shared/protocol").MessageBlock, { type: "image" }> => block.type === "image");
+    const imageNames = imageNamesForMessage(message, imagePaths);
+    const restoredEntries: ComposerAttachmentEntry[] = [];
+    const restoreFileEntries: Array<NormalizedFileAttachment & { attachmentId: string }> = [];
+    const restorePastedEntries: Array<NormalizedPastedTextAttachment & { attachmentId: string; badge?: string }> = [];
+    const restoreImageEntries: Array<{ attachmentId: string; name: string }> = [];
+
+    for (const file of fileAttachments) {
+      const id = nextComposerAttachmentId("file");
+      restoredEntries.push({
+        id,
+        attachment: {
+          kind: "file",
+          name: file.name,
+          path: file.relativePath,
+          relativePath: file.relativePath,
+          size: 0
+        }
+      });
+      restoreFileEntries.push({ ...file, attachmentId: id });
+    }
+    for (const pasted of pastedTexts) {
+      const id = nextComposerAttachmentId("pt");
+      restoredEntries.push({
+        id,
+        attachment: {
+          kind: "text",
+          id,
+          name: pasted.name,
+          content: pasted.content,
+          size: new TextEncoder().encode(pasted.content).byteLength
+        }
+      });
+      restorePastedEntries.push({ ...pasted, attachmentId: id, badge: formatPastedTextBadge(pasted.content) });
+    }
+    imageBlocks.forEach((block, index) => {
+      const id = nextComposerAttachmentId("img");
+      const name = imageNames[index] || `图片 ${index + 1}.png`;
+      const relativePath = imagePaths[index];
+      restoredEntries.push({
+        id,
+        attachment: {
+          kind: "image",
+          name,
+          mimeType: block.mimeType,
+          size: Math.ceil((block.data.length * 3) / 4),
+          data: block.data,
+          ...(relativePath ? { relativePath } : {})
+        }
+      });
+      restoreImageEntries.push({ attachmentId: id, name });
+    });
+
     const parsedGallery = parseGalleryDevMessage(clean);
     let bodyForEditor = clean;
     if (parsedGallery) {
@@ -2760,9 +2975,16 @@ export const ConversationPane = memo(function ConversationPane({
     } else {
       setGalleryContext(undefined);
     }
-    editorRef.current?.setSegments(messageToComposerSegments(bodyForEditor, message.invocations), true);
-    attachmentsRef.current = restoredAttachments;
-    setAttachments(restoredAttachments);
+    attachmentsRef.current = restoredEntries;
+    setAttachments(restoredEntries);
+    editorRef.current?.setSegments(
+      messageToComposerSegments(bodyForEditor, message.invocations, {
+        fileAttachments: restoreFileEntries,
+        pastedTexts: restorePastedEntries,
+        imageAttachments: restoreImageEntries
+      }),
+      true
+    );
     setEditingMessageTimestamp(message.timestamp);
     onActionError(undefined);
     window.setTimeout(() => editorRef.current?.focus(true), 0);
@@ -2774,8 +2996,9 @@ export const ConversationPane = memo(function ConversationPane({
     const restoredInvocations: SlashInvocation[] = formatted.invocationNames.map((label) => (
       label.startsWith("/") ? { kind: "command", name: label.slice(1) } : { kind: "skill", name: label }
     ));
-    editorRef.current?.setSegments(messageToComposerSegments(formatted.text, restoredInvocations), true);
+    attachmentsRef.current = [];
     setAttachments([]);
+    editorRef.current?.setSegments(messageToComposerSegments(formatted.text, restoredInvocations), true);
     setEditingMessageTimestamp(undefined);
     removeQueuedMessage(item);
     window.setTimeout(() => editorRef.current?.focus(true), 0);
@@ -2879,11 +3102,11 @@ export const ConversationPane = memo(function ConversationPane({
     }
   }, [onActionError]);
 
-  // 附件合并：去重（文件按相对路径、图片按名称+体积）+ 5 个上限，超出或重复时提示。
-  // warning 是导入阶段按条聚合的失败原因（一个坏文件不拖垮整批）。
+  // 附件合并：去重（文件按相对路径、图片按名称+体积、粘贴文本按唯一 id）+ 5 个上限，
+  // 并在当前光标位置插入行内胶囊，保证与正文/@文件/Skill 的精确语序。
   function mergeIncomingAttachments(incoming: PromptAttachment[], warning?: string): void {
     const current = attachmentsRef.current;
-    const seen = new Set(current.map(attachmentKey));
+    const seen = new Set(current.map((entry) => attachmentKey(entry.attachment)));
     const accepted = incoming.filter((item) => {
       const key = attachmentKey(item);
       if (seen.has(key)) return false;
@@ -2893,10 +3116,16 @@ export const ConversationPane = memo(function ConversationPane({
     const skipped = accepted.length < incoming.length ? "已跳过重复附件或超出 5 个附件上限" : undefined;
     const notes = [warning?.trim(), skipped].filter((note): note is string => Boolean(note));
     if (notes.length) setAttachmentError(notes.join("；"));
+    if (accepted.length === 0) return;
+    const newEntries: ComposerAttachmentEntry[] = accepted.map((attachment) => ({
+      id: attachment.kind === "text" ? attachment.id : nextComposerAttachmentId(attachment.kind === "image" ? "img" : "file"),
+      attachment
+    }));
     // ref 与 state 同步落地：连续两次导入（拖一批再拖一批）时第二次的“当前”不能是旧值。
-    const next = [...current, ...accepted];
+    const next = [...current, ...newEntries];
     attachmentsRef.current = next;
     setAttachments(next);
+    editorRef.current?.insertChipsAtCaret(newEntries.map(composerChipFromAttachmentEntry), true);
   }
 
   async function addAttachments(): Promise<void> {
@@ -2976,11 +3205,32 @@ export const ConversationPane = memo(function ConversationPane({
       .map((item) => item.getAsFile())
       .filter((item): item is File => item !== null);
     if (pastedFiles.length) { event.preventDefault(); void addLocalFiles(pastedFiles); return; }
+    const plain = event.clipboardData.getData("text/plain");
     // 无文件也无文本（微信/QQ 截图、浏览器“复制图片”只写位图格式）：交给主进程
     // 读系统剪贴板兜底，同时拦截原生粘贴，避免系统弹“不支持图片插入”提示。
-    if (!event.clipboardData.getData("text/plain").trim()) {
+    if (!plain.trim()) {
       event.preventDefault();
       void pasteClipboardImage();
+      return;
+    }
+    // 长文本粘贴自动折叠：按用户配置的字数/行数阈值就地折叠为行内小文档附件；
+    // 附件已满 5 个上限时退回普通粘贴，绝不丢弃剪贴板内容。
+    if (shouldFoldPastedText(plain, settings.pastedTextFold)) {
+      if (attachmentsRef.current.length >= 5) {
+        setAttachmentError("已达 5 个附件上限，本次长文本已直接粘贴进输入框");
+        return;
+      }
+      event.preventDefault();
+      const textCount = attachmentsRef.current.filter((entry) => entry.attachment.kind === "text").length + 1;
+      const id = nextComposerAttachmentId("pt");
+      const textAttachment: TextAttachment = {
+        kind: "text",
+        id,
+        name: derivePastedTextTitle(plain, textCount),
+        content: plain,
+        size: new TextEncoder().encode(plain).byteLength
+      };
+      mergeIncomingAttachments([textAttachment]);
     }
   }
 
@@ -3018,6 +3268,7 @@ export const ConversationPane = memo(function ConversationPane({
     }
     if (command.kind === "new") {
       editorRef.current?.setSegments([], false);
+      attachmentsRef.current = [];
       setAttachments([]);
       setGalleryContext(undefined);
       void onNewSession();
@@ -3159,7 +3410,7 @@ export const ConversationPane = memo(function ConversationPane({
     try {
       // 设置弹窗开着时（正常点不到这里，但程序化触发可能发生）不能把外观草稿顺手写盘：
       // 只提交「已落盘外观」，弹窗关闭时 = store 本身（见 lib/appearance-commit.ts）。
-      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: committedAppearance() ?? nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts, compaction: nextSettings.compaction } });
+      await window.piDesktop.send({ type: "settings.save", settings: { model: nextSettings.model, thinkingLevel: nextSettings.thinkingLevel, accessMode: value, appearance: committedAppearance() ?? nextSettings.appearance, browser: nextSettings.browser, computer: nextSettings.computer, ssh: nextSettings.ssh, jev: nextSettings.jev, defaultWorkspace: nextSettings.defaultWorkspace, shortcuts: nextSettings.shortcuts, compaction: nextSettings.compaction, pastedTextFold: nextSettings.pastedTextFold } });
     } catch (error) {
       useDesktopStore.setState({ settings: previousSettings });
       onActionError(error instanceof Error ? error.message : "访问模式切换失败");
@@ -3170,6 +3421,108 @@ export const ConversationPane = memo(function ConversationPane({
     setComposerMenu(undefined);
     await window.piDesktop.send({ type: "thinking.select", level, sessionId: data.sessionId });
   }
+
+  const openPastedTextFromBubble = useCallback((item: NormalizedPastedTextAttachment): void => {
+    setTextModalTarget({ mode: "view", id: item.id, name: item.name, content: item.content });
+  }, []);
+
+  const openImageFromBubble = useCallback((image: LightboxImage): void => {
+    setPreviewingLightboxImage(image);
+  }, []);
+
+  const resolveComposerAttachmentVisual = useCallback((attachmentId: string): AttachmentChipVisual | undefined => {
+    const entry = attachmentsRef.current.find((item) => item.id === attachmentId);
+    if (!entry) return undefined;
+    const { attachment } = entry;
+    if (attachment.kind === "image") {
+      return {
+        thumbnailSrc: cachedImageSrc(attachment, attachment.mimeType, attachment.data),
+        ...(!modelAcceptsImages && visionFallbackAvailable ? { note: "视觉识别" } : {}),
+        tooltip: `${attachment.name} · 点击放大预览`
+      };
+    }
+    if (attachment.kind === "text") {
+      const preview = attachment.content.replace(/\s+/gu, " ").trim();
+      const snippet = preview.length > 80 ? `${preview.slice(0, 80)}…` : preview;
+      return {
+        tooltip: `${attachment.name}（${attachment.content.length} 字 · 点击展开继续编辑）\n${snippet}`
+      };
+    }
+    return {
+      tooltip: data.workspace ? `${attachment.relativePath} · 点击预览文件` : attachment.relativePath
+    };
+  }, [data.workspace, modelAcceptsImages, visionFallbackAvailable]);
+
+  const handleComposerChipClick = useCallback((chip: ComposerChip): void => {
+    if (chip.kind !== "attachment") return;
+    const entry = attachmentsRef.current.find((item) => item.id === chip.attachmentId);
+    if (!entry) return;
+    const { attachment } = entry;
+    if (attachment.kind === "text") {
+      setTextModalTarget({ mode: "edit", id: entry.id, name: attachment.name, content: attachment.content });
+      return;
+    }
+    if (attachment.kind === "image") {
+      setPreviewingLightboxImage({ src: cachedImageSrc(attachment, attachment.mimeType, attachment.data), alt: attachment.name });
+      return;
+    }
+    if (data.workspace) {
+      onOpenFile(attachment.relativePath, data.workspace);
+    }
+  }, [data.workspace, onOpenFile]);
+
+  const handleSaveTextAttachment = useCallback((id: string, next: { name: string; content: string }): void => {
+    if (!next.content.trim()) {
+      editorRef.current?.removeAttachmentChip(id);
+      const remaining = attachmentsRef.current.filter((entry) => entry.id !== id);
+      attachmentsRef.current = remaining;
+      setAttachments(remaining);
+      setTextModalTarget(undefined);
+      return;
+    }
+    const updated: ComposerAttachmentEntry[] = attachmentsRef.current.map((entry) => {
+      if (entry.id !== id || entry.attachment.kind !== "text") return entry;
+      return {
+        ...entry,
+        attachment: {
+          ...entry.attachment,
+          name: next.name,
+          content: next.content,
+          size: new TextEncoder().encode(next.content).byteLength
+        }
+      };
+    });
+    attachmentsRef.current = updated;
+    setAttachments(updated);
+    editorRef.current?.updateAttachmentChip(id, {
+      name: next.name,
+      badge: formatPastedTextBadge(next.content)
+    });
+    setTextModalTarget(undefined);
+  }, []);
+
+  const handleInlineTextAttachment = useCallback((id: string, content: string): void => {
+    editorRef.current?.replaceAttachmentChipWithText(id, content);
+    const remaining = attachmentsRef.current.filter((entry) => entry.id !== id);
+    attachmentsRef.current = remaining;
+    setAttachments(remaining);
+    setTextModalTarget(undefined);
+  }, []);
+
+  const handleDeleteTextAttachment = useCallback((id: string): void => {
+    editorRef.current?.removeAttachmentChip(id);
+    const remaining = attachmentsRef.current.filter((entry) => entry.id !== id);
+    attachmentsRef.current = remaining;
+    setAttachments(remaining);
+    setTextModalTarget(undefined);
+  }, []);
+
+  const referencedInlineAttachmentIds = useMemo(() => new Set(collectInlineAttachmentIds(composerSegments)), [composerSegments]);
+  // 正常情况下全部附件以内联胶囊嵌入输入框正文；此兜底列表仅在极端未内联时呈现，并保持主题契约 data-composer-zone="attachments"。
+  const unpinnedAttachments = useMemo(
+    () => attachments.filter((entry) => !referencedInlineAttachmentIds.has(entry.id)),
+    [attachments, referencedInlineAttachmentIds]
+  );
 
   // 分屏格子的会话数据未水合（session.state 未到）时短暂出现：占位而不是
   // 误渲染“打开一个项目”落地页——格子必然绑定已有会话，只是数据在路上。
@@ -3358,6 +3711,8 @@ export const ConversationPane = memo(function ConversationPane({
               onOpenFileDiff={onOpenFileDiff}
               onOpenRunReport={onOpenRunReport}
               onOpenDeliverableUrl={onOpenDeliverableUrl}
+              onOpenPastedText={openPastedTextFromBubble}
+              onPreviewImage={openImageFromBubble}
               onHtmlAction={handleHtmlAction}
               onCopy={copyMessage}
               onEdit={editMessage}
@@ -3456,18 +3811,27 @@ export const ConversationPane = memo(function ConversationPane({
             })}
           </div>
         )}
-        {attachments.length > 0 && (
+        {unpinnedAttachments.length > 0 && (
           <div className="attachment-list" data-composer-zone="attachments">
-            {attachments.map((attachment, index) => (
-              <span className={`attachment-chip${attachment.kind === "image" ? " is-image" : " is-file"}`} key={`${attachment.name}-${index}`} title={attachment.relativePath || attachment.name}>
-                {attachment.kind === "image"
-                  ? <button type="button" className="attachment-chip-preview" title="点击放大预览" aria-label={`放大预览 ${attachment.name}`} onClick={() => setPreviewingAttachment(attachment)}><img src={cachedImageSrc(attachment, attachment.mimeType, attachment.data)} alt="" /></button>
-                  : <FileTypeIcon path={attachment.relativePath || attachment.name} size={14} />}
-                <span>{attachment.name}</span>
-                {attachment.kind === "image" && !modelAcceptsImages && visionFallbackAvailable && <small className="attachment-chip-note" title="当前模型不支持图片，将自动调用视觉模型识别">视觉识别</small>}
-                <button type="button" className="attachment-chip-remove" title="移除附件" aria-label={`移除 ${attachment.name}`} onClick={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))}><X size={12} /></button>
-              </span>
-            ))}
+            {unpinnedAttachments.map((entry) => {
+              const { attachment } = entry;
+              return (
+                <span className={`attachment-chip${attachment.kind === "image" ? " is-image" : attachment.kind === "text" ? " is-text" : " is-file"}`} key={entry.id} title={attachment.kind === "file" ? attachment.relativePath : attachment.name}>
+                  {attachment.kind === "image"
+                    ? <button type="button" className="attachment-chip-preview" title="点击放大预览" aria-label={`放大预览 ${attachment.name}`} onClick={() => setPreviewingLightboxImage({ src: cachedImageSrc(attachment, attachment.mimeType, attachment.data), alt: attachment.name })}><img src={cachedImageSrc(attachment, attachment.mimeType, attachment.data)} alt="" /></button>
+                    : attachment.kind === "text"
+                      ? <button type="button" className="attachment-chip-preview" title="点击展开编辑" aria-label={`编辑 ${attachment.name}`} onClick={() => setTextModalTarget({ mode: "edit", id: entry.id, name: attachment.name, content: attachment.content })}><FileText size={14} /></button>
+                      : <FileTypeIcon path={attachment.relativePath || attachment.name} size={14} />}
+                  <span>{attachment.name}</span>
+                  {attachment.kind === "image" && !modelAcceptsImages && visionFallbackAvailable && <small className="attachment-chip-note" title="当前模型不支持图片，将自动调用视觉模型识别">视觉识别</small>}
+                  <button type="button" className="attachment-chip-remove" title="移除附件" aria-label={`移除 ${attachment.name}`} onClick={() => {
+                    const remaining = attachmentsRef.current.filter((item) => item.id !== entry.id);
+                    attachmentsRef.current = remaining;
+                    setAttachments(remaining);
+                  }}><X size={12} /></button>
+                </span>
+              );
+            })}
           </div>
         )}
         {(readOnlyReason || attachmentError) && <div className="attachment-error" data-composer-zone="error" role="alert">{readOnlyReason && <span title={readOnlyReason}>{readOnlyReason}</span>}{attachmentError && <span>{attachmentError}</span>}{attachmentError && <button type="button" title="关闭提示" aria-label="关闭附件提示" onClick={() => setAttachmentError(undefined)}><X size={12} /></button>}</div>}
@@ -3567,6 +3931,8 @@ export const ConversationPane = memo(function ConversationPane({
             onActiveTokenChange={handleActiveTokenChange}
             onKeyDown={handleComposerKey}
             onPaste={handlePaste}
+            onChipClick={handleComposerChipClick}
+            resolveAttachmentVisual={resolveComposerAttachmentVisual}
             onSubmitRequest={() => composerRef.current?.requestSubmit()}
           />
         </div>
@@ -3725,8 +4091,15 @@ export const ConversationPane = memo(function ConversationPane({
         />
       )}
       <ImageLightbox
-        image={previewingAttachment?.kind === "image" ? { src: cachedImageSrc(previewingAttachment, previewingAttachment.mimeType, previewingAttachment.data), alt: previewingAttachment.name } : undefined}
-        onClose={() => setPreviewingAttachment(null)}
+        image={previewingLightboxImage}
+        onClose={() => setPreviewingLightboxImage(undefined)}
+      />
+      <TextAttachmentModal
+        target={textModalTarget}
+        onClose={() => setTextModalTarget(undefined)}
+        onSave={handleSaveTextAttachment}
+        onInlineToEditor={handleInlineTextAttachment}
+        onDelete={handleDeleteTextAttachment}
       />
     </section>
   );

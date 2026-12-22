@@ -317,4 +317,35 @@ describe("preparePromptAttachments（图片路径透传与剪贴板落盘）", (
     expect(await readFile(join(dstWs, ".pidesktop", "attachments", "extra.png"))).toEqual(Buffer.from([4, 5, 6]));
     await expect(access(join(dstWs, ".pidesktop", "secret.txt"))).rejects.toThrow();
   });
+
+  it("粘贴文本附件：常规长度直出为尾部具名块，超长文本自动落盘走项目文件引用", async () => {
+    const { workspace } = await setup();
+    const shortContent = "第一行需求说明\n第二行补充细节";
+    const inlinePayload = await preparePromptAttachments(
+      "请总结 粘贴文本「需求说明」",
+      [{ kind: "text", id: "pt-1", name: "需求说明", content: shortContent, size: Buffer.byteLength(shortContent, "utf8") }],
+      workspace
+    );
+    expect(inlinePayload.text).toContain("【粘贴文本：需求说明】");
+    expect(inlinePayload.text).toContain(shortContent);
+    const parsedInline = extractFileAttachmentsBlock(inlinePayload.text);
+    expect(parsedInline.text).toBe("请总结 粘贴文本「需求说明」");
+    expect(parsedInline.pastedTexts).toEqual([
+      { kind: "text", id: "pt-1", name: "需求说明", content: shortContent }
+    ]);
+    expect(parsedInline.attachments).toEqual([]);
+
+    const hugeContent = "超长日志行\n".repeat(3000); // > 12000 字符
+    const filePayload = await preparePromptAttachments(
+      "帮我查 粘贴文本「超长日志」",
+      [{ kind: "text", id: "pt-2", name: "超长日志", content: hugeContent, size: Buffer.byteLength(hugeContent, "utf8") }],
+      workspace
+    );
+    const parsedHuge = extractFileAttachmentsBlock(filePayload.text);
+    expect(parsedHuge.text).toBe("帮我查 粘贴文本「超长日志」");
+    expect(parsedHuge.pastedTexts).toEqual([]);
+    expect(parsedHuge.attachments).toHaveLength(1);
+    expect(parsedHuge.attachments[0]!.relativePath).toMatch(/^\.pidesktop\/attachments\/[a-f0-9]{16}-超长日志\.txt$/u);
+    expect(await readFile(join(workspace, parsedHuge.attachments[0]!.relativePath), "utf8")).toBe(hugeContent);
+  });
 });

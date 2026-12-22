@@ -1,10 +1,24 @@
 import type { SlashInvocation, WorkspaceFileSearchEntry } from "../../../shared/protocol";
-import { cleanAttachmentDisplayName } from "../../../shared/user-message-display";
+import {
+  cleanAttachmentDisplayName,
+  type NormalizedFileAttachment,
+  type NormalizedPastedTextAttachment
+} from "../../../shared/user-message-display";
+
+export type InlineAttachmentKind = "text" | "file" | "image";
 
 export type ComposerChip =
   | { kind: "mention"; relativePath: string; name: string; entryKind: "file" | "directory" }
   | { kind: "skill"; name: string }
-  | { kind: "command"; name: string };
+  | { kind: "command"; name: string }
+  | {
+      kind: "attachment";
+      attachmentId: string;
+      attachmentKind: InlineAttachmentKind;
+      name: string;
+      relativePath?: string;
+      badge?: string;
+    };
 
 export type ComposerSegment =
   | { type: "text"; text: string }
@@ -31,12 +45,25 @@ export interface InlineTriggerMatch {
 export type UserMessageInlinePart =
   | { type: "text"; text: string }
   | { type: "mention"; token: string; isFolder: boolean; cleanPath: string; label: string }
-  | { type: "invocation"; kind: SlashInvocation["kind"]; name: string };
+  | { type: "invocation"; kind: SlashInvocation["kind"]; name: string }
+  | { type: "pastedText"; id: string; name: string; content: string }
+  | { type: "fileAttachment"; name: string; relativePath: string }
+  | { type: "imageAttachment"; name: string; index: number };
+
+export interface UserMessageAttachmentContext {
+  pastedTexts?: readonly NormalizedPastedTextAttachment[];
+  fileAttachments?: readonly NormalizedFileAttachment[];
+  imageNames?: readonly string[];
+}
 
 export interface TokenizedUserMessage {
   parts: UserMessageInlinePart[];
   /** 未在正文里内联出现的调用（历史旧消息或单调用无正文），继续展示在气泡顶部。 */
   leadingInvocations: SlashInvocation[];
+  /** 未在正文里内联出现的粘贴文本块（兜底展示在气泡顶部）。 */
+  leadingPastedTexts: NormalizedPastedTextAttachment[];
+  /** 未在正文里内联出现的文件附件（历史旧消息等，继续展示在气泡顶部）。 */
+  leadingFileAttachments: NormalizedFileAttachment[];
 }
 
 const DRAFT_SERIALIZED_PREFIX = "\u0000pidesktop-composer-draft:v1:";
@@ -68,12 +95,22 @@ export function composerChipFromMention(entry: WorkspaceFileSearchEntry): Extrac
 export function composerChipLabel(chip: ComposerChip): string {
   if (chip.kind === "mention") return chip.entryKind === "directory" ? `${chip.name}/` : chip.name;
   if (chip.kind === "command") return `/${chip.name}`;
+  if (chip.kind === "attachment") return chip.name;
   return chip.name;
 }
 
 export function composerChipTooltip(chip: ComposerChip): string {
   if (chip.kind === "mention") return chip.entryKind === "directory" ? `${chip.relativePath}/` : chip.relativePath;
   if (chip.kind === "command") return `命令：/${chip.name}`;
+  if (chip.kind === "attachment") {
+    if (chip.attachmentKind === "text") {
+      return `${chip.name}${chip.badge ? `（${chip.badge}）` : ""} · 点击展开继续编辑`;
+    }
+    if (chip.attachmentKind === "image") {
+      return `${chip.name} · 点击放大预览`;
+    }
+    return chip.relativePath ? `${chip.relativePath} · 点击预览文件` : chip.name;
+  }
   return `Skill：${chip.name}`;
 }
 
@@ -83,7 +120,25 @@ export function formatComposerChipToken(chip: ComposerChip): string {
     return chip.entryKind === "directory" ? `@${clean}/` : `@${clean}`;
   }
   if (chip.kind === "command") return `/${chip.name}`;
+  if (chip.kind === "attachment") {
+    if (chip.attachmentKind === "text") return `粘贴文本「${chip.name}」`;
+    if (chip.attachmentKind === "image") return `图片「${chip.name}」`;
+    return `附件「${chip.name}」`;
+  }
   return `Skill「${chip.name}」`;
+}
+
+/** 按正文内联出现顺序提取所有引用的附件 ID（去重），供提交时按语序排列附件载荷。 */
+export function collectInlineAttachmentIds(segments: readonly ComposerSegment[]): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const segment of segments) {
+    if (segment.type !== "chip" || segment.chip.kind !== "attachment") continue;
+    if (seen.has(segment.chip.attachmentId)) continue;
+    seen.add(segment.chip.attachmentId);
+    ids.push(segment.chip.attachmentId);
+  }
+  return ids;
 }
 
 export function normalizeComposerSegments(segments: readonly ComposerSegment[]): ComposerSegment[] {
@@ -129,6 +184,7 @@ export function serializeComposerSegments(segments: readonly ComposerSegment[]):
   const seenInvocations = new Set<string>();
   let chipCount = 0;
   let mentionCount = 0;
+  let attachmentCount = 0;
   let hasNonWhitespaceText = false;
 
   for (const segment of normalized) {
@@ -139,6 +195,8 @@ export function serializeComposerSegments(segments: readonly ComposerSegment[]):
     chipCount += 1;
     if (segment.chip.kind === "mention") {
       mentionCount += 1;
+    } else if (segment.chip.kind === "attachment") {
+      attachmentCount += 1;
     } else {
       const key = `${segment.chip.kind}:${segment.chip.name}`;
       if (!seenInvocations.has(key)) {
@@ -154,8 +212,8 @@ export function serializeComposerSegments(segments: readonly ComposerSegment[]):
     return { text: "", invocations: [], hasContent: false, hasChips: false };
   }
 
-  // 仅包含单个 Skill / 命令芯片且没有任何正文或 @引用：正文留空，沿用既有单调用无额外要求格式。
-  if (chipCount === 1 && mentionCount === 0 && !hasNonWhitespaceText && invocations.length === 1) {
+  // 仅包含单个 Skill / 命令芯片且没有任何正文、@引用或附件：正文留空，沿用既有单调用无额外要求格式。
+  if (chipCount === 1 && mentionCount === 0 && attachmentCount === 0 && !hasNonWhitespaceText && invocations.length === 1) {
     return { text: "", invocations, hasContent: true, hasChips: true };
   }
 
@@ -210,7 +268,10 @@ export function detectInlineTriggerAtText(textBeforeCaret: string): InlineTrigge
 }
 
 export function serializeComposerDraft(segments: readonly ComposerSegment[]): string {
-  const normalized = normalizeComposerSegments(segments);
+  // 附件不跨会话持久化（切会话会清空附件，避免跨工作区越界或悬空引用）。
+  const normalized = normalizeComposerSegments(
+    segments.filter((segment) => !(segment.type === "chip" && segment.chip.kind === "attachment"))
+  );
   if (normalized.length === 0) return "";
   if (normalized.every((segment) => segment.type === "text")) {
     return normalized.map((segment) => segment.text).join("");
@@ -275,9 +336,15 @@ interface InlineMatchCandidate {
   end: number;
   part: Exclude<UserMessageInlinePart, { type: "text" }>;
   invocationKey?: string;
+  pastedTextIndex?: number;
+  fileAttachmentIndex?: number;
 }
 
-function findInlineMatches(text: string, invocations: readonly SlashInvocation[]): InlineMatchCandidate[] {
+function findInlineMatches(
+  text: string,
+  invocations: readonly SlashInvocation[],
+  attachmentContext?: UserMessageAttachmentContext
+): InlineMatchCandidate[] {
   const candidates: InlineMatchCandidate[] = [];
 
   // 1. @路径引用（必须含 . / \ 且不紧跟邮箱字符）
@@ -342,6 +409,90 @@ function findInlineMatches(text: string, invocations: readonly SlashInvocation[]
     }
   }
 
+  // 3. 粘贴文本「name」 / 附件「name」 / 图片「name」（只匹配本消息真实携带的附件）
+  const pastedList = attachmentContext?.pastedTexts ?? [];
+  const pastedByName = new Map<string, number[]>();
+  pastedList.forEach((item, index) => {
+    const bucket = pastedByName.get(item.name) ?? [];
+    bucket.push(index);
+    pastedByName.set(item.name, bucket);
+  });
+  for (const name of [...pastedByName.keys()].sort((a, b) => b.length - a.length)) {
+    const needle = `粘贴文本「${name}」`;
+    const indices = pastedByName.get(name) ?? [];
+    let occurrence = 0;
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(needle, from);
+      if (idx < 0) break;
+      const matchedIdx = indices[Math.min(occurrence, indices.length - 1)]!;
+      const item = pastedList[matchedIdx]!;
+      candidates.push({
+        start: idx,
+        end: idx + needle.length,
+        part: { type: "pastedText", id: item.id, name: item.name, content: item.content },
+        pastedTextIndex: matchedIdx
+      });
+      occurrence += 1;
+      from = idx + needle.length;
+    }
+  }
+
+  const fileList = attachmentContext?.fileAttachments ?? [];
+  const fileByName = new Map<string, number[]>();
+  fileList.forEach((item, index) => {
+    const bucket = fileByName.get(item.name) ?? [];
+    bucket.push(index);
+    fileByName.set(item.name, bucket);
+  });
+  for (const name of [...fileByName.keys()].sort((a, b) => b.length - a.length)) {
+    const needle = `附件「${name}」`;
+    const indices = fileByName.get(name) ?? [];
+    let occurrence = 0;
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(needle, from);
+      if (idx < 0) break;
+      const matchedIdx = indices[Math.min(occurrence, indices.length - 1)]!;
+      const item = fileList[matchedIdx]!;
+      candidates.push({
+        start: idx,
+        end: idx + needle.length,
+        part: { type: "fileAttachment", name: item.name, relativePath: item.relativePath },
+        fileAttachmentIndex: matchedIdx
+      });
+      occurrence += 1;
+      from = idx + needle.length;
+    }
+  }
+
+  const imageNames = attachmentContext?.imageNames ?? [];
+  const imageByName = new Map<string, number[]>();
+  imageNames.forEach((name, index) => {
+    if (!name) return;
+    const bucket = imageByName.get(name) ?? [];
+    bucket.push(index);
+    imageByName.set(name, bucket);
+  });
+  for (const name of [...imageByName.keys()].sort((a, b) => b.length - a.length)) {
+    const needle = `图片「${name}」`;
+    const indices = imageByName.get(name) ?? [];
+    let occurrence = 0;
+    let from = 0;
+    while (from < text.length) {
+      const idx = text.indexOf(needle, from);
+      if (idx < 0) break;
+      const matchedIdx = indices[Math.min(occurrence, indices.length - 1)]!;
+      candidates.push({
+        start: idx,
+        end: idx + needle.length,
+        part: { type: "imageAttachment", name, index: matchedIdx }
+      });
+      occurrence += 1;
+      from = idx + needle.length;
+    }
+  }
+
   // 按起始下标升序、同起点按更长优先，去重重叠区间
   candidates.sort((left, right) => (left.start - right.start) || ((right.end - right.start) - (left.end - left.start)));
   const accepted: InlineMatchCandidate[] = [];
@@ -355,21 +506,30 @@ function findInlineMatches(text: string, invocations: readonly SlashInvocation[]
 }
 
 /**
- * 把用户消息正文按原始顺序切分为文本与行内芯片（@文件/目录、Skill、自定义命令）。
- * 未在正文内联出现的 `invocations`（例如历史旧消息、或只选了单个 Skill 没写文字）
- * 会进入 `leadingInvocations` 供气泡顶部展示。
+ * 把用户消息正文按原始顺序切分为文本与行内芯片（@文件/目录、Skill、自定义命令、粘贴文本、附件、图片）。
+ * 未在正文内联出现的 `invocations` / `pastedTexts` / `fileAttachments` 会进入对应 `leading*` 列表供气泡顶部兜底展示。
  */
 export function tokenizeUserMessageInline(
   text: string,
-  invocations?: readonly SlashInvocation[]
+  invocations?: readonly SlashInvocation[],
+  attachmentContext?: UserMessageAttachmentContext
 ): TokenizedUserMessage {
   const list = invocations ?? [];
+  const pastedList = attachmentContext?.pastedTexts ?? [];
+  const fileList = attachmentContext?.fileAttachments ?? [];
   if (!text) {
-    return { parts: [], leadingInvocations: [...list] };
+    return {
+      parts: [],
+      leadingInvocations: [...list],
+      leadingPastedTexts: [...pastedList],
+      leadingFileAttachments: [...fileList]
+    };
   }
-  const matches = findInlineMatches(text, list);
+  const matches = findInlineMatches(text, list, attachmentContext);
   const parts: UserMessageInlinePart[] = [];
   const matchedKeys = new Set<string>();
+  const matchedPastedIndices = new Set<number>();
+  const matchedFileIndices = new Set<number>();
   let cursor = 0;
   for (const match of matches) {
     if (match.start > cursor) {
@@ -377,32 +537,80 @@ export function tokenizeUserMessageInline(
     }
     parts.push(match.part);
     if (match.invocationKey) matchedKeys.add(match.invocationKey);
+    if (match.pastedTextIndex !== undefined) matchedPastedIndices.add(match.pastedTextIndex);
+    if (match.fileAttachmentIndex !== undefined) matchedFileIndices.add(match.fileAttachmentIndex);
     cursor = match.end;
   }
   if (cursor < text.length) {
     parts.push({ type: "text", text: text.slice(cursor) });
   }
   const leadingInvocations = list.filter((item) => !matchedKeys.has(`${item.kind}:${item.name}`));
-  return { parts, leadingInvocations };
+  const leadingPastedTexts = pastedList.filter((_, index) => !matchedPastedIndices.has(index));
+  const leadingFileAttachments = fileList.filter((_, index) => !matchedFileIndices.has(index));
+  return { parts, leadingInvocations, leadingPastedTexts, leadingFileAttachments };
 }
 
-/** 重新编辑消息/排队消息时，把文本与调用列表还原为输入框的有序行内段。 */
+export interface MessageToSegmentsRestoreContext {
+  pastedTexts?: readonly (NormalizedPastedTextAttachment & { attachmentId: string; badge?: string })[];
+  fileAttachments?: readonly (NormalizedFileAttachment & { attachmentId: string })[];
+  imageAttachments?: readonly { attachmentId: string; name: string }[];
+}
+
+/** 重新编辑消息/排队消息时，把文本、调用列表与附件按原始顺序还原为输入框的行内段。 */
 export function messageToComposerSegments(
   text: string,
-  invocations?: readonly SlashInvocation[]
+  invocations?: readonly SlashInvocation[],
+  restore?: MessageToSegmentsRestoreContext
 ): ComposerSegment[] {
-  const tokenized = tokenizeUserMessageInline(text, invocations);
+  const pastedList = restore?.pastedTexts ?? [];
+  const fileList = restore?.fileAttachments ?? [];
+  const imageList = restore?.imageAttachments ?? [];
+  const tokenized = tokenizeUserMessageInline(text, invocations, {
+    pastedTexts: pastedList,
+    fileAttachments: fileList,
+    imageNames: imageList.map((item) => item.name)
+  });
   const segments: ComposerSegment[] = [];
+  const pushLeadingChip = (chip: ComposerChip, addSpace: boolean): void => {
+    segments.push({ type: "chip", id: createComposerChipId(), chip });
+    if (addSpace) segments.push({ type: "text", text: " " });
+  };
+  const hasTrailingBody = tokenized.parts.length > 0;
   for (const item of tokenized.leadingInvocations) {
-    segments.push({
-      type: "chip",
-      id: createComposerChipId(),
-      chip: item.kind === "skill" ? { kind: "skill", name: item.name } : { kind: "command", name: item.name }
-    });
-    if (tokenized.parts.length > 0 || tokenized.leadingInvocations.length > 1) {
-      segments.push({ type: "text", text: " " });
-    }
+    pushLeadingChip(
+      item.kind === "skill" ? { kind: "skill", name: item.name } : { kind: "command", name: item.name },
+      hasTrailingBody || tokenized.leadingInvocations.length > 1 || tokenized.leadingFileAttachments.length > 0 || tokenized.leadingPastedTexts.length > 0
+    );
   }
+  const matchedImageIndices = new Set<number>();
+  for (const part of tokenized.parts) {
+    if (part.type === "imageAttachment") matchedImageIndices.add(part.index);
+  }
+  for (let i = 0; i < imageList.length; i += 1) {
+    if (matchedImageIndices.has(i)) continue;
+    const item = imageList[i]!;
+    pushLeadingChip(
+      { kind: "attachment", attachmentId: item.attachmentId, attachmentKind: "image", name: item.name },
+      hasTrailingBody || i < imageList.length - 1 || tokenized.leadingFileAttachments.length > 0 || tokenized.leadingPastedTexts.length > 0
+    );
+  }
+  for (const file of tokenized.leadingFileAttachments) {
+    const matched = fileList.find((item) => item.relativePath === file.relativePath);
+    if (!matched) continue;
+    pushLeadingChip(
+      { kind: "attachment", attachmentId: matched.attachmentId, attachmentKind: "file", name: matched.name, relativePath: matched.relativePath },
+      hasTrailingBody || tokenized.leadingPastedTexts.length > 0
+    );
+  }
+  for (const pasted of tokenized.leadingPastedTexts) {
+    const matched = pastedList.find((item) => item.id === pasted.id);
+    if (!matched) continue;
+    pushLeadingChip(
+      { kind: "attachment", attachmentId: matched.attachmentId, attachmentKind: "text", name: matched.name, badge: matched.badge },
+      hasTrailingBody
+    );
+  }
+
   for (const part of tokenized.parts) {
     if (part.type === "text") {
       segments.push({ type: "text", text: part.text });
@@ -420,6 +628,39 @@ export function messageToComposerSegments(
           entryKind: part.isFolder ? "directory" : "file"
         }
       });
+    } else if (part.type === "pastedText") {
+      const matched = pastedList.find((item) => item.id === part.id) ?? pastedList.find((item) => item.name === part.name);
+      if (matched) {
+        segments.push({
+          type: "chip",
+          id: createComposerChipId(),
+          chip: { kind: "attachment", attachmentId: matched.attachmentId, attachmentKind: "text", name: matched.name, badge: matched.badge }
+        });
+      } else {
+        segments.push({ type: "text", text: `粘贴文本「${part.name}」` });
+      }
+    } else if (part.type === "fileAttachment") {
+      const matched = fileList.find((item) => item.relativePath === part.relativePath) ?? fileList.find((item) => item.name === part.name);
+      if (matched) {
+        segments.push({
+          type: "chip",
+          id: createComposerChipId(),
+          chip: { kind: "attachment", attachmentId: matched.attachmentId, attachmentKind: "file", name: matched.name, relativePath: matched.relativePath }
+        });
+      } else {
+        segments.push({ type: "text", text: `附件「${part.name}」` });
+      }
+    } else if (part.type === "imageAttachment") {
+      const matched = imageList[part.index];
+      if (matched) {
+        segments.push({
+          type: "chip",
+          id: createComposerChipId(),
+          chip: { kind: "attachment", attachmentId: matched.attachmentId, attachmentKind: "image", name: matched.name }
+        });
+      } else {
+        segments.push({ type: "text", text: `图片「${part.name}」` });
+      }
     } else {
       segments.push({
         type: "chip",

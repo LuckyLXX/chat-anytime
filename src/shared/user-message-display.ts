@@ -7,6 +7,13 @@ export interface NormalizedFileAttachment {
   relativePath: string;
 }
 
+export interface NormalizedPastedTextAttachment {
+  kind: "text";
+  id: string;
+  name: string;
+  content: string;
+}
+
 export interface ParsedPreviewSelection {
   source: string;
   selectedText: string;
@@ -36,6 +43,7 @@ const PREVIEW_SELECTION_PATTERN = /^【预览选区修改】\r?\n来源：([^\r\
 const MULTI_INVOKE_MARKER_PATTERN = /^<!-- pidesktop-invoke-display:([A-Za-z0-9_-]+) -->\r?\n([\s\S]*)$/u;
 const LEGACY_SKILL_MARKER_PATTERN = /^<!-- pidesktop-skill-display:([^\n]+?) -->\r?\n([\s\S]*)$/u;
 const LEGACY_COMMAND_MARKER_PATTERN = /^<!-- pidesktop-command-display:([^\n]+?) -->\r?\n([\s\S]*)$/u;
+const PASTED_TEXT_END_PATTERN = /\r?\n<!-- pidesktop-pasted-text:end:([A-Za-z0-9_-]+) -->\s*$/u;
 const VISION_HINT_SUFFIX_PATTERN = /(?:^|(?:\r?\n){2,})【附带 \d+ 张图片，请调用 recognize_images 工具识别后再回答。】\s*$/u;
 // Pi SDK (_normalizePromptImages) 在超大图缩放、格式转换或超限省略后，会把下列英文元信息拼到用户消息文本末尾。
 const PI_IMAGE_HINT_LINE_SOURCE = [
@@ -81,19 +89,103 @@ function parseBulletPaths(rawList: string): string[] {
   return paths;
 }
 
+export function sanitizePastedTextId(raw: string): string {
+  const cleaned = raw.replace(/[^A-Za-z0-9_-]/gu, "");
+  return cleaned || "pt";
+}
+
+function encodeBase64UrlUtf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
+}
+
+/**
+ * 将粘贴文本附件格式化为发送给模型与历史消息可无损剥离的尾部具名块。
+ * 保留可读中文头部 `【粘贴文本：标题】`，方便模型首轮直接阅读；首尾带唯一 id 锚点，
+ * 避免正文内部包含注释或代码块时误截断。
+ */
+export function formatPastedTextBlock(item: { id: string; name: string; content: string }): string {
+  const safeId = sanitizePastedTextId(item.id);
+  const safeName = item.name.trim() || "粘贴文本";
+  const encodedMeta = encodeBase64UrlUtf8(JSON.stringify({ id: safeId, name: safeName }));
+  const normalizedContent = item.content.replace(/\r\n?/gu, "\n");
+  return [
+    `<!-- pidesktop-pasted-text:start:${safeId}:${encodedMeta} -->`,
+    `【粘贴文本：${safeName}】`,
+    normalizedContent,
+    `<!-- pidesktop-pasted-text:end:${safeId} -->`
+  ].join("\n");
+}
+
+function extractTrailingPastedTextBlock(text: string): {
+  rest: string;
+  item: NormalizedPastedTextAttachment;
+} | undefined {
+  const endMatch = PASTED_TEXT_END_PATTERN.exec(text);
+  if (!endMatch?.[1]) return undefined;
+  const id = endMatch[1];
+  const startPrefix = `<!-- pidesktop-pasted-text:start:${id}:`;
+  const startIdx = text.lastIndexOf(startPrefix, endMatch.index);
+  if (startIdx < 0) return undefined;
+  // 起始标记必须位于文本开头或换行之后，避免误吃正文中的字面文本。
+  if (startIdx > 0 && text[startIdx - 1] !== "\n") return undefined;
+  const startLineEnd = text.indexOf("\n", startIdx);
+  if (startLineEnd < 0 || startLineEnd > endMatch.index) return undefined;
+  const startLine = text.slice(startIdx, startLineEnd).replace(/\r$/u, "");
+  const startMatch = /^<!-- pidesktop-pasted-text:start:([A-Za-z0-9_-]+):([A-Za-z0-9_-]+) -->$/u.exec(startLine);
+  if (!startMatch || startMatch[1] !== id) return undefined;
+
+  let name = "粘贴文本";
+  const decoded = decodeBase64UrlUtf8(startMatch[2]!);
+  if (decoded) {
+    try {
+      const parsed = JSON.parse(decoded) as { name?: unknown };
+      if (typeof parsed.name === "string" && parsed.name.trim()) name = parsed.name.trim();
+    } catch {
+      /* 保持兜底标题 */
+    }
+  }
+
+  let body = text.slice(startLineEnd + 1, endMatch.index).replace(/\r\n?/gu, "\n");
+  const expectedHeader = `【粘贴文本：${name}】\n`;
+  if (body.startsWith(expectedHeader)) {
+    body = body.slice(expectedHeader.length);
+  } else {
+    const firstNewline = body.indexOf("\n");
+    if (firstNewline >= 0 && /^【粘贴文本：.*】$/u.test(body.slice(0, firstNewline))) {
+      body = body.slice(firstNewline + 1);
+    }
+  }
+
+  const rest = text.slice(0, startIdx).replace(/\s+$/u, "");
+  return {
+    rest,
+    item: {
+      kind: "text",
+      id,
+      name,
+      content: body
+    }
+  };
+}
+
 export function extractFileAttachmentsBlock(text: string): {
   text: string;
   attachments: NormalizedFileAttachment[];
   imagePaths: string[];
+  pastedTexts: NormalizedPastedTextAttachment[];
 } {
-  if (!text) return { text, attachments: [], imagePaths: [] };
+  if (!text) return { text, attachments: [], imagePaths: [], pastedTexts: [] };
   let remaining = text;
   const seenFiles = new Set<string>();
   const attachments: NormalizedFileAttachment[] = [];
   const seenImages = new Set<string>();
   const imagePaths: string[] = [];
+  const pastedTexts: NormalizedPastedTextAttachment[] = [];
 
-  // 尾部可能依次存在「项目文件附件」「图片附件本地路径」「视觉识别提示」「Pi 图片缩放/转换提示」等块，循环剥离干净。
+  // 尾部可能依次存在「粘贴文本块」「项目文件附件」「图片附件本地路径」「视觉识别提示」「Pi 图片缩放/转换提示」等块，循环剥离干净。
   while (remaining) {
     const piImageHintMatch = PI_IMAGE_HINTS_BLOCK_PATTERN.exec(remaining);
     if (piImageHintMatch) {
@@ -137,10 +229,17 @@ export function extractFileAttachmentsBlock(text: string): {
       continue;
     }
 
+    const pastedMatch = extractTrailingPastedTextBlock(remaining);
+    if (pastedMatch) {
+      pastedTexts.unshift(pastedMatch.item);
+      remaining = pastedMatch.rest;
+      continue;
+    }
+
     break;
   }
 
-  return { text: remaining, attachments, imagePaths };
+  return { text: remaining, attachments, imagePaths, pastedTexts };
 }
 
 export function isImageOnlyQueuePlaceholder(text: string, hasImages: boolean): boolean {
@@ -279,7 +378,7 @@ export function formatQueuedMessageDisplay(rawText: string): QueuedMessageDispla
   const stripped = extractFileAttachmentsBlock(working);
   return {
     text: stripped.text,
-    fileCount: stripped.attachments.length,
+    fileCount: stripped.attachments.length + stripped.pastedTexts.length,
     invocationNames
   };
 }

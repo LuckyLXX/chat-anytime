@@ -11,6 +11,8 @@ export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
 
 import type { CompactionMode, CompactionSettings, EffectiveCompactionSettings } from "./compaction.js";
 export type { CompactionMode, CompactionSettings, EffectiveCompactionSettings } from "./compaction.js";
+import type { EffectivePastedTextFoldSettings, PastedTextFoldSettings } from "./pasted-text.js";
+export type { EffectivePastedTextFoldSettings, PastedTextFoldSettings } from "./pasted-text.js";
 import type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemoryStatus } from "./memory.js";
 export type { MemoryEntry, MemoryKind, MemoryLibrary, MemoryScope, MemorySnapshot, MemorySnapshotEntry, MemoryStatus } from "./memory.js";
 import type { CodexCliSettings, CodexConnectionState, CodexConnectionTestResult } from "./codex.js";
@@ -736,6 +738,8 @@ export interface DesktopSettings {
   shortcuts?: ShortcutsSettings;
   /** 上下文自动压缩策略（见 shared/compaction.ts；缺省沿用 Pi 原生配置）。 */
   compaction?: CompactionSettings;
+  /** 长文本粘贴自动折叠配置（见 shared/pasted-text.ts；缺省默认开启 500 字 / 15 行）。 */
+  pastedTextFold?: PastedTextFoldSettings;
   /** @deprecated（仅迁移期读取）旧版全局工作区；由 lastWorkspace 取代，不再写入。 */
   workspace?: string;
   /** @deprecated（仅迁移期读取）每助手最后使用的工作区；工作区归属以会话 record.workspace 为准，不再写入/参与 UI。 */
@@ -872,7 +876,16 @@ export interface FileAttachment {
   size: number;
 }
 
-export type PromptAttachment = ImageAttachment | FileAttachment;
+export interface TextAttachment {
+  kind: "text";
+  /** 渲染端与发送载荷用来关联行内胶囊与尾部具名正文块的唯一标识。 */
+  id: string;
+  name: string;
+  content: string;
+  size: number;
+}
+
+export type PromptAttachment = ImageAttachment | FileAttachment | TextAttachment;
 
 /**
  * 本机文件 → 聊天附件的一次导入请求（加号对话框、拖拽、Ctrl+V 粘贴、文件树「添加到聊天」共用）。
@@ -3900,7 +3913,7 @@ export type RuntimeCommand =
   | { type: "agent.select"; agentId: string; openSession?: boolean }
   | { type: "agent.save"; agent: AgentProfile }
   | { type: "agent.archive"; agentId: string; archived: boolean }
-  | { type: "settings.save"; settings: Pick<DesktopSettings, "model" | "thinkingLevel" | "accessMode" | "appearance" | "browser" | "computer" | "ssh" | "jev" | "defaultWorkspace" | "shortcuts" | "compaction"> }
+  | { type: "settings.save"; settings: Pick<DesktopSettings, "model" | "thinkingLevel" | "accessMode" | "appearance" | "browser" | "computer" | "ssh" | "jev" | "defaultWorkspace" | "shortcuts" | "compaction" | "pastedTextFold"> }
   /**
    * 渲染端上报的界面主题快照（只在模式/壁纸/色板变化时发，JSON 去重）。主进程不
    * 读它、不落盘（`updateSettings` 的空 diff 分支直接返回），只透传给 utility 的

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   cleanAttachmentDisplayName,
   extractFileAttachmentsBlock,
+  formatPastedTextBlock,
   formatQueuedMessageDisplay,
   IMAGE_ATTACHMENTS_HEADER,
   isImageOnlyQueuePlaceholder,
@@ -9,6 +10,7 @@ import {
   parsePreviewSelectionText,
   stripPiImageHints
 } from "./user-message-display.js";
+import { derivePastedTextTitle, normalizePastedTextFoldSettings, shouldFoldPastedText } from "./pasted-text.js";
 
 describe("user-message-display", () => {
   it("清洗导入附件的 16 位哈希前缀与路径", () => {
@@ -178,5 +180,47 @@ describe("user-message-display", () => {
       fileCount: 1,
       invocationNames: ["review", "/fix"]
     });
+  });
+
+  it("剥离多个尾部粘贴文本块（含多行与代码块）并保持原始顺序", () => {
+    const first = formatPastedTextBlock({ id: "pt-1", name: "需求说明", content: "第一段\n```ts\nconst x = 1;\n```" });
+    const second = formatPastedTextBlock({ id: "pt-2", name: "错误栈", content: "Error: boom\n  at main.ts:12" });
+    const raw = [
+      "请对比 粘贴文本「需求说明」 和 粘贴文本「错误栈」",
+      "",
+      first,
+      "",
+      second,
+      "",
+      "项目文件附件（请使用 read 工具按需读取）：",
+      "- src/app.ts"
+    ].join("\n");
+    const result = extractFileAttachmentsBlock(raw);
+    expect(result.text).toBe("请对比 粘贴文本「需求说明」 和 粘贴文本「错误栈」");
+    expect(result.pastedTexts).toEqual([
+      { kind: "text", id: "pt-1", name: "需求说明", content: "第一段\n```ts\nconst x = 1;\n```" },
+      { kind: "text", id: "pt-2", name: "错误栈", content: "Error: boom\n  at main.ts:12" }
+    ]);
+    expect(result.attachments).toEqual([{ kind: "file", name: "app.ts", relativePath: "src/app.ts" }]);
+    expect(formatQueuedMessageDisplay(raw)).toEqual({
+      text: "请对比 粘贴文本「需求说明」 和 粘贴文本「错误栈」",
+      fileCount: 3,
+      invocationNames: []
+    });
+  });
+
+  it("粘贴长文本折叠阈值判定与配置归一化", () => {
+    expect(shouldFoldPastedText("a".repeat(499), undefined)).toBe(false);
+    expect(shouldFoldPastedText("a".repeat(500), undefined)).toBe(true);
+    expect(shouldFoldPastedText(Array.from({ length: 15 }, (_, i) => `line ${i}`).join("\n"), undefined)).toBe(true);
+    expect(shouldFoldPastedText("a".repeat(2000), { enabled: false })).toBe(false);
+    expect(shouldFoldPastedText("a".repeat(80), { enabled: true, charThreshold: 60 })).toBe(true);
+    expect(normalizePastedTextFoldSettings({ enabled: true, charThreshold: 500, lineThreshold: 15 })).toBeUndefined();
+    expect(normalizePastedTextFoldSettings({ enabled: true, charThreshold: 20, lineThreshold: 999 })).toEqual({
+      enabled: true,
+      charThreshold: 50,
+      lineThreshold: 500
+    });
+    expect(derivePastedTextTitle("# 【支付清分改造方案】\n正文内容", 1)).toBe("支付清分改造方案");
   });
 });
