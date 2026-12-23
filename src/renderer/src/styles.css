@@ -12689,34 +12689,32 @@ html[data-ui-motion="off"] .review-locate-pulse {
   opacity: 1;
 }
 .message-fork-menu {
-  position: absolute;
-  z-index: 50;
-  top: calc(100% + 5px);
-  left: 0;
+  position: fixed;
+  z-index: 1200;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 186px;
+  width: 204px;
   padding: 5px;
   border: 1px solid var(--border-strong);
   border-radius: 10px;
   background: var(--surface);
   box-shadow: var(--shadow-lg);
 }
-.message-user .message-fork-menu {
-  left: auto;
-  right: 0;
-}
 .message-fork-menu-item {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
   gap: 2px;
   width: 100%;
-  padding: 7px 9px;
+  height: auto;
+  padding: 7px 10px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--text);
   font: inherit;
+  line-height: 1.35;
   text-align: left;
   cursor: pointer;
 }
@@ -12730,10 +12728,12 @@ html[data-ui-motion="off"] .review-locate-pulse {
 .message-fork-menu-item strong {
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 .message-fork-menu-item small {
   color: var(--text-muted);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .fork-origin-banner {

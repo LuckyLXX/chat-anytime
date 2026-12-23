@@ -1513,40 +1513,73 @@ function imageNamesForMessage(message: ChatMessage, imagePaths: readonly string[
 // updates that only mutate other bubbles.
 const EMPTY_FORK_CHILDREN: readonly SessionSummary[] = [];
 
-/** 紧贴气泡操作栏的 2 项分叉微菜单（1-A：分屏并排对照 / 切到新分支）。 */
+/** 紧贴气泡操作栏的 2 项分叉微菜单（1-A：分屏并排对照 / 切到新分支），挂到 body 避免被气泡裁切或样式污染。 */
 function ForkMenuButton({
   title,
   ariaLabel,
+  align = "left",
   canSplitFork,
   onSelect
 }: {
   title: string;
   ariaLabel: string;
+  align?: "left" | "right";
   canSplitFork: boolean;
   onSelect(delivery: "split" | "switch"): void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement | null>(null);
+  const [coords, setCoords] = useState<CSSProperties | undefined>(undefined);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent): void => {
-      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === "Escape") setOpen(false);
     };
+    const onViewportChange = (): void => setOpen(false);
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
     };
   }, [open]);
 
+  function toggleMenu(event: React.MouseEvent<HTMLButtonElement>): void {
+    event.stopPropagation();
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = triggerRef.current?.getBoundingClientRect();
+    if (rect) {
+      const menuWidth = 204;
+      const rawLeft = align === "right" ? rect.right - menuWidth : rect.left;
+      const left = Math.max(8, Math.min(rawLeft, window.innerWidth - menuWidth - 8));
+      const openUp = window.innerHeight - rect.bottom < 124 && rect.top >= 124;
+      setCoords(
+        openUp
+          ? { left: `${left}px`, bottom: `${window.innerHeight - rect.top + 6}px` }
+          : { left: `${left}px`, top: `${rect.bottom + 6}px` }
+      );
+    }
+    setOpen(true);
+  }
+
   return (
-    <span className={`message-fork-wrap${open ? " open" : ""}`} ref={wrapRef}>
+    <span className={`message-fork-wrap${open ? " open" : ""}`}>
       <button
+        ref={triggerRef}
         type="button"
         className="message-fork-trigger"
         data-action="fork"
@@ -1554,12 +1587,18 @@ function ForkMenuButton({
         aria-label={ariaLabel}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={(event) => { event.stopPropagation(); setOpen((current) => !current); }}
+        onClick={toggleMenu}
       >
         <GitBranch size={13} />
       </button>
-      {open && (
-        <div className="message-fork-menu" role="menu" aria-label={title}>
+      {open && createPortal(
+        <div
+          ref={menuRef}
+          className="message-fork-menu"
+          style={coords}
+          role="menu"
+          aria-label={title}
+        >
           <button
             type="button"
             role="menuitem"
@@ -1580,7 +1619,8 @@ function ForkMenuButton({
             <strong>切到新分支</strong>
             <small>单窗专注推进新方案</small>
           </button>
-        </div>
+        </div>,
+        document.body
       )}
     </span>
   );
@@ -1874,6 +1914,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
               <ForkMenuButton
                 title="分叉改问"
                 ariaLabel="从此提问前分叉改问"
+                align="right"
                 canSplitFork={canSplitFork}
                 onSelect={(delivery) => onFork(message, turnIndex, delivery)}
               />
@@ -1902,6 +1943,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
             <ForkMenuButton
               title="从此节点分叉"
               ariaLabel="从此回复后创建新分支"
+              align="left"
               canSplitFork={canSplitFork}
               onSelect={(delivery) => onFork(message, turnIndex, delivery)}
             />

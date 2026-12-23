@@ -697,4 +697,51 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     expect(timelines4[0]!.open).toBe(false);
     expect(timelines4[1]!.open).toBe(true);
   });
+
+  it("气泡分叉微菜单通过 Portal 挂载到 document.body，脱离 .message-actions 约束并正常触发回调", () => {
+    const onFork = vi.fn();
+    const message: ChatMessage = {
+      id: "u-fork",
+      uuid: "u-fork",
+      role: "user",
+      timestamp: 3000,
+      blocks: [{ type: "text", text: "测试分叉菜单" }]
+    };
+
+    act(() => {
+      root.render(
+        <MessageView
+          message={message}
+          executions={[]}
+          onOpenArtifact={vi.fn()}
+          onOpenFile={vi.fn()}
+          onOpenDiff={vi.fn()}
+          onHtmlAction={vi.fn()}
+          onCopy={vi.fn()}
+          onEdit={vi.fn()}
+          onRegenerate={vi.fn()}
+          onFork={onFork}
+          canSplitFork
+          turnIndex={1}
+          onShare={vi.fn().mockResolvedValue(undefined)}
+        />
+      );
+    });
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-action="fork"]')!;
+    act(() => trigger.click());
+
+    // 菜单必须挂在 document.body 下，而不是 .message / .message-actions 内
+    expect(container.querySelector(".message-fork-menu")).toBeNull();
+    const menu = document.body.querySelector<HTMLElement>(".message-fork-menu");
+    expect(menu).not.toBeNull();
+    const items = [...menu!.querySelectorAll<HTMLButtonElement>(".message-fork-menu-item")];
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("分屏并排对照");
+    expect(items[1]?.textContent).toContain("切到新分支");
+
+    act(() => items[0]!.click());
+    expect(onFork).toHaveBeenCalledWith(message, 1, "split");
+    expect(document.body.querySelector(".message-fork-menu")).toBeNull();
+  });
 });
