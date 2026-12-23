@@ -269,6 +269,7 @@ export async function summarizeAllSessions(
         messageCount: item.messageCount,
         agentId: scope.agentId,
         ...(item.origin ? { origin: item.origin } : {}),
+        ...(item.fork ? { fork: item.fork } : {}),
         pinned: isSessionPinned(pinnedPaths, item.path) || undefined,
         archived: isSessionArchived(archivedPaths, item.path) || undefined,
         ...(missing ? { workspaceMissing: true } : {})

@@ -68,6 +68,7 @@ import type {
   BrowserElementPick,
   AgentProfile,
   BuiltinToolName,
+  ChatMessage,
   ModelOption,
   MemoryEntry,
   PersonalModeSettings,
@@ -79,6 +80,7 @@ import type {
   RecentWorkspace,
   ResourceCatalog,
   RuntimeCommand,
+  SessionForkInfo,
   SessionSummary,
   SessionSearchHit,
   SshHostSummary,
@@ -158,7 +160,8 @@ import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFr
 import { workAreaPreviewClasses } from "./lib/preview-layout";
 import { nextActivePreviewTabId } from "./lib/preview-tabs";
 import { isAutomationSessionSummary, isPersonalSessionSummary } from "../../shared/session-origin";
-import { groupSessionsByWorkspace, workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
+import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
+import { requestSessionFork, waitAndPrefillForkMessage } from "./lib/session-fork-client";
 import { pickTopicAgentId } from "./lib/topic-agent";
 import { archivedSessionCount, personalArchivedSessionCount, personalSessionsForView, selectSessionPaths, selectedPathsInView, sessionsForView, toggleSessionSelection, type SessionSelection, type SessionView } from "./lib/session-view";
 import { collectRunningSessions, hasRunningSession } from "./lib/running-sessions";
@@ -3320,10 +3323,112 @@ export function App(): ReactNode {
     }
   }, [openDiffPreview]);
 
+  const canSplitFork = !personalModeActive && (!splitTree || countLeaves(splitTree) < MAX_SPLIT_PANES);
+
+  const handleForkMessage = useCallback((input: {
+    sourceSessionId: string;
+    message: ChatMessage;
+    turnIndex: number;
+    delivery: "split" | "switch";
+  }): void => {
+    const requestId = `fork-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const plainText = input.message.blocks
+      .filter((block): block is Extract<ChatMessage["blocks"][number], { type: "text" }> => block.type === "text")
+      .map((block) => block.text)
+      .join("")
+      .trim();
+    const wantSplit = input.delivery === "split" && !personalModeActive && (!splitTree || countLeaves(splitTree) < MAX_SPLIT_PANES);
+    void (async () => {
+      try {
+        const result = await requestSessionFork({
+          sessionId: input.sourceSessionId,
+          targetRole: input.message.role === "user" ? "user" : "assistant",
+          ...(input.message.timestamp !== undefined ? { timestamp: input.message.timestamp } : {}),
+          ...(plainText ? { text: plainText } : {}),
+          ...(input.message.invocations?.length ? { invocations: input.message.invocations } : {}),
+          turnIndex: input.turnIndex,
+          activate: !wantSplit,
+          requestId,
+          send: (command) => window.piDesktop.send(command),
+          subscribe: (listener) => window.piDesktop.onRuntimeMessage(listener)
+        });
+        const wsKey = workspaceKey(result.workspace);
+        if (wsKey) {
+          setMountedWorkspaceGroups((current) => current[wsKey] ? current : { ...current, [wsKey]: true });
+          setExpandedWorkspaceGroups((current) => ({ ...current, [wsKey]: true }));
+        }
+        if (wantSplit) {
+          protectSplitPane(result.sessionId);
+          setSplitState((current) => ({
+            tree: balancedAddPane(current.tree, input.sourceSessionId, result.sessionId),
+            focusedPane: result.sessionId
+          }));
+          await window.piDesktop.send({
+            type: "session.open",
+            path: result.path,
+            workspace: result.workspace,
+            agentId: result.agentId
+          });
+        } else {
+          if (splitTree) {
+            protectSplitPane(result.sessionId);
+            setSplitState((current) => current.tree
+              ? { tree: replaceLeaf(current.tree, input.sourceSessionId, { kind: "leaf", sessionId: result.sessionId }), focusedPane: result.sessionId }
+              : current);
+          }
+          if (personalModeActive) {
+            savePersonalSettingsRef.current({ ...(personalSettings ?? { enabled: false }), enabled: false });
+          }
+        }
+        if (input.message.role === "user") {
+          void waitAndPrefillForkMessage({
+            sessionId: result.sessionId,
+            message: input.message,
+            getComposer: (id) => composerBridge.current.get(id)
+          });
+        }
+      } catch (error) {
+        setMessageActionError(error instanceof Error ? error.message : "分叉会话失败");
+      }
+    })();
+  }, [personalModeActive, personalSettings, splitTree]);
+
+  const handleOpenForkParent = useCallback((fork: SessionForkInfo, delivery: "switch" | "split"): void => {
+    const parentKey = fork.parentSessionPath.trim().replaceAll("\\", "/").toLowerCase();
+    const matched = sessionSummaries.find((item) => (
+      item.id === fork.parentSessionId || item.path.trim().replaceAll("\\", "/").toLowerCase() === parentKey
+    ));
+    const target: SessionSummary = matched ?? {
+      id: fork.parentSessionId,
+      path: fork.parentSessionPath,
+      workspace: activeWorkspace ?? "",
+      agentId: activeAgentId,
+      title: fork.parentTitle ?? "母会话",
+      modifiedAt: fork.forkedAt,
+      messageCount: 0
+    };
+    if (delivery === "split" && !personalModeActive) {
+      addSplitPane(target);
+      return;
+    }
+    void openSessionRef.current(target.path, target.workspace, target.id, target.agentId);
+  }, [activeAgentId, activeWorkspace, personalModeActive, sessionSummaries]);
+
+  const handleOpenForkChild = useCallback((child: SessionSummary, delivery: "split" | "switch"): void => {
+    if (delivery === "split" && !personalModeActive) {
+      addSplitPane(child);
+      return;
+    }
+    void openSessionRef.current(child.path, child.workspace, child.id, child.agentId);
+  }, [personalModeActive]);
+
   /** 分屏格子的渲染器：头部信息来自会话列表摘要，交互回调全部绑定本格 sessionId。 */
   const renderSplitLeaf = useCallback((leafSessionId: string): ReactNode => {
     const summary = sessionSummaries.find((item) => item.id === leafSessionId);
     const { onFocus, onClose, onToggleMaximize, onNewSession, onRollback } = getPaneCallbacks(leafSessionId);
+    const isSplitWithParent = Boolean(
+      summary?.fork && splitTree && leafIds(splitTree).includes(summary.fork.parentSessionId)
+    );
     return (
       <div className="split-pane" key={leafSessionId} data-pane-active={leafSessionId === focusedPaneId || undefined}>
         <ConversationPane
@@ -3351,10 +3456,15 @@ export function App(): ReactNode {
           onOpenTranscript={openDelegationPreview}
           onActionError={setActionError}
           onRollback={onRollback}
+          onForkMessage={handleForkMessage}
+          canSplitFork={canSplitFork}
+          isSplitWithParent={isSplitWithParent}
+          onOpenForkParent={handleOpenForkParent}
+          onOpenForkChild={handleOpenForkChild}
         />
       </div>
     );
-  }, [sessionSummaries, focusedPaneId, maximizedPaneId, openArtifactPreview, openFilePreview, openDiffPreview, openPlanPreview, openMemoryTopic, openContextCenter, registerComposerApi, draftStore, setActionError, getPaneCallbacks]);
+  }, [sessionSummaries, splitTree, focusedPaneId, maximizedPaneId, openArtifactPreview, openFilePreview, openDiffPreview, openPlanPreview, openMemoryTopic, openContextCenter, registerComposerApi, draftStore, setActionError, getPaneCallbacks, handleForkMessage, canSplitFork, handleOpenForkParent, handleOpenForkChild]);
 
   /** 分隔条拖动：按 split 节点路径更新比例（夹取在 SplitDivider 内完成）。 */
   const handleSplitRatioChange = useCallback((path: readonly number[], ratio: number): void => {
@@ -3539,6 +3649,7 @@ export function App(): ReactNode {
       { label: item.pinned ? "取消置顶" : "置顶", onClick: () => { void window.piDesktop.send({ type: "session.pin", path: item.path, pinned: !item.pinned }); } },
       { label: "归档", onClick: () => void setSessionsArchived([item.path], true) },
       { label: inPane ? "已分屏，切换到该格" : "分屏", disabled: !inPane && splitDisabled, onClick: () => addSplitPane(item) },
+      ...(item.fork ? [{ label: "与母会话分屏对照", disabled: splitDisabled, onClick: () => handleOpenForkParent(item.fork!, "split") }] : []),
       { label: "删除会话", danger: true, onClick: () => setDeleteSession({ paths: [item.path], title: item.title, mode: "single" }) }
     ];
   }
@@ -3938,16 +4049,20 @@ export function App(): ReactNode {
                       ? <div className="session-workspace-empty">{groupMissing ? "工作区目录不存在" : sessionView === "archived" ? "本工作区暂无归档话题" : "暂无话题，点击右上角新建"}</div>
                       : !mountedWorkspaceGroups[group.key] && collapsed
                         ? null
-                        : group.sessions.map((item) => {
+                        : orderWorkspaceSessionsTree(group.sessions).map(({ session: item, depth }) => {
                         const inPane = splitTree ? leafIds(splitTree).includes(item.id) : false;
                         const rowActive = item.id === activeSessionId || inPane;
                         const rowSelected = sessionMultiSelect && Boolean(selectedSessionPaths[item.path]);
                         const agentName = agentNames[item.agentId] ?? "已归档助手";
+                        const forkTitle = item.fork
+                          ? `（分支自「${item.fork.parentTitle || "母会话"}」${item.fork.fromTurnIndex ? ` · 第 ${item.fork.fromTurnIndex} 轮` : ""}）`
+                          : "";
+                        const rowClass = `${rowActive ? "active" : ""}${rowSelected ? " selected" : ""}${depth > 0 ? " session-item-branch" : ""}${depth >= 2 ? " session-item-branch-deep" : ""}`.trim();
                         return <button
-                          className={`${rowActive ? "active" : ""}${rowSelected ? " selected" : ""}`}
+                          className={rowClass}
                           type="button"
                           key={item.path}
-                          title={sessionMultiSelect ? (rowSelected ? `取消选择：${item.title}` : `选择：${item.title}`) : `${item.title} · ${agentName}`}
+                          title={sessionMultiSelect ? (rowSelected ? `取消选择：${item.title}` : `选择：${item.title}`) : `${item.title} · ${agentName}${forkTitle}`}
                           data-row-kind="session"
                           data-row-active={rowActive || undefined}
                           onClick={() => {
@@ -3960,7 +4075,7 @@ export function App(): ReactNode {
                             setContextMenu({ x: event.clientX, y: event.clientY, items: sessionContextItems(item) });
                           }}
                         >
-                          {openingSession && sameSessionPath(openingSession.path, item.path) ? <LoaderCircle size={14} className="spinning" /> : sessionMultiSelect ? (rowSelected ? <CheckCircle2 size={14} /> : <Circle size={14} />) : <MessageCircle size={14} />}
+                          {openingSession && sameSessionPath(openingSession.path, item.path) ? <LoaderCircle size={14} className="spinning" /> : sessionMultiSelect ? (rowSelected ? <CheckCircle2 size={14} /> : <Circle size={14} />) : item.fork ? <GitBranch size={14} className="session-branch-icon" /> : <MessageCircle size={14} />}
                           <span>
                             <span className="session-item-heading"><strong>{item.title}</strong><span className="session-agent-badge" title={`助手：${agentName}`}>{agentName}</span></span>
                             <small>{new Date(item.modifiedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</small>
@@ -4812,6 +4927,10 @@ export function App(): ReactNode {
                   onOpenTranscript={openDelegationPreview}
                   onActionError={setActionError}
                   onRollback={mainPaneRollback}
+                  onForkMessage={handleForkMessage}
+                  canSplitFork={false}
+                  onOpenForkParent={handleOpenForkParent}
+                  onOpenForkChild={handleOpenForkChild}
                   renderPersonalHome={isViewingPersonalMain ? renderPersonalDigestHome : undefined}
                 />
               </div>
@@ -4881,6 +5000,11 @@ export function App(): ReactNode {
               onOpenTranscript={openDelegationPreview}
               onActionError={setActionError}
               onRollback={mainPaneRollback}
+              onForkMessage={handleForkMessage}
+              canSplitFork={canSplitFork}
+              isSplitWithParent={false}
+              onOpenForkParent={handleOpenForkParent}
+              onOpenForkChild={handleOpenForkChild}
               emptyTopBanner={engineeringEmptyTopBanner}
               renderLanding={landingGallery}
             />

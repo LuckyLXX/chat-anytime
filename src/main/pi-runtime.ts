@@ -203,6 +203,7 @@ import { listSessionScopes, pickRecentSession, resolveSessionOwner, summarizeAll
 import { displaySessionTitle } from "./session-title-display.js";
 import { createWorkspaceResources } from "./workspace-resources.js";
 import { loadSessionIndex, readSessionHeaderLine, saveSessionIndex, seedSessionSummary, summarizeLiveSession, type CachedSessionSummary, type SessionEntrySource, type SessionHeaderLine } from "./session-summary-cache.js";
+import { buildForkedSessionFile, resolveForkLeafEntryId, writeForkedSessionFile } from "./session-fork.js";
 import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, isAutomationSessionSummary, isPersonalSessionSummary } from "../shared/session-origin.js";
 import { IM_DEFAULT_APPROVAL_TIMEOUT_MS } from "../shared/im.js";
 import {
@@ -7499,16 +7500,23 @@ async function performSessionsRefresh(agentIds?: readonly string[]): Promise<voi
     : [];
   currentSessions = sortSessionSummaries([...kept, ...items]);
   sessionsLoaded = true;
-  const liveSeeds: LiveSessionSeed[] = [...liveSessions.values()].map((record) => ({
-    sessionId: record.session.sessionId,
-    path: record.session.sessionManager.getSessionFile(),
-    workspace: record.workspace,
-    agentId: record.agent.id,
-    activatedAt: record.activatedAt,
-    title: record.session.sessionManager.getSessionName(),
-    ...(record.origin ? { origin: record.origin } : {}),
-    runStatus: record.runStatus
-  }));
+  const liveForkById = new Map(
+    liveSummaries.flatMap((summary) => summary.fork ? [[summary.id, summary.fork] as const] : [])
+  );
+  const liveSeeds: LiveSessionSeed[] = [...liveSessions.values()].map((record) => {
+    const fork = liveForkById.get(record.session.sessionId);
+    return {
+      sessionId: record.session.sessionId,
+      path: record.session.sessionManager.getSessionFile(),
+      workspace: record.workspace,
+      agentId: record.agent.id,
+      activatedAt: record.activatedAt,
+      title: record.session.sessionManager.getSessionName(),
+      ...(record.origin ? { origin: record.origin } : {}),
+      ...(fork ? { fork } : {}),
+      runStatus: record.runStatus
+    };
+  });
   // 会话文件直到首条 assistant 消息才落盘（Pi _persist 的 hasAssistant 门槛），
   // 新建的空会话只存在于 liveSessions——全量重建若不回填，会把刚建的新话题
   // 从侧边栏抹掉。现在列表跨助手，回填不再按 listAgentId 过滤。
@@ -10237,6 +10245,74 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         emitPaneStateFor(record);
         scheduleSessionsRefresh();
       });
+      break;
+    }
+    case "session.fork": {
+      try {
+        const record = resolveTargetRecord(command.sessionId);
+        if (!record) throw new Error("找不到要分叉的会话");
+        if (runActive(record)) {
+          throw new Error(record.busy ? "当前话题正在执行，请等待完成或停止后再分叉" : "上一回合仍在收尾，请稍候再分叉");
+        }
+        const sourceSessionId = record.session.sessionId;
+        const sourceSessionPath = record.session.sessionManager.getSessionFile();
+        if (!sourceSessionPath) throw new Error("当前会话尚未保存，无法分叉");
+        const targetAgent = record.personalMode || record.agent.archived ? activeAgent() : record.agent;
+        if (!targetAgent || targetAgent.archived) throw new Error("目标助手不存在或已归档");
+        const sessionDir = agentWorkspaceSessionDir(getAgentDir(), targetAgent.id, record.workspace);
+        const branch = record.session.sessionManager.getBranch();
+        const entries = record.session.sessionManager.getEntries();
+        const leafId = resolveForkLeafEntryId(branch, {
+          targetRole: command.targetRole,
+          ...(command.timestamp !== undefined ? { timestamp: command.timestamp } : {}),
+          ...(command.text !== undefined ? { text: command.text } : {})
+        });
+        const parentSummary = currentSessions.find((item) => item.id === sourceSessionId);
+        const parentTitle = record.session.sessionManager.getSessionName() ?? parentSummary?.title;
+        const built = buildForkedSessionFile({
+          entries,
+          branch,
+          leafId,
+          sourceSessionId,
+          sourceSessionPath,
+          sourceCwd: record.workspace,
+          ...(parentTitle ? { parentTitle } : {}),
+          ...(command.turnIndex !== undefined ? { fromTurnIndex: command.turnIndex } : {}),
+          mode: command.targetRole === "user" ? "before-user" : "after-assistant",
+          ...(command.title ? { title: command.title } : {})
+        });
+        const forkPath = writeForkedSessionFile(sessionDir, built);
+        const forkManager = SessionManager.open(forkPath, sessionDir, record.workspace);
+        const skipActivate = command.activate === false;
+        await createSession(forkManager, {
+          agentOverride: targetAgent,
+          workspaceOverride: record.workspace,
+          skipActivate,
+          noGenerationGuard: skipActivate,
+          inheritComputerMode: record.computerMode.enabled === true,
+          inheritTeamMode: record.teamMode.enabled === true
+        });
+        await refreshSessions([targetAgent.id]);
+        emitState();
+        if (command.requestId) {
+          post({
+            type: "session.fork-result",
+            requestId: command.requestId,
+            ok: true,
+            sessionId: built.sessionId,
+            path: forkPath,
+            workspace: record.workspace,
+            agentId: targetAgent.id,
+            fork: built.fork
+          });
+        }
+      } catch (error) {
+        if (command.requestId) {
+          post({ type: "session.fork-result", requestId: command.requestId, ok: false, error: errorText(error) });
+          break;
+        }
+        throw error;
+      }
       break;
     }
     case "session.abort": {

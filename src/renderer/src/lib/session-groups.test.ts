@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../../../shared/protocol";
-import { groupSessionsByWorkspace, workspaceDisplayLabel } from "./session-groups";
+import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, workspaceDisplayLabel } from "./session-groups";
 
 function session(overrides: Partial<SessionSummary> & Pick<SessionSummary, "id" | "path" | "workspace" | "title">): SessionSummary {
   return {
@@ -183,5 +183,81 @@ describe("workspaceDisplayLabel", () => {
 
   it("falls back to a basename when allPaths is omitted", () => {
     expect(workspaceDisplayLabel("C:/Projects/PiDesktop")).toBe("PiDesktop");
+  });
+});
+
+describe("orderWorkspaceSessionsTree", () => {
+  it("groups child branches directly under their parent and floats the family by newest activity", () => {
+    const rows = orderWorkspaceSessionsTree([
+      session({ id: "other", path: "other.jsonl", workspace: "C:/P", title: "独立话题", modifiedAt: 200 }),
+      session({ id: "parent", path: "parent.jsonl", workspace: "C:/P", title: "母会话", modifiedAt: 100 }),
+      session({
+        id: "child-1",
+        path: "child-1.jsonl",
+        workspace: "C:/P",
+        title: "分支 1",
+        modifiedAt: 300,
+        fork: { parentSessionId: "parent", parentSessionPath: "parent.jsonl", mode: "after-assistant", forkedAt: 300 }
+      }),
+      session({
+        id: "grandchild",
+        path: "grandchild.jsonl",
+        workspace: "C:/P",
+        title: "孙分支",
+        modifiedAt: 350,
+        fork: { parentSessionId: "child-1", parentSessionPath: "child-1.jsonl", mode: "after-assistant", forkedAt: 350 }
+      }),
+      session({
+        id: "great-grandchild",
+        path: "ggc.jsonl",
+        workspace: "C:/P",
+        title: "曾孙分支",
+        modifiedAt: 360,
+        fork: { parentSessionId: "grandchild", parentSessionPath: "grandchild.jsonl", mode: "after-assistant", forkedAt: 360 }
+      })
+    ]);
+
+    expect(rows.map((r) => [r.session.id, r.depth])).toEqual([
+      ["parent", 0],
+      ["child-1", 1],
+      ["grandchild", 2],
+      ["great-grandchild", 2],
+      ["other", 0]
+    ]);
+  });
+
+  it("keeps orphan branches at depth 0 and guards against cycles", () => {
+    const rows = orderWorkspaceSessionsTree([
+      session({
+        id: "orphan",
+        path: "orphan.jsonl",
+        workspace: "C:/P",
+        title: "孤儿分支",
+        modifiedAt: 50,
+        fork: { parentSessionId: "deleted-parent", parentSessionPath: "deleted.jsonl", mode: "after-assistant", forkedAt: 50 }
+      }),
+      session({
+        id: "cyc-a",
+        path: "a.jsonl",
+        workspace: "C:/P",
+        title: "环 A",
+        modifiedAt: 40,
+        fork: { parentSessionId: "cyc-b", parentSessionPath: "b.jsonl", mode: "after-assistant", forkedAt: 40 }
+      }),
+      session({
+        id: "cyc-b",
+        path: "b.jsonl",
+        workspace: "C:/P",
+        title: "环 B",
+        modifiedAt: 30,
+        fork: { parentSessionId: "cyc-a", parentSessionPath: "a.jsonl", mode: "after-assistant", forkedAt: 30 }
+      })
+    ]);
+
+    expect(rows.map((r) => [r.session.id, r.depth])).toEqual([
+      ["orphan", 0],
+      ["cyc-a", 0],
+      ["cyc-b", 0]
+    ]);
   });
 });

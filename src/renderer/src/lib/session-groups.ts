@@ -52,6 +52,121 @@ export function workspaceDisplayLabel(path: string, allPaths: readonly string[] 
  * 搜索命中范围：话题标题、工作区路径、以及调用方解析好的助手名（避免把
  * agentName 塞进每轮 IPC 的 SessionSummary）。
  */
+export interface SessionTreeRow {
+  session: SessionSummary;
+  depth: 0 | 1 | 2;
+}
+
+function normalizeForkPathKey(path: string): string {
+  return path.trim().replaceAll("\\", "/").toLowerCase();
+}
+
+/**
+ * 同工作区话题列表的家族树排序（3-B 轻缩进树）：
+ * - 仅在传入的同工作区 `sessions` 内部按 `fork.parentSessionId` / 归一化 `fork.parentSessionPath`
+ *   建立父子关系（防环，缩进深度封顶 2 级）；
+ * - 母会话不在当前列表（已删/已归档/搜索未命中）时，子分支自然回到 `depth: 0`；
+ * - 根级保持置顶优先，非置顶根组按整棵家族树的最新 `modifiedAt` 降序（新建分支会连同母会话上浮）；
+ * - 同一母会话下的子分支按 `modifiedAt` 降序。
+ */
+export function orderWorkspaceSessionsTree(sessions: readonly SessionSummary[]): SessionTreeRow[] {
+  if (sessions.length <= 1) {
+    return sessions.map((session) => ({ session, depth: 0 }));
+  }
+
+  const byId = new Map<string, SessionSummary>();
+  const byPath = new Map<string, SessionSummary>();
+  for (const session of sessions) {
+    if (!byId.has(session.id)) byId.set(session.id, session);
+    byPath.set(normalizeForkPathKey(session.path), session);
+  }
+
+  const findParent = (item: SessionSummary): SessionSummary | undefined => {
+    const fork = item.fork;
+    if (!fork) return undefined;
+    const parent = byId.get(fork.parentSessionId) ?? byPath.get(normalizeForkPathKey(fork.parentSessionPath));
+    if (!parent || parent.path === item.path) return undefined;
+    return parent;
+  };
+
+  // 防环检查：沿父链向上走，若回到自身则断开父关系回退根级。
+  const parentPathByChildPath = new Map<string, string>();
+  const childrenByParentPath = new Map<string, SessionSummary[]>();
+  const roots: SessionSummary[] = [];
+
+  for (const item of sessions) {
+    const candidate = findParent(item);
+    if (!candidate) {
+      roots.push(item);
+      continue;
+    }
+    let cycle = false;
+    const seen = new Set<string>([item.path]);
+    let cursor: SessionSummary | undefined = candidate;
+    while (cursor) {
+      if (seen.has(cursor.path)) {
+        cycle = true;
+        break;
+      }
+      seen.add(cursor.path);
+      cursor = findParent(cursor);
+    }
+    if (cycle) {
+      roots.push(item);
+      continue;
+    }
+    parentPathByChildPath.set(item.path, candidate.path);
+    const list = childrenByParentPath.get(candidate.path) ?? [];
+    list.push(item);
+    childrenByParentPath.set(candidate.path, list);
+  }
+
+  const latestCache = new Map<string, number>();
+  const familyLatest = (item: SessionSummary): number => {
+    const cached = latestCache.get(item.path);
+    if (cached !== undefined) return cached;
+    let latest = item.modifiedAt;
+    for (const child of childrenByParentPath.get(item.path) ?? []) {
+      const childLatest = familyLatest(child);
+      if (childLatest > latest) latest = childLatest;
+    }
+    latestCache.set(item.path, latest);
+    return latest;
+  };
+
+  const hasPinnedInFamily = (item: SessionSummary): boolean => {
+    if (item.pinned) return true;
+    return (childrenByParentPath.get(item.path) ?? []).some(hasPinnedInFamily);
+  };
+
+  roots.sort((left, right) => {
+    const pinDiff = Number(hasPinnedInFamily(right)) - Number(hasPinnedInFamily(left));
+    if (pinDiff !== 0) return pinDiff;
+    return familyLatest(right) - familyLatest(left);
+  });
+
+  const rows: SessionTreeRow[] = [];
+  const emitted = new Set<string>();
+  const visit = (item: SessionSummary, depth: number): void => {
+    if (emitted.has(item.path)) return;
+    emitted.add(item.path);
+    rows.push({ session: item, depth: (depth >= 2 ? 2 : depth) as 0 | 1 | 2 });
+    const children = [...(childrenByParentPath.get(item.path) ?? [])].sort(
+      (left, right) => (Number(right.pinned ?? false) - Number(left.pinned ?? false)) || familyLatest(right) - familyLatest(left)
+    );
+    for (const child of children) {
+      visit(child, depth + 1);
+    }
+  };
+
+  for (const root of roots) visit(root, 0);
+  // 兜底：若存在未归入根列表的条目（理论不会发生），保持不丢失。
+  for (const item of sessions) {
+    if (!emitted.has(item.path)) visit(item, 0);
+  }
+  return rows;
+}
+
 export function groupSessionsByWorkspace(
   sessions: readonly SessionSummary[],
   query = "",

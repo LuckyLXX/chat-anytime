@@ -1,4 +1,4 @@
-import type { SessionOrigin, SessionSummary } from "./protocol.js";
+import type { SessionForkInfo, SessionOrigin, SessionSummary } from "./protocol.js";
 import { PERSONAL_BUILTIN_AGENT_ID } from "./personal.js";
 
 /**
@@ -15,6 +15,9 @@ import { PERSONAL_BUILTIN_AGENT_ID } from "./personal.js";
  * 自动化与 IM 两种 kind，新代码请用 {@link SESSION_ORIGIN_CUSTOM_TYPE}。
  */
 export const SESSION_ORIGIN_CUSTOM_TYPE = "pidesktop.session.origin";
+
+/** Pi custom entry 类型名：记录节点分叉的溯源信息（不参与 LLM 上下文）。 */
+export const SESSION_FORK_CUSTOM_TYPE = "pidesktop.session.fork";
 
 /** @deprecated 旧名（保留以免改动既有调用点）；新代码用 SESSION_ORIGIN_CUSTOM_TYPE。 */
 export const AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE = SESSION_ORIGIN_CUSTOM_TYPE;
@@ -56,6 +59,31 @@ export function normalizeSessionOrigin(value: unknown): SessionOrigin | undefine
     taskId,
     ...(taskName ? { taskName } : {}),
     ...(runId ? { runId } : {})
+  };
+}
+
+/** 净化一条 custom entry 的分叉溯源 data；坏数据返回 undefined，不影响会话列表。 */
+export function normalizeSessionForkInfo(value: unknown): SessionForkInfo | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const parentSessionId = nonEmptyString(record.parentSessionId);
+  const parentSessionPath = nonEmptyString(record.parentSessionPath);
+  const mode = record.mode;
+  const forkedAt = record.forkedAt;
+  if (!parentSessionId || !parentSessionPath) return undefined;
+  if (mode !== "after-assistant" && mode !== "before-user") return undefined;
+  if (typeof forkedAt !== "number" || !Number.isFinite(forkedAt)) return undefined;
+  const parentTitle = nonEmptyString(record.parentTitle);
+  const fromTurnIndex = typeof record.fromTurnIndex === "number" && Number.isInteger(record.fromTurnIndex) && record.fromTurnIndex >= 1
+    ? record.fromTurnIndex
+    : undefined;
+  return {
+    parentSessionId,
+    parentSessionPath,
+    ...(parentTitle ? { parentTitle } : {}),
+    ...(fromTurnIndex !== undefined ? { fromTurnIndex } : {}),
+    mode,
+    forkedAt
   };
 }
 

@@ -1211,6 +1211,48 @@ export function createDemoApi(): DesktopApi {
         case "session.cancel-new":
           // 演示环境同步创建话题，收到取消时不删除已经创建的会话。
           break;
+        case "session.fork": {
+          const source = demoSnapshot.sessions.find((item) => item.id === (command.sessionId ?? demoSnapshot.sessionId));
+          const workspace = source?.workspace ?? demoSnapshot.workspace ?? demoDefaultPath();
+          const agentId = source?.agentId ?? demoSnapshot.agentId;
+          const now = Date.now();
+          const sessionId = command.requestId ? `fork-demo-${command.requestId}` : `fork-demo-${now}`;
+          const path = `${sessionId}.jsonl`;
+          const fork = {
+            parentSessionId: source?.id ?? demoSnapshot.sessionId ?? "demo",
+            parentSessionPath: source?.path ?? "demo.jsonl",
+            ...(source?.title ? { parentTitle: source.title } : {}),
+            ...(command.turnIndex !== undefined ? { fromTurnIndex: command.turnIndex } : {}),
+            mode: (command.targetRole === "user" ? "before-user" : "after-assistant") as "before-user" | "after-assistant",
+            forkedAt: now
+          };
+          const summary: RuntimeSnapshot["sessions"][number] = {
+            id: sessionId,
+            path,
+            workspace,
+            agentId,
+            title: command.title ?? `${source?.title ?? "会话"} · ${command.turnIndex ? `第 ${command.turnIndex} 轮` : ""}分支`,
+            modifiedAt: now,
+            messageCount: demoSnapshot.messages.length,
+            fork
+          };
+          updateSnapshot({
+            sessions: [summary, ...demoSnapshot.sessions.filter((item) => item.id !== sessionId)]
+          });
+          if (command.requestId) {
+            emit({
+              type: "session.fork-result",
+              requestId: command.requestId,
+              ok: true,
+              sessionId,
+              path,
+              workspace,
+              agentId,
+              fork
+            });
+          }
+          break;
+        }
         case "session.open": {
           const workspace = command.workspace ?? demoSnapshot.workspace ?? demoDefaultPath();
           const summary = demoSnapshot.sessions.find((item) => item.path === command.path || item.id === demoSessionId(command.path));

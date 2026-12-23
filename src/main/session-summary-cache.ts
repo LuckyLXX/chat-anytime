@@ -2,8 +2,13 @@ import { closeSync, openSync, readFileSync, readSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { SessionManager, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import type { SessionOrigin } from "../shared/protocol.js";
-import { AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE, normalizeSessionOrigin } from "../shared/session-origin.js";
+import type { SessionForkInfo, SessionOrigin } from "../shared/protocol.js";
+import {
+  AUTOMATION_SESSION_ORIGIN_CUSTOM_TYPE,
+  normalizeSessionForkInfo,
+  normalizeSessionOrigin,
+  SESSION_FORK_CUSTOM_TYPE
+} from "../shared/session-origin.js";
 import { writeTextAtomic } from "./settings-store.js";
 
 /**
@@ -48,6 +53,8 @@ export interface SessionFileSummary {
   name?: string;
   /** 自动化后台运行的来源标记（custom entry 投影）；旧会话可能没有。 */
   origin?: SessionOrigin;
+  /** 分支溯源元数据（custom entry 投影）；普通会话缺省。 */
+  fork?: SessionForkInfo;
   created: Date;
   modified: Date;
   messageCount: number;
@@ -194,6 +201,7 @@ export function summarizeEntries(
 ): Omit<SessionFileSummary, "path" | "id" | "cwd"> {
   let name: string | undefined;
   let origin: SessionOrigin | undefined;
+  let fork: SessionForkInfo | undefined;
   let messageCount = 0;
   let lastActivity: number | undefined;
   let firstMessage = "";
@@ -208,6 +216,11 @@ export function summarizeEntries(
       // 恶意/损坏的 data 不能让整条摘要失败：能解析就覆盖，不能解析就沿用上一条。
       const parsed = normalizeSessionOrigin(entry.data);
       if (parsed) origin = parsed;
+      continue;
+    }
+    if (entry.type === "custom" && entry.customType === SESSION_FORK_CUSTOM_TYPE) {
+      const parsed = normalizeSessionForkInfo(entry.data);
+      if (parsed) fork = parsed;
       continue;
     }
     if (entry.type !== "message") continue;
@@ -231,6 +244,7 @@ export function summarizeEntries(
   return {
     ...(name !== undefined ? { name } : {}),
     ...(origin !== undefined ? { origin } : {}),
+    ...(fork !== undefined ? { fork } : {}),
     // 与 Pi 的 `new Date(header.timestamp)` 同口径：头部时间戳缺失/非法 → Invalid Date。
     created: new Date(headerTime),
     modified,
@@ -455,6 +469,7 @@ interface SerializedSessionSummary {
   cwd: string;
   name?: string;
   origin?: SessionOrigin;
+  fork?: SessionForkInfo;
   created: string;
   modified: string;
   messageCount: number;
@@ -480,6 +495,7 @@ function serializeSummary(summary: SessionFileSummary): SerializedSessionSummary
     cwd: summary.cwd,
     ...(summary.name === undefined ? {} : { name: summary.name }),
     ...(summary.origin === undefined ? {} : { origin: summary.origin }),
+    ...(summary.fork === undefined ? {} : { fork: summary.fork }),
     created: safeIsoString(summary.created),
     modified: safeIsoString(summary.modified),
     messageCount: summary.messageCount,
@@ -499,12 +515,14 @@ function reviveSummary(value: unknown): SessionFileSummary | null | undefined {
   const modifiedDate = new Date(modified);
   if (Number.isNaN(createdDate.getTime()) || Number.isNaN(modifiedDate.getTime())) return undefined;
   const origin = normalizeSessionOrigin(value.origin);
+  const fork = normalizeSessionForkInfo(value.fork);
   return {
     path,
     id,
     cwd,
     ...(typeof name === "string" ? { name } : {}),
     ...(origin ? { origin } : {}),
+    ...(fork ? { fork } : {}),
     created: createdDate,
     modified: modifiedDate,
     messageCount,

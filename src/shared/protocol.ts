@@ -2409,6 +2409,17 @@ export type SessionOrigin =
     kind: "personal";
   };
 
+export type SessionForkMode = "after-assistant" | "before-user";
+
+export interface SessionForkInfo {
+  parentSessionId: string;
+  parentSessionPath: string;
+  parentTitle?: string;
+  fromTurnIndex?: number;
+  mode: SessionForkMode;
+  forkedAt: number;
+}
+
 export interface SessionSummary {
   id: string;
   path: string;
@@ -2417,6 +2428,8 @@ export interface SessionSummary {
   agentId: string;
   /** 会话来源（自动化后台运行）；缺省 = 用户主动创建的普通会话。 */
   origin?: SessionOrigin;
+  /** 分支溯源元数据（从另一条会话的任意节点非破坏性分叉创建）。 */
+  fork?: SessionForkInfo;
   /** 仅当会话所属工作区目录不存在/不是目录时提供（列表显示「目录不存在」）。 */
   workspaceMissing?: boolean;
   title: string;
@@ -3931,6 +3944,8 @@ export type RuntimeCommand =
    */
   | { type: "session.invoke"; invocations: SlashInvocation[]; text: string; attachments?: PromptAttachment[]; sessionId?: string }
   | { type: "session.regenerate"; text: string; timestamp?: number; invocations?: SlashInvocation[]; attachments?: PromptAttachment[]; sessionId?: string }
+  /** 非破坏性节点分叉：从指定 user 之前或 assistant 之后复制生成新会话文件，母会话原封不动。 */
+  | { type: "session.fork"; sessionId?: string; targetRole: "user" | "assistant"; timestamp?: number; text?: string; invocations?: SlashInvocation[]; turnIndex?: number; title?: string; activate?: boolean; requestId?: string }
   | { type: "session.compact"; instructions?: string; sessionId?: string }
   | { type: "session.planMode"; enabled: boolean; sessionId?: string }
   | { type: "session.computerMode"; enabled: boolean; sessionId?: string }
@@ -4325,6 +4340,9 @@ export type RuntimeMessage =
   /** 仅对带 requestId 的 session.new 回应；sessionId 是实际创建成功的会话。 */
   | { type: "session.new-result"; requestId: string; ok: true; sessionId: string }
   | { type: "session.new-result"; requestId: string; ok: false; error: string }
+  /** 响应 session.fork：带回新建分支的会话 id、路径、工作区、助手与溯源信息。 */
+  | { type: "session.fork-result"; requestId: string; ok: true; sessionId: string; path: string; workspace: string; agentId: string; fork: SessionForkInfo }
+  | { type: "session.fork-result"; requestId: string; ok: false; error: string }
   /** 仅回带 requestId 的队列提交；成功代表已接收/排队，不代表模型回合成功。 */
   | { type: "session.queue-result"; requestId: string; sessionId?: string; ok: true }
   | { type: "session.queue-result"; requestId: string; sessionId?: string; ok: false; error: string }

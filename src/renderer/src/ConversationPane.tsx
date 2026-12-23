@@ -22,6 +22,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  GitBranch,
   Globe2,
   Hammer,
   Image as ImageIcon,
@@ -65,8 +66,10 @@ import type {
   QueuedMessage,
   RuntimeCommand,
   RuntimeSnapshot,
+  SessionForkInfo,
   SessionPaneSnapshot,
   SessionRunStatus,
+  SessionSummary,
   SlashInvocation,
   TextAttachment,
   ThinkingLevel,
@@ -101,7 +104,7 @@ import { artifactKindForPath, changedFilesForMessage, type ReplyChangedFile } fr
 import { createAssistantMessageGrouper } from "./lib/chat-layout";
 import { createMessageExecutionSubsetter, EMPTY_EXECUTIONS } from "./lib/message-executions";
 import { commandErrorTargetsPane, localTurnDeadline, localTurnForPane, type LocalTurn } from "./lib/local-turn";
-import { buildTurnSummaries } from "./lib/turn-summary";
+import { buildTurnSummaries, type TurnSummary } from "./lib/turn-summary";
 import { TIMELINE_LIVE_MARGIN, TIMELINE_WINDOW_MIN_MESSAGES, createTimelineObserver, estimateMessageHeight, placeholderHeightFor, shouldRenderLive, type TimelineObserver } from "./lib/timeline-window";
 import { followTimelineBottom } from "./lib/timeline-scroll";
 import { ComposerInlineEditor, type ActiveInlineToken, type AttachmentChipVisual, type ComposerInlineEditorHandle } from "./components/ComposerInlineEditor";
@@ -242,6 +245,8 @@ export interface PaneComposerApi {
   selectSkill(skillName: string, prompt?: string): void;
   /** 追加附件（去重 + 5 个上限），供文件树「添加到聊天」等 App 层入口使用。 */
   addAttachments(attachments: PromptAttachment[]): void;
+  /** 将指定用户消息回填至输入框（供「分叉改问」新分支预填原问题与附件）。 */
+  prefillFromMessage?(message: ChatMessage): void;
   /**
    * 跨工作区附件：侧栏文件树能浏览任意工作区的文件，来源工作区可以不是本格会话的工作区。
    * 由本格按自己的 `data.workspace` 走主进程导入（工作区外的复制进来），App 层不用关心归属。
@@ -1506,7 +1511,82 @@ function imageNamesForMessage(message: ChatMessage, imagePaths: readonly string[
 // Memoized so an unchanged message bubble (stable ChatMessage reference from
 // the store's uuid-based reuse) is skipped during high-frequency streaming
 // updates that only mutate other bubbles.
-export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onOpenPastedText, onPreviewImage, onHtmlAction, onCopy, onEdit, onRegenerate, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onOpenPastedText?(item: NormalizedPastedTextAttachment): void; onPreviewImage?(image: LightboxImage): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
+const EMPTY_FORK_CHILDREN: readonly SessionSummary[] = [];
+
+/** 紧贴气泡操作栏的 2 项分叉微菜单（1-A：分屏并排对照 / 切到新分支）。 */
+function ForkMenuButton({
+  title,
+  ariaLabel,
+  canSplitFork,
+  onSelect
+}: {
+  title: string;
+  ariaLabel: string;
+  canSplitFork: boolean;
+  onSelect(delivery: "split" | "switch"): void;
+}): ReactNode {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <span className={`message-fork-wrap${open ? " open" : ""}`} ref={wrapRef}>
+      <button
+        type="button"
+        className="message-fork-trigger"
+        data-action="fork"
+        title={title}
+        aria-label={ariaLabel}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={(event) => { event.stopPropagation(); setOpen((current) => !current); }}
+      >
+        <GitBranch size={13} />
+      </button>
+      {open && (
+        <div className="message-fork-menu" role="menu" aria-label={title}>
+          <button
+            type="button"
+            role="menuitem"
+            className="message-fork-menu-item"
+            disabled={!canSplitFork}
+            title={canSplitFork ? "左侧保留母会话，右侧打开新分支并排对照" : "当前模式或分屏格数已满，暂不支持分屏对照"}
+            onClick={(event) => { event.stopPropagation(); setOpen(false); onSelect("split"); }}
+          >
+            <strong>分屏并排对照</strong>
+            <small>{canSplitFork ? "左母右子，方便 A/B 对比" : "当前不可分屏"}</small>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="message-fork-menu-item"
+            onClick={(event) => { event.stopPropagation(); setOpen(false); onSelect("switch"); }}
+          >
+            <strong>切到新分支</strong>
+            <small>单窗专注推进新方案</small>
+          </button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onOpenPastedText, onPreviewImage, onHtmlAction, onCopy, onEdit, onRegenerate, onFork, canSplitFork = false, turnIndex, forkChildren = EMPTY_FORK_CHILDREN, onOpenForkChild, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onOpenPastedText?(item: NormalizedPastedTextAttachment): void; onPreviewImage?(image: LightboxImage): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onFork?(message: ChatMessage, turnIndex: number, delivery: "split" | "switch"): void; canSplitFork?: boolean; turnIndex?: number; forkChildren?: readonly SessionSummary[]; onOpenForkChild?(child: SessionSummary, delivery: "split" | "switch"): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
   const text = messageText(message);
   const shareTargetRef = useRef<HTMLDivElement | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -1790,6 +1870,14 @@ export const MessageView = memo(function MessageView({ message, executions, work
           <div className="message-actions" data-part="actions">
             <button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button>
             <button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button>
+            {onFork && !busy && turnIndex !== undefined && (
+              <ForkMenuButton
+                title="分叉改问"
+                ariaLabel="从此提问前分叉改问"
+                canSplitFork={canSplitFork}
+                onSelect={(delivery) => onFork(message, turnIndex, delivery)}
+              />
+            )}
           </div>
         )}
       </article>
@@ -1810,8 +1898,31 @@ export const MessageView = memo(function MessageView({ message, executions, work
       {!isControlMessage && !message.streaming && !busy && (
         <div className="message-actions" data-part="actions">
           <button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button>
+          {onFork && turnIndex !== undefined && (
+            <ForkMenuButton
+              title="从此节点分叉"
+              ariaLabel="从此回复后创建新分支"
+              canSplitFork={canSplitFork}
+              onSelect={(delivery) => onFork(message, turnIndex, delivery)}
+            />
+          )}
           <button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>
           {hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}
+        </div>
+      )}
+      {forkChildren.length > 0 && onOpenForkChild && (
+        <div className="fork-anchor-row">
+          <button
+            type="button"
+            className="fork-anchor-pill"
+            onClick={() => onOpenForkChild(forkChildren[0]!, canSplitFork ? "split" : "switch")}
+          >
+            <GitBranch size={11} />
+            <span>
+              {turnIndex ? `第 ${turnIndex} 轮` : "此节点"}已分叉
+              {forkChildren.length > 1 ? ` (${forkChildren.length})` : ""} · 查看分支
+            </span>
+          </button>
         </div>
       )}
       {timing && (isControlMessage ? <CompactTimingMeta timing={timing} /> : <TimingMeta timing={timing} />)}
@@ -1892,6 +2003,16 @@ export interface ConversationPaneProps {
   onActionError(message?: string): void;
   /** 回滚该回复内单个文件的改动（App 层弹确认对话框后发命令）。缺省不显示回滚按钮。 */
   onRollback?(file: ReplyChangedFile): void;
+  /** 从任意消息节点非破坏性分叉创建新分支。 */
+  onForkMessage?(input: { sourceSessionId: string; message: ChatMessage; turnIndex: number; delivery: "split" | "switch" }): void;
+  /** 当前是否允许「分屏并排对照」（工程模式且分屏格数未达上限）。 */
+  canSplitFork?: boolean;
+  /** 当前分屏是否已同时展示母会话（若已展示则溯源条隐藏「与母会话分屏对照」）。 */
+  isSplitWithParent?: boolean;
+  /** 从分支溯源条跳回母会话或与母会话分屏对照。 */
+  onOpenForkParent?(fork: SessionForkInfo, delivery: "switch" | "split"): void;
+  /** 从母会话分叉锚点打开对应子分支。 */
+  onOpenForkChild?(child: SessionSummary, delivery: "split" | "switch"): void;
   /** 总控模式空态主页（今日驾驶舱）；缺省不改变既有空态行为。 */
   renderPersonalHome?(): ReactNode;
   /** 工程模式空态顶部的极轻 32px 今日提示条；仅在无消息且非生成中显示。 */
@@ -1943,6 +2064,11 @@ export const ConversationPane = memo(function ConversationPane({
   onOpenTranscript,
   onActionError,
   onRollback,
+  onForkMessage,
+  canSplitFork = false,
+  isSplitWithParent = false,
+  onOpenForkParent,
+  onOpenForkChild,
   renderPersonalHome,
   emptyTopBanner,
   renderLanding
@@ -2783,6 +2909,9 @@ export const ConversationPane = memo(function ConversationPane({
         mergeIncomingAttachments(incoming);
         focus();
       },
+      prefillFromMessage: (message) => {
+        editMessage(message);
+      },
       addWorkspaceFiles: (files) => {
         void (async () => {
           try {
@@ -3194,6 +3323,65 @@ export const ConversationPane = memo(function ConversationPane({
       onActionError(error instanceof Error ? error.message : "重新生成失败");
     }
   }, [onActionError]);
+
+  const handleForkFromMessage = useCallback((message: ChatMessage, turnIndex: number, delivery: "split" | "switch"): void => {
+    const sourceSessionId = latestDataRef.current.sessionId ?? sessionId;
+    if (!sourceSessionId || !onForkMessage || latestDataRef.current.busy) return;
+    onForkMessage({ sourceSessionId, message, turnIndex, delivery });
+  }, [onForkMessage, sessionId]);
+
+  const handleForkFromTurn = useCallback((turn: TurnSummary, delivery: "split" | "switch"): void => {
+    const sourceSessionId = latestDataRef.current.sessionId ?? sessionId;
+    if (!sourceSessionId || !onForkMessage || latestDataRef.current.busy) return;
+    const startIdx = displayMessages.findIndex((msg) => (msg.uuid ?? msg.id) === turn.key);
+    if (startIdx < 0) return;
+    let lastAssistant: ChatMessage | undefined;
+    for (let idx = startIdx + 1; idx < displayMessages.length; idx += 1) {
+      const msg = displayMessages[idx]!;
+      if (msg.role === "user") break;
+      if (msg.role === "assistant") lastAssistant = msg;
+    }
+    const target = lastAssistant ?? displayMessages[startIdx]!;
+    onForkMessage({ sourceSessionId, message: target, turnIndex: turn.index + 1, delivery });
+  }, [displayMessages, onForkMessage, sessionId]);
+
+  const forkChildrenByTurn = useDesktopStore((state) => {
+    if (!paneSessionId) return undefined;
+    let found = false;
+    for (const item of state.snapshot.sessions) {
+      if (item.fork?.parentSessionId === paneSessionId && item.fork.fromTurnIndex !== undefined) {
+        found = true;
+        break;
+      }
+    }
+    return found
+      ? state.snapshot.sessions.filter((item) => item.fork?.parentSessionId === paneSessionId && item.fork.fromTurnIndex !== undefined)
+      : undefined;
+  });
+
+  const forkChildrenMap = useMemo(() => {
+    if (!forkChildrenByTurn || forkChildrenByTurn.length === 0) return undefined;
+    const map = new Map<number, SessionSummary[]>();
+    for (const child of forkChildrenByTurn) {
+      const turnIdx = child.fork?.fromTurnIndex;
+      if (turnIdx === undefined) continue;
+      const list = map.get(turnIdx) ?? [];
+      list.push(child);
+      map.set(turnIdx, list);
+    }
+    for (const list of map.values()) list.sort((a, b) => b.modifiedAt - a.modifiedAt);
+    return map;
+  }, [forkChildrenByTurn]);
+
+  const turnIndexForMessages = useMemo(() => {
+    let current = 0;
+    return displayMessages.map((msg) => {
+      if (msg.role === "user") current += 1;
+      return current > 0 ? current : undefined;
+    });
+  }, [displayMessages]);
+
+  const forkOrigin = sessionSummary?.fork;
 
   // 附件合并：去重（文件按相对路径、图片按名称+体积、粘贴文本按唯一 id）+ 5 个上限，
   // 并在当前光标位置插入行内胶囊，保证与正文/@文件/Skill 的精确语序。
@@ -3774,6 +3962,37 @@ export const ConversationPane = memo(function ConversationPane({
           </div>
         </div>
       )}
+      {forkOrigin && !automationOrigin && (
+        <div className="fork-origin-banner" role="region" aria-label="分支来源">
+          <span className="fork-origin-copy">
+            <GitBranch size={12} aria-hidden="true" />
+            <span>
+              分支自「<strong>{forkOrigin.parentTitle || "母会话"}</strong>」
+              {forkOrigin.fromTurnIndex ? ` · 第 ${forkOrigin.fromTurnIndex} 轮${forkOrigin.mode === "before-user" ? "提问前" : "后"}` : ""}
+            </span>
+          </span>
+          {onOpenForkParent && (
+            <div className="fork-origin-actions">
+              {canSplitFork && !isSplitWithParent && (
+                <button
+                  type="button"
+                  className="fork-origin-btn"
+                  onClick={() => onOpenForkParent(forkOrigin, "split")}
+                >
+                  与母会话分屏对照
+                </button>
+              )}
+              <button
+                type="button"
+                className="fork-origin-btn link"
+                onClick={() => onOpenForkParent(forkOrigin, "switch")}
+              >
+                跳回母会话
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {!awaitingHydration && data.workspace && displayMessages.length === 0 && !isGenerating && emptyTopBanner}
       <div className={`timeline${turns.length >= 2 ? " has-turn-minimap" : ""}`} data-pane="timeline" ref={timelineRef}>
         {awaitingHydration ? (
@@ -3816,6 +4035,12 @@ export const ConversationPane = memo(function ConversationPane({
             const turnKey = turnStartKeys.has(message.uuid ?? message.id) ? (message.uuid ?? message.id) : undefined;
             const entryKey = message.uuid ?? message.id;
             const cacheKey = timelineEntryCacheKey(sessionId, entryKey);
+            const messageTurnIndex = turnIndexForMessages[index];
+            const isLastAssistantOfTurn = message.role === "assistant"
+              && (index === displayMessages.length - 1 || displayMessages[index + 1]?.role === "user");
+            const turnForkChildren = isLastAssistantOfTurn && messageTurnIndex !== undefined
+              ? (forkChildrenMap?.get(messageTurnIndex) ?? EMPTY_FORK_CHILDREN)
+              : EMPTY_FORK_CHILDREN;
             const entryLive = !windowEnabled || shouldRenderLive({
               index,
               total: displayMessages.length,
@@ -3848,6 +4073,11 @@ export const ConversationPane = memo(function ConversationPane({
               onCopy={copyMessage}
               onEdit={editMessage}
               onRegenerate={regenerateMessage}
+              onFork={onForkMessage ? handleForkFromMessage : undefined}
+              canSplitFork={canSplitFork}
+              turnIndex={messageTurnIndex}
+              forkChildren={turnForkChildren}
+              onOpenForkChild={onOpenForkChild}
               onShare={shareMessage}
               onRollback={onRollback}
               rollbackStates={rollbackStates}
@@ -3874,7 +4104,16 @@ export const ConversationPane = memo(function ConversationPane({
         </>}
       </div>
       <div className="timeline-fade-mask" aria-hidden="true" />
-      {turns.length >= 2 && <TurnMinimap turns={minimapTurns} activeKey={activeTurnKey} onNavigate={navigateToTurn} />}
+      {turns.length >= 2 && (
+        <TurnMinimap
+          turns={minimapTurns}
+          activeKey={activeTurnKey}
+          onNavigate={navigateToTurn}
+          onForkTurn={onForkMessage ? handleForkFromTurn : undefined}
+          canSplitFork={canSplitFork}
+          busy={data.busy}
+        />
+      )}
       {question && <QuestionPanel request={question} onOpenDetail={onOpenPlanDetail} rootRef={(element) => { questionPanelRef.current = element; }} />}
       {!question && (() => {
         // dsh StatsLine：聊天区与输入框之间的会话性能读数（组间｜组内·，
