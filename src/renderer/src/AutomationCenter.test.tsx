@@ -642,4 +642,64 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
       })
     }));
   });
+
+  it("renders today digest tab and jumps to inbox item or calendar view on click", () => {
+    const now = Date.now();
+    useDesktopStore.setState({
+      permissions: [
+        {
+          id: "perm-today-1",
+          toolName: "bash",
+          summary: "npm test",
+          args: { command: "npm test" },
+          risk: "command",
+          principal: { kind: "session", sessionId: "s-t1" }
+        } as unknown as PermissionRequest
+      ],
+      snapshot: {
+        ...useDesktopStore.getState().snapshot,
+        sessionId: "s-t1",
+        workspace: "D:\\projects\\demo",
+        sessions: [
+          { id: "s-t1", path: "D:\\s\\t1.jsonl", workspace: "D:\\projects\\demo", agentId: "dev", title: "修复单测", modifiedAt: now - 1_000, messageCount: 2 }
+        ]
+      }
+    });
+
+    act(() => {
+      root.render(
+        <AutomationCenter
+          models={[]}
+          providers={[]}
+          settings={settings}
+          workspacePath="D:\\projects\\demo"
+          activeAgentId="default"
+          initialTab="today"
+          onClose={() => {}}
+          onOpenSession={() => {}}
+        />
+      );
+    });
+
+    expect(container.querySelector(".today-digest--workbench")).not.toBeNull();
+    expect(container.querySelector('[data-section="digest-decisions"]')?.textContent).toContain("npm test");
+
+    // 点击「打开日历排期」切换到日历视图
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-section="digest-todos"] .today-digest-link')!.click();
+    });
+    expect(container.querySelector(".calendar-week-grid")).not.toBeNull();
+
+    // 切回「今日」再点待拍板条目，应跳到收件箱并选中该权限审批
+    act(() => {
+      [...container.querySelectorAll<HTMLButtonElement>('.workbench-tabs button[role="tab"]')]
+        .find((b) => b.textContent?.includes("今日"))!.click();
+    });
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-decision-kind="permission"]')!.click();
+    });
+    expect(container.querySelector('[data-control="automation-runs-tab"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelector('[data-decision-kind="permission"]')).not.toBeNull();
+    expect(container.querySelector(".workbench-canvas-pane")?.textContent).toContain("npm test");
+  });
 });

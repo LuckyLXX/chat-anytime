@@ -44,6 +44,7 @@ import {
   Search,
   Sparkles,
   Square,
+  Sun,
   Timer,
   Trash2,
   Undo2,
@@ -71,7 +72,8 @@ import type {
   ModelOption,
   PermissionDecision,
   PermissionRequest,
-  ProviderOption
+  ProviderOption,
+  SessionSummary
 } from "../../shared/protocol";
 import {
   classifyWorkbenchRun,
@@ -107,6 +109,7 @@ import {
   formatDateKey
 } from "../../shared/calendar-todo";
 import { CalendarTodoView } from "./components/CalendarTodoView";
+import { TodayDigestView } from "./components/TodayDigestView";
 import { TranscriptTimeline } from "./components/DelegationTranscript";
 import {
   PermissionDecisionCanvas,
@@ -131,8 +134,8 @@ import {
 } from "./lib/workbench-inbox";
 import { useDesktopStore } from "./store";
 
-export type AutomationCenterTab = "overview" | "calendar" | "tasks" | "runs";
-type ActiveView = "inbox" | "calendar" | "tasks" | "history";
+export type AutomationCenterTab = "today" | "overview" | "calendar" | "tasks" | "runs";
+type ActiveView = "today" | "inbox" | "calendar" | "tasks" | "history";
 type HistoryGroupMode = "day" | "task";
 type HistoryStatusFilter = "all" | "ok" | "error" | "aborted";
 type DetailTab = "output" | "files" | "transcript";
@@ -150,6 +153,7 @@ export interface AutomationCenterProps {
   onOpenBackgroundBrowser?(tabId: string): void;
   initialTab?: AutomationCenterTab;
   initialTaskId?: string;
+  initialSelection?: { selection: UnifiedInboxSelection; at: number };
   highlight?: AutomationRunsHighlight;
   onClose(): void;
   /** 进入完整交互会话后由宿主收起工作台。 */
@@ -162,6 +166,8 @@ export interface AutomationCenterProps {
   onOpenFileDiff?(workspace: string, relativePath: string): void;
   /** 点击个人 Todo「交给 AI 处理」时由宿主收起工作台并填入输入框。 */
   onHandoffTodo?(todo: CalendarTodo): void;
+  /** 从「今日」驾驶舱点击活跃工作区卡片时切换/打开工作区与最新会话。 */
+  onOpenWorkspace?(workspace: string, latestSession?: SessionSummary): void;
 }
 
 type TaskFilter = "all" | "active" | "paused" | "dispatch";
@@ -230,6 +236,7 @@ const DAY_MS = 86_400_000;
 const WEEKDAY_LABEL = ["日", "一", "二", "三", "四", "五", "六"] as const;
 
 function normalizeView(tab?: AutomationCenterTab, initialTaskId?: string, hasHighlight?: boolean): ActiveView {
+  if (tab === "today") return "today";
   if (tab === "calendar") return "calendar";
   if (tab === "tasks") return "tasks";
   if (tab === "runs") return hasHighlight ? "inbox" : "history";
@@ -238,7 +245,7 @@ function normalizeView(tab?: AutomationCenterTab, initialTaskId?: string, hasHig
 }
 
 /** 推导运行记录的看板验收态（兼容未写入 reviewState 的历史记录）。 */
-export function effectiveReviewState(run: AutomationRunRecord): AutomationReviewState {
+function effectiveReviewState(run: AutomationRunRecord): AutomationReviewState {
   if (run.reviewState) return run.reviewState;
   if (run.status === "skipped" || run.status === "delivered") return "approved";
   return "pending";
@@ -1125,13 +1132,15 @@ export function AutomationCenter({
   onOpenBackgroundBrowser,
   initialTab,
   initialTaskId,
+  initialSelection,
   highlight,
   onClose,
   onOpenSession,
   onOpenArtifact,
   onOpenFile,
   onOpenFileDiff,
-  onHandoffTodo
+  onHandoffTodo,
+  onOpenWorkspace
 }: AutomationCenterProps): ReactNode {
   const automation = useDesktopStore((state) => state.automation);
   const runs = useDesktopStore((state) => state.automationRuns);
@@ -1153,7 +1162,7 @@ export function AutomationCenter({
   const [view, setView] = useState<ActiveView>(() => normalizeView(initialTab, initialTaskId, Boolean(highlight)));
   const [selectedTaskId, setSelectedTaskId] = useState<string | undefined>(initialTaskId);
   const [inboxSelection, setInboxSelection] = useState<CanvasSelection | undefined>(() =>
-    highlight ? { kind: "run", id: highlight.runId } : undefined
+    initialSelection?.selection ?? (highlight ? { kind: "run", id: highlight.runId } : undefined)
   );
   const [historySelectionId, setHistorySelectionId] = useState<string | undefined>(undefined);
   const [taskDetailPreviewRun, setTaskDetailPreviewRun] = useState<AutomationRunRecord | undefined>(undefined);
@@ -1210,6 +1219,14 @@ export function AutomationCenter({
       setTaskDetailPreviewRun(undefined);
     }
   }, [initialTaskId]);
+
+  const initialSelectionAt = initialSelection?.at;
+  useEffect(() => {
+    if (!initialSelection) return;
+    setView("inbox");
+    setInboxSelection(initialSelection.selection);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- at 唯一驱动
+  }, [initialSelectionAt]);
 
   useEffect(() => {
     return () => {
@@ -1747,7 +1764,7 @@ export function AutomationCenter({
 
   // 类邮箱快捷键：J / K 跨来源上下切换，A 主批准/验收，E 归档，R 回复。
   useEffect(() => {
-    if (view === "tasks" || view === "calendar" || dispatchOpen || form) return;
+    if (view === "today" || view === "tasks" || view === "calendar" || dispatchOpen || form) return;
     const isSameSelection = (a: UnifiedInboxSelection, b: CanvasTarget | undefined): boolean => {
       if (!b || a.kind !== b.kind) return false;
       if (a.kind === "run" && b.kind === "run") return a.id === b.run.id;
@@ -1932,6 +1949,16 @@ export function AutomationCenter({
           <button
             type="button"
             role="tab"
+            aria-selected={view === "today"}
+            className={view === "today" ? "active" : ""}
+            onClick={() => setView("today")}
+          >
+            <Sun size={13} />
+            <span>今日</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={view === "inbox"}
             className={view === "inbox" ? "active" : ""}
             data-control="automation-runs-tab"
@@ -2011,7 +2038,30 @@ export function AutomationCenter({
         )}
       </header>
 
-      {view === "inbox" ? (
+      {view === "today" ? (
+        <TodayDigestView
+          variant="workbench"
+          permissions={permissions}
+          onOpenInbox={(selection) => {
+            if (selection) setInboxSelection(selection);
+            setView("inbox");
+          }}
+          onOpenCalendar={() => setView("calendar")}
+          onHandoffTodo={onHandoffTodo}
+          onOpenWorkspace={(workspace, latestSession) => {
+            if (onOpenWorkspace) {
+              onOpenWorkspace(workspace, latestSession);
+              return;
+            }
+            if (latestSession) {
+              openTargetSession(latestSession.path, latestSession.workspace, latestSession.agentId);
+              return;
+            }
+            send({ type: "workspace.open", path: workspace });
+            onOpenSession();
+          }}
+        />
+      ) : view === "inbox" ? (
         <div className="workbench-inbox-shell">
           {/* 动态 Live 运行与审批条：仅在存在活跃运行 / 排队 / 审批时展开，空闲时零占位 */}
           {hasLiveStripContent && (

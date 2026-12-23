@@ -1885,13 +1885,17 @@ export interface ConversationPaneProps {
   /** 打开上下文中心（会话成分页）；缺省时上下文弹层不显示「查看全部成分」入口。 */
   onOpenContextCenter?(): void;
   /** 打开任务工作台（自动化会话顶部来源条返回用）。 */
-  onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void;
+  onOpenAutomationWorkbench?(options?: { tab?: "today" | "overview" | "calendar" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void;
   /** 查看委派子代理的完整记录（App 层弹只读弹窗）。 */
   onOpenTranscript?(delegation: DelegationProgress): void;
   /** 会话操作失败提示（App 层 toast）。传 undefined 清除。 */
   onActionError(message?: string): void;
   /** 回滚该回复内单个文件的改动（App 层弹确认对话框后发命令）。缺省不显示回滚按钮。 */
   onRollback?(file: ReplyChangedFile): void;
+  /** 总控模式空态主页（今日驾驶舱）；缺省不改变既有空态行为。 */
+  renderPersonalHome?(): ReactNode;
+  /** 工程模式空态顶部的极轻 32px 今日提示条；仅在无消息且非生成中显示。 */
+  emptyTopBanner?: ReactNode;
   /**
    * 空态（landing）里渲染的「作品墙」内容。缺省时退回原有的「今天想开发什么？」
    * 空态。为什么要靠 App 传：作品清单与运行/发布动作都在 App 层（与顶栏下拉
@@ -1939,6 +1943,8 @@ export const ConversationPane = memo(function ConversationPane({
   onOpenTranscript,
   onActionError,
   onRollback,
+  renderPersonalHome,
+  emptyTopBanner,
   renderLanding
 }: ConversationPaneProps): ReactNode {
   const data = usePaneData(sessionId);
@@ -3768,19 +3774,20 @@ export const ConversationPane = memo(function ConversationPane({
           </div>
         </div>
       )}
+      {!awaitingHydration && data.workspace && displayMessages.length === 0 && !isGenerating && emptyTopBanner}
       <div className={`timeline${turns.length >= 2 ? " has-turn-minimap" : ""}`} data-pane="timeline" ref={timelineRef}>
         {awaitingHydration ? (
           <div className="empty-conversation" data-pane="landing"><div className="empty-icon"><LoaderCircle size={22} className="spinning" /></div><h1>正在载入会话{title ? `「${title}」` : ""}…</h1></div>
-        ) : !data.workspace ? (
+        ) : !data.workspace && !renderPersonalHome ? (
           <div className="empty-workspace" data-pane="landing"><div className="empty-icon"><FolderOpen size={27} /></div><h1>打开一个项目</h1><button className="primary-button" data-control="workspace-open" type="button" onClick={() => void openWorkspace()}><FolderOpen size={16} />选择文件夹</button></div>
         ) : displayMessages.length === 0 && !isGenerating ? (
           // 空态优先渲染作品墙（App 注入）；无 renderLanding 时保留原空态文案。
           // `landing-empty` 只是给壁纸模式用的钩子（见 styles.css：壁纸下隐藏图标与标题，
           // 别压在壁纸上）；载入中的空态是另一条分支，故意没有这个类，保持可见。
-          renderLanding ? renderLanding() : <div className="empty-conversation landing-empty" data-pane="landing">
+          renderPersonalHome ? renderPersonalHome() : renderLanding ? renderLanding() : <div className="empty-conversation landing-empty" data-pane="landing">
             <div className="empty-icon"><BrandMark size={32} /></div>
             <h1>今天想开发什么？</h1>
-            <p className="landing-subtitle">{data.workspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? data.workspace} · {currentAgentName}</p>
+            <p className="landing-subtitle">{(data.workspace ?? "").split(/[\\/]/u).filter(Boolean).at(-1) ?? data.workspace ?? ""} · {currentAgentName}</p>
             <div className="landing-quick-grid">
               {[
                 { title: "梳理项目结构", hint: "快速查看仓库模块与核心入口", prompt: "请帮我梳理当前工作区的目录结构与核心模块入口。" },

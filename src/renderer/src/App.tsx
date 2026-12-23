@@ -36,6 +36,7 @@ import {
   Square,
   SquarePen,
   SquareTerminal,
+  Sun,
   Zap,
   Users,
   PanelLeftClose,
@@ -125,8 +126,10 @@ import {
 import {
   countTeamBlockersFromState,
   countUnifiedInboxAttention,
-  sessionNoticeKey
+  sessionNoticeKey,
+  type UnifiedInboxSelection
 } from "./lib/workbench-inbox";
+import { TodayDigestView } from "./components/TodayDigestView";
 import { countDueTodayCalendarTodos, formatDateKey } from "../../shared/calendar-todo";
 import { buildGalleryDevContext, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
@@ -737,6 +740,8 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
   );
 }
 
+const AUTOMATION_CENTER_TABS = new Set<string>(["today", "overview", "calendar", "tasks", "runs"]);
+
 export function App(): ReactNode {
   // 细粒度订阅：流式期间 store 每 50ms 收到一帧新 snapshot，全量解构会让 App
   // 整棵子树（侧栏、标题栏、预览面板）每帧重渲染。这里只订阅真正被消费的
@@ -1113,7 +1118,9 @@ export function App(): ReactNode {
   const [automationCenterOpen, setAutomationCenterOpen] = useState(false);
   const [automationCenterTab, setAutomationCenterTab] = useState<AutomationCenterTab>("overview");
   const [automationCenterTaskId, setAutomationCenterTaskId] = useState<string | undefined>(undefined);
+  const [automationCenterSelection, setAutomationCenterSelection] = useState<{ selection: UnifiedInboxSelection; at: number } | undefined>(undefined);
   const [automationCenterHighlight, setAutomationCenterHighlight] = useState<AutomationRunsHighlight>();
+  const [engDigestBannerDismissed, setEngDigestBannerDismissed] = useState(false);
   const [memoryCenterOpen, setMemoryCenterOpen] = useState(false);
   const [memoryCenterEntryId, setMemoryCenterEntryId] = useState<string | undefined>(undefined);
   const [contextCenterOpen, setContextCenterOpen] = useState(false);
@@ -1137,10 +1144,13 @@ export function App(): ReactNode {
     useDesktopStore.setState({ automationSeenAttentionAt: now });
     try { window.localStorage.setItem("pidesktop.automation-seen-attention-at", String(now)); } catch { /* 忽略本地存储失败 */ }
   }, []);
-  const openAutomationCenter = useCallback((options?: { tab?: AutomationCenterTab; taskId?: string; highlight?: AutomationRunsHighlight } | string): void => {
-    const normalized = typeof options === "string" ? { taskId: options, tab: "tasks" as AutomationCenterTab } : options;
+  const openAutomationCenter = useCallback((options?: { tab?: AutomationCenterTab; taskId?: string; highlight?: AutomationRunsHighlight; selection?: UnifiedInboxSelection } | string): void => {
+    const normalized = typeof options === "string"
+      ? (AUTOMATION_CENTER_TABS.has(options) ? { tab: options as AutomationCenterTab } : { taskId: options, tab: "tasks" as AutomationCenterTab })
+      : options;
     setAutomationCenterTab(normalized?.tab ?? (normalized?.taskId ? "tasks" : normalized?.highlight ? "runs" : "overview"));
     setAutomationCenterTaskId(normalized?.taskId);
+    setAutomationCenterSelection(normalized?.selection ? { selection: normalized.selection, at: Date.now() } : undefined);
     setAutomationCenterHighlight(normalized?.highlight);
     setAutomationCenterOpen(true);
     setMemoryCenterOpen(false);
@@ -2556,6 +2566,81 @@ export function App(): ReactNode {
     if (hit.sessionId === activeSessionIdRef.current) return;
     void openSession(hit.path, hit.workspace, hit.sessionId, hit.agentId);
   }
+
+  const openSessionRef = useRef(openSession);
+  openSessionRef.current = openSession;
+  const savePersonalSettingsRef = useRef(savePersonalSettings);
+  savePersonalSettingsRef.current = savePersonalSettings;
+
+  const openWorkspaceFromDigest = useCallback((workspace: string, latestSession?: SessionSummary): void => {
+    setAutomationCenterOpen(false);
+    const exitPersonalIfNeeded = (): void => {
+      if (personalModeActive) savePersonalSettingsRef.current({ ...(personalSettings ?? { enabled: false }), enabled: false });
+    };
+    if (latestSession) {
+      void openSessionRef.current(latestSession.path, latestSession.workspace, latestSession.id, latestSession.agentId)
+        .then(exitPersonalIfNeeded);
+      return;
+    }
+    void window.piDesktop.send({ type: "workspace.open", path: workspace })
+      .then(exitPersonalIfNeeded)
+      .catch((error: unknown) => {
+        setMessageActionError(error instanceof Error ? error.message : "打开工作区失败");
+      });
+  }, [personalModeActive, personalSettings]);
+
+  const renderPersonalDigestHome = useCallback((): ReactNode => (
+    <TodayDigestView
+      variant="personal"
+      permissions={permissions}
+      onOpenInbox={(selection) => openAutomationCenter({ tab: "overview", ...(selection ? { selection } : {}) })}
+      onOpenCalendar={() => openAutomationCenter({ tab: "calendar" })}
+      onHandoffTodo={handleHandoffCalendarTodo}
+      onOpenWorkspace={openWorkspaceFromDigest}
+    />
+  ), [permissions, openAutomationCenter, handleHandoffCalendarTodo, openWorkspaceFromDigest]);
+
+  const engineeringEmptyTopBanner = useMemo<ReactNode>(() => {
+    if (engDigestBannerDismissed) return undefined;
+    if (automationAttentionCount <= 0 && calendarDueTodayCount <= 0) return undefined;
+    const parts: string[] = [];
+    if (automationAttentionCount > 0) parts.push(`${automationAttentionCount} 项待拍板`);
+    if (calendarDueTodayCount > 0) parts.push(`${calendarDueTodayCount} 条到期 Todo`);
+    return (
+      <div className="eng-digest-banner" role="status" aria-label="今日待办与待拍板提醒">
+        <span className="eng-digest-banner-text">
+          <Sun size={12} aria-hidden="true" />
+          <strong>今日：</strong>
+          <span>{parts.join(" · ")}</span>
+        </span>
+        <div className="eng-digest-banner-actions">
+          <button
+            type="button"
+            className="eng-digest-banner-btn primary"
+            onClick={() => openAutomationCenter({ tab: "today" })}
+          >
+            进入驾驶舱 →
+          </button>
+          <button
+            type="button"
+            className="eng-digest-banner-btn"
+            onClick={() => openAutomationCenter({ tab: "calendar" })}
+          >
+            看日历
+          </button>
+          <button
+            type="button"
+            className="eng-digest-banner-close"
+            aria-label="隐藏今日提示条"
+            title="本次会话内隐藏"
+            onClick={() => setEngDigestBannerDismissed(true)}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      </div>
+    );
+  }, [engDigestBannerDismissed, automationAttentionCount, calendarDueTodayCount, openAutomationCenter]);
 
   // —— 分屏：焦点 / 增删格 / 最大化 ——
 
@@ -4127,6 +4212,8 @@ export function App(): ReactNode {
     { id: "view.ssh.batch", title: "打开 SSH 批量控制台", group: "打开", keywords: "ssh batch multi host 批量 控制台 巡检", icon: Server, run: () => openSshBatchWorkbench() },
     { id: "view.files", title: "浏览工作区文件", group: "视图", keywords: "files tree 文件树 侧边栏", hint: activeWorkspace ? compactPath(activeWorkspace) : undefined, icon: FolderTree, disabled: !activeWorkspace, run: () => { setSidebarCollapsed(false); setSidebarView("files"); setBrowsingWorkspace(activeWorkspace ?? ""); setTreeRefreshSignal(0); } },
     { id: "view.gallery", title: "打开作品墙", group: "视图", keywords: "gallery 作品 应用", hint: galleryApps.length > 0 ? `${String(galleryApps.length)} 个作品` : undefined, icon: LayoutGrid, run: () => setGalleryWallOpen(true) },
+    { id: "view.today", title: "打开今日驾驶舱", group: "视图", keywords: "today digest cockpit 今日 驾驶舱 早报 总览", hint: automationAttentionCount > 0 || calendarDueTodayCount > 0 ? `${String(automationAttentionCount)} 待拍板 · ${String(calendarDueTodayCount)} 到期` : "每日总览", icon: Sun, run: () => openAutomationCenter({ tab: "today" }) },
+    { id: "view.calendar", title: "打开日历与个人待办", group: "视图", keywords: "calendar todo 日历 待办 排期", hint: calendarDueTodayCount > 0 ? `今日到期 ${String(calendarDueTodayCount)} 条` : "日程与 Todo", icon: CalendarDays, run: () => openAutomationCenter({ tab: "calendar" }) },
     { id: "view.automation", title: "打开任务工作台（派发与定时）", group: "视图", keywords: "automation schedule workbench 定时 任务 工作台 派发", hint: automationRunningCount > 0 ? `${String(automationRunningCount)} 运行中` : enabledAutomationCount > 0 ? `${String(enabledAutomationCount)} 个启用` : "任务工作台", icon: Zap, run: () => openAutomationCenter() },
     { id: "view.memory", title: "打开记忆中心", group: "视图", keywords: "memory 记忆 卡片 索引 长期记忆", hint: "卡片墙 + 模型索引", icon: Brain, run: () => openMemoryCenter() },
     { id: "view.context", title: "查看会话上下文", group: "视图", keywords: "context 上下文 提示词 工具 schema token 成分 系统提示词", hint: "系统提示词与工具声明", searchOnly: true, icon: Layers, run: () => openContextCenter() },
@@ -4725,6 +4812,7 @@ export function App(): ReactNode {
                   onOpenTranscript={openDelegationPreview}
                   onActionError={setActionError}
                   onRollback={mainPaneRollback}
+                  renderPersonalHome={isViewingPersonalMain ? renderPersonalDigestHome : undefined}
                 />
               </div>
               {previewVisible ? (
@@ -4793,6 +4881,7 @@ export function App(): ReactNode {
               onOpenTranscript={openDelegationPreview}
               onActionError={setActionError}
               onRollback={mainPaneRollback}
+              emptyTopBanner={engineeringEmptyTopBanner}
               renderLanding={landingGallery}
             />
           )}
@@ -4818,6 +4907,7 @@ export function App(): ReactNode {
                 onOpenBackgroundBrowser={openBackgroundBrowserTab}
                 initialTab={automationCenterTab}
                 initialTaskId={automationCenterTaskId}
+                initialSelection={automationCenterSelection}
                 highlight={automationCenterHighlight}
                 onClose={closeAutomationCenter}
                 onOpenSession={closeAutomationCenter}
@@ -4825,6 +4915,7 @@ export function App(): ReactNode {
                 onOpenFile={(relativePath, ws) => { closeAutomationCenter(); void openFilePreview(relativePath, ws); }}
                 onOpenFileDiff={(ws, relativePath) => { closeAutomationCenter(); void openRunFileDiff(ws, relativePath); }}
                 onHandoffTodo={handleHandoffCalendarTodo}
+                onOpenWorkspace={openWorkspaceFromDigest}
               />
             </ExitWrap>
           )}
