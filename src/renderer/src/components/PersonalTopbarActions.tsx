@@ -1,4 +1,4 @@
-import { Eye, Globe2, Images, ListChecks, PanelRightClose, SlidersHorizontal } from "lucide-react";
+import { Eye, Globe2, Images, ListChecks, PanelRightClose } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
 /**
@@ -43,7 +43,6 @@ export interface PersonalTopbarActionsInput {
   galleryCount: number;
   /** 后台运行中的作品服务数（只进悬停说明）。 */
   galleryRunningServices?: number;
-  onOpenPersonalSettings(): void;
   /** 打开作品墙（与命令面板 `view.gallery`、顶栏下拉的 `gallery-open-wall` 同一动作）。 */
   onOpenGalleryWall(): void;
   previewOpened: boolean;
@@ -82,18 +81,11 @@ function galleryActionTitle(input: PersonalTopbarActionsInput): string {
 
 /**
  * 构造顶栏动作表（纯函数，单测只断言这张表，不碰 App 的巨型状态）。
- * 顺序即视觉顺序：配置 → 作品 → 预览 → 任务流（退出/切换已统一收进顶栏「工程 | 总控」直切胶囊）。
+ * 顺序即视觉顺序：作品 → 预览 → 任务流（配置走侧栏/设置，切换走顶栏「工程 | 总控」直切胶囊）。
  */
 export function buildPersonalTopbarActions(input: PersonalTopbarActionsInput): PersonalTopbarAction[] {
   const drawerActive = input.drawerOpen && !input.previewOpened;
   return [
-    {
-      id: "personal-settings",
-      label: "总控配置",
-      title: "配置个人总控名称、人设、默认模型与后台权限",
-      icon: <SlidersHorizontal size={14} />,
-      run: input.onOpenPersonalSettings
-    },
     {
       id: "gallery-wall",
       label: "作品墙",

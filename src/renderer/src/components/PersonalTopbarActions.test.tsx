@@ -23,7 +23,6 @@ function input(overrides: Partial<PersonalTopbarActionsInput> = {}): PersonalTop
   return {
     galleryCount: 0,
     galleryRunningServices: 0,
-    onOpenPersonalSettings: () => {},
     onOpenGalleryWall: () => {},
     previewOpened: false,
     previewTabCount: 0,
@@ -46,22 +45,18 @@ describe("总控顶栏动作表", () => {
     expect(new Set(controls).size).toBe(controls.length);
   });
 
-  it("「总控配置」与「作品墙」各只有一条，顺序是 配置 → 作品 → 预览 → 任务流", () => {
+  it("「作品墙」只有一条，顺序是 作品 → 预览 → 任务流（不再渲染顶栏「总控配置」）", () => {
     const actions = buildPersonalTopbarActions(input());
-    expect(actions.map((action) => action.label)).toEqual(["总控配置", "作品墙", "预览", "任务流"]);
-    expect(actions.filter((action) => action.label === "总控配置")).toHaveLength(1);
+    expect(actions.map((action) => action.label)).toEqual(["作品墙", "预览", "任务流"]);
+    expect(actions.filter((action) => action.label === "总控配置")).toHaveLength(0);
     expect(actions.filter((action) => action.label === "作品墙")).toHaveLength(1);
   });
 
-  it("作品墙与总控配置各自接到自己的回调（不是同一段 handler 上下串味）", () => {
+  it("作品墙接到自己的回调", () => {
     const onOpenGalleryWall = vi.fn();
-    const onOpenPersonalSettings = vi.fn();
-    const actions = buildPersonalTopbarActions(input({ onOpenGalleryWall, onOpenPersonalSettings }));
+    const actions = buildPersonalTopbarActions(input({ onOpenGalleryWall }));
     actions.find((action) => action.id === "gallery-wall")!.run();
     expect(onOpenGalleryWall).toHaveBeenCalledTimes(1);
-    expect(onOpenPersonalSettings).not.toHaveBeenCalled();
-    actions.find((action) => action.id === "personal-settings")!.run();
-    expect(onOpenPersonalSettings).toHaveBeenCalledTimes(1);
   });
 
   it("作品数进徽标与悬停说明，0 个作品时不出徽标（不出现孤零零的 0）", () => {
@@ -79,10 +74,8 @@ describe("总控顶栏动作表", () => {
     expect(previewOn.find((action) => action.id === "task-drawer")!.active).toBe(false);
     const drawerOn = buildPersonalTopbarActions(input({ previewOpened: false, drawerOpen: true }));
     expect(drawerOn.find((action) => action.id === "task-drawer")!.active).toBe(true);
-    // 普通动作（配置 / 作品墙）没有开关态，不该带 aria-pressed
-    for (const id of ["personal-settings", "gallery-wall"]) {
-      expect(drawerOn.find((action) => action.id === id)!.active).toBeUndefined();
-    }
+    // 普通动作（作品墙）没有开关态，不该带 aria-pressed
+    expect(drawerOn.find((action) => action.id === "gallery-wall")!.active).toBeUndefined();
   });
 });
 
@@ -93,13 +86,13 @@ describe("总控顶栏渲染", () => {
     expect(markup).toContain('data-control="gallery-open-wall"');
     // 可见文案只有一处（title 里也会出现「作品墙」字样，所以只看标签节点）
     expect(markup.match(/>作品墙</g)).toHaveLength(1);
-    expect(markup).toContain("总控配置");
+    expect(markup).not.toContain("总控配置");
   });
 
   it("按钮数量与动作表一致（不会因为条件渲染多出/少掉一个）", () => {
     const markup = renderToStaticMarkup(<PersonalTopbarActions {...input()} />);
-    expect(markup.match(/class="personal-topbar-btn/g)).toHaveLength(4);
-    expect(markup.match(/总控配置/g)).toHaveLength(1);
+    expect(markup.match(/class="personal-topbar-btn/g)).toHaveLength(3);
+    expect(markup).not.toContain("总控配置");
     expect(markup).toContain('aria-pressed="true"'); // 抽屉默认打开 ⇒ 任务流是激活态
   });
 

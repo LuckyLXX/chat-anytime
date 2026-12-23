@@ -4266,7 +4266,6 @@ export function App(): ReactNode {
                 <PersonalTopbarActions
                   galleryCount={galleryApps.length}
                   galleryRunningServices={galleryServices.filter(galleryServiceLive).length}
-                  onOpenPersonalSettings={() => openSettingsOn("personal")}
                   onOpenGalleryWall={() => setGalleryWallOpen(true)}
                   previewOpened={previewOpened}
                   previewTabCount={preview?.tabs.length ?? 0}
