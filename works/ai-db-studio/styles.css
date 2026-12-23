@@ -1005,3 +1005,10 @@ html[data-theme="light"] .cell-num { color: #0369a1; }
   .ai-pane { border-left: none; border-top: 1px solid var(--border); }
   .schema-inspector { display: none; }
 }
+/* —— 右侧停靠栏窄宽适配（380px–680px） —— */
+@media (max-width: 680px) {
+  .topbar { flex-wrap: wrap; height: auto; padding: 8px 10px; gap: 6px; }
+  .data-toolbar { flex-wrap: wrap; gap: 6px; padding: 8px; }
+  .toolbar-left, .toolbar-right { flex-wrap: wrap; }
+  .input-search { width: 100%; min-width: 0; }
+}

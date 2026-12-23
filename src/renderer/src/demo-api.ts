@@ -951,6 +951,27 @@ export function createDemoApi(): DesktopApi {
       // 演示环境只有一个渲染进程，开不出独立窗口宿主：如实拒绝，不伪造成功。
       return { ok: false, message: "演示环境不支持面板窗口（需要 Electron 主进程）" };
     },
+    async galleryDockPanel(): Promise<{ ok: boolean; message?: string }> {
+      return { ok: false, message: "演示环境不支持停靠微应用（需要 Electron 主进程）" };
+    },
+    async galleryDockLayout(): Promise<void> {
+      // 演示环境无原生停靠视图
+    },
+    async galleryDockReload(): Promise<void> {
+      // 演示环境无原生停靠视图
+    },
+    async galleryDockClose(): Promise<boolean> {
+      return false;
+    },
+    async galleryUndockPanel(): Promise<{ ok: boolean; message?: string }> {
+      return { ok: false, message: "演示环境不支持面板窗口（需要 Electron 主进程）" };
+    },
+    async galleryWorkspacePinsGet(): Promise<Record<string, string[]>> {
+      return {};
+    },
+    async galleryWorkspacePinsSet(): Promise<Record<string, string[]>> {
+      return {};
+    },
     async galleryDataMeasure(): Promise<GalleryDataResult> {
       // 演示环境没有真面板 origin：给一份形状合法的样本用量，让对话框可看（不伪造「已持久化」以外的行为）。
       return {

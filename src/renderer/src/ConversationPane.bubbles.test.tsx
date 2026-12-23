@@ -842,4 +842,82 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     expect(container.querySelector(".fork-origin-turn-pill")?.textContent).toBe("第 1 轮后");
     expect(container.querySelector(".fork-anchor-pill")).toBeNull();
   });
+
+  it("微应用上下文胶囊支持折叠气泡渲染与输入框挂载/展开/移除", () => {
+    const contextMessage: ChatMessage = {
+      id: "u-panel-ctx",
+      uuid: "u-panel-ctx",
+      role: "user",
+      timestamp: 3000,
+      blocks: [{
+        type: "text",
+        text: [
+          "【微应用上下文】",
+          "#1 [DB] ord_99214 · 重复扣款（来源：AI DB Studio）",
+          "摘要：同一幂等键写入两条流水",
+          "SELECT * FROM payment_orders WHERE id = 'ord_99214';",
+          "",
+          "请定位为什么会出现重复扣款"
+        ].join("\n")
+      }]
+    };
+    renderMessage(contextMessage);
+    const card = container.querySelector(".message-context-card.is-panel-context");
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("[DB] ord_99214 · 重复扣款");
+    expect(container.querySelector(".user-text")?.textContent).toBe("请定位为什么会出现重复扣款");
+
+    let composerApi: import("./ConversationPane").PaneComposerApi | undefined;
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: {
+          agentId: "default",
+          agentName: "默认助手",
+          thinkingLevel: "medium",
+          busy: false,
+          status: "",
+          sessionId: "s-cap",
+          workspace: "D:/repo",
+          messages: [],
+          executions: [],
+          queuedMessages: [],
+          backgroundProcesses: [],
+          sessions: [],
+          recentWorkspaces: []
+        }
+      });
+      root.render(
+        <ConversationPane
+          sessionId="s-cap"
+          registerComposerApi={(api) => { composerApi = api; }}
+          onNewSession={vi.fn()}
+          onOpenArtifact={vi.fn()}
+          onOpenFile={vi.fn()}
+          onOpenDiff={vi.fn()}
+          onOpenPlanDetail={vi.fn()}
+          onOpenMemoryTopic={vi.fn()}
+          onActionError={vi.fn()}
+        />
+      );
+    });
+
+    expect(composerApi?.attachPanelCapsule).toBeTypeOf("function");
+    act(() => {
+      composerApi?.attachPanelCapsule?.({
+        appId: "git-manager",
+        appTitle: "Git 管理器",
+        badge: "GIT",
+        title: "bbecf61 重设计分屏顶栏",
+        summary: "3 个文件改动",
+        text: "commit bbecf61 details"
+      });
+    });
+    expect(container.querySelector(".composer-panel-capsule-badge")?.textContent).toBe("GIT");
+    expect(container.querySelector(".composer-panel-capsule-preview")?.textContent).toContain("commit bbecf61 details");
+
+    const removeBtn = container.querySelector<HTMLButtonElement>(".composer-panel-capsule-remove");
+    expect(removeBtn).not.toBeNull();
+    act(() => removeBtn!.click());
+    expect(container.querySelector(".composer-panel-capsule")).toBeNull();
+  });
 });

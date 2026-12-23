@@ -212,7 +212,9 @@ describe("面板窗口的跨域放宽（panel-cors）", () => {
   });
 
   it("只对面板窗口生效（内置浏览器预览是正常浏览器，不能放宽）", () => {
-    expect(main).toContain("isPanelWebContents: (webContentsId) => panelWindows?.isPanelWebContents(webContentsId) ?? false");
+    expect(main).toContain("isPanelWebContents: (webContentsId) =>");
+    expect(main).toContain("panelWindows?.isPanelWebContents(webContentsId)");
+    expect(main).toContain("panelDocks?.isPanelWebContents(webContentsId)");
     expect(panelCors).toMatch(/details\.webContentsId === undefined \|\| !deps\.isPanelWebContents\(details\.webContentsId\)/u);
     expect(panelWindow).toContain("isPanelWebContents(webContentsId: number): boolean {");
   });
@@ -290,20 +292,21 @@ describe("作品数据（面板专属）：量测 / 清空 / 删除清理", () =
   });
 
   it("清空后重载该作品的面板页（页面内存里的旧数据会让用户以为没清掉）", () => {
-    expect(main).toMatch(/if \(result\.ok\) panelWindows\?\.reload\(appId\);/u);
+    expect(main).toContain("panelWindows?.reload(appId);");
+    expect(main).toContain("panelDocks?.reload(appId);");
     expect(panelWindow).toContain("reload(id: string): void {");
   });
 
   it("作品从清单消失时关窗并清数据（判定挂在 resources 推送这个唯一汇聚点）", () => {
     expect(main).toContain("pruneRemovedPanelWorks(latestResources, message.resources);");
-    expect(main).toMatch(/function pruneRemovedPanelWorks[\s\S]{0,700}?panelWindows\?\.close\(app\.id\);[\s\S]{0,400}?clearPanelData\(app\.id, panelDataDeps\(\)\)/u);
+    expect(main).toMatch(/function pruneRemovedPanelWorks[\s\S]{0,900}?panelWindows\?\.close\(app\.id\);[\s\S]{0,200}?panelDocks\?\.close\(app\.id\);[\s\S]{0,600}?clearPanelData\(app\.id, panelDataDeps\(\)\)/u);
     // 只处理面板作品：file / server 作品的数据不在这些 origin 上
     expect(main).toContain('if (alive.has(app.id) || app.kind !== "panel") continue;');
     expect(main).toContain("if (!previous) return;");
   });
 
   it("量测复用开着的面板窗口，否则开隐藏窗口；两者都不需要 preload", () => {
-    expect(main).toContain("openWebContents: (appId) => panelWindows?.contentsFor(appId),");
+    expect(main).toContain("openWebContents: (appId) => panelWindows?.contentsFor(appId) ?? panelDocks?.contentsFor(appId),");
     expect(storage).toContain("deps.openWebContents?.(appId)");
     expect(storage).toContain("deps.createMeasureWindow?.(panelMeasureUrl(appId))");
     expect(panelWindow).toContain("contentsFor(id: string): BrowserWindow[\"webContents\"] | undefined {");
@@ -331,5 +334,16 @@ describe("作品数据（面板专属）：量测 / 清空 / 删除清理", () =
     expect(main).toContain("panelAiBridge.dispose();");
     expect(runtime).toContain('if (event.data.type === "panel.ai.request")');
     expect(runtime).toContain('if (event.data.type === "panel.ai.cancel")');
+  });
+
+  it("停靠视图（PanelDockController）与独立浮窗共享挂载/CORS/服务收尾", () => {
+    expect(main).toContain('ipcMain.handle("gallery:dock-panel"');
+    expect(main).toContain('ipcMain.handle("gallery:dock-layout"');
+    expect(main).toContain('ipcMain.handle("gallery:undock-panel"');
+    expect(main).toContain("panelWindows?.detachForDock(id);");
+    expect(main).toContain("panelDocks?.close(id, { keepMountAndService: true });");
+    expect(main).toContain("panelDocks?.dispose();");
+    expect(preload).toContain('ipcRenderer.invoke("gallery:dock-panel"');
+    expect(preload).toContain('ipcRenderer.invoke("gallery:workspace-pins-get")');
   });
 });

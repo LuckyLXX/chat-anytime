@@ -50,6 +50,8 @@ import { supportedThinkingLevels } from "../shared/thinking-levels.js";
 import { createPanelStateCache } from "./panel-state.js";
 import { panelBoundsPathFor } from "./panel-bounds.js";
 import { PanelWindowController } from "./panel-window.js";
+import { PanelDockController } from "./panel-dock.js";
+import { loadWorkspacePins, pruneDeletedAppFromWorkspacePins, saveWorkspacePins, setWorkspaceAppPinned, workspacePinsPathFor, type WorkspacePinsMap } from "./panel-dock-pins.js";
 import { PanelProtocolRoute } from "./panel-protocol.js";
 import { PanelAiBridge, PanelPushStore } from "./panel-ai-bridge.js";
 import { clearPanelData, measurePanelData, type PanelDataDeps } from "./panel-storage.js";
@@ -165,6 +167,8 @@ let computerOverlayController: ComputerOverlayController | undefined;
 // 页面与端点由 panelProtocolRoute 在固定 origin 上服务（协议处理器全局存在，
 // 不随主窗口 dispose），因此它与主窗口的生命周期无关。
 let panelWindows: PanelWindowController | undefined;
+let panelDocks: PanelDockController | undefined;
+let workspacePinsCache: WorkspacePinsMap | undefined;
 /**
  * 服务型作品的后台进程管理器（2026-11-12）。惰性创建：只有真的点过「运行」才起服务。
  *
@@ -1997,7 +2001,7 @@ function startRuntime(): void {
           data: message.data,
           ...(message.summary ? { summary: message.summary } : {})
         });
-        if (message.open && !panelWindows?.isOpen(message.appId)) {
+        if (message.open && !panelWindows?.isOpen(message.appId) && !panelDocks?.isOpen(message.appId)) {
           const targetApp = latestResources?.gallery.find((item) => item.id === message.appId && item.kind === "panel");
           if (targetApp) {
             void ensurePanelWindows().open({
@@ -2183,9 +2187,13 @@ function createWindow(): void {
   // 谁都关不掉的视图（2026-09-28 用户实测：只能重启应用）。
   nextWindow.webContents.on("did-start-navigation", (details) => {
     if (details.isMainFrame && !details.isSameDocument) previewController.hideAllViews();
+    if (details.isMainFrame && !details.isSameDocument) panelDocks?.hideAll();
   });
   // 渲染进程崩溃同理：重建后的渲染端同样不会为旧标签发 visible:false。
-  nextWindow.webContents.on("render-process-gone", () => previewController.hideAllViews());
+  nextWindow.webContents.on("render-process-gone", () => {
+    previewController.hideAllViews();
+    panelDocks?.hideAll();
+  });
   if (rendererUrl) void nextWindow.loadURL(rendererUrl); else void nextWindow.loadFile(join(__dirname, "../renderer/index.html"));
 }
 
@@ -2291,7 +2299,7 @@ function panelStateEndpoint(): StaticServerEndpoint {
  */
 function panelDataDeps(): PanelDataDeps {
   return {
-    openWebContents: (appId) => panelWindows?.contentsFor(appId),
+    openWebContents: (appId) => panelWindows?.contentsFor(appId) ?? panelDocks?.contentsFor(appId),
     createMeasureWindow: async (url) => {
       const win = new BrowserWindow({
         show: false,
@@ -2327,6 +2335,13 @@ function panelDataDeps(): PanelDataDeps {
  * 都同一条路）。数据属于作品：作品不在了，它的存储桶就该释放（否则用户永远找不到
  * 那个占着空间的 origin）。清理失败只 warn，不影响清单本身。
  */
+function ensureWorkspacePins(): WorkspacePinsMap {
+  if (!workspacePinsCache) {
+    workspacePinsCache = loadWorkspacePins(workspacePinsPathFor(resolveGalleryAgentDir()));
+  }
+  return workspacePinsCache;
+}
+
 function pruneRemovedPanelWorks(previous: ResourceCatalog | undefined, next: ResourceCatalog): void {
   if (!previous) return;
   const alive = new Set(next.gallery.map((app) => app.id));
@@ -2334,6 +2349,14 @@ function pruneRemovedPanelWorks(previous: ResourceCatalog | undefined, next: Res
     if (alive.has(app.id) || app.kind !== "panel") continue;
     panelPushStore.clear(app.id);
     panelWindows?.close(app.id);
+    panelDocks?.close(app.id);
+    if (workspacePinsCache) {
+      const pruned = pruneDeletedAppFromWorkspacePins(workspacePinsCache, app.id);
+      if (pruned !== workspacePinsCache) {
+        workspacePinsCache = pruned;
+        saveWorkspacePins(workspacePinsPathFor(resolveGalleryAgentDir()), pruned);
+      }
+    }
     void clearPanelData(app.id, panelDataDeps()).then((result) => {
       if (!result.ok) console.warn(`[gallery] 清理已删除作品「${app.title}」的数据失败：${result.message}`);
     });
@@ -2350,7 +2373,38 @@ function pruneRemovedPanelWorks(previous: ResourceCatalog | undefined, next: Res
 function ensurePanelCorsRelaxation(): void {
   if (panelCorsInstalled) return;
   panelCorsInstalled = true;
-  installPanelCorsRelaxation({ isPanelWebContents: (webContentsId) => panelWindows?.isPanelWebContents(webContentsId) ?? false });
+  installPanelCorsRelaxation({
+    isPanelWebContents: (webContentsId) =>
+      (panelWindows?.isPanelWebContents(webContentsId) ?? false) || (panelDocks?.isPanelWebContents(webContentsId) ?? false)
+  });
+}
+
+function preparePanelClosedCleanup(appId: string): (() => void) | undefined {
+  panelAiBridge.cancelApp(appId);
+  const runner = galleryServices;
+  const ticket = runner?.prepareOwnerStop(appId);
+  return () => {
+    try {
+      const stopped = runner?.stopByOwner(appId, ticket) ?? 0;
+      if (stopped > 0) console.info(`[gallery] 面板「${appId}」关闭，已停止 ${stopped} 个平台托管的本地服务`);
+    } catch (error) {
+      console.warn(`[gallery] 面板「${appId}」关闭后的服务收尾失败：${error instanceof Error ? error.message : String(error)}`);
+    }
+    pushGalleryServices();
+  };
+}
+
+function ensurePanelDocks(): PanelDockController {
+  panelDocks ??= new PanelDockController({
+    route: panelProtocolRoute,
+    getHostWindow: () => mainWindow,
+    openExternal: (url) => {
+      void shell.openExternal(url).catch(() => undefined);
+    },
+    prepareClosed: (appId) => preparePanelClosedCleanup(appId)
+  });
+  ensurePanelCorsRelaxation();
+  return panelDocks;
 }
 
 function ensurePanelWindows(): PanelWindowController {
@@ -2579,6 +2633,7 @@ function releasePanelOwnerServices(appId: string): void {
   //（见 panel-window 的 closed 处理器），所以「关窗时还在启动中的服务」不会被跳过——
   // `stopByOwner` 本身就包含 status=starting 的记录。
   if (panelWindows?.isOpen(appId)) return;
+  if (panelDocks?.isOpen(appId)) return;
   const runner = galleryServices;
   if (!runner) return;
   try {
@@ -2906,6 +2961,90 @@ function registerIpc(): void {
       return { ok: false, message: `打开面板窗口失败：${reason}` };
     }
   });
+  ipcMain.handle("gallery:dock-panel", async (_event, input: { id?: unknown; title?: unknown; workspace?: unknown; filePath?: unknown; reload?: unknown; runToken?: unknown } | undefined): Promise<{ ok: boolean; message?: string; stale?: boolean }> => {
+    const id = typeof input?.id === "string" ? input.id.trim() : "";
+    const workspace = typeof input?.workspace === "string" ? input.workspace.trim() : "";
+    const filePath = typeof input?.filePath === "string" ? input.filePath.trim() : "";
+    if (!id || !workspace || !filePath) return { ok: false, message: "面板作品信息不完整（缺少 id / 工作区 / 入口）" };
+    if (typeof input?.runToken === "number" && panelWindows && input.runToken !== panelWindows.runGeneration(id)) {
+      return { ok: false, stale: true, message: "面板已经关闭，这次运行不再继续" };
+    }
+    panelWindows?.noteRunStarted(id);
+    // 若该作品正以独立浮窗打开，先无损拆窗（保留挂载与后台服务）再停靠右侧栏。
+    panelWindows?.detachForDock(id);
+    const controller = ensurePanelDocks();
+    try {
+      const result = await controller.open({
+        id,
+        title: typeof input?.title === "string" && input.title.trim() ? input.title.trim() : "面板",
+        workspace,
+        filePath,
+        reload: input?.reload === true
+      });
+      if (!result.ok) releasePanelOwnerServices(id);
+      return result;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.warn(`[gallery] 停靠面板「${id}」失败：${reason}`);
+      releasePanelOwnerServices(id);
+      return { ok: false, message: `停靠面板失败：${reason}` };
+    }
+  });
+  ipcMain.handle("gallery:dock-layout", (_event, input: { id?: unknown; visible?: unknown; bounds?: unknown } | undefined): void => {
+    const id = typeof input?.id === "string" ? input.id.trim() : "";
+    if (!id) return;
+    const raw = input?.bounds as { x?: unknown; y?: unknown; width?: unknown; height?: unknown } | undefined;
+    const bounds = raw && typeof raw.x === "number" && typeof raw.y === "number" && typeof raw.width === "number" && typeof raw.height === "number"
+      ? { x: raw.x, y: raw.y, width: raw.width, height: raw.height }
+      : undefined;
+    panelDocks?.setLayout(id, { visible: input?.visible === true, ...(bounds ? { bounds } : {}) });
+  });
+  ipcMain.handle("gallery:dock-reload", (_event, id: unknown): void => {
+    const appId = typeof id === "string" ? id.trim() : "";
+    if (!appId) return;
+    panelDocks?.reload(appId);
+  });
+  ipcMain.handle("gallery:dock-close", (_event, id: unknown): boolean => {
+    const appId = typeof id === "string" ? id.trim() : "";
+    if (!appId) return false;
+    return panelDocks?.close(appId) ?? false;
+  });
+  ipcMain.handle("gallery:undock-panel", async (_event, input: { id?: unknown; title?: unknown; workspace?: unknown; filePath?: unknown; panel?: unknown } | undefined): Promise<{ ok: boolean; message?: string; stale?: boolean }> => {
+    const id = typeof input?.id === "string" ? input.id.trim() : "";
+    const workspace = typeof input?.workspace === "string" ? input.workspace.trim() : "";
+    const filePath = typeof input?.filePath === "string" ? input.filePath.trim() : "";
+    if (!id || !workspace || !filePath) return { ok: false, message: "面板作品信息不完整（缺少 id / 工作区 / 入口）" };
+    panelDocks?.close(id, { keepMountAndService: true });
+    const controller = ensurePanelWindows();
+    try {
+      const result = await controller.open({
+        id,
+        title: typeof input?.title === "string" && input.title.trim() ? input.title.trim() : "面板",
+        workspace,
+        filePath,
+        panel: normalizeGalleryPanelOptions(input?.panel),
+        reload: false
+      });
+      if (!result.ok && !result.closedDuringOpen && !result.stale) releasePanelOwnerServices(id);
+      return result;
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      releasePanelOwnerServices(id);
+      return { ok: false, message: `弹出独立面板失败：${reason}` };
+    }
+  });
+  ipcMain.handle("gallery:workspace-pins-get", (): WorkspacePinsMap => {
+    return { ...ensureWorkspacePins() };
+  });
+  ipcMain.handle("gallery:workspace-pins-set", (_event, input: { workspace?: unknown; appId?: unknown; pinned?: unknown } | undefined): WorkspacePinsMap => {
+    const workspace = typeof input?.workspace === "string" ? input.workspace.trim() : "";
+    const appId = typeof input?.appId === "string" ? input.appId.trim() : "";
+    if (!workspace || !appId) return { ...ensureWorkspacePins() };
+    const next = setWorkspaceAppPinned(ensureWorkspacePins(), workspace, appId, input?.pinned === true);
+    workspacePinsCache = next;
+    saveWorkspacePins(workspacePinsPathFor(resolveGalleryAgentDir()), next);
+    return { ...next };
+  });
   // —— 作品数据（面板专属）：用量量测与清空 ——
   // 面板数据落在固定 origin `pidesktop-file://w-<作品>`（Chromium profile 里），
   // 用户看不见也摸不到，所以平台必须给出「看用量」与「清掉」两个入口。
@@ -2919,7 +3058,10 @@ function registerIpc(): void {
     if (!appId) return { ok: false, message: "作品 id 无效" };
     const result = await clearPanelData(appId, panelDataDeps());
     // 面板页可能正开着并持有内存里的旧数据：清完必须重载，否则用户看到的是「没清掉」。
-    if (result.ok) panelWindows?.reload(appId);
+    if (result.ok) {
+      panelWindows?.reload(appId);
+      panelDocks?.reload(appId);
+    }
     return result;
   });
   ipcMain.handle("gallery:pick-path", async (_event, input: { workspace?: unknown; mode?: unknown } | undefined): Promise<{ ok: true; relativePath?: string; canceled?: boolean } | { ok: false; message: string }> => {
@@ -3049,6 +3191,7 @@ function registerIpc(): void {
     // 删除作品前先关闭其活跃面板窗口并停掉关联后台服务（按 appId 覆盖非面板后台服务），避免 Windows 删除托管目录时遇到文件句柄占用。
     if (command.type === "gallery.remove") {
       panelWindows?.close(command.id);
+      panelDocks?.close(command.id);
       releasePanelOwnerServices(command.id);
       if (galleryServices) galleryServices.stopByAppId(command.id);
     }
@@ -3104,6 +3247,7 @@ app.on("before-quit", (event) => {
   panelPushStore.dispose();
   panelProtocolRoute.dispose();
   browserPreviewController?.dispose();
+  panelDocks?.dispose();
   panelWindows?.dispose();
   officePdfConverterInstance?.dispose();
   // 后台服务随应用退出全部停掉（用户 2026-11-12 选定：不留孤儿进程；下次启动是干净状态）。

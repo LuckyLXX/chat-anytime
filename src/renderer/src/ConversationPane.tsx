@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  AppWindow,
   ArrowLeft,
   ArrowUp,
   ArrowUpRight,
@@ -141,6 +142,11 @@ import {
   type NormalizedPastedTextAttachment
 } from "../../shared/user-message-display";
 import {
+  composePanelContextSubmission,
+  parsePanelContextMessage,
+  type PanelContextCapsule
+} from "../../shared/panel";
+import {
   composeGalleryDevSubmission,
   GALLERY_KIND_LABELS,
   parseGalleryDevMessage,
@@ -242,6 +248,8 @@ export interface PaneComposerApi {
   insertText(text: string): void;
   /** 挂载「继续开发」作品上下文芯片（不往输入框灌大段文本，保留正文给用户打字）。 */
   attachGalleryContext?(context: GalleryDevContextChip): void;
+  /** 挂载项目微应用发送的结构化上下文胶囊（最多 5 条，发送时自动拼装为可折叠上下文块）。 */
+  attachPanelCapsule?(capsule: Omit<PanelContextCapsule, "id">): void;
   /** 选中指定 Skill chip 并可选预填提示词（供设置页「新建/优化 Skill」等入口跳转使用）。 */
   selectSkill(skillName: string, prompt?: string): void;
   /** 追加附件（去重 + 5 个上限），供文件树「添加到聊天」等 App 层入口使用。 */
@@ -1692,13 +1700,16 @@ export const MessageView = memo(function MessageView({ message, executions, work
     const previewSelection = scheduled ? undefined : parsePreviewSelectionText(displayBody);
     const browserPick = scheduled || previewSelection ? undefined : parseBrowserPickText(displayBody);
     const galleryDev = scheduled || previewSelection || browserPick ? undefined : parseGalleryDevMessage(displayBody);
+    const panelContext = scheduled || previewSelection || browserPick || galleryDev ? undefined : parsePanelContextMessage(displayBody);
     const bodyTextForInline = previewSelection
       ? previewSelection.feedback
       : browserPick
         ? browserPick.note
         : galleryDev
           ? galleryDev.note
-          : displayBody;
+          : panelContext
+            ? panelContext.note
+            : displayBody;
     // @文件/目录引用、Skill/命令、粘贴文本与附件按输入顺序渲染在正文中；未出现在正文里的历史项仍在顶部兜底展示。
     const {
       parts: inlineParts,
@@ -1899,6 +1910,31 @@ export const MessageView = memo(function MessageView({ message, executions, work
                   {galleryDev.entry && <div className="message-context-meta">入口：{galleryDev.entry}</div>}
                   {galleryDev.command && <div className="message-context-meta">启动命令：{galleryDev.command}</div>}
                   {galleryDev.url && <div className="message-context-meta">服务地址：{galleryDev.url}</div>}
+                </div>
+              </details>
+              {inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>}
+            </>
+          ) : panelContext ? (
+            <>
+              <details className="message-context-card is-panel-context">
+                <summary className="message-context-summary">
+                  <AppWindow size={12} className="message-context-icon" />
+                  <span className="message-context-tag">微应用上下文</span>
+                  <strong className="message-context-source">
+                    {panelContext.capsules.length === 1
+                      ? (panelContext.capsules[0]!.badge ? `[${panelContext.capsules[0]!.badge}] ${panelContext.capsules[0]!.title}` : panelContext.capsules[0]!.title)
+                      : `${panelContext.capsules.length} 条上下文胶囊`}
+                  </strong>
+                  {panelContext.capsules[0]?.source && <span className="message-context-preview">{panelContext.capsules[0].source}</span>}
+                  <ChevronDown size={12} className="message-context-chevron" />
+                </summary>
+                <div className="message-context-body">
+                  {panelContext.capsules.map((cap, idx) => (
+                    <div key={`${cap.title}-${idx}`} className="message-context-meta">
+                      {cap.badge ? `[${cap.badge}] ` : ""}{cap.title}{cap.source ? `（${cap.source}）` : ""}{cap.summary ? ` · ${cap.summary}` : ""}
+                    </div>
+                  ))}
+                  <pre className="message-context-snippet">{panelContext.contextBlock}</pre>
                 </div>
               </details>
               {inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>}
@@ -2236,6 +2272,8 @@ export const ConversationPane = memo(function ConversationPane({
   const [mentionDismissedToken, setMentionDismissedToken] = useState<string>();
   // 作品「继续开发」上下文芯片：挂在输入框上方，正文留空给用户输入修改需求，发送时再自动附带精简上下文。
   const [galleryContext, setGalleryContext] = useState<GalleryDevContextChip | undefined>(undefined);
+  const [panelCapsules, setPanelCapsules] = useState<PanelContextCapsule[]>([]);
+  const [expandedPanelCapsuleId, setExpandedPanelCapsuleId] = useState<string | undefined>(undefined);
 
   const accessModeMenuRef = useRef<HTMLDivElement>(null);
   const contextUsageRef = useRef<HTMLDivElement>(null);
@@ -2381,7 +2419,7 @@ export const ConversationPane = memo(function ConversationPane({
   const hasComposerContent = useMemo(() => hasComposerSegmentsContent(composerSegments), [composerSegments]);
   const hasInvocationChip = useMemo(() => composerSegmentsHaveInvocation(composerSegments), [composerSegments]);
   const hasCommandChip = useMemo(() => composerSegmentsHaveCommand(composerSegments), [composerSegments]);
-  const canSubmit = Boolean(!readOnlyReason && data.workspace && (hasComposerContent || attachments.length > 0 || galleryContext) && data.model);
+  const canSubmit = Boolean(!readOnlyReason && data.workspace && (hasComposerContent || attachments.length > 0 || galleryContext || panelCapsules.length > 0) && data.model);
   // 只读是“10s 复检”的状态：目录恢复后如果用户正好停在这一格，按 10s 轻量复检
   // （不走会清空全部会话基线的 state.sync；窗口不可见时暂停）。
   useEffect(() => {
@@ -2398,7 +2436,9 @@ export const ConversationPane = memo(function ConversationPane({
   else if (data.workspace) {
     composerPlaceholder = galleryContext
       ? `输入想对「${galleryContext.title}」做的修改，回车发送…`
-      : hasInvocationChip
+      : panelCapsules.length > 0
+        ? `已挂载 ${panelCapsules.length} 条微应用上下文胶囊，补充说明后回车发送…`
+        : hasInvocationChip
         ? (hasCommandChip ? "输入命令参数（可留空直接发送）" : "输入任务要求")
         : "让 CA 检查、修改或运行这个项目，@ 引用文件，/ 调用技能";
   }
@@ -2897,6 +2937,8 @@ export const ConversationPane = memo(function ConversationPane({
     const nextSegments = deserializeComposerDraft(sessionId !== undefined ? draftStore?.load(sessionId) : undefined);
     editorRef.current?.setSegments(nextSegments, false);
     setGalleryContext(undefined);
+    setPanelCapsules([]);
+    setExpandedPanelCapsuleId(undefined);
     setActiveToken(undefined);
     setSlashDismissedToken(undefined);
     setMentionDismissedToken(undefined);
@@ -2939,6 +2981,18 @@ export const ConversationPane = memo(function ConversationPane({
       },
       attachGalleryContext: (context) => {
         setGalleryContext(context);
+        setEditingMessageTimestamp(undefined);
+        focus();
+      },
+      attachPanelCapsule: (capsule) => {
+        setPanelCapsules((prev) => {
+          const dup = prev.some((item) => item.appId === capsule.appId && item.title === capsule.title && item.text === capsule.text);
+          if (dup) return prev;
+          const id = `pcap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          const next = [...prev, { ...capsule, id }].slice(-5);
+          setExpandedPanelCapsuleId(id);
+          return next;
+        });
         setEditingMessageTimestamp(undefined);
         focus();
       },
@@ -3026,11 +3080,11 @@ export const ConversationPane = memo(function ConversationPane({
         orderedAttachments.push(entry.attachment);
       }
     }
-    if (!serialized.hasContent && orderedAttachments.length === 0 && !galleryContext) return;
+    if (!serialized.hasContent && orderedAttachments.length === 0 && !galleryContext && panelCapsules.length === 0) return;
     const text = serialized.text;
     // 客户端执行的固定指令：不透传给 Pi（会话层会当噪声），直接发协议命令。
     // /new 在生成中也可用：新会话独立于正在运行的旧会话。
-    if (!serialized.hasChips && !galleryContext && text === "/new") {
+    if (!serialized.hasChips && !galleryContext && panelCapsules.length === 0 && text === "/new") {
       try {
         await onNewSession();
         editorRef.current?.setSegments([], false);
@@ -3059,16 +3113,17 @@ export const ConversationPane = memo(function ConversationPane({
     }
     // 没有斜杠调用芯片时兼容裸输入直达（菜单在完全匹配时会收起）：/skill:名字 要求、
     // /命令名 参数。Skill 走最长前缀匹配（容忍带空格的技能名与 slug），命令名必须命中已发现列表。
-    const rawSkill = serialized.invocations.length === 0 && !galleryContext ? parseRawSkillCommand(text, resources.skills) : undefined;
-    const commandMatch = serialized.invocations.length === 0 && !galleryContext ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
+    const rawSkill = serialized.invocations.length === 0 && !galleryContext && panelCapsules.length === 0 ? parseRawSkillCommand(text, resources.skills) : undefined;
+    const commandMatch = serialized.invocations.length === 0 && !galleryContext && panelCapsules.length === 0 ? text.match(/^\/([A-Za-z0-9_\-\u4e00-\u9fff]+)(?:\s+([\s\S]*))?$/u) : null;
     const rawCommandName = !rawSkill && commandMatch && resources.commands.some((entry) => entry.name === commandMatch[1]) ? commandMatch[1] : undefined;
     const resolved: SlashInvocation[] = serialized.invocations.length > 0
       ? serialized.invocations
       : rawSkill
         ? [{ kind: "skill", name: rawSkill.name }]
         : rawCommandName ? [{ kind: "command", name: rawCommandName }] : [];
-    // @ 提及、Skill/命令与附件芯片已按输入顺序内联在 serialized.text 中；仅附带「继续开发」作品上下文块。
-    const composedText = galleryContext ? composeGalleryDevSubmission(galleryContext.contextBlock, text) : text;
+    // @ 提及、Skill/命令与附件芯片已按输入顺序内联在 serialized.text 中；仅附带「继续开发」与微应用上下文块。
+    const withGallery = galleryContext ? composeGalleryDevSubmission(galleryContext.contextBlock, text) : text;
+    const composedText = panelCapsules.length > 0 ? composePanelContextSubmission(panelCapsules, withGallery) : withGallery;
     // 行内芯片路径：带顺序的完整正文直接作为用户要求/命令参数；裸输入路径：取解析出的参数段。
     const invocationText = serialized.invocations.length > 0 ? composedText : rawSkill?.instructions ?? (commandMatch?.[2]?.trim() || "");
     const sendText = resolved.length > 0 ? invocationText : composedText;
@@ -3083,6 +3138,8 @@ export const ConversationPane = memo(function ConversationPane({
         attachmentsRef.current = [];
         setAttachments([]);
         setGalleryContext(undefined);
+        setPanelCapsules([]);
+        setExpandedPanelCapsuleId(undefined);
       } catch (error) {
         setAttachmentError(error instanceof Error ? error.message : "消息排队失败");
       }
@@ -3102,6 +3159,8 @@ export const ConversationPane = memo(function ConversationPane({
       attachmentsRef.current = [];
       setAttachments([]);
       setGalleryContext(undefined);
+      setPanelCapsules([]);
+      setExpandedPanelCapsuleId(undefined);
       setActiveToken(undefined);
       setSlashDismissedToken(undefined);
       setMentionDismissedToken(undefined);
@@ -4344,24 +4403,70 @@ export const ConversationPane = memo(function ConversationPane({
         )}
 
         <div className="composer-input-row" data-composer-zone="input">
-          {galleryContext && (
+          {(galleryContext || panelCapsules.length > 0) && (
             <div className="composer-chips-tray">
-              <span
-                className="composer-skill-chip is-gallery"
-                data-chip="gallery-context"
-                title={`继续开发：${galleryContext.title}（${GALLERY_KIND_LABELS[galleryContext.kind]} · ${galleryContext.entry}${galleryContext.appId ? ` · ID ${galleryContext.appId}` : ""}）\n发送时自动附带精简作品上下文`}
-              >
-                <Hammer size={12} />
-                <strong>作品 · {galleryContext.title}</strong>
-                <button
-                  type="button"
-                  title="移除作品上下文"
-                  aria-label={`移除作品上下文 ${galleryContext.title}`}
-                  onClick={() => setGalleryContext(undefined)}
-                ><X size={12} /></button>
-              </span>
+              {galleryContext && (
+                <span
+                  className="composer-skill-chip is-gallery"
+                  data-chip="gallery-context"
+                  title={`继续开发：${galleryContext.title}（${GALLERY_KIND_LABELS[galleryContext.kind]} · ${galleryContext.entry}${galleryContext.appId ? ` · ID ${galleryContext.appId}` : ""}）\n发送时自动附带精简作品上下文`}
+                >
+                  <Hammer size={12} />
+                  <strong>作品 · {galleryContext.title}</strong>
+                  <button
+                    type="button"
+                    title="移除作品上下文"
+                    aria-label={`移除作品上下文 ${galleryContext.title}`}
+                    onClick={() => setGalleryContext(undefined)}
+                  ><X size={12} /></button>
+                </span>
+              )}
+              {panelCapsules.map((cap) => {
+                const expanded = expandedPanelCapsuleId === cap.id;
+                return (
+                  <span
+                    key={cap.id}
+                    className={`composer-panel-capsule${expanded ? " is-expanded" : ""}`}
+                    title={`来源微应用：${cap.appTitle}${cap.summary ? `\n${cap.summary}` : ""}`}
+                  >
+                    <button
+                      type="button"
+                      className="composer-panel-capsule-toggle"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedPanelCapsuleId((cur) => (cur === cap.id ? undefined : cap.id))}
+                    >
+                      {cap.badge && <em className="composer-panel-capsule-badge">{cap.badge}</em>}
+                      <strong>{cap.title}</strong>
+                      <ChevronDown size={11} className="composer-panel-capsule-chevron" />
+                    </button>
+                    <button
+                      type="button"
+                      className="composer-panel-capsule-remove"
+                      title="移除此上下文胶囊"
+                      aria-label={`移除上下文胶囊 ${cap.title}`}
+                      onClick={() => {
+                        setPanelCapsules((prev) => prev.filter((item) => item.id !== cap.id));
+                        setExpandedPanelCapsuleId((cur) => (cur === cap.id ? undefined : cur));
+                      }}
+                    ><X size={11} /></button>
+                  </span>
+                );
+              })}
             </div>
           )}
+          {expandedPanelCapsuleId && (() => {
+            const activeCap = panelCapsules.find((item) => item.id === expandedPanelCapsuleId);
+            if (!activeCap) return null;
+            return (
+              <div className="composer-panel-capsule-preview">
+                <div className="composer-panel-capsule-preview-head">
+                  <span>来源：{activeCap.appTitle}{activeCap.workspace ? ` · ${activeCap.workspace}` : ""}</span>
+                  <button type="button" onClick={() => setExpandedPanelCapsuleId(undefined)}>收起</button>
+                </div>
+                <pre>{activeCap.text}</pre>
+              </div>
+            );
+          })()}
           <ComposerInlineEditor
             ref={editorRef}
             initialSegments={initialSegments}

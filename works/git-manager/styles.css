@@ -801,6 +801,15 @@ button.stat-card:hover { border-color: var(--border-strong); background: var(--s
   .repo-state { padding: 0 8px; }
 }
 
+/* —— 右侧停靠栏窄宽适配（380px–680px） —— */
+@media (max-width: 680px) {
+  .topbar { flex-wrap: wrap; height: auto; min-height: 44px; padding: 8px 10px; gap: 6px; }
+  .search { width: 100%; order: 3; }
+  .body { grid-template-columns: 1fr; grid-template-rows: minmax(220px, 1fr) minmax(220px, 1fr); }
+  .sidebar { display: none; }
+  .detail-pane { border-left: 0; border-top: 1px solid var(--border); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
 }

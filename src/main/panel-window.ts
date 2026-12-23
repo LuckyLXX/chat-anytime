@@ -246,6 +246,21 @@ export class PanelWindowController {
   }
 
   /**
+   * 浮窗 → 右侧停靠视图的无损交接：先落盘几何并摘除内存登记，再 destroy() 窗口。
+   * 这样 closed 处理器首行 `this.windows.get(id) !== win` 会跳过 unmount 与
+   * prepareClosed，使协议挂载与平台托管的本地桥接服务无损交给 PanelDockController。
+   */
+  detachForDock(id: string): boolean {
+    const win = this.windows.get(id);
+    if (!win || win.isDestroyed()) return false;
+    this.flushPersist(id, win);
+    this.windows.delete(id);
+    this.panelOptions.delete(id);
+    win.destroy();
+    return true;
+  }
+
+  /**
    * 重载某个作品的面板页（清空数据后要把页面内存里的旧数据一并丢掉）。
    *
    * 与「运行」的 reload 分工不同：入口没有变，只是要让页面重新读一次存储，所以直接

@@ -64,13 +64,15 @@ function parseTagInput(raw: string): string[] {
  * 顶栏下拉的「打开作品墙」在任何时刻都能打开同一份内容（同一个 GalleryWall）。
  */
 
-export function GalleryWallDialog({ apps, workspace, services, startingAppIds, onRun, onDevelop, onRemove, onReveal, onData, onEdit, onTogglePin, onShare, onImportPackage, onFork, onMarketPreparedInstall, onPublish, onOpenServicePage, onStopService, onRestartService, onStopAllServices, onClose }: {
+export function GalleryWallDialog({ apps, workspace, services, startingAppIds, pinnedAppIds, onRun, onRunFloating, onDevelop, onRemove, onReveal, onData, onEdit, onTogglePin, onShare, onImportPackage, onFork, onMarketPreparedInstall, onPublish, onOpenServicePage, onStopService, onRestartService, onStopAllServices, onClose }: {
   apps: GalleryApp[];
   workspace?: string;
   /** 后台服务看板（与空态作品墙共用同一个 GalleryWall）。 */
   services: GalleryServiceRecord[];
   startingAppIds?: ReadonlySet<string>;
+  pinnedAppIds?: ReadonlySet<string>;
   onRun(app: GalleryApp): void;
+  onRunFloating?(app: GalleryApp): void;
   onDevelop(app: GalleryApp): void;
   onRemove(app: GalleryApp): void;
   onReveal(app: GalleryApp): void;
@@ -105,7 +107,9 @@ export function GalleryWallDialog({ apps, workspace, services, startingAppIds, o
             embedded
             services={services}
             startingAppIds={startingAppIds}
+            pinnedAppIds={pinnedAppIds}
             onRun={onRun}
+            onRunFloating={onRunFloating}
             onDevelop={onDevelop}
             onPublish={onPublish}
             onRemove={onRemove}
@@ -442,7 +446,7 @@ export function GalleryPublishDialog({ initial, workspace, models, onSubmit, onC
                   // 桌宠缺省置顶（不置顶的桌宠会被普通窗口吞没），选中即预勾上。
                   if (next === "pet") setPanelOnTop(true);
                 }}>
-                  {PANEL_MODES.map((mode) => <option key={mode} value={mode}>{GALLERY_PANEL_MODE_LABELS[mode]}（{mode === "window" ? "系统边框窗口" : mode === "pet" ? "透明无边框，页面自绘形状可拖动" : "贴屏幕边缘，窄条点击展开"}）</option>)}
+                  {PANEL_MODES.map((mode) => <option key={mode} value={mode}>{GALLERY_PANEL_MODE_LABELS[mode]}（{mode === "window" ? "默认停靠右侧预览栏，可随时弹出独立窗口" : mode === "pet" ? "透明无边框，页面自绘形状可拖动" : "贴屏幕边缘，窄条点击展开"}）</option>)}
                 </select>
               </label>
               {panelMode === "drawer" && (

@@ -1218,6 +1218,42 @@ function bindEvents() {
       toast(`删除失败：${error.message}`, "err");
     }
   };
+  if ($("btn-send-context")) {
+    $("btn-send-context").onclick = async () => {
+      if (!state.activeTable) {
+        toast("请先选择一张数据表", "err");
+        return;
+      }
+      if (!state.pidesktop?.composer?.insert) {
+        toast("当前不在 PiDesktop 面板宿主中，无法送进主对话", "err");
+        return;
+      }
+      const pk = state.tableData.primaryKey;
+      const isSelected = Boolean(pk && state.selectedKeys.size > 0);
+      const selectedRows = isSelected
+        ? state.tableData.rows.filter((row) => state.selectedKeys.has(String(row[pk])))
+        : state.tableData.rows.slice(0, 5);
+      const columns = (state.tableData.columns || []).map((col) => (typeof col === "string" ? col : col?.name)).filter(Boolean).join(", ");
+      const text = [
+        `表：${state.activeTable}`,
+        columns ? `字段：${columns}` : "",
+        `数据（${isSelected ? `已勾选 ${selectedRows.length} 行` : `前 ${selectedRows.length} 行样例`}）：`,
+        JSON.stringify(selectedRows, null, 2).slice(0, 8000)
+      ].filter(Boolean).join("\n");
+      try {
+        await state.pidesktop.composer.insert({
+          badge: "DB",
+          title: `${state.activeTable} · ${isSelected ? `${selectedRows.length} 行异常数据` : "表结构与样例"}`,
+          summary: `数据库：${state.schema.database || state.dialect}`,
+          source: "AI DB Studio",
+          text
+        });
+        toast("已挂载数据库上下文胶囊到主对话输入框", "ok");
+      } catch (error) {
+        toast(error?.message || "送进对话失败（请确认已授权「向主会话派发」）", "err");
+      }
+    };
+  }
   $("btn-export-csv").onclick = () => {
     const { columns, rows } = state.tableData;
     if (!rows.length) { toast("当前页没有可导出的数据", "err"); return; }

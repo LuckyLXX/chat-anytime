@@ -148,4 +148,76 @@ describe("预览标签标准操作：中键与标签操作按钮", () => {
     renderPreview([tabs[1]!], "p2");
     expect(container.querySelector(".preview-tab-more")).toBeNull();
   });
+
+  it("支持停靠微应用 panel-app 标签、钉选标记、专属动作按钮与 + 菜单入口", () => {
+    const onTogglePin = vi.fn();
+    const onReload = vi.fn();
+    const onUndock = vi.fn();
+    const onDock = vi.fn();
+    const onCreate = vi.fn();
+    const dockTab: PreviewTab = {
+      id: "panel-app:git-manager",
+      target: {
+        type: "panel-app",
+        appId: "git-manager",
+        title: "Git 管理器",
+        workspace: "D:/repo",
+        entry: "works/git-manager/index.html"
+      }
+    };
+    const appFixture = {
+      id: "git-manager",
+      title: "Git 管理器",
+      kind: "panel" as const,
+      workspace: "D:/repo",
+      entry: "works/git-manager/index.html",
+      createdAt: 1,
+      updatedAt: 1
+    };
+    (globalThis as Record<string, unknown>).piDesktop = {
+      galleryDockLayout: vi.fn().mockResolvedValue(undefined)
+    };
+    act(() => root.render(
+      <ArtifactPreview
+        tabs={[dockTab]}
+        activeTabId={dockTab.id}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onCloseTabs={onCloseTabs}
+        onOpenArtifact={vi.fn()}
+        dockableApps={[appFixture]}
+        pinnedPanelAppIds={new Set(["git-manager"])}
+        onDockPanelApp={onDock}
+        onTogglePinPanelApp={onTogglePin}
+        onReloadPanelApp={onReload}
+        onUndockPanelApp={onUndock}
+        onCreateMicroApp={onCreate}
+      />
+    ));
+
+    expect(container.querySelector(".docked-panel-view")).not.toBeNull();
+    expect(container.querySelector(".preview-tab-pin")).not.toBeNull();
+
+    const pinBtn = container.querySelector<HTMLButtonElement>('button[aria-label="取消钉选到此项目"]');
+    const reloadBtn = container.querySelector<HTMLButtonElement>('button[aria-label="重新加载微应用"]');
+    const undockBtn = container.querySelector<HTMLButtonElement>('button[aria-label="弹出独立窗口"]');
+    expect(pinBtn).not.toBeNull();
+    expect(reloadBtn).not.toBeNull();
+    expect(undockBtn).not.toBeNull();
+
+    act(() => pinBtn!.click());
+    act(() => reloadBtn!.click());
+    act(() => undockBtn!.click());
+    expect(onTogglePin).toHaveBeenCalledWith("git-manager");
+    expect(onReload).toHaveBeenCalledWith("git-manager");
+    expect(onUndock).toHaveBeenCalledWith("git-manager");
+
+    const addBtn = container.querySelector<HTMLButtonElement>(".preview-tab-add");
+    act(() => addBtn!.click());
+    const menuItems = [...container.querySelectorAll<HTMLButtonElement>(".preview-open-menu button")];
+    const createBtn = menuItems.find((btn) => btn.textContent?.includes("为本项目生成微应用"));
+    expect(createBtn).toBeDefined();
+    act(() => createBtn!.click());
+    expect(onCreate).toHaveBeenCalledTimes(1);
+  });
 });

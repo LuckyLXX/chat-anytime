@@ -820,12 +820,17 @@ window.CHATANYTIME_DOCS = {
             </thead>
             <tbody>
               <tr><td><code>ai.complete</code></td><td><strong>零 Key 流式推理 + 原生 Function Calling</strong>：无需填任何 API Key（密钥留在主进程），通过 <code>pidesktop.ai.stream</code> 与 <code>pidesktop.ai.runTools</code> 即可在面板里实现多轮自动工具调用（标准 JSON Schema 工具声明、思考签名透传、内置并发与频控护栏，支持为作品单独绑定默认模型与思考等级）。</td></tr>
-              <tr><td><code>session.send</code></td><td>允许面板把整理好的内容一键写入主界面输入框或直接派发到新话题继续处理。</td></tr>
+              <tr><td><code>session.send</code></td><td>允许面板把整理好的内容一键写入主界面输入框（<code>pidesktop.composer.insert</code> 可挂载可展开的结构化上下文胶囊）或直接派发到新话题继续处理。</td></tr>
+              <tr><td><code>workspace.onChange</code></td><td>可停靠项目微应用默认可订阅宿主工作区切换，配合「跟随工作区 / 锁定仓库」开关实现切项目自动联动。</td></tr>
               <tr><td><code>memory.read</code> / <code>memory.write</code></td><td>复用双库 SQLite FTS5 检索与三道防污染写入门禁，让面板读写项目与个人长期记忆。</td></tr>
               <tr><td>SSE 实时流 &amp; <code>gallery_panel_push</code></td><td>所有面板默认可订阅 <code>./__pidesktop_events</code> 实时状态（运行中会话、待审批、待提问），并接收主对话 AI 反向推送的结构化数据。</td></tr>
             </tbody>
           </table>
         </div>
+
+        <h2 id="dockable-microapps">可停靠项目微应用与开发 / 发布双技能</h2>
+        <p>窗口型面板（<code>kind: "panel"</code>，<code>mode: "window"</code>）默认<strong>停靠在右侧预览栏</strong>，与独立窗口共享同一个固定 origin（<code>pidesktop-file://w-&lt;id&gt;</code>）与本地桥接服务：支持按工作区钉选（切项目自动带出）、停靠 ⇄ 独立窗口无损互转、以及点击「↗ 送进对话」挂载可展开的上下文胶囊。桌宠（<code>pet</code>）与贴边抽屉（<code>drawer</code>）保持悬浮独立窗口。</p>
+        <p>内置技能已拆分为职责清晰的两份：写代码/设计窄宽响应式与 SDK 接入前读 <strong><code>gallery-app-builder</code>（作品开发）</strong>；开发验收完准备登记或回发布时读 <strong><code>gallery-publish</code>（作品发布）</strong>。</p>
 
         <h2 id="services-board">运行中的服务看板</h2>
         <p>服务型作品或面板配套本地服务启动后，会在作品墙顶部的<strong>「运行中的服务」看板</strong>集中展示，支持查看实时输出日志、打开页面、重启与一键停止；应用退出时自动清理所有由平台启动的进程树，不留僵尸后台进程。</p>

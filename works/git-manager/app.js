@@ -1384,12 +1384,22 @@ async function sendCommitToSession(detail) {
   if (!hostSdk) return;
   const files = detail.files.slice(0, 20).map((f) => `- ${f.status} ${f.path} (+${f.add}/-${f.del})`).join("\n");
   const reviewPart = aiState.text ? `\n\n面板初审意见：\n${aiState.text}` : "";
+  const text = `请帮我深入分析这个提交：\n仓库：${state.repo?.root ?? ""}\n提交：${detail.commit.shortSha} ${detail.commit.subject}\n文件：\n${files}${reviewPart}`;
   try {
-    await hostSdk.session.send({
-      text: `请帮我深入分析这个提交：\n仓库：${state.repo?.root ?? ""}\n提交：${detail.commit.shortSha} ${detail.commit.subject}\n文件：\n${files}${reviewPart}`,
-      mode: "insert"
-    });
-    toast("已填入 PiDesktop 主会话输入框");
+    if (hostSdk.composer?.insert) {
+      await hostSdk.composer.insert({
+        badge: "GIT",
+        title: `${detail.commit.shortSha} ${detail.commit.subject.slice(0, 32)}`,
+        summary: `${detail.files.length} 个变更文件`,
+        source: "Git 管理器",
+        workspace: state.repo?.root ?? "",
+        text
+      });
+      toast("已挂载上下文胶囊到主会话输入框");
+    } else {
+      await hostSdk.session.send({ text, mode: "insert" });
+      toast("已填入 PiDesktop 主会话输入框");
+    }
   } catch (error) {
     toast(error?.message || "发送失败（请在作品编辑中开启「向主会话派发」）");
   }
@@ -1397,17 +1407,30 @@ async function sendCommitToSession(detail) {
 
 async function sendStatusToSession(status) {
   if (!hostSdk) return;
+  const staged = status.staged || [];
+  const unstaged = status.unstaged || [];
+  const untracked = status.untracked || [];
   const files = [
-    ...(status.staged || []).map((f) => `- [staged] ${f.path}`),
-    ...(status.unstaged || []).map((f) => `- [unstaged] ${f.path}`),
-    ...(status.untracked || []).map((f) => `- [untracked] ${f.path}`)
+    ...staged.map((f) => `- [staged] ${f.path}`),
+    ...unstaged.map((f) => `- [unstaged] ${f.path}`),
+    ...untracked.map((f) => `- [untracked] ${f.path}`)
   ].slice(0, 30).join("\n");
+  const text = `请帮我检查当前工作区改动：\n仓库：${state.repo?.root ?? ""}\n分支：${status.branch || "HEAD"}\n${files}`;
   try {
-    await hostSdk.session.send({
-      text: `请帮我检查当前工作区改动：\n仓库：${state.repo?.root ?? ""}\n分支：${status.branch || "HEAD"}\n${files}`,
-      mode: "insert"
-    });
-    toast("已填入 PiDesktop 主会话输入框");
+    if (hostSdk.composer?.insert) {
+      await hostSdk.composer.insert({
+        badge: "GIT",
+        title: `工作区改动（${status.branch || "HEAD"}）`,
+        summary: `暂存 ${staged.length} · 未暂存 ${unstaged.length} · 未跟踪 ${untracked.length}`,
+        source: "Git 管理器",
+        workspace: state.repo?.root ?? "",
+        text
+      });
+      toast("已挂载上下文胶囊到主会话输入框");
+    } else {
+      await hostSdk.session.send({ text, mode: "insert" });
+      toast("已填入 PiDesktop 主会话输入框");
+    }
   } catch (error) {
     toast(error?.message || "发送失败");
   }
@@ -1833,6 +1856,44 @@ async function boot() {
         renderDetail();
       }
     }).catch(() => undefined);
+
+    // —— 自动跟随 PiDesktop 工作区切换（支持右上角「跟随工作区 / 锁定仓库」） ——
+    const FOLLOW_KEY = "git-manager.follow-ws.v1";
+    let followWorkspace = true;
+    try { followWorkspace = localStorage.getItem(FOLLOW_KEY) !== "false"; } catch { /* ignore */ }
+    const followBtn = document.getElementById("followWsBtn");
+    const followLabel = document.getElementById("followWsLabel");
+    const renderFollow = () => {
+      if (!followBtn || !followLabel) return;
+      followBtn.hidden = false;
+      followLabel.textContent = followWorkspace ? "跟随工作区：开" : "已锁定仓库";
+      followBtn.title = followWorkspace ? "切工作区时自动切换仓库（点击锁定）" : "已锁定当前仓库（点击恢复跟随）";
+    };
+    if (followBtn) {
+      followBtn.addEventListener("click", () => {
+        followWorkspace = !followWorkspace;
+        try { localStorage.setItem(FOLLOW_KEY, String(followWorkspace)); } catch { /* ignore */ }
+        renderFollow();
+        toast(followWorkspace ? "已恢复跟随当前工作区" : "已锁定当前仓库");
+      });
+      renderFollow();
+    }
+    if (hostSdk.workspace?.onChange) {
+      let lastWsPath = "";
+      hostSdk.workspace.onChange((ws) => {
+        const nextPath = ws?.path || "";
+        if (!followWorkspace || !nextPath || nextPath === lastWsPath) return;
+        const prevWs = lastWsPath;
+        lastWsPath = nextPath;
+        // 首次连接仅记录当前工作区；后续切换时自动切仓库（非 Git 目录仅轻提示不清空原仓库）
+        if (!prevWs) return;
+        const curRoot = state.repo?.root || "";
+        if (curRoot && curRoot.replaceAll("\\", "/").toLowerCase() === nextPath.replaceAll("\\", "/").toLowerCase()) return;
+        void openRepo(nextPath).catch(() => {
+          toast(`工作区 ${ws.name || nextPath} 不是 Git 仓库，已保留当前仓库`);
+        });
+      });
+    }
   }
 
   const online = await probeBridge();

@@ -1,4 +1,4 @@
-import { AlertCircle, Bot, Check, ChevronDown, ChevronsLeft, ChevronsRight, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, Layers, LayoutGrid, ListChecks, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Play, Plus, Server, SquareX, Terminal, X, XCircle } from "lucide-react";
+import { AlertCircle, AppWindow, Bot, Check, ChevronDown, ChevronsLeft, ChevronsRight, ClipboardList, Code2, ExternalLink, Eye, File, FileCode2, FileDiff, FileText, Globe2, Hammer, Layers, LayoutGrid, ListChecks, ListTree, LoaderCircle, Maximize2, Minimize2, Pause, Pencil, Pin, PinOff, Play, Plus, RotateCw, Server, Sparkles, SquareX, Terminal, X, XCircle } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserElementPick, BrowserPreviewState, BrowserTextSelection, DelegationProgress, WorkspaceFilePreview } from "../../../shared/protocol";
@@ -6,7 +6,7 @@ import { IMAGE_PREVIEW_LIMIT_BYTES, workspaceFilePreviewUrl } from "../../../sha
 import { delegationRoleLabels } from "../../../shared/locale";
 import { artifactSandbox, buildArtifactPreviewSource, buildWidgetThemeCss, DYNAMIC_PREVIEW_ACTIONS, isDynamicArtifact, PREVIEW_SIZE_MESSAGE, previewBaseHrefFromFileUrl, WIDGET_ACTION_MESSAGE, WIDGET_THEME_MESSAGE, type Artifact, type DynamicPreviewAction, type WidgetThemeTokens } from "../lib/content";
 import { getWidgetRuntimeUrl, useThemeTokens } from "../lib/widget-theme";
-import { galleryAbsolutePath } from "../../../shared/gallery";
+import { galleryAbsolutePath, type GalleryApp } from "../../../shared/gallery";
 import { extractMarkdownHeadings, type MarkdownHeading } from "../lib/content-pipeline";
 import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
 import { previewTabCloseCounts, previewTabCloseIds, type PreviewTabCloseOperation } from "../lib/preview-tabs";
@@ -25,6 +25,7 @@ import {
 import type { EditorSaveStatus } from "./MarkdownEditor";
 import { CodeBlock, MarkdownPreviewContent } from "./RichContent";
 import { PreviewDeviceMenu } from "./PreviewDeviceMenu";
+import { DockedPanelView } from "./DockedPanelView";
 import { useFileContextMenu } from "../lib/use-file-context-menu";
 
 // Vditor 体积大且只在「编辑 markdown」时用到：拆出首包，打开编辑器时再加载。
@@ -99,6 +100,8 @@ export type PreviewTarget =
   /** 后台任务完整交付报告（只读 Markdown + 内嵌 Mermaid/HTML 渲染，跨工作区解析资源）。 */
   | { type: "report"; title: string; subtitle?: string; content: string; workspace?: string; runId?: string }
   | { type: "delegation"; delegation: DelegationProgress; title?: string; subtitle?: string; kind?: "subagent" | "team" }
+  /** 停靠在右侧预览栏的项目微应用（原生 WebContentsView，固定 pidesktop-file://w-<appId> origin）。 */
+  | { type: "panel-app"; appId: string; title: string; workspace: string; entry: string }
   | { type: "loading"; title: string; path: string }
   | { type: "error"; title: string; path: string; message: string };
 
@@ -183,6 +186,7 @@ function targetMetadata(target: PreviewTarget): { title: string; path?: string; 
     const actor = target.title ?? target.delegation.subagentName ?? delegationRoleLabels[target.delegation.role] ?? target.delegation.role;
     return { title: actor, label: "AGENT" };
   }
+  if (target.type === "panel-app") return { title: target.title, path: target.entry, label: "APP" };
   if (target.type === "diff") return { title: target.title, path: target.path, label: "DIFF" };
   return { title: target.title, path: target.path, label: target.type === "loading" ? "LOADING" : "ERROR" };
 }
@@ -196,6 +200,7 @@ function targetIcon(target: PreviewTarget): ReactNode {
   if (target.type === "plan") return <ClipboardList size={15} />;
   if (target.type === "report") return <FileText size={15} />;
   if (target.type === "delegation") return <Bot size={15} />;
+  if (target.type === "panel-app") return <AppWindow size={15} />;
   if (target.type === "file") return <FileTypeIcon path={target.file.name} size={15} />;
   return <FileCode2 size={15} />;
 }
@@ -302,7 +307,7 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
-export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, reviewAnnotations, reviewUndoMessage, onAddReviewAnnotation, onUpdateReviewAnnotation, onDeleteReviewAnnotation, onClearReviewAnnotations, onUndoReviewAnnotations, onDismissReviewUndo, onSendReviewAnnotations, onInsertReviewAnnotations, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onWidgetAction, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; reviewAnnotations?: readonly ReviewAnnotation[]; reviewUndoMessage?: string; onAddReviewAnnotation?(input: ReviewAnnotationInput): void; onUpdateReviewAnnotation?(id: string, note: string): void; onDeleteReviewAnnotation?(id: string): void; onClearReviewAnnotations?(): void; onUndoReviewAnnotations?(): void; onDismissReviewUndo?(): void; onSendReviewAnnotations?(): Promise<void>; onInsertReviewAnnotations?(): void; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 右侧独立预览微件点击 data-send / piWidgetAction 按钮时回填对话。 */ onWidgetAction?(text: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number }): ReactNode {
+export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, reviewAnnotations, reviewUndoMessage, onAddReviewAnnotation, onUpdateReviewAnnotation, onDeleteReviewAnnotation, onClearReviewAnnotations, onUndoReviewAnnotations, onDismissReviewUndo, onSendReviewAnnotations, onInsertReviewAnnotations, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onWidgetAction, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge, dockableApps, pinnedPanelAppIds, onDockPanelApp, onTogglePinPanelApp, onReloadPanelApp, onUndockPanelApp, onDevelopPanelApp, onCreateMicroApp }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; reviewAnnotations?: readonly ReviewAnnotation[]; reviewUndoMessage?: string; onAddReviewAnnotation?(input: ReviewAnnotationInput): void; onUpdateReviewAnnotation?(id: string, note: string): void; onDeleteReviewAnnotation?(id: string): void; onClearReviewAnnotations?(): void; onUndoReviewAnnotations?(): void; onDismissReviewUndo?(): void; onSendReviewAnnotations?(): Promise<void>; onInsertReviewAnnotations?(): void; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 右侧独立预览微件点击 data-send / piWidgetAction 按钮时回填对话。 */ onWidgetAction?(text: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number; /** 可停靠的项目微应用（窗口型面板作品）。 */ dockableApps?: GalleryApp[]; pinnedPanelAppIds?: ReadonlySet<string>; onDockPanelApp?(app: GalleryApp): void; onTogglePinPanelApp?(appId: string): void; onReloadPanelApp?(appId: string): void; onUndockPanelApp?(appId: string): void; onDevelopPanelApp?(appId: string): void; onCreateMicroApp?(): void }): ReactNode {
   const [locateRequest, setLocateRequest] = useState<{ annotationId: string; token: number } | undefined>(undefined);
   const locateTokenRef = useRef(0);
   const handleLocateAnnotation = useCallback((annotation: ReviewAnnotation): void => {
@@ -755,6 +760,9 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
               <button type="button" className="preview-tab-main" role="tab" aria-selected={tab.id === activeTabId} title={tabMeta.path ?? tabMeta.title} onClick={() => onSelectTab(tab.id)}>
                 {tab.target.type === "browser" && tab.target.loading ? <LoaderCircle className="spinning" size={15} /> : targetIcon(tab.target)}
                 <span>{tabMeta.title}</span>
+                {tab.target.type === "panel-app" && pinnedPanelAppIds?.has(tab.target.appId) && (
+                  <Pin size={10} className="preview-tab-pin" aria-label="已钉选到此项目" />
+                )}
                 {tabReviewCount > 0 && <span className="preview-tab-review-badge" aria-label={`${tabReviewCount} 条批注`}>{tabReviewCount}</span>}
               </button>
               <button type="button" className="preview-tab-close" aria-label={`关闭 ${tabMeta.title}`} onClick={() => onCloseTab(tab.id)}><X size={12} /></button>
@@ -770,6 +778,24 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             {onOpenSshBatch && <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onOpenSshBatch(); }}><Layers size={16} /><span>批量 SSH</span></button>}
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddBrowser?.(); }}><Globe2 size={16} /><span>浏览器</span></button>
             <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); onAddFile?.(); }}><File size={16} /><span>文件</span></button>
+            {((dockableApps && dockableApps.length > 0 && onDockPanelApp) || onCreateMicroApp) && (
+              <>
+                <div className="preview-open-menu-sep" role="separator" />
+                {dockableApps && onDockPanelApp && dockableApps.slice(0, 6).map((app) => (
+                  <button type="button" role="menuitem" key={app.id} onClick={() => { setAddMenuOpen(false); onDockPanelApp(app); }}>
+                    <AppWindow size={16} />
+                    <span>{app.title}</span>
+                    {pinnedPanelAppIds?.has(app.id) && <Pin size={11} className="preview-tab-pin" aria-label="已钉选" />}
+                  </button>
+                ))}
+                {onCreateMicroApp && (
+                  <button type="button" role="menuitem" className="preview-open-menu-create-app" onClick={() => { setAddMenuOpen(false); onCreateMicroApp(); }}>
+                    <Sparkles size={16} />
+                    <span>为本项目生成微应用</span>
+                  </button>
+                )}
+              </>
+            )}
           </div>}
         </div>
         {tabs.length > 1 && (
@@ -793,6 +819,55 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
               {activeEditorState.saveStatus === "saving" ? <LoaderCircle size={12} className="spinning" /> : activeEditorState.saveStatus === "saved" ? <Check size={13} /> : activeEditorState.saveStatus === "error" ? <AlertCircle size={13} /> : <Pencil size={12} />}
               <span>{activeEditorState.saveStatus === "saving" ? "保存中…" : activeEditorState.saveStatus === "saved" ? "已保存" : activeEditorState.saveStatus === "error" ? "保存失败" : "未保存"}</span>
             </span>
+          )}
+          {target.type === "panel-app" && (
+            <>
+              {onTogglePinPanelApp && (
+                <button
+                  className={`icon-button${pinnedPanelAppIds?.has(target.appId) ? " active" : ""}`}
+                  type="button"
+                  title={pinnedPanelAppIds?.has(target.appId) ? "取消钉选到此项目" : "钉选到此项目（切回工作区自动带出）"}
+                  aria-label={pinnedPanelAppIds?.has(target.appId) ? "取消钉选到此项目" : "钉选到此项目"}
+                  aria-pressed={Boolean(pinnedPanelAppIds?.has(target.appId))}
+                  onClick={() => onTogglePinPanelApp(target.appId)}
+                >
+                  {pinnedPanelAppIds?.has(target.appId) ? <PinOff size={15} /> : <Pin size={15} />}
+                </button>
+              )}
+              {onReloadPanelApp && (
+                <button
+                  className="icon-button"
+                  type="button"
+                  title="重新加载微应用（保留 localStorage 与本地桥接服务）"
+                  aria-label="重新加载微应用"
+                  onClick={() => onReloadPanelApp(target.appId)}
+                >
+                  <RotateCw size={14} />
+                </button>
+              )}
+              {onUndockPanelApp && (
+                <button
+                  className="icon-button"
+                  type="button"
+                  title="弹出独立窗口（保留存储与本地桥接服务）"
+                  aria-label="弹出独立窗口"
+                  onClick={() => onUndockPanelApp(target.appId)}
+                >
+                  <ExternalLink size={15} />
+                </button>
+              )}
+              {onDevelopPanelApp && !dockableApps?.find((app) => app.id === target.appId)?.builtin && (
+                <button
+                  className="icon-button"
+                  type="button"
+                  title="继续开发此微应用"
+                  aria-label="继续开发此微应用"
+                  onClick={() => onDevelopPanelApp(target.appId)}
+                >
+                  <Hammer size={14} />
+                </button>
+              )}
+            </>
           )}
           {markdownEditable && <button className="icon-button" type="button" title={editing ? "切换到预览" : "切换到编辑"} aria-label={editing ? "预览" : "编辑"} onClick={() => onToggleEditing?.()}>{editing ? <Eye size={15} /> : <Pencil size={15} />}</button>}
           {outlineable && <button className="icon-button" data-control="preview-outline-toggle" type="button" aria-pressed={outlineOpen} title={outlineOpen ? "隐藏大纲" : "显示文档大纲"} aria-label={outlineOpen ? "隐藏大纲" : "显示文档大纲"} onClick={() => setOutlineModes((prev) => ({ ...prev, [activeTabId]: !outlineOpen }))}><ListTree size={15} /></button>}
@@ -852,6 +927,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
           </div>
         )}
         {!showSource && target.type === "browser" && <Suspense fallback={<PreviewPaneFallback label="正在载入浏览器…" />}><BrowserPreview suspended={browserSuspended} tabId={activeTabId} focusAddress={target.focusAddress} onPickSend={onBrowserPickSend} onTextSelection={handleBrowserTextSelection} onStateChange={(state) => onBrowserStateChange?.(activeTabId, state)} onSendToBackground={onBrowserSendToBackground} /></Suspense>}
+        {target.type === "panel-app" && <DockedPanelView appId={target.appId} title={target.title} suspended={browserSuspended} />}
         {target.type === "terminal" && <Suspense fallback={<PreviewPaneFallback label="正在载入终端…" />}><TerminalPanel terminalId={active.id} workspace={workspace} cwd={target.cwd} initialCommand={target.initialCommand} /></Suspense>}
         {target.type === "ssh" && <Suspense fallback={<PreviewPaneFallback label="正在载入 SSH…" />}><SshPanel onConnect={(host, initialPath) => onSshConnect?.(host, initialPath)} onOpenBatch={onOpenSshBatch} /></Suspense>}
         {target.type === "ssh-batch" && (

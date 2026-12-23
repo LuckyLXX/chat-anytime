@@ -1,4 +1,4 @@
-import { AppWindow, Cat, Database, FolderOpen, FolderSearch, GitFork, Hammer, LayoutGrid, Loader2, Package, PackagePlus, PanelRight, Pencil, Pin, Play, Plus, Search, Server, Share2, Sparkles, Store, Tag, Trash2, Upload, X } from "lucide-react";
+import { AppWindow, Cat, Database, ExternalLink, FolderOpen, FolderSearch, GitFork, Hammer, LayoutGrid, Loader2, Package, PackagePlus, PanelRight, Pencil, Pin, Play, Plus, Search, Server, Share2, Sparkles, Store, Tag, Trash2, Upload, X } from "lucide-react";
 import { useEffect, useMemo, useState, type DragEvent, type ReactNode } from "react";
 import { GALLERY_CAPABILITY_LABELS, GALLERY_KIND_LABELS, GALLERY_PANEL_MODE_LABELS, galleryPanelServiceRunError, galleryServiceLive, galleryServiceOwnership, isManagedGalleryApp, panelMode, workspaceLabel, type GalleryApp, type GalleryKind, type GalleryServiceRecord } from "../../../shared/gallery";
 import type { GalleryImportInspectResult } from "../../../shared/gallery-package";
@@ -31,6 +31,10 @@ interface GalleryWallProps {
    */
   embedded?: boolean;
   onRun(app: GalleryApp): void;
+  /** 窗口型面板：以独立浮窗打开（不占用右侧预览栏）。 */
+  onRunFloating?(app: GalleryApp): void;
+  /** 当前工作区已钉选的微应用 id 集合。 */
+  pinnedAppIds?: ReadonlySet<string>;
   onDevelop(app: GalleryApp): void;
   onPublish(): void;
   onRemove(app: GalleryApp): void;
@@ -152,7 +156,7 @@ function panelServiceTag(app: GalleryApp): { label: string; title: string } | un
   };
 }
 
-function GalleryCard({ app, workspace, runningServices, starting, activeTag, onSelectTag, onRun, onDevelop, onReveal, onRemove, onData, onEdit, onTogglePin, onShare, onFork, onSetup }: {
+function GalleryCard({ app, workspace, runningServices, starting, activeTag, onSelectTag, onRun, onRunFloating, pinnedAppIds, onDevelop, onReveal, onRemove, onData, onEdit, onTogglePin, onShare, onFork, onSetup }: {
   app: GalleryApp;
   runningServices: number;
   starting: boolean;
@@ -288,6 +292,20 @@ function GalleryCard({ app, workspace, runningServices, starting, activeTag, onS
           <button type="button" className="primary-button" data-control="gallery-run" title={runTitle} disabled={starting} onClick={() => onRun(app)}>
             {starting ? <><Loader2 size={13} className="spinning" />启动中…</> : <><Play size={13} />{app.kind === "panel" ? "运行 / 重新加载" : "运行"}</>}
           </button>
+          {app.kind === "panel" && panelMode(app.panel) === "window" && onRunFloating && (
+            <button
+              type="button"
+              className="gallery-card-float"
+              title={`以独立窗口运行「${app.title}」`}
+              aria-label={`以独立窗口运行 ${app.title}`}
+              onClick={() => onRunFloating(app)}
+            >
+              <ExternalLink size={13} />
+            </button>
+          )}
+          {pinnedAppIds?.has(app.id) && (
+            <span className="gallery-card-ws-pin-tag" title="已钉选到当前工作区"><Pin size={10} />已钉选</span>
+          )}
           {!isBuiltin && !isManaged && (
             <button type="button" data-control="gallery-develop" onClick={() => onDevelop(app)}><Hammer size={13} />继续开发</button>
           )}
@@ -311,7 +329,7 @@ function GalleryCard({ app, workspace, runningServices, starting, activeTag, onS
   );
 }
 
-export function GalleryWall({ apps, workspace, embedded = false, services, startingAppIds, onRun, onDevelop, onPublish, onRemove, onReveal, onData, onEdit, onTogglePin, onShare, onImportPackage, onFork, onMarketPreparedInstall, initialTab = "mine", onOpenServicePage, onStopService, onRestartService, onStopAllServices }: GalleryWallProps): ReactNode {
+export function GalleryWall({ apps, workspace, embedded = false, services, startingAppIds, onRun, onRunFloating, pinnedAppIds, onDevelop, onPublish, onRemove, onReveal, onData, onEdit, onTogglePin, onShare, onImportPackage, onFork, onMarketPreparedInstall, initialTab = "mine", onOpenServicePage, onStopService, onRestartService, onStopAllServices }: GalleryWallProps): ReactNode {
   const [activeTab, setActiveTab] = useState<"mine" | "market">(initialTab);
   const [draggingPackage, setDraggingPackage] = useState(false);
   const [query, setQuery] = useState("");
@@ -608,6 +626,8 @@ export function GalleryWall({ apps, workspace, embedded = false, services, start
                   activeTag={selectedTag}
                   onSelectTag={(tag) => setSelectedTag((current) => (current === tag ? undefined : tag))}
                   onRun={onRun}
+                  onRunFloating={onRunFloating}
+                  pinnedAppIds={pinnedAppIds}
                   onDevelop={onDevelop}
                   onReveal={onReveal}
                   onRemove={onRemove}

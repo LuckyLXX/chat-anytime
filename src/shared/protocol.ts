@@ -4670,6 +4670,20 @@ export interface DesktopApi {
    * 面板窗口关闭（或这次运行没能开出窗口）时主进程按 owner 自动停，外部服务不受影响。
    */
   galleryOpenPanel(input: { id: string; title: string; workspace: string; filePath: string; panel?: GalleryPanelOptions; reload?: boolean; runToken?: number }): Promise<{ ok: boolean; message?: string; stale?: boolean }>;
+  /** 将窗口型面板以原生 WebContentsView 停靠在右侧预览栏（共享 pidesktop-file://w-<id> 固定 origin）。 */
+  galleryDockPanel(input: { id: string; title: string; workspace: string; filePath: string; reload?: boolean; runToken?: number }): Promise<{ ok: boolean; message?: string; stale?: boolean }>;
+  /** 同步停靠面板占位区域几何与显隐（隐藏仅 detach，不销毁页面）。 */
+  galleryDockLayout(input: { id: string; visible: boolean; bounds?: BrowserPreviewBounds }): Promise<void>;
+  /** 重载停靠面板视图（不重启本地桥接服务）。 */
+  galleryDockReload(id: string): Promise<void>;
+  /** 关闭停靠面板视图并按归属异步停掉平台为该面板起的本地服务。 */
+  galleryDockClose(id: string): Promise<boolean>;
+  /** 从右侧停靠无损弹出为独立窗口（保留协议挂载与本地桥接服务）。 */
+  galleryUndockPanel(input: { id: string; title: string; workspace: string; filePath: string; panel?: GalleryPanelOptions }): Promise<{ ok: boolean; message?: string; stale?: boolean }>;
+  /** 读取按工作区记忆的钉选微应用映射。 */
+  galleryWorkspacePinsGet(): Promise<Record<string, string[]>>;
+  /** 设置或取消某个工作区上的钉选微应用，返回最新映射。 */
+  galleryWorkspacePinsSet(input: { workspace: string; appId: string; pinned: boolean }): Promise<Record<string, string[]>>;
   /**
    * 面板作品的数据用量（作品墙卡片的「数据…」）。面板窗口没开着时主进程会开一个
    * 临时隐藏窗口去量（量完即关）；量不到不是错误，回 ok:false + 原因即可。

@@ -1,6 +1,6 @@
-import { Hammer, LayoutGrid, Plus, Sparkles } from "lucide-react";
+import { ExternalLink, Hammer, LayoutGrid, Pin, Plus, Sparkles } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { GALLERY_KIND_LABELS, type GalleryApp } from "../../../shared/gallery";
+import { GALLERY_KIND_LABELS, panelMode, type GalleryApp } from "../../../shared/gallery";
 
 /**
  * 顶栏「作品」下拉：清单的**常驻主入口**。
@@ -15,8 +15,12 @@ import { GALLERY_KIND_LABELS, type GalleryApp } from "../../../shared/gallery";
 
 interface GalleryMenuProps {
   apps: GalleryApp[];
-  /** 运行一个作品（App 负责分流：静态走静态服务、服务型走终端/浏览器）。 */
+  /** 运行一个作品（App 负责分流：窗口型面板默认停靠右侧预览栏）。 */
   onRun(app: GalleryApp): void;
+  /** 强制以独立浮窗打开窗口型面板。 */
+  onRunFloating?(app: GalleryApp): void;
+  /** 当前工作区已钉选的微应用 id 集合。 */
+  pinnedAppIds?: ReadonlySet<string>;
   /** 「继续开发」：把作品上下文注入当前会话输入框。 */
   onDevelop(app: GalleryApp): void;
   /** 打开完整作品墙（空态主区域）。 */
@@ -47,7 +51,7 @@ function recentLabel(app: GalleryApp): string {
   return `${kindPrefix} · ${Math.floor(hours / 24)} 天前`;
 }
 
-export function GalleryMenu({ apps, onRun, onDevelop, onOpenWall, onPublish, runningServices = 0, onMenuOpenChange }: GalleryMenuProps): ReactNode {
+export function GalleryMenu({ apps, onRun, onRunFloating, pinnedAppIds, onDevelop, onOpenWall, onPublish, runningServices = 0, onMenuOpenChange }: GalleryMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -117,9 +121,23 @@ export function GalleryMenu({ apps, onRun, onDevelop, onOpenWall, onPublish, run
               {top.map((app) => (
                 <div className="gallery-pop-row" key={app.id} role="menuitem" data-gallery-id={app.id}>
                   <button type="button" className="gallery-pop-main" data-control="gallery-run" title={runTitle(app)} onClick={() => { toggle(false); onRun(app); }}>
-                    <strong>{app.title}</strong>
+                    <strong>
+                      {app.title}
+                      {pinnedAppIds?.has(app.id) && <Pin size={11} className="gallery-pop-pin" aria-label="已钉选到当前项目" />}
+                    </strong>
                     <span className="gallery-pop-meta">{recentLabel(app)}</span>
                   </button>
+                  {app.kind === "panel" && panelMode(app.panel) === "window" && onRunFloating && (
+                    <button
+                      type="button"
+                      className="gallery-pop-float"
+                      title={`以独立窗口运行「${app.title}」`}
+                      aria-label={`以独立窗口运行 ${app.title}`}
+                      onClick={() => { toggle(false); onRunFloating(app); }}
+                    >
+                      <ExternalLink size={12} />
+                    </button>
+                  )}
                   {!app.builtin && (
                     <button type="button" className="gallery-pop-develop" data-control="gallery-develop" title={`继续开发「${app.title}」（改完用同一作品重新发布，才会更新这张卡）`} aria-label={`继续开发 ${app.title}`} onClick={() => { toggle(false); onDevelop(app); }}>
                       <Hammer size={12} />
