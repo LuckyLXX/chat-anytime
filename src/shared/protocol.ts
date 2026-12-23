@@ -1604,12 +1604,14 @@ export interface BrowserTextSelection {
   text: string;
   note: string;
   requestId: string;
+  /** 可选动作：basket 加入批注篮，instant（或缺省）直接发送单条优化。 */
+  mode?: "basket" | "instant";
 }
 
 /**
  * 手动元素选择结果：用户在预览浏览器点击元素后，页面 preload 在点击位置
  * 就地弹出的迷你输入卡上确认（可带备注文本），随元素一起经 main 进程转发
- * 给渲染端（browser-preview:pick 推送），写入聊天输入框。
+ * 给渲染端（browser-preview:pick 推送），写入聊天输入框或加入批注篮。
  */
 export interface BrowserElementPick {
   tabId: string;
@@ -1617,6 +1619,8 @@ export interface BrowserElementPick {
   url: string;
   /** 用户在就地输入卡里填写、随元素一起发送的备注（可空）。 */
   note?: string;
+  /** 可选动作：basket 加入批注篮，insert（或缺省）插入聊天输入框。 */
+  action?: "basket" | "insert";
   element: {
     tag: string;
     /** 从文档根（或最近的 id 锚点）到该元素的 CSS 选择器路径，AI 可用于精确定位。 */

@@ -70,4 +70,126 @@ describe("预览内容选区", () => {
     act(() => paragraph.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(false);
   });
+
+  it("Diff 行级批注支持单行与 Shift+点击范围选择并提交真实 hunk 行号", async () => {
+    const onAdd = vi.fn();
+    const patch = [
+      "@@ -10,2 +20,3 @@ function demo() {",
+      " const a = 1;",
+      "+const b = 2;",
+      "+const c = 3;"
+    ].join("\n");
+    await act(async () => {
+      await import("./DiffView");
+      root.render(<ArtifactPreview
+        tabs={[{ id: "d1", target: { type: "diff", title: "demo.ts", path: "src/demo.ts", patch } }]}
+        activeTabId="d1" onSelectTab={vi.fn()} onCloseTab={onCloseTab} onOpenArtifact={vi.fn()}
+        onSelectionSubmit={onSelectionSubmit}
+        onAddReviewAnnotation={onAdd}
+      />);
+      await Promise.resolve();
+    });
+
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll(".diff-review-add-btn").length).toBe(3);
+    });
+    const addButtons = Array.from(container.querySelectorAll<HTMLButtonElement>(".diff-review-add-btn"));
+
+    // 点击第 2 行（newLine=21），再 Shift+点击第 3 行（newLine=22）
+    act(() => addButtons[1]!.click());
+    act(() => addButtons[2]!.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true })));
+
+    const ta = container.querySelector<HTMLTextAreaElement>(".diff-review-editor textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => { setter.call(ta, "合并这两行"); ta.dispatchEvent(new Event("input", { bubbles: true })); });
+    act(() => container.querySelector<HTMLButtonElement>(".diff-review-editor-actions button.primary")!.click());
+
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({
+      kind: "diff",
+      tabId: "d1",
+      source: "src/demo.ts",
+      anchor: "demo.ts:L21–L22",
+      lineStart: 21,
+      lineEnd: 22,
+      lineSide: "new",
+      note: "合并这两行"
+    }));
+  });
+
+  it("底部批注篮支持零占位、展开查看 Prompt、行内编辑删除、失败保留与撤销恢复", async () => {
+    const sample = [
+      {
+        id: "r1",
+        kind: "selection" as const,
+        tabId: "p1",
+        source: "计划 A",
+        anchor: "计划 A · 选区",
+        excerpt: "要修改的内容",
+        note: "调整措辞",
+        createdAt: 1
+      }
+    ];
+    const onUpdate = vi.fn();
+    const onDelete = vi.fn();
+    const onUndo = vi.fn();
+    const onSendAll = vi.fn(async () => { throw new Error("网络超时"); });
+
+    // 空态零渲染
+    act(() => root.render(<ArtifactPreview
+      tabs={[{ id: "p1", target: { type: "plan", title: "计划 A", content: "要修改的内容" } }]}
+      activeTabId="p1" onSelectTab={vi.fn()} onCloseTab={onCloseTab} onOpenArtifact={vi.fn()}
+      reviewAnnotations={[]}
+    />));
+    expect(container.querySelector(".review-tray")).toBeNull();
+
+    // 有批注时渲染收起态汇总条，标签显示批注角标
+    act(() => root.render(<ArtifactPreview
+      tabs={[{ id: "p1", target: { type: "plan", title: "计划 A", content: "要修改的内容" } }]}
+      activeTabId="p1" onSelectTab={vi.fn()} onCloseTab={onCloseTab} onOpenArtifact={vi.fn()}
+      reviewAnnotations={sample}
+      onUpdateReviewAnnotation={onUpdate}
+      onDeleteReviewAnnotation={onDelete}
+      onSendReviewAnnotations={onSendAll}
+      onInsertReviewAnnotations={vi.fn()}
+    />));
+    expect(container.querySelector(".preview-tab-review-badge")?.textContent).toBe("1");
+    expect(container.querySelector(".review-tray-send-btn")?.textContent).toContain("直接发送 (1)");
+    expect(container.querySelector(".review-tray-insert-btn")?.textContent).toBe("填入");
+
+    // 展开编辑并切换 Prompt 视图
+    act(() => container.querySelector<HTMLButtonElement>(".review-tray-toggle")!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="编辑批注"]')!.click());
+    const editTa = container.querySelector<HTMLTextAreaElement>(".review-tray-edit-box textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => { setter.call(editTa, "更新后的意见"); editTa.dispatchEvent(new Event("input", { bubbles: true })); });
+    act(() => container.querySelector<HTMLButtonElement>(".review-tray-edit-actions button.primary")!.click());
+    expect(onUpdate).toHaveBeenCalledWith("r1", "更新后的意见");
+
+    act(() => container.querySelector<HTMLButtonElement>(".review-tray-tabs button:nth-child(2)")!.click());
+    expect(container.querySelector(".review-tray-prompt-pre")?.textContent).toContain("### 计划 A");
+
+    // 直接发送失败时保留抽屉并展示错误
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(".review-tray-send-btn")!.click();
+      await Promise.resolve();
+    });
+    expect(container.querySelector(".review-tray-error")?.textContent).toContain("网络超时");
+    expect(container.querySelector(".review-tray")).not.toBeNull();
+
+    // 删除按钮回调
+    act(() => container.querySelector<HTMLButtonElement>(".review-tray-tabs button:nth-child(1)")!.click());
+    act(() => container.querySelector<HTMLButtonElement>('[aria-label="删除批注"]')!.click());
+    expect(onDelete).toHaveBeenCalledWith("r1");
+
+    // 撤销提示条
+    act(() => root.render(<ArtifactPreview
+      tabs={[{ id: "p1", target: { type: "plan", title: "计划 A", content: "要修改的内容" } }]}
+      activeTabId="p1" onSelectTab={vi.fn()} onCloseTab={onCloseTab} onOpenArtifact={vi.fn()}
+      reviewAnnotations={[]}
+      reviewUndoMessage="已发送 1 条批注并清空批注篮"
+      onUndoReviewAnnotations={onUndo}
+    />));
+    act(() => container.querySelector<HTMLButtonElement>(".review-tray-undo-btn")!.click());
+    expect(onUndo).toHaveBeenCalledOnce();
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseElementPickMessage } from "./browser-preview-pick.js";
+import { parseBrowserTextSelection, parseElementPickMessage } from "./browser-preview-pick.js";
 
 describe("parseElementPickMessage", () => {
   it("parses a well-formed {url, element} pick message", () => {
@@ -45,5 +45,20 @@ describe("parseElementPickMessage", () => {
     expect(parseElementPickMessage(undefined, "https://fallback.example")).toBeUndefined();
     expect(parseElementPickMessage("button", "https://fallback.example")).toBeUndefined();
     expect(parseElementPickMessage(null, "https://fallback.example")).toBeUndefined();
+  });
+
+  it("parses optional action basket/insert and ignores unknown values", () => {
+    expect(parseElementPickMessage({ element: { tag: "button" }, action: "basket" }, "https://f.example")?.action).toBe("basket");
+    expect(parseElementPickMessage({ element: { tag: "button" }, action: "insert" }, "https://f.example")?.action).toBe("insert");
+    expect(parseElementPickMessage({ element: { tag: "button" }, action: "other" }, "https://f.example")?.action).toBeUndefined();
+  });
+});
+
+describe("parseBrowserTextSelection", () => {
+  it("parses optional mode basket/instant and omits invalid mode", () => {
+    const base = { url: "https://example.com", text: "选中", note: "改一下", requestId: "req-1" };
+    expect(parseBrowserTextSelection({ ...base, mode: "basket" }, "https://f.example")?.mode).toBe("basket");
+    expect(parseBrowserTextSelection({ ...base, mode: "instant" }, "https://f.example")?.mode).toBe("instant");
+    expect("mode" in parseBrowserTextSelection({ ...base, mode: "invalid" }, "https://f.example")!).toBe(false);
   });
 });

@@ -43,18 +43,19 @@ function select(): Element {
 }
 
 describe("网页选区就地浮层", () => {
-  it("选中后显示按钮，输入提交并按请求 ID 接收回执", () => {
+  it("选中后显示双按钮，输入提交并按请求 ID 接收回执", () => {
     const target = select();
     captureBrowserSelection(document, eventFor(target), send);
-    expect(shadow.querySelector("button")?.textContent).toBe("AI优化");
+    const buttons = Array.from(shadow.querySelectorAll("button"));
+    expect(buttons.map((b) => b.textContent)).toEqual(["加入批注篮", "AI优化"]);
     expect(highlightMocks.keep).not.toHaveBeenCalled();
-    shadow.querySelector("button")!.click();
+    buttons[0]!.click();
     expect(highlightMocks.keep).toHaveBeenCalledWith(document, expect.any(Range), false);
     const input = shadow.querySelector("input")!;
     input.value = "更简洁";
     shadow.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     expect(send).toHaveBeenCalledOnce();
-    expect(send.mock.calls[0]![0]).toMatchObject({ text: "  原文", note: "更简洁", requestId: expect.any(String) });
+    expect(send.mock.calls[0]![0]).toMatchObject({ text: "  原文", note: "更简洁", mode: "basket", requestId: expect.any(String) });
     expect(input.disabled).toBe(true);
     resolveBrowserSelectionReply({ requestId: "wrong", ok: true });
     expect(input.disabled).toBe(true);
@@ -66,6 +67,17 @@ describe("网页选区就地浮层", () => {
     expect(shadow.querySelector('[role="alert"]')?.textContent).toContain("会话不可用");
     resolveBrowserSelectionReply({ requestId, ok: true });
     expect(highlightMocks.release).toHaveBeenCalledOnce();
+    expect(document.querySelector("[data-pi-selection]")).toBeNull();
+
+    // 验证次按钮「AI优化」携带 mode: "instant"
+    captureBrowserSelection(document, eventFor(select()), send);
+    shadow.querySelectorAll("button")[1]!.click();
+    const instantInput = shadow.querySelector("input")!;
+    instantInput.value = "立即润色";
+    shadow.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]![0]).toMatchObject({ text: "  原文", note: "立即润色", mode: "instant", requestId: expect.any(String) });
+    resolveBrowserSelectionReply({ requestId: send.mock.calls[1]![0].requestId, ok: true });
     expect(document.querySelector("[data-pi-selection]")).toBeNull();
   });
 

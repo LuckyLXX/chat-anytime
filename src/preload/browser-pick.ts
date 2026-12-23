@@ -178,7 +178,7 @@ function showPickCard(doc: Document, x: number, y: number, message: { url: strin
   card.setAttribute("role", "dialog");
   card.setAttribute("aria-label", "已选中的页面元素");
   styleElement(card, {
-    display: "grid", gap: "6px", width: "318px", padding: "8px", boxSizing: "border-box",
+    display: "grid", gap: "8px", width: "328px", padding: "9px", boxSizing: "border-box",
     background: "#1d2330", color: "#f3f5f9", borderRadius: "8px",
     border: "1px solid rgba(255, 255, 255, .16)",
     boxShadow: "0 8px 28px rgba(0, 0, 0, .4)",
@@ -207,48 +207,58 @@ function showPickCard(doc: Document, x: number, y: number, message: { url: strin
   close.addEventListener("click", removePickCard);
   head.append(dot, desc, close);
 
-  const row = doc.createElement("div");
-  styleElement(row, { display: "flex", gap: "6px" });
   const input = doc.createElement("input");
-  input.placeholder = "输入内容，回车发送（可留空）";
+  input.placeholder = "输入修改意见，回车加入批注篮（可留空）";
   input.setAttribute("aria-label", "元素附带内容");
   styleElement(input, {
-    flex: "1", minWidth: "0", height: "28px", padding: "0 8px", boxSizing: "border-box",
+    display: "block", width: "100%", height: "30px", padding: "0 8px", boxSizing: "border-box",
     borderRadius: "5px", border: "1px solid rgba(255, 255, 255, .2)",
     background: "rgba(255, 255, 255, .08)", color: "#fff", outline: "0", fontSize: "12px"
   });
   input.addEventListener("focus", () => styleElement(input, { borderColor: "#f59e0b" }));
   input.addEventListener("blur", () => styleElement(input, { borderColor: "rgba(255, 255, 255, .2)" }));
-  const send = doc.createElement("button");
-  send.type = "button";
-  send.textContent = "发送";
-  styleElement(send, {
-    flexShrink: "0", height: "28px", padding: "0 11px", borderRadius: "5px", border: "0",
+
+  const actions = doc.createElement("div");
+  styleElement(actions, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" });
+  const insertBtn = doc.createElement("button");
+  insertBtn.type = "button";
+  insertBtn.textContent = "插入输入框";
+  styleElement(insertBtn, {
+    height: "28px", padding: "0 10px", borderRadius: "5px",
+    border: "1px solid rgba(255, 255, 255, .22)", background: "rgba(255, 255, 255, .06)",
+    color: "#e2e8f0", cursor: "pointer", fontSize: "12px", fontWeight: "500"
+  });
+  const basketBtn = doc.createElement("button");
+  basketBtn.type = "button";
+  basketBtn.textContent = "加入批注篮";
+  styleElement(basketBtn, {
+    height: "28px", padding: "0 12px", borderRadius: "5px", border: "0",
     background: "#f59e0b", color: "#1d2330", cursor: "pointer", fontSize: "12px", fontWeight: "600"
   });
 
-  const submit = (): void => {
+  const submit = (action: "basket" | "insert"): void => {
     const note = input.value.trim().slice(0, 2000);
-    ipcRenderer.send(PICK_RESULT_CHANNEL, { url: message.url, element: message.element, note });
+    ipcRenderer.send(PICK_RESULT_CHANNEL, { url: message.url, element: message.element, note, action });
     removePickCard();
   };
-  send.addEventListener("click", submit);
+  insertBtn.addEventListener("click", () => submit("insert"));
+  basketBtn.addEventListener("click", () => submit("basket"));
   // 中文输入法确认候选词的 Enter 不触发提交。
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.isComposing) {
       event.preventDefault();
-      submit();
+      submit("basket");
     }
   });
-  row.append(input, send);
+  actions.append(insertBtn, basketBtn);
 
-  card.append(head, row);
+  card.append(head, input, actions);
   root.append(card);
   (doc.body ?? doc.documentElement).appendChild(host);
 
-  // 跟随点击位置，视口边缘钳制；卡片高约 84px，点击过近底部时改为上方弹出。
-  const cardWidth = 320;
-  const cardHeight = 84;
+  // 跟随点击位置，视口边缘钳制；卡片高约 116px，点击过近底部时改为上方弹出。
+  const cardWidth = 328;
+  const cardHeight = 116;
   const left = Math.max(8, Math.min(x, win.innerWidth - cardWidth - 8));
   const top = y + 14 + cardHeight > win.innerHeight ? Math.max(8, y - cardHeight - 10) : y + 14;
   styleElement(host, { left: `${left}px`, top: `${top}px` });

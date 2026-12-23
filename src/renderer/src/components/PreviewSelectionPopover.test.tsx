@@ -98,6 +98,30 @@ describe("预览选区浮层", () => {
     expect(document.querySelector(".preview-selection-popover")).toBeNull();
   });
 
+  it("传入 onAddToBasket 时显示双按钮，加入批注篮不触发直接发送", async () => {
+    const onAddToBasket = vi.fn();
+    function DualHarness(): React.ReactNode {
+      const ref = useRef<HTMLDivElement>(null);
+      return <div ref={ref}><div className="preview-scroll"><p>选择的内容</p></div><PreviewSelectionPopover rootRef={ref} enabled source="文档.md" onSubmit={send} onAddToBasket={onAddToBasket} /></div>;
+    }
+    act(() => root.render(<DualHarness />));
+    vi.spyOn(container.firstElementChild!, "getBoundingClientRect").mockReturnValue({ left: 100, top: 50, right: 500, bottom: 450, width: 400, height: 400 } as DOMRect);
+
+    selectText();
+    const basketBtn = document.querySelector<HTMLButtonElement>(".preview-selection-basket-trigger")!;
+    const instantBtn = document.querySelector<HTMLButtonElement>(".preview-selection-trigger")!;
+    expect(basketBtn.textContent).toBe("加入批注篮");
+    expect(instantBtn.textContent).toBe("AI优化");
+
+    act(() => basketBtn.click());
+    const input = document.querySelector<HTMLInputElement>(".preview-selection-popover input")!;
+    type(input, "先攒进批注篮");
+    await act(async () => { input.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(onAddToBasket).toHaveBeenCalledWith({ source: "文档.md", text: "选择的内容" }, "先攒进批注篮");
+    expect(send).not.toHaveBeenCalled();
+    expect(document.querySelector(".preview-selection-popover")).toBeNull();
+  });
+
   it("失败时保留意见并提示；Esc 不关闭预览标签", async () => {
     send.mockRejectedValue(new Error("会话不可用"));
     selectText();

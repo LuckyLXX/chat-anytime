@@ -111,9 +111,16 @@ import { AgentAvatar } from "./components/AgentAvatar";
 import { DelegationTranscript } from "./components/DelegationTranscript";
 import { detailTitle } from "./components/QuestionPanel";
 import { compactPath, type Artifact } from "./lib/content";
-import { composePickMessage } from "./lib/browser-pick";
+import { composePickMessage, formatPickedElementDescription } from "./lib/browser-pick";
 import { composePreviewSelectionMessage, type PreviewSelection } from "./lib/preview-selection";
 import { sendPreviewSelectionToSession } from "./lib/preview-selection-send";
+import {
+  compileReviewAnnotationsPrompt,
+  EMPTY_REVIEW_ANNOTATIONS,
+  formatBrowserAnchor,
+  type ReviewAnnotation,
+  type ReviewAnnotationInput
+} from "./lib/review-annotations";
 import { buildGalleryDevContext, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
 import { GalleryMenu } from "./components/GalleryMenu";
@@ -1319,14 +1326,137 @@ export function App(): ReactNode {
   // 当前处于 hidden 模式（最大化中被隐藏、主进程停推）的格子集合。
   const hiddenPaneIdsRef = useRef(new Set<string>());
   const pendingPaneReplaceRef = useRef<string | undefined>(undefined);
-  // 浏览器元素选择「发送到聊天框」：元素块写入焦点格输入框并聚焦——用户可
-  // 继续编辑，随下一条消息一起发出。
+  // 按会话维护右侧「批注篮」（Diff 行级批注 / 划词批注 / 浏览器元素与网页选区批注）。
+  const reviewSessionKey = focusedPaneId ?? activeSessionId ?? "__global__";
+  const [reviewAnnotationsBySession, setReviewAnnotationsBySession] = useState<Record<string, ReviewAnnotation[]>>({});
+  const reviewAnnotationsRef = useRef(reviewAnnotationsBySession);
+  reviewAnnotationsRef.current = reviewAnnotationsBySession;
+  const reviewSeqRef = useRef(1);
+  const [reviewUndo, setReviewUndo] = useState<{ sessionKey: string; items: ReviewAnnotation[]; message: string } | undefined>(undefined);
+  const reviewUndoTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => {
+    if (reviewUndoTimerRef.current !== undefined) window.clearTimeout(reviewUndoTimerRef.current);
+  }, []);
+  const currentReviewAnnotations = reviewAnnotationsBySession[reviewSessionKey] ?? EMPTY_REVIEW_ANNOTATIONS;
+  const currentReviewUndoMessage = reviewUndo && reviewUndo.sessionKey === reviewSessionKey ? reviewUndo.message : undefined;
+  const scheduleReviewUndo = useCallback((sessionKey: string, items: ReviewAnnotation[], message: string): void => {
+    if (reviewUndoTimerRef.current !== undefined) window.clearTimeout(reviewUndoTimerRef.current);
+    setReviewUndo({ sessionKey, items, message });
+    reviewUndoTimerRef.current = window.setTimeout(() => {
+      reviewUndoTimerRef.current = undefined;
+      setReviewUndo((current) => current?.sessionKey === sessionKey ? undefined : current);
+    }, 6000);
+  }, []);
+  const dismissReviewUndo = useCallback((): void => {
+    if (reviewUndoTimerRef.current !== undefined) {
+      window.clearTimeout(reviewUndoTimerRef.current);
+      reviewUndoTimerRef.current = undefined;
+    }
+    setReviewUndo(undefined);
+  }, []);
+  const addReviewAnnotation = useCallback((input: ReviewAnnotationInput): void => {
+    const id = `rv-${Date.now().toString(36)}-${reviewSeqRef.current++}`;
+    const entry: ReviewAnnotation = { ...input, id, createdAt: Date.now() };
+    setReviewAnnotationsBySession((current) => ({
+      ...current,
+      [reviewSessionKey]: [...(current[reviewSessionKey] ?? []), entry]
+    }));
+    setReviewUndo((current) => current?.sessionKey === reviewSessionKey ? undefined : current);
+  }, [reviewSessionKey]);
+  const updateReviewAnnotation = useCallback((id: string, note: string): void => {
+    const trimmed = note.trim();
+    if (!trimmed) return;
+    setReviewAnnotationsBySession((current) => {
+      const list = current[reviewSessionKey];
+      if (!list?.length) return current;
+      return {
+        ...current,
+        [reviewSessionKey]: list.map((item) => item.id === id ? { ...item, note: trimmed } : item)
+      };
+    });
+  }, [reviewSessionKey]);
+  const deleteReviewAnnotation = useCallback((id: string): void => {
+    setReviewAnnotationsBySession((current) => {
+      const list = current[reviewSessionKey];
+      if (!list?.length) return current;
+      return {
+        ...current,
+        [reviewSessionKey]: list.filter((item) => item.id !== id)
+      };
+    });
+  }, [reviewSessionKey]);
+  const clearReviewAnnotations = useCallback((): void => {
+    const existing = reviewAnnotationsRef.current[reviewSessionKey];
+    if (!existing?.length) return;
+    const snapshot = existing.slice();
+    setReviewAnnotationsBySession((current) => ({ ...current, [reviewSessionKey]: [] }));
+    scheduleReviewUndo(reviewSessionKey, snapshot, `已清空 ${snapshot.length} 条批注`);
+  }, [reviewSessionKey, scheduleReviewUndo]);
+  const undoReviewAnnotations = useCallback((): void => {
+    if (!reviewUndo) return;
+    const { sessionKey, items } = reviewUndo;
+    dismissReviewUndo();
+    setReviewAnnotationsBySession((current) => {
+      const currentList = current[sessionKey] ?? [];
+      const existingIds = new Set(currentList.map((item) => item.id));
+      const restored = items.filter((item) => !existingIds.has(item.id));
+      return {
+        ...current,
+        [sessionKey]: [...restored, ...currentList]
+      };
+    });
+  }, [dismissReviewUndo, reviewUndo]);
+  const sendReviewAnnotations = useCallback(async (): Promise<void> => {
+    const items = reviewAnnotationsRef.current[reviewSessionKey] ?? [];
+    const prompt = compileReviewAnnotationsPrompt(items);
+    if (!prompt) return;
+    const targetId = focusedPaneId ?? activeSessionId;
+    if (!targetId) throw new Error("请先创建或打开一个会话");
+    await sendPreviewSelectionToSession(window.piDesktop, targetId, prompt);
+    const snapshot = items.slice();
+    const sentIds = new Set(snapshot.map((item) => item.id));
+    setReviewAnnotationsBySession((current) => ({
+      ...current,
+      [reviewSessionKey]: (current[reviewSessionKey] ?? []).filter((item) => !sentIds.has(item.id))
+    }));
+    scheduleReviewUndo(reviewSessionKey, snapshot, `已发送 ${snapshot.length} 条批注并清空批注篮`);
+  }, [activeSessionId, focusedPaneId, reviewSessionKey, scheduleReviewUndo]);
+  const insertReviewAnnotations = useCallback((): void => {
+    const items = reviewAnnotationsRef.current[reviewSessionKey] ?? [];
+    const prompt = compileReviewAnnotationsPrompt(items);
+    if (!prompt) return;
+    const targetId = focusedPaneId ?? activeSessionId;
+    if (!targetId) return;
+    composerBridge.current.get(targetId)?.insertText(prompt);
+    const snapshot = items.slice();
+    const sentIds = new Set(snapshot.map((item) => item.id));
+    setReviewAnnotationsBySession((current) => ({
+      ...current,
+      [reviewSessionKey]: (current[reviewSessionKey] ?? []).filter((item) => !sentIds.has(item.id))
+    }));
+    scheduleReviewUndo(reviewSessionKey, snapshot, `已填入 ${snapshot.length} 条批注到输入框`);
+  }, [activeSessionId, focusedPaneId, reviewSessionKey, scheduleReviewUndo]);
+  // 浏览器元素选择：action === "basket" 加入批注篮，否则保持写入焦点格输入框。
   const sendPickedElement = useCallback((pick: BrowserElementPick, note: string): void => {
+    if (pick.action === "basket") {
+      const description = formatPickedElementDescription(pick);
+      addReviewAnnotation({
+        kind: "browser-element",
+        tabId: pick.tabId,
+        source: pick.url,
+        anchor: formatBrowserAnchor(pick.url, pick.element.path ?? description),
+        ...(pick.element.path ? { selector: pick.element.path } : {}),
+        elementDescription: description,
+        ...(pick.element.text ? { excerpt: pick.element.text } : {}),
+        note: note.trim() || "请检查并优化此元素"
+      });
+      return;
+    }
     const block = composePickMessage(pick, note);
     const targetId = focusedPaneId ?? activeSessionId;
     if (!targetId) return;
     composerBridge.current.get(targetId)?.insertText(block);
-  }, [focusedPaneId, activeSessionId]);
+  }, [activeSessionId, addReviewAnnotation, focusedPaneId]);
   // 设置页「新建 Skill / 用创建器优化」：关闭设置后直接把指定 Skill chip 与提示词写入焦点格输入框。
   const invokeSkillInComposer = useCallback((skillName: string, prompt?: string): void => {
     const targetId = focusedPaneId ?? activeSessionId;
@@ -4550,9 +4680,9 @@ export function App(): ReactNode {
                   <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />
                   <ExitWrap exiting={previewPresence.exiting}>
                     {preview && preview.tabs.length > 0 ? (
-                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onWidgetAction={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name, fileWorkspace) => openGalleryDraft({ path: relativePath, title: name, kind: "file", ...(fileWorkspace ? { workspace: fileWorkspace } : {}) })} onBackToDrawer={() => { setPreviewOpened(false); setPersonalDrawerOpen(true); }} backToDrawerLabel="任务流" backToDrawerBadge={personalDrawerModel.needsMeCount > 0 ? personalDrawerModel.needsMeCount : automationQueue.active.length} />
+                      <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onWidgetAction={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} reviewAnnotations={currentReviewAnnotations} reviewUndoMessage={currentReviewUndoMessage} onAddReviewAnnotation={addReviewAnnotation} onUpdateReviewAnnotation={updateReviewAnnotation} onDeleteReviewAnnotation={deleteReviewAnnotation} onClearReviewAnnotations={clearReviewAnnotations} onUndoReviewAnnotations={undoReviewAnnotations} onDismissReviewUndo={dismissReviewUndo} onSendReviewAnnotations={sendReviewAnnotations} onInsertReviewAnnotations={insertReviewAnnotations} onPublishFile={(relativePath, name, fileWorkspace) => openGalleryDraft({ path: relativePath, title: name, kind: "file", ...(fileWorkspace ? { workspace: fileWorkspace } : {}) })} onBackToDrawer={() => { setPreviewOpened(false); setPersonalDrawerOpen(true); }} backToDrawerLabel="任务流" backToDrawerBadge={personalDrawerModel.needsMeCount > 0 ? personalDrawerModel.needsMeCount : automationQueue.active.length} />
                     ) : (
-                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} />
+                      <ArtifactPreview key="personal-empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} reviewAnnotations={currentReviewAnnotations} reviewUndoMessage={currentReviewUndoMessage} onAddReviewAnnotation={addReviewAnnotation} onUpdateReviewAnnotation={updateReviewAnnotation} onDeleteReviewAnnotation={deleteReviewAnnotation} onClearReviewAnnotations={clearReviewAnnotations} onUndoReviewAnnotations={undoReviewAnnotations} onDismissReviewUndo={dismissReviewUndo} onSendReviewAnnotations={sendReviewAnnotations} onInsertReviewAnnotations={insertReviewAnnotations} />
                     )}
                   </ExitWrap>
                 </>
@@ -4618,9 +4748,9 @@ export function App(): ReactNode {
           {previewVisible && preview && <PreviewDivider split={previewSplit} dragging={previewDragging} onStart={startPreviewResize} onMove={movePreviewResize} onEnd={endPreviewResize} onCancel={cancelPreviewResize} onKeyDown={resizePreviewWithKeyboard} onReset={() => setPreviewSplit(50)} />}
 
           {previewVisible && <ExitWrap exiting={previewPresence.exiting}>{preview && preview.tabs.length > 0 ? (
-            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onWidgetAction={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
+            <ArtifactPreview tabs={preview.tabs} activeTabId={preview.activeTabId} browserSuspended={browserSuspended} fullscreen={previewFullscreen} onFullscreenChange={setPreviewFullscreen} onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onSendSshBatchToChat={sendSshBatchToChat} onWidgetAction={sendSshBatchToChat} onAddFile={() => void openManualFilePreview()} onAddReview={openLatestReview} onAddMenuOpenChange={setPreviewAddMenuOpen} reviewAvailable={Boolean(lastReviewId)} workspace={activeWorkspace} activeEditorState={activePreviewTab && activePreviewTab.target.type === "file" && (activePreviewTab.target.file.kind === "markdown" || activePreviewTab.target.file.kind === "drawio") ? getEditorState(activePreviewTab.id) : undefined} onActiveEditorChange={(patch) => { if (activePreviewTab) patchEditorState(activePreviewTab.id, patch); }} onActiveEditorContentChange={handleActiveEditorContentChange} onActiveEditorSaved={handleActiveEditorSaved} onActiveEditorStatusChange={handleActiveEditorStatusChange} onActiveEditorSaveError={(message) => setMessageActionError(`保存 ${activePreviewTab?.target.type === "file" ? activePreviewTab.target.file.name : "Markdown"} 失败：${message}`)} onActiveEditorResolveConflict={(choice) => { if (activePreviewTab) handleEditorResolveConflict(activePreviewTab.id, choice); }} onToggleEditing={() => { if (activePreviewTab) patchEditorState(activePreviewTab.id, { editing: !getEditorState(activePreviewTab.id).editing }); }} onBrowserStateChange={handleBrowserStateChange} onBrowserPickSend={sendPickedElement} onBrowserSendToBackground={sendBrowserTabToBackground} onSelectionSubmit={sendPreviewSelection} reviewAnnotations={currentReviewAnnotations} reviewUndoMessage={currentReviewUndoMessage} onAddReviewAnnotation={addReviewAnnotation} onUpdateReviewAnnotation={updateReviewAnnotation} onDeleteReviewAnnotation={deleteReviewAnnotation} onClearReviewAnnotations={clearReviewAnnotations} onUndoReviewAnnotations={undoReviewAnnotations} onDismissReviewUndo={dismissReviewUndo} onSendReviewAnnotations={sendReviewAnnotations} onInsertReviewAnnotations={insertReviewAnnotations} onPublishFile={(relativePath, name) => openGalleryDraft({ path: relativePath, title: name, kind: "file" })} />
           ) : (
-            <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} />
+            <ArtifactPreview key="empty-state" tabs={[]} activeTabId="" onSelectTab={selectPreviewTab} onCloseTab={closePreviewTab} onCloseTabs={closePreviewTabs} onOpenArtifact={openArtifactPreview} onAddBrowser={openBrowserPreview} onAddTerminal={openTerminalPreview} onAddSsh={openSshPanel} onSshConnect={openSshTerminalHost} onOpenSshBatch={openSshBatchWorkbench} onAddFile={() => void openManualFilePreview()} onBrowserPickSend={sendPickedElement} onSelectionSubmit={sendPreviewSelection} reviewAnnotations={currentReviewAnnotations} reviewUndoMessage={currentReviewUndoMessage} onAddReviewAnnotation={addReviewAnnotation} onUpdateReviewAnnotation={updateReviewAnnotation} onDeleteReviewAnnotation={deleteReviewAnnotation} onClearReviewAnnotations={clearReviewAnnotations} onUndoReviewAnnotations={undoReviewAnnotations} onDismissReviewUndo={dismissReviewUndo} onSendReviewAnnotations={sendReviewAnnotations} onInsertReviewAnnotations={insertReviewAnnotations} />
           )}</ExitWrap>}
           </>)}
           {automationCenterPresence.rendered && (

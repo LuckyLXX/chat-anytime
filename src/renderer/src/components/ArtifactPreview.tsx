@@ -15,6 +15,13 @@ import { FileTypeIcon } from "./FileTypeIcon";
 import { MarkdownOutline } from "./MarkdownOutline";
 import type { PreviewSelection } from "../lib/preview-selection";
 import { PreviewSelectionPopover } from "./PreviewSelectionPopover";
+import { ReviewAnnotationTray } from "./ReviewAnnotationTray";
+import {
+  formatBrowserAnchor,
+  formatSelectionAnchor,
+  type ReviewAnnotation,
+  type ReviewAnnotationInput
+} from "../lib/review-annotations";
 import type { EditorSaveStatus } from "./MarkdownEditor";
 import { CodeBlock, MarkdownPreviewContent } from "./RichContent";
 import { PreviewDeviceMenu } from "./PreviewDeviceMenu";
@@ -295,7 +302,17 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
   return <div className="preview-empty"><FileText size={28} /><strong>此文件无法预览</strong><span>{file.size.toLocaleString("zh-CN")} bytes</span></div>;
 }
 
-export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onWidgetAction, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 右侧独立预览微件点击 data-send / piWidgetAction 按钮时回填对话。 */ onWidgetAction?(text: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number }): ReactNode {
+export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscreen, onFullscreenChange, onSelectTab, onCloseTab, onCloseTabs, onOpenArtifact, onAddBrowser, onAddTerminal, onAddSsh, onAddFile, onAddReview, onAddMenuOpenChange, reviewAvailable, workspace, activeEditorState, onActiveEditorChange, onActiveEditorContentChange, onActiveEditorSaved, onActiveEditorStatusChange, onActiveEditorSaveError, onActiveEditorResolveConflict, onToggleEditing, onBrowserStateChange, onBrowserPickSend, onBrowserSendToBackground, onSelectionSubmit, reviewAnnotations, reviewUndoMessage, onAddReviewAnnotation, onUpdateReviewAnnotation, onDeleteReviewAnnotation, onClearReviewAnnotations, onUndoReviewAnnotations, onDismissReviewUndo, onSendReviewAnnotations, onInsertReviewAnnotations, onSshConnect, onOpenSshBatch, onSendSshBatchToChat, onWidgetAction, onPublishFile, onBackToDrawer, backToDrawerLabel, backToDrawerBadge }: { tabs: PreviewTab[]; activeTabId: string; browserSuspended?: boolean; fullscreen?: boolean; onFullscreenChange?(next: boolean): void; onSelectTab(id: string): void; onCloseTab(id: string): void; /** 批量关闭（关闭其他/左侧/右侧/全部）：调用方一次收口原生资源，缺省逐项回落 onCloseTab。 */ onCloseTabs?(ids: string[]): void; onOpenArtifact(artifact: Artifact): void; onAddBrowser?(): void; onAddTerminal?(): void; onAddSsh?(): void; onAddFile?(): void; onAddReview?(): void; onAddMenuOpenChange?(open: boolean): void; reviewAvailable?: boolean; workspace?: string; activeEditorState?: PreviewEditorState; onActiveEditorChange?(patch: Partial<PreviewEditorState>): void; onActiveEditorContentChange?(tabId: string, content: string): void; onActiveEditorSaved?(tabId: string, content: string): void; onActiveEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onActiveEditorSaveError?(message: string): void; onActiveEditorResolveConflict?(choice: "keep-local" | "load-remote"): void; onToggleEditing?(): void; onBrowserStateChange?(tabId: string, state: BrowserPreviewState): void; onBrowserPickSend?(pick: BrowserElementPick, note: string): void; onBrowserSendToBackground?(tabId: string): void; onSelectionSubmit?(selection: PreviewSelection, feedback: string): Promise<void>; reviewAnnotations?: readonly ReviewAnnotation[]; reviewUndoMessage?: string; onAddReviewAnnotation?(input: ReviewAnnotationInput): void; onUpdateReviewAnnotation?(id: string, note: string): void; onDeleteReviewAnnotation?(id: string): void; onClearReviewAnnotations?(): void; onUndoReviewAnnotations?(): void; onDismissReviewUndo?(): void; onSendReviewAnnotations?(): Promise<void>; onInsertReviewAnnotations?(): void; onSshConnect?(host: import("../../../shared/protocol").SshHostSummary, initialPath?: string): void; onOpenSshBatch?(options?: { batchId?: string; hostId?: string; hostIds?: string[]; viewMode?: "grouped" | "waterfall" | "detail"; fullscreen?: boolean }): void; onSendSshBatchToChat?(prompt: string): void; /** 右侧独立预览微件点击 data-send / piWidgetAction 按钮时回填对话。 */ onWidgetAction?(text: string): void; /** 「发布为作品」：当前打开的工作区 html/svg 文件（附带实际文件所属工作区，避免总控模式下误回落 personal-home）。 */ onPublishFile?(relativePath: string, name: string, fileWorkspace?: string): void; /** 总控模式下从预览面板一键切回任务流抽屉（保留所有预览标签页不销毁）。 */ onBackToDrawer?(): void; backToDrawerLabel?: string; backToDrawerBadge?: number }): ReactNode {
+  const [locateRequest, setLocateRequest] = useState<{ annotationId: string; token: number } | undefined>(undefined);
+  const locateTokenRef = useRef(0);
+  const handleLocateAnnotation = useCallback((annotation: ReviewAnnotation): void => {
+    if (annotation.tabId && annotation.tabId !== activeTabId && tabs.some((tab) => tab.id === annotation.tabId)) {
+      onSelectTab(annotation.tabId);
+    }
+    locateTokenRef.current += 1;
+    setLocateRequest({ annotationId: annotation.id, token: locateTokenRef.current });
+  }, [activeTabId, onSelectTab, tabs]);
+
   const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   if (!active) {
     return (
@@ -322,6 +339,20 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             </button>
           </div>
         </div>
+        {(reviewAnnotations?.length || reviewUndoMessage) ? (
+          <ReviewAnnotationTray
+            annotations={reviewAnnotations ?? []}
+            undoMessage={reviewUndoMessage}
+            onLocate={handleLocateAnnotation}
+            onUpdate={onUpdateReviewAnnotation}
+            onDelete={onDeleteReviewAnnotation}
+            onClear={onClearReviewAnnotations}
+            onUndo={onUndoReviewAnnotations}
+            onDismissUndo={onDismissReviewUndo}
+            onSendAll={onSendReviewAnnotations}
+            onInsertAll={onInsertReviewAnnotations}
+          />
+        ) : null}
       </aside>
     );
   }
@@ -351,9 +382,20 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const addMenuRef = useRef<HTMLDivElement>(null);
   const selectionRootRef = useRef<HTMLDivElement>(null);
   const handleBrowserTextSelection = useCallback(async (selection: BrowserTextSelection): Promise<void> => {
+    if (selection.mode === "basket" && onAddReviewAnnotation) {
+      onAddReviewAnnotation({
+        kind: "browser-selection",
+        tabId: selection.tabId,
+        source: selection.url,
+        anchor: formatBrowserAnchor(selection.url),
+        excerpt: selection.text,
+        note: selection.note
+      });
+      return;
+    }
     if (!onSelectionSubmit) throw new Error("当前没有可用的聊天会话");
     await onSelectionSubmit({ source: selection.url, text: selection.text }, selection.note);
-  }, [onSelectionSubmit]);
+  }, [onAddReviewAnnotation, onSelectionSubmit]);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const fragmentTimersRef = useRef<number[]>([]);
@@ -700,6 +742,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
       <div className="preview-tabs" role="tablist" aria-label="预览标签">
         {tabs.map((tab) => {
           const tabMeta = targetMetadata(tab.target);
+          const tabReviewCount = reviewAnnotations ? reviewAnnotations.reduce((acc, item) => acc + (item.tabId === tab.id ? 1 : 0), 0) : 0;
           return (
             <div
               className={`preview-tab${tab.id === activeTabId ? " active" : ""}`}
@@ -712,6 +755,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
               <button type="button" className="preview-tab-main" role="tab" aria-selected={tab.id === activeTabId} title={tabMeta.path ?? tabMeta.title} onClick={() => onSelectTab(tab.id)}>
                 {tab.target.type === "browser" && tab.target.loading ? <LoaderCircle className="spinning" size={15} /> : targetIcon(tab.target)}
                 <span>{tabMeta.title}</span>
+                {tabReviewCount > 0 && <span className="preview-tab-review-badge" aria-label={`${tabReviewCount} 条批注`}>{tabReviewCount}</span>}
               </button>
               <button type="button" className="preview-tab-close" aria-label={`关闭 ${tabMeta.title}`} onClick={() => onCloseTab(tab.id)}><X size={12} /></button>
             </div>
@@ -847,11 +891,57 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
           </Suspense>
         )}
         {!showSource && !artifact && target.type === "file" && <FilePreviewContent file={target.file} tabId={activeTabId} onOpenArtifact={onOpenArtifact} workspace={target.workspace ?? workspace} editorState={activeEditorState} outlineOpen={outlineOpen} onEditorChange={onActiveEditorChange} onEditorContentChange={onActiveEditorContentChange} onEditorSaved={onActiveEditorSaved} onEditorStatusChange={onActiveEditorStatusChange} onEditorSaveError={onActiveEditorSaveError} onResolveConflict={onActiveEditorResolveConflict} />}
-        {target.type === "diff" && <div className="preview-scroll preview-diff"><Suspense fallback={<PreviewPaneFallback label="正在载入差异…" />}><DiffView patch={target.patch} /></Suspense></div>}
-        {selectionSupported && onSelectionSubmit && <PreviewSelectionPopover key={active.id} rootRef={selectionRootRef} source={selectionSource} enabled={selectionSupported} onSubmit={onSelectionSubmit} />}
+        {target.type === "diff" && (
+          <div className="preview-scroll preview-diff">
+            <Suspense fallback={<PreviewPaneFallback label="正在载入差异…" />}>
+              <DiffView
+                patch={target.patch}
+                source={target.path ?? target.title}
+                annotations={onAddReviewAnnotation ? (reviewAnnotations ?? []).filter((item) => item.kind === "diff" && (item.tabId === active.id || (!item.tabId && item.source === (target.path ?? target.title)))) : undefined}
+                locateRequest={locateRequest}
+                onAddAnnotation={onAddReviewAnnotation ? (input) => onAddReviewAnnotation({ ...input, tabId: active.id }) : undefined}
+                onUpdateAnnotation={onUpdateReviewAnnotation}
+                onDeleteAnnotation={onDeleteReviewAnnotation}
+              />
+            </Suspense>
+          </div>
+        )}
+        {selectionSupported && onSelectionSubmit && (
+          <PreviewSelectionPopover
+            key={active.id}
+            rootRef={selectionRootRef}
+            source={selectionSource}
+            enabled={selectionSupported}
+            onSubmit={onSelectionSubmit}
+            onAddToBasket={onAddReviewAnnotation ? (selection, feedback) => {
+              onAddReviewAnnotation({
+                kind: "selection",
+                tabId: active.id,
+                source: selection.source,
+                anchor: formatSelectionAnchor(selection.source),
+                excerpt: selection.text,
+                note: feedback
+              });
+            } : undefined}
+          />
+        )}
         {target.type === "loading" && <div className="preview-empty"><LoaderCircle className="spinning" size={26} /><strong>正在读取文件</strong><span>{target.path}</span></div>}
         {target.type === "error" && <div className="preview-empty preview-error"><AlertCircle size={26} /><strong>无法打开预览</strong><span>{target.message}</span></div>}
       </div>
+      {(reviewAnnotations?.length || reviewUndoMessage) ? (
+        <ReviewAnnotationTray
+          annotations={reviewAnnotations ?? []}
+          undoMessage={reviewUndoMessage}
+          onLocate={handleLocateAnnotation}
+          onUpdate={onUpdateReviewAnnotation}
+          onDelete={onDeleteReviewAnnotation}
+          onClear={onClearReviewAnnotations}
+          onUndo={onUndoReviewAnnotations}
+          onDismissUndo={onDismissReviewUndo}
+          onSendAll={onSendReviewAnnotations}
+          onInsertAll={onInsertReviewAnnotations}
+        />
+      ) : null}
       {fileMenu && createPortal(<ContextMenu x={fileMenu.x} y={fileMenu.y} items={fileMenu.items} onClose={closeFileMenu} />, document.body)}
       {tabMenu && createPortal(<ContextMenu x={tabMenu.x} y={tabMenu.y} items={tabMenu.items} onClose={closeTabMenu} />, document.body)}
     </aside>

@@ -3,7 +3,7 @@ import { MAX_PREVIEW_FEEDBACK_LENGTH, MAX_PREVIEW_SOURCE_LENGTH, normalizePrevie
 import { positionSelectionPopover, type SelectionRect } from "../shared/selection-popover.js";
 import { keepPreviewSelectionHighlighted } from "../shared/selection-highlight.js";
 
-export interface BrowserSelectionSubmission { requestId: string; url: string; text: string; note: string }
+export interface BrowserSelectionSubmission { requestId: string; url: string; text: string; note: string; mode?: "basket" | "instant" }
 interface ActiveSelection {
   doc: Document;
   host: HTMLDivElement;
@@ -61,7 +61,7 @@ function reposition(item: ActiveSelection): void {
   const win = item.doc.defaultView;
   if (!win) return;
   const anchor = rectFor(item.range) ?? item.anchor;
-  const width = item.input ? Math.min(300, Math.max(80, win.innerWidth - 16)) : 82;
+  const width = item.input ? Math.min(300, Math.max(80, win.innerWidth - 16)) : 168;
   const point = positionSelectionPopover(anchor, { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight }, width, item.input ? 42 : 30);
   style(item.host, { left: `${point.left}px`, top: `${point.top}px` });
 }
@@ -74,19 +74,24 @@ function showSelection(doc: Document, text: string, range: Range, anchor: Select
   host.setAttribute("data-pi-selection", "1");
   style(host, { position: "fixed", zIndex: "2147483647", left: "0px", top: "0px" });
   const shadow = host.attachShadow({ mode: "closed" });
+  const bar = doc.createElement("div");
+  style(bar, { display: "inline-flex", alignItems: "center", gap: "4px" });
+  const basketBtn = doc.createElement("button");
+  basketBtn.type = "button";
+  basketBtn.textContent = "加入批注篮";
+  style(basketBtn, { height: "30px", padding: "0 11px", border: "1px solid #f59e0b", borderRadius: "8px", background: "#f59e0b", color: "#1d2330", boxShadow: "0 8px 24px rgba(0,0,0,.35)", font: '650 11px system-ui, "Microsoft YaHei", sans-serif', cursor: "pointer", whiteSpace: "nowrap" });
   const button = doc.createElement("button");
   button.type = "button";
   button.textContent = "AI优化";
-  style(button, { height: "30px", padding: "0 12px", border: "1px solid #526074", borderRadius: "8px", background: "#1d2330", color: "#ffc37e", boxShadow: "0 8px 24px rgba(0,0,0,.35)", font: '600 11px system-ui, "Microsoft YaHei", sans-serif', cursor: "pointer" });
-  button.addEventListener("pointerdown", (event) => event.preventDefault());
-  button.addEventListener("click", () => {
+  style(button, { height: "30px", padding: "0 11px", border: "1px solid #526074", borderRadius: "8px", background: "#1d2330", color: "#ffc37e", boxShadow: "0 8px 24px rgba(0,0,0,.35)", font: '600 11px system-ui, "Microsoft YaHei", sans-serif', cursor: "pointer", whiteSpace: "nowrap" });
+  const openForm = (mode: "basket" | "instant"): void => {
     const item = active;
     if (!item || item.host !== host || automationBlocked || pickMode) return;
     const form = doc.createElement("form");
     style(form, { width: `${Math.min(300, Math.max(80, win.innerWidth - 16))}px`, boxSizing: "border-box", padding: "4px", border: "1px solid #526074", borderRadius: "9px", background: "#1d2330", boxShadow: "0 8px 24px rgba(0,0,0,.35)" });
     const input = doc.createElement("input");
-    input.placeholder = "输入修改意见，回车发送";
-    input.setAttribute("aria-label", "修改意见");
+    input.placeholder = mode === "basket" ? "输入批注意见，回车加入批注篮" : "输入修改意见，回车发送";
+    input.setAttribute("aria-label", mode === "basket" ? "批注意见" : "修改意见");
     input.maxLength = MAX_PREVIEW_FEEDBACK_LENGTH;
     style(input, { display: "block", width: "100%", height: "32px", boxSizing: "border-box", padding: "0 9px", border: "0", outline: "0", color: "#f3f5f9", background: "transparent", font: '12px system-ui, "Microsoft YaHei", sans-serif' });
     const error = doc.createElement("span");
@@ -109,7 +114,7 @@ function showSelection(doc: Document, text: string, range: Range, anchor: Select
         input.disabled = false;
         error.textContent = "状态未确认，请先检查聊天或队列再重试";
       }, 15_000);
-      item.send({ requestId, url: truncatePreviewText(doc.URL || "", MAX_PREVIEW_SOURCE_LENGTH), text: item.text, note });
+      item.send({ requestId, url: truncatePreviewText(doc.URL || "", MAX_PREVIEW_SOURCE_LENGTH), text: item.text, note, mode });
     });
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && (event.isComposing || event.keyCode === 229)) event.preventDefault();
@@ -118,8 +123,13 @@ function showSelection(doc: Document, text: string, range: Range, anchor: Select
     item.releaseHighlight = keepPreviewSelectionHighlighted(doc, item.range, false);
     reposition(item);
     input.focus();
-  });
-  shadow.append(button);
+  };
+  basketBtn.addEventListener("pointerdown", (event) => event.preventDefault());
+  basketBtn.addEventListener("click", () => openForm("basket"));
+  button.addEventListener("pointerdown", (event) => event.preventDefault());
+  button.addEventListener("click", () => openForm("instant"));
+  bar.append(basketBtn, button);
+  shadow.append(bar);
   (doc.body ?? doc.documentElement).appendChild(host);
   const onOutside = (event: PointerEvent): void => {
     if (event.composedPath().includes(host) || active?.input?.disabled) return;
