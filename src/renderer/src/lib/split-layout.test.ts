@@ -3,6 +3,7 @@ import {
   addPane,
   balancedAddPane,
   clampRatio,
+  containsLeaf,
   countLeaves,
   firstLeafId,
   leafIds,
@@ -10,6 +11,8 @@ import {
   pruneToIds,
   removePane,
   replaceLeaf,
+  swapRootChildren,
+  toggleRootDirection,
   updateRatio,
   type SplitNode
 } from "./split-layout";
@@ -174,5 +177,28 @@ describe("firstLeafId", () => {
   it("深度优先取最左上叶子", () => {
     const tree = addPane(addPane(null, "a", "b", "row"), "a", "c", "column");
     expect(firstLeafId(tree)).toBe("a");
+  });
+});
+
+describe("containsLeaf / toggleRootDirection / swapRootChildren", () => {
+  it("containsLeaf 递归定位目标会话", () => {
+    const tree = addPane(addPane(null, "a", "b", "row"), "a", "c", "column");
+    expect(containsLeaf(tree, "c")).toBe(true);
+    expect(containsLeaf(tree, "b")).toBe(true);
+    expect(containsLeaf(tree, "missing")).toBe(false);
+  });
+
+  it("toggleRootDirection 仅翻转根节点方向，叶子原样返回", () => {
+    const tree = addPane(null, "a", "b", "row");
+    expect(toggleRootDirection(tree)).toEqual({ kind: "split", direction: "column", ratio: 0.5, children: [leaf("a"), leaf("b")] });
+    const single = leaf("a");
+    expect(toggleRootDirection(single)).toBe(single);
+  });
+
+  it("swapRootChildren 互换两侧子树并对称翻转 ratio", () => {
+    const tree: SplitNode = { kind: "split", direction: "row", ratio: 0.3, children: [leaf("a"), leaf("b")] };
+    expect(swapRootChildren(tree)).toEqual({ kind: "split", direction: "row", ratio: 0.7, children: [leaf("b"), leaf("a")] });
+    const single = leaf("a");
+    expect(swapRootChildren(single)).toBe(single);
   });
 });

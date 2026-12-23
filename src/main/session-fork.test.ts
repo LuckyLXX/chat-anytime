@@ -27,6 +27,10 @@ describe("session-fork", () => {
     expect(buildForkedTitle("重构登录鉴权 · 第 2 轮分支", 3)).toBe("重构登录鉴权 · 第 3 轮分支");
     expect(buildForkedTitle("重构登录鉴权 · 分支")).toBe("重构登录鉴权 · 分支");
     expect(buildForkedTitle(undefined, 1)).toBe("会话 · 第 1 轮分支");
+    const longTitle = "请写一个完整的独立 HTML 仪表盘文件 outputs/service-dashboard.html（适合在右侧预览面板打开，不要内嵌到聊天里）" + "a".repeat(120);
+    const shortened = buildForkedTitle(longTitle, 2);
+    expect(shortened).toContain("… · 第 2 轮分支");
+    expect(shortened.length).toBeLessThan(36);
   });
 
   it("validates fork metadata strictly", () => {

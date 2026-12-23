@@ -28,6 +28,7 @@ import {
   Image as ImageIcon,
   Layers,
   LoaderCircle,
+  Maximize2,
   MessageCircle,
   MessageSquarePlus,
   PackageOpen,
@@ -2051,6 +2052,8 @@ export interface ConversationPaneProps {
   canSplitFork?: boolean;
   /** 当前分屏是否已同时展示母会话（若已展示则溯源条隐藏「与母会话分屏对照」）。 */
   isSplitWithParent?: boolean;
+  /** 当前分屏中的所有 sessionId 集合（供格子自行判定母/子徽标，解耦 App 的 renderSplitLeaf 依赖）。 */
+  splitPaneIds?: ReadonlySet<string>;
   /** 从分支溯源条跳回母会话或与母会话分屏对照。 */
   onOpenForkParent?(fork: SessionForkInfo, delivery: "switch" | "split"): void;
   /** 从母会话分叉锚点打开对应子分支。 */
@@ -2109,6 +2112,7 @@ export const ConversationPane = memo(function ConversationPane({
   onForkMessage,
   canSplitFork = false,
   isSplitWithParent = false,
+  splitPaneIds,
   onOpenForkParent,
   onOpenForkChild,
   renderPersonalHome,
@@ -3415,6 +3419,17 @@ export const ConversationPane = memo(function ConversationPane({
   }, [displayMessages]);
 
   const forkOrigin = sessionSummary?.fork;
+  const displayTitle = title ?? sessionSummary?.title ?? "会话";
+  const displayRunStatus = runStatus ?? sessionSummary?.runStatus;
+  const inSplitWithParent = isSplitWithParent || Boolean(forkOrigin && splitPaneIds?.has(forkOrigin.parentSessionId));
+  const hasSplitChildBranch = useMemo(() => {
+    if (!compact || !splitPaneIds || !forkChildrenMap) return false;
+    for (const list of forkChildrenMap.values()) {
+      if (list.some((child) => splitPaneIds.has(child.id))) return true;
+    }
+    return false;
+  }, [compact, splitPaneIds, forkChildrenMap]);
+  const shortModelLabel = selectedModelOption?.name ?? data.model?.id;
 
   // 附件合并：去重（文件按相对路径、图片按名称+体积、粘贴文本按唯一 id）+ 5 个上限，
   // 并在当前光标位置插入行内胶囊，保证与正文/@文件/Skill 的精确语序。
@@ -3909,19 +3924,38 @@ export const ConversationPane = memo(function ConversationPane({
       if ((event.target as Element).closest('[data-control="pane-close"]')) return;
       onFocus();
     } : undefined}>
-      {compact && (
-        <header className="split-pane-header">
-          <span className="split-pane-title" title={title ?? data.sessionId ?? ""}>
+      {compact && !maximized && (
+        <header
+          className="split-pane-header"
+          title="双击快速专注放大此格"
+          onDoubleClick={(event) => {
+            if ((event.target as Element).closest("button")) return;
+            onToggleMaximize?.();
+          }}
+        >
+          <span className="split-pane-title" title={displayTitle}>
             {data.busy
               ? <LoaderCircle size={13} className="spinning split-pane-status-icon" />
-              : runStatus
-                ? <i className={`session-status-dot ${runStatus}`} title={sessionRunStatusLabels[runStatus]} aria-label={sessionRunStatusLabels[runStatus]!} />
+              : displayRunStatus
+                ? <i className={`session-status-dot ${displayRunStatus}`} title={sessionRunStatusLabels[displayRunStatus]} aria-label={sessionRunStatusLabels[displayRunStatus]!} />
                 : <MessageCircle size={13} className="split-pane-status-icon" />}
-            <strong>{title ?? "会话"}</strong>
-            {data.busy && <small className="split-pane-status-text">{data.status}{isGenerating && activeTurnTiming ? <>{" · "}<ElapsedText startedAt={activeTurnTiming.startedAt} active /></> : ""}</small>}
+            {forkOrigin ? (
+              <span className="split-pane-badge is-branch" title={`分支自「${forkOrigin.parentTitle || "母会话"}」`}>
+                <GitBranch size={10} aria-hidden="true" />
+                <span>{forkOrigin.fromTurnIndex ? `第${forkOrigin.fromTurnIndex}轮` : "分支"}</span>
+              </span>
+            ) : hasSplitChildBranch ? (
+              <span className="split-pane-badge">母会话</span>
+            ) : null}
+            <strong>{displayTitle}</strong>
+            {data.busy ? (
+              <small className="split-pane-status-text">{data.status}{isGenerating && activeTurnTiming ? <>{" · "}<ElapsedText startedAt={activeTurnTiming.startedAt} active /></> : ""}</small>
+            ) : shortModelLabel ? (
+              <small className="split-pane-model" title={selectedModel}>{shortModelLabel}</small>
+            ) : null}
           </span>
           <span className="split-pane-actions">
-            <button type="button" data-control="pane-maximize" title={maximized ? "还原分屏" : "最大化此会话"} aria-label={maximized ? "还原分屏" : "最大化此会话"} disabled={!onToggleMaximize} onClick={onToggleMaximize}>{maximized ? <CodeXml size={13} /> : <Layers size={13} />}</button>
+            <button type="button" data-control="pane-maximize" title="专注放大此格（也可双击顶条）" aria-label="专注放大此会话" disabled={!onToggleMaximize} onClick={onToggleMaximize}><Maximize2 size={13} /></button>
             <button type="button" data-control="pane-close" title="关闭此分屏" aria-label="关闭此分屏" disabled={!onClose} onClick={onClose}><X size={13} /></button>
           </span>
         </header>
@@ -3995,24 +4029,29 @@ export const ConversationPane = memo(function ConversationPane({
           </div>
         </div>
       )}
-      {forkOrigin && !automationOrigin && (
+      {!compact && forkOrigin && !automationOrigin && (
         <div className="fork-origin-banner" role="region" aria-label="分支来源">
           <span className="fork-origin-copy">
             <GitBranch size={12} aria-hidden="true" />
-            <span>
-              分支自「<strong>{forkOrigin.parentTitle || "母会话"}</strong>」
-              {forkOrigin.fromTurnIndex ? ` · 第 ${forkOrigin.fromTurnIndex} 轮${forkOrigin.mode === "before-user" ? "提问前" : "后"}` : ""}
+            <span className="fork-origin-label">分支自</span>
+            <span className="fork-origin-title-pill" title={forkOrigin.parentTitle || "母会话"}>
+              {forkOrigin.parentTitle || "母会话"}
             </span>
+            {forkOrigin.fromTurnIndex && (
+              <span className="fork-origin-turn-pill">
+                第 {forkOrigin.fromTurnIndex} 轮{forkOrigin.mode === "before-user" ? "提问前" : "后"}
+              </span>
+            )}
           </span>
           {onOpenForkParent && (
             <div className="fork-origin-actions">
-              {canSplitFork && !isSplitWithParent && (
+              {canSplitFork && !inSplitWithParent && (
                 <button
                   type="button"
                   className="fork-origin-btn"
                   onClick={() => onOpenForkParent(forkOrigin, "split")}
                 >
-                  与母会话分屏对照
+                  分屏对照
                 </button>
               )}
               <button

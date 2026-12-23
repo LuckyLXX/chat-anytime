@@ -33,6 +33,28 @@ export function firstLeafId(node: SplitNode): string {
   return node.kind === "leaf" ? node.sessionId : firstLeafId(node.children[0]);
 }
 
+/** 判定子树内是否包含指定 sessionId（供 SplitLayout 无卸载最大化定位使用）。 */
+export function containsLeaf(node: SplitNode, sessionId: string): boolean {
+  if (node.kind === "leaf") return node.sessionId === sessionId;
+  return containsLeaf(node.children[0], sessionId) || containsLeaf(node.children[1], sessionId);
+}
+
+/** 切换根节点分屏方向（row ↔ column）；叶子节点原样返回。 */
+export function toggleRootDirection(tree: SplitNode): SplitNode {
+  if (tree.kind === "leaf") return tree;
+  return { ...tree, direction: tree.direction === "row" ? "column" : "row" };
+}
+
+/** 互换根节点左右/上下两侧子树，并对称翻转 ratio；叶子节点原样返回。 */
+export function swapRootChildren(tree: SplitNode): SplitNode {
+  if (tree.kind === "leaf") return tree;
+  return {
+    ...tree,
+    ratio: clampRatio(1 - tree.ratio),
+    children: [tree.children[1], tree.children[0]]
+  };
+}
+
 /**
  * 对焦点叶再分割：新会话固定放在分割方向的第二格（右侧/下方）。焦点会话
  * 不在树中（焦点瞬时错位）时回退到首个叶子，保证操作总有确定落点。

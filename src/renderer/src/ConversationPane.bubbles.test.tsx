@@ -838,7 +838,8 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
       );
     });
 
-    expect(container.querySelector(".fork-origin-banner")?.textContent).toContain("分支自「母会话」");
+    expect(container.querySelector(".fork-origin-title-pill")?.textContent).toBe("母会话");
+    expect(container.querySelector(".fork-origin-turn-pill")?.textContent).toBe("第 1 轮后");
     expect(container.querySelector(".fork-anchor-pill")).toBeNull();
   });
 });

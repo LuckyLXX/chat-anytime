@@ -21,6 +21,7 @@ export interface BuiltForkedSession {
 }
 
 const FORK_TITLE_SUFFIX_RE = /\s*·\s*(?:第\s*\d+\s*轮)?分支$/u;
+const MAX_FORK_PARENT_TITLE_CHARS = 22;
 
 function extractPlainText(content: unknown): string {
   if (typeof content === "string") return content.trim();
@@ -52,11 +53,14 @@ function generateEntryId(used: Set<string>): string {
  * 清理母会话标题尾部已有的分支后缀，避免从分支再分叉时标题无限堆叠。
  */
 export function buildForkedTitle(parentTitle: string | undefined, fromTurnIndex?: number): string {
-  const cleaned = (parentTitle ?? "").trim().replace(FORK_TITLE_SUFFIX_RE, "").trim() || "会话";
+  const normalized = (parentTitle ?? "").replace(/\s+/gu, " ").trim().replace(FORK_TITLE_SUFFIX_RE, "").trim() || "会话";
+  const shortened = normalized.length > MAX_FORK_PARENT_TITLE_CHARS
+    ? `${normalized.slice(0, MAX_FORK_PARENT_TITLE_CHARS)}…`
+    : normalized;
   const suffix = typeof fromTurnIndex === "number" && Number.isInteger(fromTurnIndex) && fromTurnIndex >= 1
     ? `第 ${fromTurnIndex} 轮分支`
     : "分支";
-  return `${cleaned} · ${suffix}`;
+  return `${shortened} · ${suffix}`;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  ArrowLeftRight,
   Bot,
   Boxes,
   CalendarDays,
@@ -13,6 +14,7 @@ import {
   Circle,
   CircleStop,
   Clock,
+  Columns2,
   Computer,
   Cpu,
   Download,
@@ -25,9 +27,11 @@ import {
   LoaderCircle,
   MessageSquarePlus,
   MessageCircle,
+  Minimize2,
   LayoutGrid,
   PlugZap,
   Puzzle,
+  Rows2,
   Search,
   Server,
   SlidersHorizontal,
@@ -183,6 +187,8 @@ import {
   pruneToIds,
   removePane,
   replaceLeaf,
+  swapRootChildren,
+  toggleRootDirection,
   updateRatio,
   type SplitNode
 } from "./lib/split-layout";
@@ -744,6 +750,7 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
 }
 
 const AUTOMATION_CENTER_TABS = new Set<string>(["today", "overview", "calendar", "tasks", "runs"]);
+const EMPTY_PANE_IDS: string[] = [];
 
 export function App(): ReactNode {
   // 细粒度订阅：流式期间 store 每 50ms 收到一帧新 snapshot，全量解构会让 App
@@ -851,7 +858,10 @@ export function App(): ReactNode {
   const splitTree = splitState.tree;
   const focusedPaneId = splitState.focusedPane;
   const [maximizedPaneId, setMaximizedPaneId] = useState<string>();
-  const paneIds = useMemo(() => (splitTree ? leafIds(splitTree) : []), [splitTree]);
+  const paneIdsKey = splitTree ? leafIds(splitTree).join("\0") : "";
+  const paneIds = useMemo(() => (paneIdsKey ? paneIdsKey.split("\0") : EMPTY_PANE_IDS), [paneIdsKey]);
+  const paneIdSet = useMemo(() => new Set(paneIds), [paneIds]);
+  const activeMaximizedId = maximizedPaneId && paneIdSet.has(maximizedPaneId) ? maximizedPaneId : undefined;
   const paneFocusOrder = useMemo(() => {
     const active = focusedPaneId ?? activeSessionId;
     return [active, ...paneIds.filter((id) => id !== active)].filter((id): id is string => Boolean(id));
@@ -2702,6 +2712,40 @@ export function App(): ReactNode {
     setMaximizedPaneId((current) => (current === sessionId ? undefined : sessionId));
   }
 
+  function toggleSplitDirection(): void {
+    setSplitState((current) => {
+      if (!current.tree || current.tree.kind === "leaf") return current;
+      return { ...current, tree: toggleRootDirection(current.tree) };
+    });
+    setMaximizedPaneId(undefined);
+  }
+
+  function swapSplitPanes(): void {
+    setSplitState((current) => {
+      if (!current.tree || current.tree.kind === "leaf") return current;
+      return { ...current, tree: swapRootChildren(current.tree) };
+    });
+  }
+
+  function exitSplitView(): void {
+    const keepId = focusedPaneId ?? activeSessionId ?? paneIds[0];
+    setMaximizedPaneId(undefined);
+    setSplitState({ tree: null, focusedPane: undefined });
+    if (keepId && keepId !== activeSessionId) {
+      const target = sessionSummaries.find((item) => item.id === keepId);
+      if (target) {
+        void window.piDesktop.send({ type: "session.open", path: target.path, workspace: target.workspace, agentId: target.agentId }).catch((error) => {
+          setMessageActionError(error instanceof Error ? error.message : "退出分屏失败");
+        });
+      }
+    }
+  }
+
+  function selectMaximizedTab(targetId: string): void {
+    setMaximizedPaneId(targetId);
+    focusPane(targetId);
+  }
+
   // —— 分屏格子回调的稳定身份 ——
   // 上面四个分屏函数每次渲染都重建；直接内联进格子 props 会让 memo 化的
   // ConversationPane 在布局树任何变化（拖分隔条每帧）时全体重渲染。这里持有
@@ -3323,7 +3367,12 @@ export function App(): ReactNode {
     }
   }, [openDiffPreview]);
 
-  const canSplitFork = !personalModeActive && (!splitTree || countLeaves(splitTree) < MAX_SPLIT_PANES);
+  const splitTreeRef = useRef(splitTree);
+  splitTreeRef.current = splitTree;
+  const sessionSummariesRef = useRef(sessionSummaries);
+  sessionSummariesRef.current = sessionSummaries;
+
+  const canSplitFork = !personalModeActive && (!splitTree || paneIds.length < MAX_SPLIT_PANES);
 
   const handleForkMessage = useCallback((input: {
     sourceSessionId: string;
@@ -3337,7 +3386,8 @@ export function App(): ReactNode {
       .map((block) => block.text)
       .join("")
       .trim();
-    const wantSplit = input.delivery === "split" && !personalModeActive && (!splitTree || countLeaves(splitTree) < MAX_SPLIT_PANES);
+    const currentTree = splitTreeRef.current;
+    const wantSplit = input.delivery === "split" && !personalModeActive && (!currentTree || countLeaves(currentTree) < MAX_SPLIT_PANES);
     void (async () => {
       try {
         const result = await requestSessionFork({
@@ -3363,6 +3413,7 @@ export function App(): ReactNode {
             tree: balancedAddPane(current.tree, input.sourceSessionId, result.sessionId),
             focusedPane: result.sessionId
           }));
+          setMaximizedPaneId(undefined);
           await window.piDesktop.send({
             type: "session.open",
             path: result.path,
@@ -3370,7 +3421,7 @@ export function App(): ReactNode {
             agentId: result.agentId
           });
         } else {
-          if (splitTree) {
+          if (splitTreeRef.current) {
             protectSplitPane(result.sessionId);
             setSplitState((current) => current.tree
               ? { tree: replaceLeaf(current.tree, input.sourceSessionId, { kind: "leaf", sessionId: result.sessionId }), focusedPane: result.sessionId }
@@ -3391,11 +3442,11 @@ export function App(): ReactNode {
         setMessageActionError(error instanceof Error ? error.message : "分叉会话失败");
       }
     })();
-  }, [personalModeActive, personalSettings, splitTree]);
+  }, [personalModeActive, personalSettings]);
 
   const handleOpenForkParent = useCallback((fork: SessionForkInfo, delivery: "switch" | "split"): void => {
     const parentKey = fork.parentSessionPath.trim().replaceAll("\\", "/").toLowerCase();
-    const matched = sessionSummaries.find((item) => (
+    const matched = sessionSummariesRef.current.find((item) => (
       item.id === fork.parentSessionId || item.path.trim().replaceAll("\\", "/").toLowerCase() === parentKey
     ));
     const target: SessionSummary = matched ?? {
@@ -3412,7 +3463,7 @@ export function App(): ReactNode {
       return;
     }
     void openSessionRef.current(target.path, target.workspace, target.id, target.agentId);
-  }, [activeAgentId, activeWorkspace, personalModeActive, sessionSummaries]);
+  }, [activeAgentId, activeWorkspace, personalModeActive]);
 
   const handleOpenForkChild = useCallback((child: SessionSummary, delivery: "split" | "switch"): void => {
     if (delivery === "split" && !personalModeActive) {
@@ -3422,22 +3473,16 @@ export function App(): ReactNode {
     void openSessionRef.current(child.path, child.workspace, child.id, child.agentId);
   }, [personalModeActive]);
 
-  /** 分屏格子的渲染器：头部信息来自会话列表摘要，交互回调全部绑定本格 sessionId。 */
+  /** 分屏格子的渲染器：脱离 sessionSummaries 与 splitTree 依赖，拖分隔条/列表刷新时零连带重渲染。 */
   const renderSplitLeaf = useCallback((leafSessionId: string): ReactNode => {
-    const summary = sessionSummaries.find((item) => item.id === leafSessionId);
     const { onFocus, onClose, onToggleMaximize, onNewSession, onRollback } = getPaneCallbacks(leafSessionId);
-    const isSplitWithParent = Boolean(
-      summary?.fork && splitTree && leafIds(splitTree).includes(summary.fork.parentSessionId)
-    );
     return (
       <div className="split-pane" key={leafSessionId} data-pane-active={leafSessionId === focusedPaneId || undefined}>
         <ConversationPane
           sessionId={leafSessionId}
           compact
           focused={leafSessionId === focusedPaneId}
-          maximized={leafSessionId === maximizedPaneId}
-          title={summary?.title}
-          runStatus={summary?.runStatus}
+          maximized={leafSessionId === activeMaximizedId}
           showDock={leafSessionId === focusedPaneId}
           onFocus={onFocus}
           onClose={onClose}
@@ -3458,13 +3503,13 @@ export function App(): ReactNode {
           onRollback={onRollback}
           onForkMessage={handleForkMessage}
           canSplitFork={canSplitFork}
-          isSplitWithParent={isSplitWithParent}
+          splitPaneIds={paneIdSet}
           onOpenForkParent={handleOpenForkParent}
           onOpenForkChild={handleOpenForkChild}
         />
       </div>
     );
-  }, [sessionSummaries, splitTree, focusedPaneId, maximizedPaneId, openArtifactPreview, openFilePreview, openDiffPreview, openPlanPreview, openMemoryTopic, openContextCenter, registerComposerApi, draftStore, setActionError, getPaneCallbacks, handleForkMessage, canSplitFork, handleOpenForkParent, handleOpenForkChild]);
+  }, [paneIdSet, focusedPaneId, activeMaximizedId, openArtifactPreview, openFilePreview, openDiffPreview, openPlanPreview, openMemoryTopic, openContextCenter, registerComposerApi, draftStore, setActionError, getPaneCallbacks, handleForkMessage, canSplitFork, handleOpenForkParent, handleOpenForkChild]);
 
   /** 分隔条拖动：按 split 节点路径更新比例（夹取在 SplitDivider 内完成）。 */
   const handleSplitRatioChange = useCallback((path: readonly number[], ratio: number): void => {
@@ -4721,6 +4766,40 @@ export function App(): ReactNode {
                 </button>
               </div>
               <div className="runtime-controls">
+                {splitTree && paneIds.length > 0 && (
+                  <>
+                    <div className="split-topbar-capsule" role="group" aria-label="分屏控制">
+                      <button
+                        type="button"
+                        className="split-topbar-btn"
+                        title={splitTree.kind === "split" && splitTree.direction === "row" ? "切换为上下分屏" : "切换为左右分屏"}
+                        onClick={toggleSplitDirection}
+                      >
+                        {splitTree.kind === "split" && splitTree.direction === "row" ? <Rows2 size={13} /> : <Columns2 size={13} />}
+                        <span>{splitTree.kind === "split" && splitTree.direction === "row" ? "上下" : "左右"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="split-topbar-btn"
+                        title="互换两侧窗格位置"
+                        onClick={swapSplitPanes}
+                      >
+                        <ArrowLeftRight size={13} />
+                        <span>互换</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="split-topbar-btn is-muted"
+                        title="保留当前聚焦会话并退出分屏"
+                        onClick={exitSplitView}
+                      >
+                        <X size={13} />
+                        <span>退出分屏</span>
+                      </button>
+                    </div>
+                    <span className="topbar-sep" aria-hidden="true" />
+                  </>
+                )}
                 <WorkspaceModeSwitch
                   personalMode={false}
                   onChange={(next) => {
@@ -4975,10 +5054,79 @@ export function App(): ReactNode {
               最大化时只渲染目标格（树保留，还原即恢复）。预览面板/终端是全局
               标签页，与会话槽位并存于 work-area 网格。 */}
           {splitTree && paneIds.length > 0 ? (
-            <div className={`split-view${maximizedPaneId ? " maximized" : ""}`}>
-              {maximizedPaneId && paneIds.includes(maximizedPaneId)
-                ? renderSplitLeaf(maximizedPaneId)
-                : <SplitLayout node={splitTree} renderLeaf={renderSplitLeaf} onRatioChange={handleSplitRatioChange} />}
+            <div className={`split-view${activeMaximizedId ? " maximized" : ""}`}>
+              {activeMaximizedId && (
+                <div className="split-tab-strip" role="tablist" aria-label="分屏会话切换">
+                  <div className="split-tab-list">
+                    {paneIds.map((id) => {
+                      const summary = sessionSummaries.find((item) => item.id === id);
+                      const isActive = id === activeMaximizedId;
+                      const label = summary?.title ?? "会话";
+                      return (
+                        <div
+                          key={id}
+                          role="tab"
+                          tabIndex={0}
+                          aria-selected={isActive}
+                          className={`split-tab-item${isActive ? " active" : ""}`}
+                          title={label}
+                          onClick={() => selectMaximizedTab(id)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              selectMaximizedTab(id);
+                            }
+                          }}
+                        >
+                          {summary?.runStatus ? (
+                            <i className={`session-status-dot ${summary.runStatus}`} aria-hidden="true" />
+                          ) : (
+                            <span className="split-tab-dot" aria-hidden="true" />
+                          )}
+                          {summary?.fork && <GitBranch size={11} className="split-tab-branch-icon" aria-hidden="true" />}
+                          <span className="split-tab-title">{label}</span>
+                          <button
+                            type="button"
+                            className="split-tab-close"
+                            title="关闭此分屏格"
+                            aria-label={`关闭 ${label}`}
+                            onClick={(event) => { event.stopPropagation(); removeSplitPane(id); }}
+                          >
+                            <X size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="split-tab-actions">
+                    <button
+                      type="button"
+                      data-control="pane-maximize"
+                      className="split-tab-action-btn primary"
+                      title="恢复并排分屏"
+                      aria-label="恢复并排分屏"
+                      onClick={() => setMaximizedPaneId(undefined)}
+                    >
+                      <Minimize2 size={12} />
+                      <span>恢复并排</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="split-tab-action-btn"
+                      title="保留当前聚焦会话并退出分屏"
+                      onClick={exitSplitView}
+                    >
+                      <span>退出分屏</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+              <SplitLayout
+                node={splitTree}
+                renderLeaf={renderSplitLeaf}
+                onRatioChange={handleSplitRatioChange}
+                maximizedPaneId={activeMaximizedId}
+              />
             </div>
           ) : (
             <ConversationPane
