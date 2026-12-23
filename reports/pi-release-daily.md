@@ -633,3 +633,41 @@
 2026-12-18 | v1.10.0 | 无更新（沿用上次发布时间 2026-12-11T22:48:19Z）
 2026-12-20 | v1.10.0 | 无更新（沿用上次发布时间 2026-12-11T22:48:19Z）
 2026-12-21 | v1.10.0 | 无更新（沿用上次发布时间 2026-12-11T22:48:19Z）
+
+---
+
+## 2026-12-23 · v1.11.0（较上次已报告版本 v1.10.0 的增量）
+
+**✨ 新功能**
+
+- `models.json` 支持声明决策与图像模型：条目用 `"type": "classifier"` 或 `"type": "image"` 并自定 `api`，内置模型用 `classifierModelOverrides` / `imageModelOverrides` 调整。
+- 新增模型 Claude Opus 5.6（`claude-opus-5-6`）与 Claude Sonnet 5.6（`claude-sonnet-5-6`）接入 `anthropic` provider，effort level 覆盖 `low` 到 `max`；Google AI Ultra 计划的默认模型改为 Gemini Helium（`gemini-helium`）。
+- Radius：无会话或已保存模型时默认采用 Radius 为账号推荐的模型；footer 在会话费用旁显示 `(sub)` / `(payg)`，并在 Radius 切到按量计费时立即提示。另新增 Cloudflare 的 Clef 2 决策模型（`@cf/cloudflare/clef-2`，单请求最多 32 张图）。
+- `@` 文件补全在编辑器里插入纯路径（不带 `@`）；`read` / `write` 等文件工具按原样使用路径，保留前导 `@` 与 Unicode 空格（如 `@types/global.d.ts`、`会議　メモ.md`）。
+- 终端 Markdown 链接到文件路径时可点击打开为 `file://`，无法打开时渲染为纯文本；新增 `markdown.showLinkUrls` 设置（`/settings` 中为 "Show link URLs"）显示链接目标。
+- `ToolDefinition.directCallError(name, loadout)`：工具激活时为模型直接调用本轮不可用的工具给出明确错误文本。
+
+**📝 变更与杂项**
+
+- `powershell` 工具在环境未设置时置 `POWERSHELL_TELEMETRY_OPTOUT=1`，跳过 pwsh 启动遥测（约省 25 ms）。
+- 扩展与资源路径不再把 Unicode 空格替换为 ASCII 空格，`my　extension.ts` 这类路径可正常加载（内部 helper 移除 `normalizeUnicodeSpaces`）。
+- `read` 工具在图片结果里带上文件名（`Read image file shots/a.png [image/png]`），便于区分多张图片的来源。
+- `codemode` 激活时，模型直接调用仅脚本可达的工具改为报「请从 codemode 脚本调用」而非 `Tool X not found`；工具描述明确脚本内没有 Node/浏览器 API（`process`、`require`、`fs`、`fetch`、timers）。
+- OAuth 登录落地页跟随系统明暗外观（此前只有深色）；Radius 浏览器登录支持粘贴重定向 URL，回调端口被占时回退到空闲端口。
+- 新增 `ModelRuntime.dispose()`，会话替换时停掉模型目录刷新与鉴权解析并等待在途凭据写入完成。
+
+**🐛 修复**
+
+- 长 transcript 与长 prompt 性能：流式帧按开销间隔渲染，最多约占半核 CPU；1,000 行 prompt 中 Up 从 365 ms 降到 0.5 ms、输入从 92 ms 降到 0.8 ms；编辑器撤销历史限制为最近 1,000 步；fullscreen 每帧不再重复复制整份 transcript、终端宽度变化不再丢失滚动位置。
+- Windows 上 `powershell` / `bash` 工具不再每条命令前查 shell（曾启动 `where.exe` / `git var` 阻塞 100–250 ms），改为缓存并仅在文件消失后重新查找（`pwsh` 命令约 456 ms → 331 ms）。
+- 修复思考档位选择器误显示 token 预算（如 `high` ≈16k、`xhigh` ≈32k），改为只描述档位。
+- 压缩会话后聊天不再无提示地丢失早期消息：顶部显示提示框说明已压缩到下方摘要、`/tree` 可看完整历史；重新打开的会话直接以摘要开头。
+- 修复 Mermaid Markdown 转换器每帧全量词法分析流式消息文本（30 KB 回答流式传输 CPU 降 12–18%）；修复 `edit` 等自渲染工具行每帧重建。
+- 修复隐藏编辑器/对话框在主题切换后颜色缓存过期、footer 每帧遍历全部会话条目查找会话名、退出期间 OAuth token 刷新丢失、`git` 包更新检查时 ssh 口令提示覆盖 TUI。
+- 修复 `models.json` 覆盖项 `headers` 被扩展模型定义同名头覆盖、llama.cpp API 模型在目录刷新前走通用客户端、决策模型发送到 provider 未实现的 classifier API、Gemini 无版本号模型（`gemini-helium`、`gemini-pro-latest`）缺 thinking level / tool call ID / strict tools、`gemini-flash-latest` 提供被 Google 拒绝的 `minimal` 档位及错误价格。
+- 修复 Claude Opus/Sonnet 5.6 在工具 schema 含非 JSON Schema 关键字（如 `nullable`）时整请求被拒与 `schema_enforcement_failed` 未处理；此类工具改走非严格模式并重试。
+- 修复 Radius 凭据被发往非签发网关、缓存目录跨网关复用；修复模糊模型搜索 `opus55` 先匹配到 Sonnet 5.5；修复过期自动补全列表接受条目时替换错误文本区间。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.11.0 ｜ 共 1 个新版本
+
+2026-12-23 | v1.11.0 | 2026-12-21T22:24:09Z
