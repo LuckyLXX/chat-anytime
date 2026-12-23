@@ -94,6 +94,7 @@ import { ExitWrap, useExitPresence, useExitPresenceValue } from "./components/Pr
 import { PermissionDialog } from "./components/RuntimeDialogs";
 import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
 import { PersonalTopbarActions } from "./components/PersonalTopbarActions";
+import { WorkspaceModeSwitch } from "./components/WorkspaceModeSwitch";
 import { PersonalSettings } from "./PersonalSettings";
 import { WebhookSettings } from "./WebhookSettings";
 import {
@@ -185,17 +186,21 @@ import { GeneralSettings } from "./GeneralSettings";
 import {
   SETTINGS_NAV_ITEMS,
   filterSettingsNavGroups,
+  inferConnectionDetailFromQuery,
+  inferSkillSegmentFromQuery,
   normalizeSettingsTab,
+  resolveConnectionDetail,
   resolveSettingsNavContext,
+  resolveSkillCenterSegment,
+  type ConnectionDetailId,
   type SettingsTab,
+  type SkillCenterSegment,
   type VisibleSettingsTab
 } from "./lib/settings-nav";
-import { McpSettings, SkillSettings, CommandSettings } from "./ResourceSettings";
-import { IntranetSkillStoreSettings } from "./IntranetSkillStoreSettings";
+import { McpSettings, CommandSettings } from "./ResourceSettings";
+import { SkillsCenterSettings } from "./SkillsCenterSettings";
+import { ConnectionsSettings } from "./ConnectionsSettings";
 import { UpdatesSettings } from "./UpdatesSettings";
-import { ImChannelSettings } from "./ImChannelSettings";
-import { RemoteMobileSettings } from "./RemoteMobileSettings";
-import { SkillStoreSettings } from "./SkillStoreSettings";
 import { ModelSettings } from "./ModelSettings";
 
 function normalizeSessionPath(value: string): string {
@@ -324,15 +329,11 @@ const SETTINGS_TAB_ICONS: Record<VisibleSettingsTab, typeof Settings> = {
   models: Cpu,
   agents: Bot,
   subagents: Users,
-  personal: Radio,
+  personal: Bot,
   mcp: PlugZap,
   skills: Puzzle,
   commands: SquareTerminal,
-  "skill-store": Boxes,
-  "intranet-store": Server,
-  im: MessageCircle,
-  webhooks: Webhook,
-  remote: Smartphone,
+  connections: Radio,
   automation: Zap,
   hooks: GitBranch,
   usage: Activity
@@ -457,12 +458,24 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
 
 function SettingsDialog({ settings, models, providers, resources, workspaceOpen, workspacePath, initialTab, jevKeyConfigured, onClose, onCreateInSession, onInvokeSkill, onOpenWorkbench, registerClose }: { settings: import("../../shared/protocol").DesktopSettings; jevKeyConfigured: boolean; models: ModelOption[]; providers: ProviderOption[]; resources: ResourceCatalog; workspaceOpen: boolean; workspacePath?: string; initialTab?: SettingsTab; onClose(): void; onCreateInSession(): void; onInvokeSkill?(skillName: string, prompt?: string): void; onOpenWorkbench(): void; registerClose?(close: (() => void) | undefined): void }): ReactNode {
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? "general");
-  const [skillInitialView, setSkillInitialView] = useState<"detail" | "overview">("detail");
+  const [skillSegment, setSkillSegment] = useState<SkillCenterSegment>(() => resolveSkillCenterSegment(initialTab ?? "general") ?? "installed");
+  const [connectionDetail, setConnectionDetail] = useState<ConnectionDetailId | undefined>(() => resolveConnectionDetail(initialTab ?? "general"));
   const [navQuery, setNavQuery] = useState("");
+  const navigateTab = useCallback((next: SettingsTab, opts?: { skillSeg?: SkillCenterSegment; connDetail?: ConnectionDetailId | null }) => {
+    const resolvedSkillSeg = opts?.skillSeg ?? resolveSkillCenterSegment(next);
+    if (resolvedSkillSeg) setSkillSegment(resolvedSkillSeg);
+    else if (next === "skills") setSkillSegment("installed");
+    if (opts?.connDetail !== undefined) {
+      setConnectionDetail(opts.connDetail ?? undefined);
+    } else {
+      setConnectionDetail(resolveConnectionDetail(next));
+    }
+    setTab(next);
+  }, []);
   // 命令面板/侧栏入口：设置页已打开（初始 tab 已固定）时也能切到指定 tab。
   useEffect(() => {
-    if (initialTab) setTab(initialTab);
-  }, [initialTab]);
+    if (initialTab) navigateTab(initialTab);
+  }, [initialTab, navigateTab]);
   const activeTab = normalizeSettingsTab(tab);
   const navContext = useMemo(() => resolveSettingsNavContext(tab), [tab]);
   const filteredNavGroups = useMemo(() => filterSettingsNavGroups(navQuery), [navQuery]);
@@ -625,7 +638,10 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
                     const first = filteredNavGroups[0]?.items[0]?.item;
                     if (first) {
                       event.preventDefault();
-                      setTab(first.tab);
+                      navigateTab(first.tab, {
+                        ...(first.tab === "skills" ? { skillSeg: inferSkillSegmentFromQuery(navQuery) ?? "installed" } : {}),
+                        ...(first.tab === "connections" ? { connDetail: inferConnectionDetailFromQuery(navQuery) ?? null } : {})
+                      });
                     }
                   } else if (event.key === "Escape" && navQuery) {
                     event.preventDefault();
@@ -668,7 +684,12 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
                             className={isActive ? "settings-nav-item active" : "settings-nav-item"}
                             aria-current={isActive ? "page" : undefined}
                             title={item.description}
-                            onClick={() => { setSkillInitialView("detail"); setTab(item.tab); }}
+                            onClick={() => {
+                              navigateTab(item.tab, {
+                                ...(item.tab === "skills" ? { skillSeg: inferSkillSegmentFromQuery(navQuery) ?? "installed" } : {}),
+                                ...(item.tab === "connections" ? { connDetail: inferConnectionDetailFromQuery(navQuery) ?? null } : {})
+                              });
+                            }}
                           >
                             <Icon size={14} className="settings-nav-icon" aria-hidden="true" />
                             <span className="settings-nav-copy">
@@ -694,7 +715,7 @@ function SettingsDialog({ settings, models, providers, resources, workspaceOpen,
             </div>
           </nav>
           <div className="settings-content">
-            {tab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : tab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => setTab("im")} onOpenWebhookSettings={() => setTab("webhooks")} /> : tab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : tab === "resources" ? <McpSettings resources={resources} /> : tab === "mcp" ? <McpSettings resources={resources} /> : tab === "skills" ? <SkillSettings resources={resources} initialView={skillInitialView} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : tab === "commands" ? <CommandSettings resources={resources} /> : tab === "skill-store" ? <SkillStoreSettings /> : tab === "intranet-store" ? <IntranetSkillStoreSettings /> : tab === "updates" ? <UpdatesSettings /> : tab === "im" ? <ImChannelSettings /> : tab === "webhooks" ? <WebhookSettings /> : tab === "remote" ? <RemoteMobileSettings /> : tab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : tab === "usage" ? <UsageSettings onOpenSkillUsage={() => { setSkillInitialView("overview"); setTab("skills"); }} /> : tab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onThemeApplied={(nextSettings) => markSettingsSaved(nextSettings, { appearanceSaved: true })} onCancel={closeSettings} />}
+            {activeTab === "general" ? <GeneralSettings settings={settings} models={models} providers={providers} jevKeyConfigured={jevKeyConfigured} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : activeTab === "models" ? <ModelSettings settings={settings} models={models} providers={providers} onSaved={(nextSettings) => { markSettingsSaved(nextSettings); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : activeTab === "agents" ? <AgentSettings agents={agentList} activeAgentId={activeAgentId} selectedAgentId={selectedAgent?.id ?? ""} models={configuredModels} providers={providers} resources={resources} onSelect={setSelectedAgentId} onCreate={newAgent} onUpdate={updateAgent} onUpdateSkillOverride={updateAgentSkillOverride} onUpdateToolOverride={updateAgentToolOverride} onSave={() => void saveAgent()} onDuplicate={duplicateAgent} onArchive={() => void archiveAgent()} /> : activeTab === "personal" ? <PersonalSettings settings={settings} models={models} providers={providers} onOpenImSettings={() => navigateTab("im")} onOpenWebhookSettings={() => navigateTab("webhooks")} /> : activeTab === "subagents" ? <SubagentSettings resources={resources} workspaceOpen={workspaceOpen} models={models} providers={providers} /> : activeTab === "mcp" ? <McpSettings resources={resources} /> : activeTab === "skills" ? <SkillsCenterSettings resources={resources} segment={skillSegment} onSegmentChange={setSkillSegment} onInvokeSkill={workspaceOpen && onInvokeSkill ? (name, prompt) => { closeSettings(); onInvokeSkill(name, prompt); } : undefined} /> : activeTab === "commands" ? <CommandSettings resources={resources} /> : activeTab === "updates" ? <UpdatesSettings /> : activeTab === "connections" ? <ConnectionsSettings detail={connectionDetail} onSelectDetail={setConnectionDetail} /> : activeTab === "hooks" ? <HooksSettings resources={resources} workspaceOpen={workspaceOpen} /> : activeTab === "usage" ? <UsageSettings onOpenSkillUsage={() => { navigateTab("skills", { skillSeg: "health" }); }} /> : activeTab === "automation" ? <AutomationSettings {...({ workspacePath, activeAgentId } as { workspacePath?: string; activeAgentId: string })} models={models} providers={providers} settings={settings} workspaceConfigured={workspaceOpen} workspaceName={workspacePath ? workspaceDisplayLabel(workspacePath, []) : undefined} onCreateInSession={() => { closeSettings(); onCreateInSession(); }} onOpenWorkbench={() => { closeSettings(); onOpenWorkbench(); }} onOpenRunSession={closeSettings} /> : <AppearanceSettings settings={settings} onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onThemeApplied={(nextSettings) => markSettingsSaved(nextSettings, { appearanceSaved: true })} onCancel={closeSettings} />}
           </div>
         </div>
       </section>
@@ -3705,10 +3726,12 @@ export function App(): ReactNode {
         </button>
       )}
       <button className="new-session-button" data-control="new-session" type="button" title={`在当前工作区新建话题（${APP_SHORTCUT_LABELS["new-session"]}）`} disabled={!activeWorkspace} onClick={() => void createNewSession()}><MessageSquarePlus size={16} />新建话题</button>
-      <button className={`automation-nav-button${automationCenterOpen ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={automationCenterOpen} onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}><Zap size={15} /><span>工作台</span>{automationRunningCount > 0 ? <em className="automation-nav-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="automation-nav-badge attention">{automationAttentionCount}</em> : null}</button>
-      <button className={`automation-nav-button${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={15} /><span>记忆</span></button>
-      <button className={`automation-nav-button${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={15} /><span>上下文</span></button>
-      <button className="automation-nav-button" data-control="ssh-open" type="button" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={15} /><span>SSH</span></button>
+      <div className="sidebar-nav-dock" role="toolbar" aria-label="快捷入口">
+        <button className={`sidebar-nav-dock-item${automationCenterOpen ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={automationCenterOpen} onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}><Zap size={16} />{automationRunningCount > 0 ? <em className="sidebar-nav-dock-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="sidebar-nav-dock-badge attention">{automationAttentionCount}</em> : null}</button>
+        <button className={`sidebar-nav-dock-item${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={16} /></button>
+        <button className={`sidebar-nav-dock-item${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={16} /></button>
+        <button className="sidebar-nav-dock-item" data-control="ssh-open" type="button" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={16} /></button>
+      </div>
       {appUpdateBadgeVersion && (appUpdateActive || dismissedUpdateVersion !== appUpdateBadgeVersion) && (
         <div
           className={`sidebar-update-pill${appUpdateActive ? " is-progress" : ""}${appUpdateStatus === "error" ? " is-error" : ""}`}
@@ -4271,7 +4294,13 @@ export function App(): ReactNode {
                       setPersonalDrawerOpen((open) => !open);
                     }
                   }}
-                  onExitToWorkbench={() => savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false })}
+                />
+                <span className="topbar-sep" aria-hidden="true" />
+                <WorkspaceModeSwitch
+                  personalMode
+                  onChange={(next) => {
+                    if (!next) savePersonalSettings({ ...(personalSettings ?? { enabled: true }), enabled: false });
+                  }}
                 />
               </div>
             </>
@@ -4309,22 +4338,14 @@ export function App(): ReactNode {
                 </button>
               </div>
               <div className="runtime-controls">
-                <button
-                  type="button"
-                  className="personal-mode-entry"
-                  aria-label="进入 Personal Agent 单入口模式"
-                  title="切换至 Personal Agent 模式：对外只提供一个 Bot，后台自动分发任务给各助手去工作区完成"
-                  onClick={() => savePersonalSettings({ ...(personalSettings ?? { enabled: false }), enabled: true })}
-                >
-                  <Bot size={14} />
-                  <span>Personal</span>
-                </button>
+                <WorkspaceModeSwitch
+                  personalMode={false}
+                  onChange={(next) => {
+                    if (next) savePersonalSettings({ ...(personalSettings ?? { enabled: false }), enabled: true });
+                  }}
+                />
                 <span className="topbar-sep" aria-hidden="true" />
-                <div className="topbar-tool-group" role="group" aria-label="工作区模式与作品">
-                  <button className={`icon-button computer-toggle${computerMode ? " active" : ""}`} data-control="computer-toggle" type="button" disabled={!activeSessionId} aria-label={computerMode ? "关闭电脑控制" : "开启电脑控制"} aria-pressed={computerMode} title={!activeSessionId ? "请先创建或打开一个话题" : computerMode ? "关闭电脑控制（本会话将撤下 computer_* 工具）" : "电脑控制（AI 可枚举/截图/点击/输入本机窗口；本会话注入 computer_* 工具，约 580 tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.computerMode", enabled: !computerMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "电脑控制切换失败"))}><Computer size={16} /></button>
-                  <button className={`icon-button team-toggle${teamMode ? " active" : ""}`} data-control="team-toggle" type="button" disabled={!activeSessionId} aria-label={teamMode ? "关闭团队模式" : "开启团队模式"} aria-pressed={teamMode} title={!activeSessionId ? "请先创建或打开一个话题" : teamMode ? "关闭团队模式（本会话将撤下 team_* 工具；已创建的成员继续在后台）" : "团队模式（AI 可创建常驻成员、互发消息与共享任务板；本会话注入 team_* 工具，schema 实测 ≈1.1K tokens/请求）"} onClick={() => void window.piDesktop.send({ type: "session.teamMode", enabled: !teamMode }).catch((error) => setMessageActionError(error instanceof Error ? error.message : "团队模式切换失败"))}><Users size={16} /></button>
-                  <GalleryMenu apps={galleryApps} runningServices={galleryServices.filter(galleryServiceLive).length} onRun={(app) => void runGalleryApp(app)} onDevelop={developGalleryApp} onOpenWall={() => setGalleryWallOpen(true)} onPublish={() => openGalleryDraft()} onMenuOpenChange={setGalleryMenuOpen} />
-                </div>
+                <GalleryMenu apps={galleryApps} runningServices={galleryServices.filter(galleryServiceLive).length} onRun={(app) => void runGalleryApp(app)} onDevelop={developGalleryApp} onOpenWall={() => setGalleryWallOpen(true)} onPublish={() => openGalleryDraft()} onMenuOpenChange={setGalleryMenuOpen} />
                 <span className="topbar-sep" aria-hidden="true" />
                 <button className={`icon-button preview-panel-toggle${previewOpened ? " active" : ""}`} data-control="preview-toggle" type="button" aria-label={previewOpened ? "关闭预览" : "打开预览"} aria-pressed={previewOpened} title={previewOpened ? "关闭预览" : "打开预览"} onClick={() => {              // 顶部按钮始终完全关闭/打开预览面板：即使已有标签页也不会
                   // 折叠成残留一列栏+展开按钮的中间态。

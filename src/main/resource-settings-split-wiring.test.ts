@@ -37,7 +37,7 @@ describe("资源设置三拆：四个顶层菜单", () => {
     expect(settingsNav).toContain('tab: "mcp"');
     expect(settingsNav).toContain('label: "MCP Server"');
     expect(settingsNav).toContain('tab: "skills"');
-    expect(settingsNav).toContain('label: "Skill"');
+    expect(settingsNav).toContain('label: "技能中心"');
     expect(settingsNav).toContain('tab: "commands"');
     expect(settingsNav).toContain('label: "自定义命令"');
     expect(app).toContain("filteredNavGroups.map");
@@ -45,11 +45,14 @@ describe("资源设置三拆：四个顶层菜单", () => {
     expect(settingsNav).not.toContain('label: "技能与工具"');
   });
 
-  it("内容分支分别渲染三个两段式组件", () => {
-    expect(app).toContain('tab === "mcp" ? <McpSettings resources={resources} />');
-    expect(app).toContain('tab === "skills" ? <SkillSettings resources={resources}');
-    expect(app).toContain('tab === "commands" ? <CommandSettings resources={resources} />');
-    expect(app).toContain('import { McpSettings, SkillSettings, CommandSettings } from "./ResourceSettings"');
+  it("内容分支分别渲染 MCP / 技能中心（内含 SkillSettings）/ 自定义命令", () => {
+    const skillsCenter = read("../renderer/src/SkillsCenterSettings.tsx");
+    expect(app).toContain('activeTab === "mcp" ? <McpSettings resources={resources} />');
+    expect(app).toContain('activeTab === "skills" ? <SkillsCenterSettings resources={resources}');
+    expect(app).toContain('activeTab === "commands" ? <CommandSettings resources={resources} />');
+    expect(app).toContain('import { McpSettings, CommandSettings } from "./ResourceSettings"');
+    expect(app).toContain('import { SkillsCenterSettings } from "./SkillsCenterSettings"');
+    expect(skillsCenter).toContain("<SkillSettings");
   });
 
   it("命令面板三条都能直达（共用 SETTINGS_NAV_ITEMS）", () => {

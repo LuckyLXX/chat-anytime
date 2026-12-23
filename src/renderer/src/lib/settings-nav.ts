@@ -3,6 +3,11 @@
  *
  * 左侧分栏导航、设置页内快速搜索、以及全局命令面板（`打开设置：…`）统一从这里读取，
  * 避免多处手工维护导致的顺序错乱或漏项。
+ *
+ * 信息架构瘦身（18 → 14 项）：
+ * - `skill-store`、`intranet-store` 聚合进「技能中心」（`skills` 方案 B 四分段）
+ * - `im`、`webhooks`、`remote` 聚合进「外部连接」（`connections` 状态卡墙 + 原地钻取）
+ * - 所有旧路由键与关键词完整保留并自动映射到对应分段 / 子详情。
  */
 
 export type SettingsTab =
@@ -18,6 +23,7 @@ export type SettingsTab =
   | "im"
   | "webhooks"
   | "remote"
+  | "connections"
   | "hooks"
   | "usage"
   | "automation"
@@ -26,7 +32,13 @@ export type SettingsTab =
   | "commands"
   | "personal";
 
-export type VisibleSettingsTab = Exclude<SettingsTab, "resources">;
+export type VisibleSettingsTab = Exclude<
+  SettingsTab,
+  "resources" | "skill-store" | "intranet-store" | "im" | "webhooks" | "remote"
+>;
+
+export type SkillCenterSegment = "installed" | "health" | "public" | "intranet";
+export type ConnectionDetailId = "im" | "webhooks" | "remote";
 
 export type SettingsNavGroupId = "basics" | "ai" | "extensions" | "connections" | "automation";
 
@@ -155,10 +167,13 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
       {
         tab: "skills",
         groupId: "extensions",
-        label: "Skill",
-        description: "查看与启停内置、全局及当前项目的本地技能",
+        label: "技能中心",
+        description: "管理已安装技能、调用统计与健康度、公开 SkillHub 与内网 LanSkills 商店",
         keywords: [
-          "skill", "技能", "本地技能", "能力包", "skills"
+          "skill", "技能", "技能中心", "本地技能", "能力包", "skills",
+          "健康度", "调用统计", "沉睡", "预览",
+          "skill 商店", "商店", "skillhub", "市场", "安装技能", "公开商店", "skill-store",
+          "内网 skill 商店", "内网商店", "内网", "lanskills", "企业", "私有商店", "intranet-store"
         ]
       },
       {
@@ -169,24 +184,6 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
         keywords: [
           "自定义命令", "命令", "斜杠命令", "slash", "模板", "commands"
         ]
-      },
-      {
-        tab: "skill-store",
-        groupId: "extensions",
-        label: "Skill 商店",
-        description: "从公开 SkillHub 浏览、预览并安装扩展技能",
-        keywords: [
-          "skill 商店", "商店", "skillhub", "市场", "安装技能", "公开商店", "skill-store"
-        ]
-      },
-      {
-        tab: "intranet-store",
-        groupId: "extensions",
-        label: "内网 Skill 商店",
-        description: "连接团队自建 LanSkills 服务并管理内网技能",
-        keywords: [
-          "内网 skill 商店", "内网商店", "内网", "lanskills", "企业", "私有商店", "intranet-store"
-        ]
       }
     ]
   },
@@ -195,29 +192,14 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     label: "连接与远程",
     items: [
       {
-        tab: "im",
+        tab: "connections",
         groupId: "connections",
-        label: "消息通道",
-        description: "接入飞书长连接或自定义内网消息桥接通道",
+        label: "外部连接",
+        description: "总览并配置消息通道（飞书/自定义 IM）、Webhook 审查网关与移动端 E2EE 远程",
         keywords: [
-          "消息通道", "飞书", "feishu", "im", "机器人", "bot", "白名单", "自定义通道"
-        ]
-      },
-      {
-        tab: "webhooks",
-        groupId: "connections",
-        label: "Webhook 触发器",
-        description: "接收内网 Gitee / GitHub / GitLab 等 Webhook 通知，交由个人总控分析并派发审查任务",
-        keywords: [
-          "webhook", "webhooks", "gitee", "gitlab", "github", "代码审查", "review", "推送", "触发器", "内网仓库", "总控"
-        ]
-      },
-      {
-        tab: "remote",
-        groupId: "connections",
-        label: "移动端远程",
-        description: "配置手机端局域网或中继配对、端到端加密与设备管理",
-        keywords: [
+          "外部连接", "连接", "connections",
+          "消息通道", "飞书", "feishu", "im", "机器人", "bot", "白名单", "自定义通道",
+          "webhook", "webhooks", "gitee", "gitlab", "github", "代码审查", "review", "推送", "触发器", "内网仓库", "总控",
           "移动端远程", "移动端", "手机", "远程", "扫码", "配对", "局域网", "中继", "e2ee", "remote", "mobile"
         ]
       }
@@ -261,7 +243,39 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
 export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = SETTINGS_NAV_GROUPS.flatMap((group) => group.items);
 
 export function normalizeSettingsTab(tab: SettingsTab): VisibleSettingsTab {
-  return tab === "resources" ? "mcp" : tab;
+  if (tab === "resources") return "mcp";
+  if (tab === "skill-store" || tab === "intranet-store") return "skills";
+  if (tab === "im" || tab === "webhooks" || tab === "remote") return "connections";
+  return tab;
+}
+
+export function resolveSkillCenterSegment(tab: SettingsTab): SkillCenterSegment | undefined {
+  if (tab === "skill-store") return "public";
+  if (tab === "intranet-store") return "intranet";
+  return undefined;
+}
+
+export function resolveConnectionDetail(tab: SettingsTab): ConnectionDetailId | undefined {
+  if (tab === "im" || tab === "webhooks" || tab === "remote") return tab;
+  return undefined;
+}
+
+export function inferSkillSegmentFromQuery(rawQuery: string): SkillCenterSegment | undefined {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return undefined;
+  if (["内网", "lanskills", "intranet", "私有商店", "企业"].some((kw) => q.includes(kw))) return "intranet";
+  if (["skillhub", "公开商店", "商店", "市场", "skill-store"].some((kw) => q.includes(kw))) return "public";
+  if (["健康度", "调用统计", "沉睡"].some((kw) => q.includes(kw))) return "health";
+  return undefined;
+}
+
+export function inferConnectionDetailFromQuery(rawQuery: string): ConnectionDetailId | undefined {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return undefined;
+  if (["webhook", "gitee", "gitlab", "github", "代码审查", "触发器", "内网仓库"].some((kw) => q.includes(kw))) return "webhooks";
+  if (["手机", "移动", "扫码", "配对", "局域网", "中继", "e2ee", "remote", "mobile"].some((kw) => q.includes(kw))) return "remote";
+  if (["飞书", "feishu", "消息通道", "im", "机器人", "bot", "自定义通道"].some((kw) => q.includes(kw))) return "im";
+  return undefined;
 }
 
 export function resolveSettingsNavContext(tab: SettingsTab): { group: SettingsNavGroup; item: SettingsNavItem } {

@@ -564,6 +564,12 @@ interface SkillSettingsProps extends ResourcePageProps {
   onInvokeSkill?(skillName: string, prompt?: string): void;
   /** 初始打开视图：默认详情；从「用量统计」页点「去 Skill 页管理」时直达统计总览。 */
   initialView?: "detail" | "overview";
+  /** 受控视图模式（供「技能中心」方案 B 四分段使用）。 */
+  controlledView?: "detail" | "overview";
+  /** 隐藏左栏顶部重复的「调用统计与健康度」入口（方案 B 下已提升为顶部分段）。 */
+  hideOverviewNav?: boolean;
+  /** 受控视图切换回调（例如在全宽健康度视图点击 Skill 跳回「已安装」双栏详情）。 */
+  onViewModeChange?(mode: "detail" | "overview"): void;
 }
 
 type SkillSortMode = "name" | "hot" | "cold" | "recent";
@@ -572,11 +578,23 @@ type SkillUsageFilter = "all" | "active" | "dormant";
 const SKILL_CREATOR_SLUG = "chatanytime-skill-creator";
 const SKILL_CREATOR_DEFAULT_NAME = "ChatAnyTime 技能创建器";
 
-export function SkillSettings({ resources, onInvokeSkill, initialView = "detail" }: SkillSettingsProps): ReactNode {
+export function SkillSettings({
+  resources,
+  onInvokeSkill,
+  initialView = "detail",
+  controlledView,
+  hideOverviewNav = false,
+  onViewModeChange
+}: SkillSettingsProps): ReactNode {
   const { run, controlsBusy, localError } = useResourceRunner("资源操作失败");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string>();
-  const [viewMode, setViewMode] = useState<"detail" | "overview">(initialView);
+  const [innerViewMode, setInnerViewMode] = useState<"detail" | "overview">(initialView);
+  const viewMode = controlledView ?? innerViewMode;
+  const setViewMode = (next: "detail" | "overview"): void => {
+    if (controlledView === undefined) setInnerViewMode(next);
+    onViewModeChange?.(next);
+  };
   const [view, setView] = useState<"preview" | "source">("preview");
   const [previewFilePath, setPreviewFilePath] = useState<string>();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
@@ -598,8 +616,8 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
   const publicStore = useDesktopStore((state) => state.skillStore);
 
   useEffect(() => {
-    setViewMode(initialView);
-  }, [initialView]);
+    if (controlledView === undefined) setInnerViewMode(initialView);
+  }, [initialView, controlledView]);
 
   useEffect(() => {
     requestSkillUsage(usageDays, usageAgentId || undefined);
@@ -823,21 +841,23 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
 
   const railTopNode = (
     <div className="skill-rail-top">
-      <button
-        type="button"
-        className={viewMode === "overview" ? "skill-usage-nav-item active" : "skill-usage-nav-item"}
-        onClick={() => setViewMode("overview")}
-      >
-        <span className="skill-usage-nav-icon"><BarChart3 size={13} /></span>
-        <span className="skill-usage-nav-copy">
-          <strong>调用统计与健康度</strong>
-          <small>
-            {skillUsage
-              ? `近 ${usageDays || "全"} ${usageDays ? "天" : ""} ${skillUsage.totalCalls} 次 · ${skillUsage.dormantSkillCount} 沉睡`
-              : "冷热排行与沉睡清理"}
-          </small>
-        </span>
-      </button>
+      {!hideOverviewNav && (
+        <button
+          type="button"
+          className={viewMode === "overview" ? "skill-usage-nav-item active" : "skill-usage-nav-item"}
+          onClick={() => setViewMode("overview")}
+        >
+          <span className="skill-usage-nav-icon"><BarChart3 size={13} /></span>
+          <span className="skill-usage-nav-copy">
+            <strong>调用统计与健康度</strong>
+            <small>
+              {skillUsage
+                ? `近 ${usageDays || "全"} ${usageDays ? "天" : ""} ${skillUsage.totalCalls} 次 · ${skillUsage.dormantSkillCount} 沉睡`
+                : "冷热排行与沉睡清理"}
+            </small>
+          </span>
+        </button>
+      )}
       <div className="skill-rail-filters">
         <select aria-label="Skill 排序方式" value={sortMode} onChange={(event) => setSortMode(event.target.value as SkillSortMode)}>
           <option value="name">按名称</option>
@@ -1030,6 +1050,39 @@ export function SkillSettings({ resources, onInvokeSkill, initialView = "detail"
       </div>
     )
     : <p className="resource-empty">当前没有发现 Skill。把 <code>&lt;slug&gt;/SKILL.md</code> 放进资源目录后点「重载资源」。</p>;
+
+  if (hideOverviewNav && viewMode === "overview") {
+    return (
+      <div className="resource-page resource-split-page skill-health-full-page" data-pane="resource-settings">
+        <header className="resource-page-head">
+          <span className="resource-page-title">
+            <strong>Skill 调用统计与健康度</strong>
+            <small>区分手动 / 自动 / 自动化调用，识别高频技能与占用前缀的沉睡技能</small>
+          </span>
+          <span className="resource-page-actions">
+            <button
+              className="secondary-button compact-button"
+              type="button"
+              data-control="resource-reload"
+              disabled={controlsBusy}
+              onClick={() => {
+                clearSkillDetails();
+                void run({ type: "resources.reload" });
+                requestSkillUsage(usageDays, usageAgentId || undefined);
+                triggerStoreUpdateCheck();
+              }}
+            >
+              <RefreshCw size={13} className={controlsBusy ? "spinning" : undefined} />重载资源
+            </button>
+          </span>
+        </header>
+        {localError && <div className="resource-error">{localError}</div>}
+        <div className="skill-health-full-body">
+          {detailNode}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <SplitPage

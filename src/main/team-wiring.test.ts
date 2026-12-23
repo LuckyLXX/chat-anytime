@@ -99,7 +99,7 @@ describe("team wiring", () => {
   });
 
   it("renders the minimal UI and the callout title", () => {
-    expect(appSource).toMatch(/data-control="team-toggle"/u);
+    expect(paneSource).toMatch(/data-control="team-toggle"/u);
     expect(appSource).toMatch(/id: "mode\.team"/u);
     expect(paneSource).toMatch(/import \{ TeamStrip \} from "\.\/components\/TeamStrip";/u);
     expect(paneSource).toMatch(/\{ trigger: "\/team"/u);

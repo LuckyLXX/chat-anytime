@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResourceCatalog, RuntimeCommand, SkillDetail, SkillSummary } from "../../shared/protocol";
 import { SkillSettings } from "./ResourceSettings";
+import { SkillsCenterSettings } from "./SkillsCenterSettings";
 import { useDesktopStore } from "./store";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -339,5 +340,83 @@ describe("Skill 页", () => {
     });
     expect(send).toHaveBeenCalledWith({ type: "skill.inspect", id: "skill:ca-release" });
     expect(container.querySelector(".skill-meta")?.textContent).toContain("项目 · PiDesktop");
+  });
+
+  it("SkillsCenterSettings 支持方案 B 四分段：隐藏左栏重复统计入口，健康度全宽展示且点击 Skill 跳回详情", async () => {
+    const send = vi.fn(async () => undefined);
+    (window as unknown as { piDesktop: { send: typeof send } }).piDesktop = { send };
+    const resources = {
+      mcpServers: [],
+      skills: SKILLS,
+      allSkills: SKILLS,
+      commands: [],
+      diagnostics: []
+    } as unknown as ResourceCatalog;
+
+    let currentSegment: "installed" | "health" | "public" | "intranet" = "installed";
+    const rerender = async (next: typeof currentSegment): Promise<void> => {
+      currentSegment = next;
+      await act(async () => {
+        root.render(<SkillsCenterSettings resources={resources} segment={currentSegment} onSegmentChange={(seg) => void rerender(seg)} />);
+      });
+    };
+
+    useDesktopStore.setState({
+      skillUsageLoading: false,
+      skillUsage: {
+        days: 30,
+        totalCalls: 5,
+        manualCalls: 2,
+        autoCalls: 3,
+        automationCalls: 0,
+        enabledSkillCount: 2,
+        activeSkillCount: 1,
+        dormantSkillCount: 1,
+        dormantPrefixChars: 120,
+        totalPrefixChars: 240,
+        eventCount: 5,
+        backfilled: false,
+        generatedAt: Date.now(),
+        byDay: [],
+        items: [
+          {
+            slug: "computer-use",
+            name: "电脑控制",
+            skillId: "skill:computer",
+            installed: true,
+            enabled: true,
+            disableModelInvocation: false,
+            scope: "bundled",
+            prefixChars: 120,
+            total: 5,
+            allTimeTotal: 5,
+            manual: 2,
+            auto: 3,
+            automation: 0,
+            lastAt: Date.now()
+          }
+        ]
+      }
+    });
+
+    await rerender("installed");
+    const tabs = [...container.querySelectorAll<HTMLButtonElement>(".settings-subtab")];
+    expect(tabs.map((tab) => tab.textContent?.trim())).toEqual([
+      expect.stringContaining("已安装"),
+      expect.stringContaining("统计与健康度"),
+      "公开商店",
+      "内网商店"
+    ]);
+    // 方案 B 下左栏不再重复渲染「调用统计与健康度」按钮
+    expect(container.querySelector(".skill-usage-nav-item")).toBeNull();
+
+    await act(async () => { tabs[1]!.click(); });
+    expect(currentSegment).toBe("health");
+    expect(container.querySelector(".skill-health-full-page")).not.toBeNull();
+
+    const skillLink = container.querySelector<HTMLButtonElement>(".skill-usage-link")!;
+    await act(async () => { skillLink.click(); });
+    expect(currentSegment).toBe("installed");
+    expect(container.querySelector(".resource-split-layout")).not.toBeNull();
   });
 });

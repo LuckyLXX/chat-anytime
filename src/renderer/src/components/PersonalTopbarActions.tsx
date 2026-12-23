@@ -1,4 +1,4 @@
-import { Eye, Globe2, Images, LayoutGrid, ListChecks, PanelRightClose, SlidersHorizontal } from "lucide-react";
+import { Eye, Globe2, Images, ListChecks, PanelRightClose, SlidersHorizontal } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 
 /**
@@ -58,7 +58,6 @@ export interface PersonalTopbarActionsInput {
   /** 其中有待用户处理的（渲染成警告色徽标）。 */
   drawerAttentionWarning: boolean;
   onToggleDrawer(): void;
-  onExitToWorkbench(): void;
 }
 
 /** 预览按钮的悬停说明：三种状态各有各的口径（面板开着 / 有后台浏览器 / 普通）。 */
@@ -83,7 +82,7 @@ function galleryActionTitle(input: PersonalTopbarActionsInput): string {
 
 /**
  * 构造顶栏动作表（纯函数，单测只断言这张表，不碰 App 的巨型状态）。
- * 顺序即视觉顺序：配置 → 作品 → 预览 → 任务流 ┊ 工作台。
+ * 顺序即视觉顺序：配置 → 作品 → 预览 → 任务流（退出/切换已统一收进顶栏「工程 | 总控」直切胶囊）。
  */
 export function buildPersonalTopbarActions(input: PersonalTopbarActionsInput): PersonalTopbarAction[] {
   const drawerActive = input.drawerOpen && !input.previewOpened;
@@ -122,14 +121,6 @@ export function buildPersonalTopbarActions(input: PersonalTopbarActionsInput): P
       badge: input.drawerAttentionCount > 0 ? input.drawerAttentionCount : undefined,
       badgeTone: input.drawerAttentionWarning ? "warning" : undefined,
       run: input.onToggleDrawer
-    },
-    {
-      id: "exit-personal",
-      label: "工作台",
-      title: "切回完整多工作区与多助手工作台（不丢失当前主线与后台任务）",
-      icon: <LayoutGrid size={14} />,
-      separatorBefore: true,
-      run: input.onExitToWorkbench
     }
   ];
 }

@@ -121,13 +121,15 @@ describe("渲染端接线", () => {
     expect(store).toContain("if (result.requestId !== state.detailRequestId) return {};");
   });
 
-  it("App.tsx 与 settings-nav 四处注册齐全（联合类型 / nav / 内容分支 / 命令面板）", () => {
+  it("App.tsx、SkillsCenterSettings 与 settings-nav 路由别名注册齐全", () => {
     const settingsNav = read("../renderer/src/lib/settings-nav.ts");
+    const skillsCenter = read("../renderer/src/SkillsCenterSettings.tsx");
     expect(settingsNav).toContain('"skill-store"');
-    expect(settingsNav).toContain('tab: "skill-store"');
-    expect(settingsNav).toContain('label: "Skill 商店"');
+    expect(settingsNav).toContain('if (tab === "skill-store" || tab === "intranet-store") return "skills";');
+    expect(settingsNav).toContain('if (tab === "skill-store") return "public";');
     expect(app).toContain("filteredNavGroups.map");
-    expect(app).toContain('tab === "skill-store" ? <SkillStoreSettings />');
+    expect(app).toContain('activeTab === "skills" ? <SkillsCenterSettings');
+    expect(skillsCenter).toContain("<SkillStoreSettings />");
     expect(app).toContain("for (const entry of SETTINGS_NAV_ITEMS)");
   });
 

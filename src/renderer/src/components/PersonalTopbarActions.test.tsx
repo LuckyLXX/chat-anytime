@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { PersonalModeDrawer } from "./PersonalModeDrawer";
 import { PersonalTopbarActions, buildPersonalTopbarActions, type PersonalTopbarActionsInput } from "./PersonalTopbarActions";
+import { WorkspaceModeSwitch } from "./WorkspaceModeSwitch";
 
 /**
  * 「总控」页面入口注册契约（2026-11-30 用户报「总控页面里出现两个『总控配置』，
@@ -32,7 +33,6 @@ function input(overrides: Partial<PersonalTopbarActionsInput> = {}): PersonalTop
     drawerAttentionCount: 0,
     drawerAttentionWarning: false,
     onToggleDrawer: () => {},
-    onExitToWorkbench: () => {},
     ...overrides
   };
 }
@@ -46,9 +46,9 @@ describe("总控顶栏动作表", () => {
     expect(new Set(controls).size).toBe(controls.length);
   });
 
-  it("「总控配置」与「作品墙」各只有一条，顺序是 配置 → 作品 → 预览 → 任务流 → 工作台", () => {
+  it("「总控配置」与「作品墙」各只有一条，顺序是 配置 → 作品 → 预览 → 任务流", () => {
     const actions = buildPersonalTopbarActions(input());
-    expect(actions.map((action) => action.label)).toEqual(["总控配置", "作品墙", "预览", "任务流", "工作台"]);
+    expect(actions.map((action) => action.label)).toEqual(["总控配置", "作品墙", "预览", "任务流"]);
     expect(actions.filter((action) => action.label === "总控配置")).toHaveLength(1);
     expect(actions.filter((action) => action.label === "作品墙")).toHaveLength(1);
   });
@@ -79,8 +79,8 @@ describe("总控顶栏动作表", () => {
     expect(previewOn.find((action) => action.id === "task-drawer")!.active).toBe(false);
     const drawerOn = buildPersonalTopbarActions(input({ previewOpened: false, drawerOpen: true }));
     expect(drawerOn.find((action) => action.id === "task-drawer")!.active).toBe(true);
-    // 普通动作（配置 / 作品墙 / 工作台）没有开关态，不该带 aria-pressed
-    for (const id of ["personal-settings", "gallery-wall", "exit-personal"]) {
+    // 普通动作（配置 / 作品墙）没有开关态，不该带 aria-pressed
+    for (const id of ["personal-settings", "gallery-wall"]) {
       expect(drawerOn.find((action) => action.id === id)!.active).toBeUndefined();
     }
   });
@@ -98,9 +98,19 @@ describe("总控顶栏渲染", () => {
 
   it("按钮数量与动作表一致（不会因为条件渲染多出/少掉一个）", () => {
     const markup = renderToStaticMarkup(<PersonalTopbarActions {...input()} />);
-    expect(markup.match(/class="personal-topbar-btn/g)).toHaveLength(5);
+    expect(markup.match(/class="personal-topbar-btn/g)).toHaveLength(4);
     expect(markup.match(/总控配置/g)).toHaveLength(1);
     expect(markup).toContain('aria-pressed="true"'); // 抽屉默认打开 ⇒ 任务流是激活态
+  });
+
+  it("WorkspaceModeSwitch 渲染工程/总控直切胶囊并标示当前态", () => {
+    const engMarkup = renderToStaticMarkup(<WorkspaceModeSwitch personalMode={false} onChange={() => {}} />);
+    expect(engMarkup).toContain("工程");
+    expect(engMarkup).toContain("总控");
+    expect(engMarkup).toContain('aria-pressed="true"');
+    const personalMarkup = renderToStaticMarkup(<WorkspaceModeSwitch personalMode onChange={() => {}} />);
+    expect(personalMarkup).toContain("topbar-mode-segment active");
+    expect(personalMarkup).toContain('aria-label="切换工作模式"');
   });
 });
 

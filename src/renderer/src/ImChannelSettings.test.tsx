@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesktopSettings, ImChannelConfig, RuntimeCommand } from "../../shared/protocol";
 import { ImChannelSettings, parseAllowFromInput } from "./ImChannelSettings";
+import { ConnectionsSettings } from "./ConnectionsSettings";
 import { useDesktopStore } from "./store";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -307,5 +308,30 @@ describe("ImChannelSettings", () => {
     expect(input("im-feishu-appid").value).toBe("");
     expect((container.querySelector('[data-control="im-feishu-access"]') as HTMLSelectElement).value).toBe("workspace");
     expect(container.querySelector(".im-channel-badge")?.textContent).toContain("未启用");
+  });
+
+  it("ConnectionsSettings renders 3-in-1 status cards and drills into ImChannelSettings", () => {
+    seed({
+      im: { enabled: true, channels: [FEISHU] },
+      imStatus: { enabled: true, channels: [{ channelId: "feishu", state: "connected", botName: "值班机器人", updatedAt: 1 }] }
+    });
+    let detail: "im" | "webhooks" | "remote" | undefined;
+    const draw = (): void => {
+      act(() => root.render(<ConnectionsSettings detail={detail} onSelectDetail={(next) => { detail = next; draw(); }} />));
+    };
+    draw();
+    const cards = [...container.querySelectorAll<HTMLButtonElement>(".connections-card")];
+    expect(cards).toHaveLength(3);
+    expect(container.textContent).toContain("1 / 3 类连接已启用");
+    expect(container.textContent).toContain("1 路在线");
+
+    act(() => cards[0]!.click());
+    expect(detail).toBe("im");
+    expect(container.querySelector('[data-pane="im-channel-settings"]')).not.toBeNull();
+
+    const backBtn = [...container.querySelectorAll<HTMLButtonElement>(".connections-drill-bar button")][0]!;
+    act(() => backBtn.click());
+    expect(detail).toBeUndefined();
+    expect(container.querySelectorAll(".connections-card")).toHaveLength(3);
   });
 });

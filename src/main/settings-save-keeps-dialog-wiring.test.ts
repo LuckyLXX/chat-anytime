@@ -27,8 +27,8 @@ describe("设置页保存不自动关闭弹窗（2026-12-15）", () => {
   it("通用 / 模型 / 外观三页的 onSaved 只刷新回滚基线，不调用 onClose", () => {
     // 旧口径：markSettingsSaved(...); onClose(); 保存即关弹窗。
     expect(app).not.toMatch(/markSettingsSaved\([^\n]*\); onClose\(\);/u);
-    expect(app).toContain("onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === \"models\" ?");
-    expect(app).toContain("onSaved={(nextSettings) => { markSettingsSaved(nextSettings); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : tab === \"agents\" ?");
+    expect(app).toContain("onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : activeTab === \"models\" ?");
+    expect(app).toContain("onSaved={(nextSettings) => { markSettingsSaved(nextSettings); }} onDraftCommitted={(nextSettings) => markSettingsSaved(nextSettings)} onCancel={closeSettings} /> : activeTab === \"agents\" ?");
     expect(app).toContain("onSaved={(nextSettings) => { markSettingsSaved(nextSettings, { appearanceSaved: true }); }} onThemeApplied=");
   });
 

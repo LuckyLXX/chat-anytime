@@ -228,10 +228,13 @@ describe("权限超时", () => {
 });
 
 describe("渲染端接线", () => {
-  it("设置页有「消息通道」tab，组件带契约钩子", () => {
-    expect(app).toContain('"im"');
-    expect(app).toContain("<ImChannelSettings />");
-    expect(app).toContain('tab === "im" ?');
+  it("设置页经「外部连接」聚合挂载「消息通道」，组件带契约钩子", () => {
+    const connections = read("../renderer/src/ConnectionsSettings.tsx");
+    expect(app).toContain('"connections"');
+    expect(app).toContain("<ConnectionsSettings");
+    expect(app).toContain('activeTab === "connections" ?');
+    expect(connections).toContain("<ImChannelSettings />");
+    expect(connections).toContain('detail === "im" ?');
     for (const control of ["im-channel-enable", "im-feishu-enabled", "im-feishu-appid", "im-feishu-secret", "im-feishu-allowfrom", "im-feishu-access", "im-feishu-workspace", "im-feishu-save", "im-feishu-test"]) {
       expect(component).toContain(`data-control="${control}"`);
     }

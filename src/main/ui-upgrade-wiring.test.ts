@@ -93,11 +93,11 @@ describe("UI 现代化升级接线契约", () => {
     expect(app).toContain('className="topbar-left"');
     expect(app).toContain('className="topbar-center"');
     expect(app).toContain('className="workspace-title-trigger"');
-    expect(app).toContain('className="topbar-tool-group"');
+    expect(app).toContain("<WorkspaceModeSwitch");
     expect(app).toContain('className="topbar-sep"');
     expect(app).not.toContain('className="workspace-top-button"');
     expect(css).toContain(".workspace-title-trigger");
-    expect(css).toContain(".topbar-tool-group");
+    expect(css).toContain(".topbar .topbar-mode-switch");
     expect(css).toMatch(/\.workspace-switch-menu\s*\{[^}]*left:\s*0;\s*right:\s*auto;/u);
   });
 

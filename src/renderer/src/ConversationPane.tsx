@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ChevronUp,
   Clock,
+  Computer,
   Copy,
   ChevronDown,
   CircleStop,
@@ -43,6 +44,7 @@ import {
   Square,
   Trash2,
   UserRound,
+  Users,
   Workflow,
   X,
   Zap,
@@ -3505,6 +3507,23 @@ export const ConversationPane = memo(function ConversationPane({
     });
   }
 
+  /** 电脑控制与团队模式同属单会话级能力开关，收进访问模式菜单后分屏各格独立生效。 */
+  function toggleComputerMode(): void {
+    setAccessModeMenuOpen(false);
+    setComposerMenu(undefined);
+    void window.piDesktop.send({ type: "session.computerMode", enabled: !data.computerMode, sessionId: data.sessionId }).catch((error) => {
+      onActionError(error instanceof Error ? error.message : "电脑控制切换失败");
+    });
+  }
+
+  function toggleTeamMode(): void {
+    setAccessModeMenuOpen(false);
+    setComposerMenu(undefined);
+    void window.piDesktop.send({ type: "session.teamMode", enabled: !data.teamMode, sessionId: data.sessionId }).catch((error) => {
+      onActionError(error instanceof Error ? error.message : "团队模式切换失败");
+    });
+  }
+
   async function selectAccessMode(value: AccessMode): Promise<void> {
     setAccessModeMenuOpen(false);
     setComposerMenu(undefined);
@@ -4050,8 +4069,23 @@ export const ConversationPane = memo(function ConversationPane({
                 {accessModeOptions.map((option) => <button className={`access-mode-menu-item${option.value === settings.accessMode ? " active" : ""}${option.value === "full" ? " full" : ""}`} type="button" role="menuitemradio" aria-checked={option.value === settings.accessMode} key={option.value} onClick={() => void selectAccessMode(option.value)}>{option.value === "full" ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}<span><strong>{option.label}</strong><small>{accessModeDescriptions[option.value]}</small></span>{option.value === settings.accessMode && <Check size={14} />}</button>)}
                 <div className="access-mode-menu-divider" />
                 <button className={`access-mode-menu-item plan-mode${data.planMode ? " active" : ""}`} data-control="plan-toggle" type="button" role="menuitemcheckbox" aria-checked={data.planMode} onClick={togglePlanMode}><ClipboardList size={15} /><span><strong>计划模式</strong><small>{data.planMode ? "已开启：先产出计划，批准后才实施" : "先产出计划，批准后才实施"}</small></span>{data.planMode && <Check size={14} />}</button>
+                <button className={`access-mode-menu-item computer-mode${data.computerMode ? " active" : ""}`} data-control="computer-toggle" type="button" role="menuitemcheckbox" aria-checked={Boolean(data.computerMode)} disabled={!data.sessionId} title={!data.sessionId ? "请先创建或打开一个话题" : "AI 可枚举/截图/点击/输入本机窗口；本会话注入 computer_* 工具"} onClick={toggleComputerMode}><Computer size={15} /><span><strong>电脑控制</strong><small>{data.computerMode ? "已开启：AI 可操作本机窗口（≈580 tokens）" : "AI 可截图/点击/输入本机窗口（≈580 tokens）"}</small></span>{data.computerMode && <Check size={14} />}</button>
+                <button className={`access-mode-menu-item team-mode${data.teamMode ? " active" : ""}`} data-control="team-toggle" type="button" role="menuitemcheckbox" aria-checked={Boolean(data.teamMode)} disabled={!data.sessionId} title={!data.sessionId ? "请先创建或打开一个话题" : "AI 可创建常驻成员、互发消息与共享任务板；本会话注入 team_* 工具"} onClick={toggleTeamMode}><Users size={15} /><span><strong>团队模式</strong><small>{data.teamMode ? "已开启：常驻成员协作与共享任务板（≈1.1K tokens）" : "创建常驻成员协作与共享任务板（≈1.1K tokens）"}</small></span>{data.teamMode && <Check size={14} />}</button>
               </div>}
             </div>
+            {data.computerMode && (
+              <button
+                type="button"
+                className="composer-computer-badge"
+                title="电脑控制已开启，点击关闭（撤下 computer_* 工具）"
+                aria-label="关闭电脑控制"
+                onClick={toggleComputerMode}
+              >
+                <Computer size={12} />
+                <span>电脑控制</span>
+                <X size={11} />
+              </button>
+            )}
             {data.contextUsage && (
               <div className="context-usage-menu-shell" ref={contextUsageRef}>
                 <button className={`context-usage-chip tone-${contextUsageTone(data.contextUsage)}`} data-control="context-usage" type="button" aria-haspopup="dialog" aria-expanded={contextUsageOpen} aria-label={`上下文占用 ${contextUsagePercentLabel(data.contextUsage)}`} title={contextUsageTooltip(data.contextUsage)} onClick={() => { setComposerMenu(undefined); setAccessModeMenuOpen(false); setContextUsageOpen((open) => !open); }}>

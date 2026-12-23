@@ -130,4 +130,27 @@ describe("composer 状态条堆栈：组合布局", () => {
     // 排队条仍在（独立占位）。
     expect(container.querySelector('[data-composer-zone="queue"]')).not.toBeNull();
   });
+
+  it("访问模式下拉收口电脑控制与团队模式，且电脑控制开启时露出可一键关闭的回显胶囊", () => {
+    useDesktopStore.setState({ snapshot: snapshot({ computerMode: false, teamMode: true }) });
+    render();
+    expect(container.querySelector(".composer-computer-badge")).toBeNull();
+
+    const trigger = container.querySelector<HTMLButtonElement>('[data-control="access-mode"]')!;
+    act(() => trigger.click());
+    const menu = container.querySelector('[role="menu"]')!;
+    expect(menu.querySelector('[data-control="plan-toggle"]')).not.toBeNull();
+    const computerBtn = menu.querySelector<HTMLButtonElement>('[data-control="computer-toggle"]')!;
+    const teamBtn = menu.querySelector<HTMLButtonElement>('[data-control="team-toggle"]')!;
+    expect(computerBtn.getAttribute("aria-checked")).toBe("false");
+    expect(teamBtn.getAttribute("aria-checked")).toBe("true");
+
+    act(() => {
+      useDesktopStore.setState({ snapshot: snapshot({ computerMode: true }) });
+    });
+    render();
+    const badge = container.querySelector<HTMLButtonElement>(".composer-computer-badge");
+    expect(badge).not.toBeNull();
+    expect(badge?.textContent).toContain("电脑控制");
+  });
 });

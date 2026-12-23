@@ -104,15 +104,17 @@ describe("渲染端接线", () => {
     expect(store).toContain("applySkillStoreMessage(state, message.result)");
   });
 
-  it("App.tsx 与 settings-nav 四处注册齐全", () => {
+  it("App.tsx、SkillsCenterSettings 与 settings-nav 路由别名注册齐全", () => {
     const settingsNav = read("../renderer/src/lib/settings-nav.ts");
+    const skillsCenter = read("../renderer/src/SkillsCenterSettings.tsx");
     expect(settingsNav).toContain('"intranet-store"');
-    expect(settingsNav).toContain('tab: "intranet-store"');
-    expect(settingsNav).toContain('label: "内网 Skill 商店"');
+    expect(settingsNav).toContain('if (tab === "skill-store" || tab === "intranet-store") return "skills";');
+    expect(settingsNav).toContain('if (tab === "intranet-store") return "intranet";');
     expect(app).toContain("filteredNavGroups.map");
-    expect(app).toContain('tab === "intranet-store" ? <IntranetSkillStoreSettings />');
+    expect(app).toContain('activeTab === "skills" ? <SkillsCenterSettings');
+    expect(skillsCenter).toContain("<IntranetSkillStoreSettings />");
+    expect(skillsCenter).toContain('import { IntranetSkillStoreSettings } from "./IntranetSkillStoreSettings";');
     expect(app).toContain("for (const entry of SETTINGS_NAV_ITEMS)");
-    expect(app).toContain('import { IntranetSkillStoreSettings } from "./IntranetSkillStoreSettings";');
   });
 
   it("组件命令带 source、复用共享浏览器、地址配置有契约钩子", () => {
