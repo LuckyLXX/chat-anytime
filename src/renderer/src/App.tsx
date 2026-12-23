@@ -121,6 +121,11 @@ import {
   type ReviewAnnotation,
   type ReviewAnnotationInput
 } from "./lib/review-annotations";
+import {
+  countTeamBlockersFromState,
+  countUnifiedInboxAttention,
+  sessionNoticeKey
+} from "./lib/workbench-inbox";
 import { buildGalleryDevContext, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
 import { GalleryMenu } from "./components/GalleryMenu";
@@ -2133,11 +2138,25 @@ export function App(): ReactNode {
     if (automationQueue.active.length > 0) return automationQueue.active.length;
     return automationRun?.status === "running" ? 1 : 0;
   }, [automationQueue.active.length, automationRun?.status]);
+  const dismissedInboxKeys = useDesktopStore((state) => state.dismissedInboxKeys);
+  const teamBlockerCount = useDesktopStore(countTeamBlockersFromState);
   const automationAttentionCount = useMemo(() => {
     if (automationCenterOpen) return 0;
     const { attentionCount } = partitionWorkbenchRuns(automationRuns, automation);
-    return personalPendingApprovalCount + attentionCount;
-  }, [automationRuns, automation, personalPendingApprovalCount, automationCenterOpen]);
+    const dismissed = dismissedInboxKeys.length > 0 ? new Set(dismissedInboxKeys) : undefined;
+    const failedSessionCount = sessionSummaries.filter((session) => (
+      !isAutomationSessionSummary(session)
+      && session.runStatus === "failed"
+      && (!dismissed || !dismissed.has(sessionNoticeKey(session)))
+    )).length;
+    return countUnifiedInboxAttention({
+      permissionCount: permissions.length,
+      questionCount: questions.length,
+      teamBlockerCount,
+      automationAttentionCount: attentionCount,
+      failedSessionCount
+    });
+  }, [automationRuns, automation, permissions.length, questions.length, teamBlockerCount, sessionSummaries, dismissedInboxKeys, automationCenterOpen]);
   // 「已完成」分区（跨工作区，2026-11-13）：最近 5 个回合已结束的会话。与「运行中」
   // 同一套两段式计算（先摊平、列表那份再按搜索词过滤）。已在眼前的会话（激活会话 +
   // 分屏格子）不重复占位：分区只负责把「别处刚做完的」找回来，切走后它会自动回来。

@@ -101,8 +101,27 @@ import {
 import { workspaceKey } from "./lib/session-groups";
 import type { Artifact } from "./lib/content";
 import { TranscriptTimeline } from "./components/DelegationTranscript";
+import {
+  PermissionDecisionCanvas,
+  QuestionDecisionCanvas,
+  SessionNoticeCanvas,
+  TeamBlockerCanvas
+} from "./components/InboxDecisionCanvas";
 import { RichContent } from "./components/RichContent";
 import { ExitWrap, useExitPresenceValue } from "./components/Presence";
+import {
+  collectTeamBlockers,
+  collectUnreadSessionNotices,
+  enrichPermissionInboxItem,
+  enrichQuestionInboxItem,
+  matchesSourceFilter,
+  type InboxSourceFilter,
+  type PermissionInboxItem,
+  type QuestionInboxItem,
+  type SessionNoticeItem,
+  type TeamBlockerItem,
+  type UnifiedInboxSelection
+} from "./lib/workbench-inbox";
 import { useDesktopStore } from "./store";
 
 export type AutomationCenterTab = "overview" | "tasks" | "runs";
@@ -138,20 +157,32 @@ export interface AutomationCenterProps {
 
 type TaskFilter = "all" | "active" | "paused" | "dispatch";
 
-type CanvasSelection =
-  | { kind: "run"; id: string }
-  | { kind: "live"; taskId: string }
-  | { kind: "queued"; taskId: string };
+type CanvasSelection = UnifiedInboxSelection;
 
-type CanvasTarget =
+type ReviewCanvasTarget =
   | { kind: "run"; run: AutomationRunRecord; bucket: WorkbenchInboxBucket }
   | { kind: "live"; active: AutomationActiveRun }
   | { kind: "queued"; queued: AutomationQueuedRun };
 
+type CanvasTarget =
+  | { kind: "permission"; item: PermissionInboxItem }
+  | { kind: "question"; item: QuestionInboxItem }
+  | { kind: "team-blocker"; item: TeamBlockerItem }
+  | { kind: "session-done"; item: SessionNoticeItem }
+  | ReviewCanvasTarget;
+
 interface WorkbenchToast {
   message: string;
   undoRunId?: string;
+  undoDismissKey?: string;
 }
+
+const SOURCE_FILTERS: { value: InboxSourceFilter; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "decision", label: "需我拍板" },
+  { value: "automation", label: "定时/派发" },
+  { value: "session", label: "后台会话" }
+];
 
 const TASK_FILTERS: { value: TaskFilter; label: string }[] = [
   { value: "all", label: "全部" },
@@ -341,12 +372,12 @@ function ReviewCanvas({
   onClose,
   inline = false
 }: {
-  target: CanvasTarget;
+  target: ReviewCanvasTarget;
   tasks: readonly AutomationTask[];
   now: number;
   workspaceLabelFor(ws?: string): string;
   replySignal?: number;
-  onOpenFullSession(target: CanvasTarget): void;
+  onOpenFullSession(target: ReviewCanvasTarget): void;
   onSelectTask(taskId: string): void;
   onRunTask(task: AutomationTask): void;
   onStopTask(taskId: string, agentId: string): void;
@@ -1079,7 +1110,7 @@ export function AutomationCenter({
   settings,
   workspacePath,
   activeAgentId,
-  permissions = [],
+  permissions: permissionsProp,
   backgroundBrowsers = [],
   onOpenBackgroundBrowser,
   initialTab,
@@ -1096,6 +1127,16 @@ export function AutomationCenter({
   const live = useDesktopStore((state) => state.automationRun);
   const queue = useDesktopStore((state) => state.automationQueue);
   const config = useDesktopStore((state) => state.automationConfig);
+  const storePermissions = useDesktopStore((state) => state.permissions);
+  const questions = useDesktopStore((state) => state.questions);
+  const snapshot = useDesktopStore((state) => state.snapshot);
+  const paneStates = useDesktopStore((state) => state.paneStates);
+  const parkedPanels = useDesktopStore((state) => state.parkedPanels);
+  const dismissedInboxKeys = useDesktopStore((state) => state.dismissedInboxKeys);
+  const dismissInboxKey = useDesktopStore((state) => state.dismissInboxKey);
+  const dismissInboxKeys = useDesktopStore((state) => state.dismissInboxKeys);
+  const restoreInboxKey = useDesktopStore((state) => state.restoreInboxKey);
+  const permissions = permissionsProp ?? storePermissions;
 
   const [view, setView] = useState<ActiveView>(() => normalizeView(initialTab, initialTaskId, Boolean(highlight)));
   const [selectedTaskId, setSelectedTaskId] = useState<string | undefined>(initialTaskId);
@@ -1109,6 +1150,7 @@ export function AutomationCenter({
   const [boardQuery, setBoardQuery] = useState("");
   const [boardWorkspace, setBoardWorkspace] = useState<string>("all");
   const [onlyPending, setOnlyPending] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<InboxSourceFilter>("all");
 
   // 已归档 / 执行历史筛选与折叠
   const [historyQuery, setHistoryQuery] = useState("");
@@ -1163,8 +1205,8 @@ export function AutomationCenter({
     };
   }, []);
 
-  function showWorkbenchToast(message: string, undoRunId?: string): void {
-    setToast({ message, undoRunId });
+  function showWorkbenchToast(message: string, undo?: { undoRunId?: string; undoDismissKey?: string }): void {
+    setToast({ message, ...undo });
     if (toastTimerRef.current !== undefined) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
@@ -1221,6 +1263,26 @@ export function AutomationCenter({
     return route ? route.name : (workspaceDisplayName(ws) ?? ws);
   };
 
+  const dismissedSet = useMemo(() => new Set(dismissedInboxKeys), [dismissedInboxKeys]);
+
+  // 跨来源待拍板与未读会话回执
+  const permissionInboxItems = useMemo(
+    () => permissions.map((req) => enrichPermissionInboxItem(req, snapshot.sessions, agentNames)),
+    [permissions, snapshot.sessions, agentNames]
+  );
+  const questionInboxItems = useMemo(
+    () => questions.map((req) => enrichQuestionInboxItem(req, snapshot.sessions, agentNames)),
+    [questions, snapshot.sessions, agentNames]
+  );
+  const teamBlockerItems = useMemo(
+    () => collectTeamBlockers({ snapshot, paneStates, parkedPanels, sessions: snapshot.sessions, agentNames, dismissedKeys: dismissedSet }),
+    [snapshot, paneStates, parkedPanels, agentNames, dismissedSet]
+  );
+  const sessionNoticeItems = useMemo(
+    () => collectUnreadSessionNotices({ sessions: snapshot.sessions, agentNames, dismissedKeys: dismissedSet }),
+    [snapshot.sessions, agentNames, dismissedSet]
+  );
+
   // 工作区筛选选项（Personal 项目路由置顶）
   const allWorkspaces = useMemo(() => {
     const map = new Map<string, string>();
@@ -1233,9 +1295,13 @@ export function AutomationCenter({
     for (const route of personalRoutes) add(route.workspace);
     for (const item of queue.active) add(item.workspace);
     for (const item of queue.queued) add(item.workspace);
+    for (const item of permissionInboxItems) add(item.workspace);
+    for (const item of questionInboxItems) add(item.workspace);
+    for (const item of teamBlockerItems) add(item.workspace);
+    for (const item of sessionNoticeItems) add(item.session.workspace);
     for (const run of sortedRuns) add(run.workspace);
     return [...map.values()];
-  }, [personalRoutes, queue.active, queue.queued, sortedRuns]);
+  }, [personalRoutes, queue.active, queue.queued, permissionInboxItems, questionInboxItems, teamBlockerItems, sessionNoticeItems, sortedRuns]);
 
   const matchesFilter = (queryText: string, wsFilter: string, title: string, agentName: string, workspace?: string, extra?: string): boolean => {
     if (wsFilter !== "all") {
@@ -1262,31 +1328,117 @@ export function AutomationCenter({
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [queue.queued, boardQuery, boardWorkspace, personalRoutes]
   );
-  const attentionList = useMemo(
-    () => partitions.attention.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.error ?? run.preview)),
+  const filteredPermissions = useMemo(
+    () => permissionInboxItems.filter((item) => (
+      matchesSourceFilter("permission", sourceFilter, item.isDispatch)
+      && matchesFilter(boardQuery, boardWorkspace, item.title, item.agentName, item.workspace, item.sourceName)
+    )),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [partitions.attention, boardQuery, boardWorkspace, personalRoutes]
+    [permissionInboxItems, sourceFilter, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const filteredQuestions = useMemo(
+    () => questionInboxItems.filter((item) => (
+      matchesSourceFilter("question", sourceFilter)
+      && matchesFilter(boardQuery, boardWorkspace, item.title, item.agentName, item.workspace, item.sourceName)
+    )),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [questionInboxItems, sourceFilter, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const filteredTeamBlockers = useMemo(
+    () => teamBlockerItems.filter((item) => (
+      matchesSourceFilter("team-blocker", sourceFilter)
+      && matchesFilter(boardQuery, boardWorkspace, `${item.member.name} ${item.member.taskSubject ?? ""}`, item.agentName, item.workspace, item.member.error ?? item.sessionTitle)
+    )),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [teamBlockerItems, sourceFilter, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const attentionList = useMemo(
+    () => (
+      matchesSourceFilter("run-attention", sourceFilter)
+        ? partitions.attention.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.error ?? run.preview))
+        : []
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [partitions.attention, sourceFilter, boardQuery, boardWorkspace, personalRoutes]
   );
   const reviewList = useMemo(
-    () => partitions.review.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.preview)),
+    () => (
+      matchesSourceFilter("run-review", sourceFilter)
+        ? partitions.review.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.preview))
+        : []
+    ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [partitions.review, boardQuery, boardWorkspace, personalRoutes]
+    [partitions.review, sourceFilter, boardQuery, boardWorkspace, personalRoutes]
+  );
+  const filteredSessionNotices = useMemo(
+    () => (
+      matchesSourceFilter("session-done", sourceFilter)
+        ? sessionNoticeItems.filter((item) => {
+            if (onlyPending && item.status === "completed") return false;
+            return matchesFilter(boardQuery, boardWorkspace, item.session.title, item.agentName, item.session.workspace);
+          })
+        : []
+    ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sessionNoticeItems, sourceFilter, onlyPending, boardQuery, boardWorkspace, personalRoutes]
   );
   const briefingList = useMemo(
-    () => (onlyPending ? [] : partitions.briefing.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.preview))),
+    () => (
+      onlyPending || !matchesSourceFilter("run-briefing", sourceFilter)
+        ? []
+        : partitions.briefing.filter((run) => matchesFilter(boardQuery, boardWorkspace, run.taskName, run.agentName, run.workspace, run.preview))
+    ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [partitions.briefing, onlyPending, boardQuery, boardWorkspace, personalRoutes]
+    [partitions.briefing, onlyPending, sourceFilter, boardQuery, boardWorkspace, personalRoutes]
   );
 
   const visibleInboxRuns = useMemo(() => [...attentionList, ...reviewList, ...briefingList], [attentionList, reviewList, briefingList]);
-  const inboxItemsCount = visibleInboxRuns.length;
-  const totalInboxCount = partitions.attention.length + partitions.review.length + partitions.briefing.length;
-  const totalAttentionCount = dispatchPermissions.length + partitions.attentionCount;
+  const visibleDecisionCount = filteredPermissions.length + filteredQuestions.length + filteredTeamBlockers.length;
+  const inboxItemsCount = visibleDecisionCount + visibleInboxRuns.length + filteredSessionNotices.length;
+  const totalDecisionAllCount = permissionInboxItems.length + questionInboxItems.length + teamBlockerItems.length;
+  const totalAutomationAllCount = partitions.attention.length + partitions.review.length + partitions.briefing.length;
+  const failedSessionCount = sessionNoticeItems.filter((item) => item.status === "failed").length;
+  const totalInboxCount = totalDecisionAllCount + totalAutomationAllCount + sessionNoticeItems.length;
+  const totalAttentionCount = totalDecisionAllCount + partitions.attentionCount + failedSessionCount;
+
+  // 跨分组统一顺序：供 J/K 快捷键顺畅上下切条
+  const visibleUnifiedSelections = useMemo<UnifiedInboxSelection[]>(() => [
+    ...filteredPermissions.map((item): UnifiedInboxSelection => ({ kind: "permission", id: item.request.id })),
+    ...filteredQuestions.map((item): UnifiedInboxSelection => ({ kind: "question", id: item.request.id })),
+    ...filteredTeamBlockers.map((item): UnifiedInboxSelection => ({ kind: "team-blocker", key: item.key })),
+    ...attentionList.map((run): UnifiedInboxSelection => ({ kind: "run", id: run.id })),
+    ...reviewList.map((run): UnifiedInboxSelection => ({ kind: "run", id: run.id })),
+    ...filteredSessionNotices.map((item): UnifiedInboxSelection => ({ kind: "session-done", key: item.key })),
+    ...briefingList.map((run): UnifiedInboxSelection => ({ kind: "run", id: run.id }))
+  ], [filteredPermissions, filteredQuestions, filteredTeamBlockers, attentionList, reviewList, filteredSessionNotices, briefingList]);
+
+  const sourceCounts = useMemo<Record<InboxSourceFilter, number>>(() => ({
+    all: totalInboxCount,
+    decision: totalDecisionAllCount + partitions.attention.length + partitions.review.length,
+    automation: totalAutomationAllCount + permissionInboxItems.filter((item) => item.isDispatch).length,
+    session: sessionNoticeItems.length + questionInboxItems.length + teamBlockerItems.length + permissionInboxItems.filter((item) => !item.isDispatch).length
+  }), [totalInboxCount, totalDecisionAllCount, partitions.attention.length, partitions.review.length, totalAutomationAllCount, permissionInboxItems, sessionNoticeItems.length, questionInboxItems.length, teamBlockerItems.length]);
 
   // 收件箱默认选中第一项（保持画布常驻）
   const resolvedInboxTarget: CanvasTarget | undefined = useMemo(() => {
     const resolveSelection = (sel: CanvasSelection | undefined): CanvasTarget | undefined => {
       if (!sel) return undefined;
+      if (sel.kind === "permission") {
+        const found = permissionInboxItems.find((item) => item.request.id === sel.id);
+        return found ? { kind: "permission", item: found } : undefined;
+      }
+      if (sel.kind === "question") {
+        const found = questionInboxItems.find((item) => item.request.id === sel.id);
+        return found ? { kind: "question", item: found } : undefined;
+      }
+      if (sel.kind === "team-blocker") {
+        const found = teamBlockerItems.find((item) => item.key === sel.key);
+        return found ? { kind: "team-blocker", item: found } : undefined;
+      }
+      if (sel.kind === "session-done") {
+        const found = sessionNoticeItems.find((item) => item.key === sel.key);
+        return found ? { kind: "session-done", item: found } : undefined;
+      }
       if (sel.kind === "live") {
         const found = queue.active.find((item) => item.taskId === sel.taskId);
         return found ? { kind: "live", active: found } : undefined;
@@ -1310,12 +1462,16 @@ export function AutomationCenter({
     const explicit = resolveSelection(inboxSelection);
     if (explicit) return explicit;
     if (liveActive[0]) return { kind: "live", active: liveActive[0] };
+    if (filteredPermissions[0]) return { kind: "permission", item: filteredPermissions[0] };
+    if (filteredQuestions[0]) return { kind: "question", item: filteredQuestions[0] };
+    if (filteredTeamBlockers[0]) return { kind: "team-blocker", item: filteredTeamBlockers[0] };
     if (attentionList[0]) return { kind: "run", run: attentionList[0], bucket: "attention" };
     if (reviewList[0]) return { kind: "run", run: reviewList[0], bucket: "review" };
+    if (filteredSessionNotices[0]) return { kind: "session-done", item: filteredSessionNotices[0] };
     if (briefingList[0]) return { kind: "run", run: briefingList[0], bucket: "briefing" };
     if (liveQueued[0]) return { kind: "queued", queued: liveQueued[0] };
     return undefined;
-  }, [inboxSelection, queue.active, queue.queued, sortedRuns, partitions, liveActive, attentionList, reviewList, briefingList, liveQueued]);
+  }, [inboxSelection, permissionInboxItems, questionInboxItems, teamBlockerItems, sessionNoticeItems, queue.active, queue.queued, sortedRuns, partitions, liveActive, filteredPermissions, filteredQuestions, filteredTeamBlockers, attentionList, reviewList, filteredSessionNotices, briefingList, liveQueued]);
 
   // 已归档 / 执行历史视图数据
   const filteredHistoryRuns = useMemo(() => {
@@ -1478,14 +1634,41 @@ export function AutomationCenter({
     const run = sortedRuns.find((item) => item.id === runId);
     send({ type: "automation.run.review", runId, reviewState: "approved" });
     advanceInboxSelection(new Set([runId]));
-    if (run) showWorkbenchToast(`已归档「${run.taskName}」`, runId);
+    if (run) showWorkbenchToast(`已归档「${run.taskName}」`, { undoRunId: runId });
   }
 
-  function handleBatchApprove(runIds: string[]): void {
-    if (runIds.length === 0) return;
-    send({ type: "automation.run.review.batch", runIds, reviewState: "approved" });
-    advanceInboxSelection(new Set(runIds));
-    showWorkbenchToast(`已批量归档 ${runIds.length} 项`);
+  function handleDismissInboxItem(key: string, message: string): void {
+    dismissInboxKey(key);
+    if (
+      (inboxSelection?.kind === "team-blocker" || inboxSelection?.kind === "session-done")
+      && inboxSelection.key === key
+    ) {
+      setInboxSelection(undefined);
+    }
+    showWorkbenchToast(message, { undoDismissKey: key });
+  }
+
+  function handleBatchApprove(runIds: string[], extraDismissKeys: string[] = []): void {
+    if (runIds.length > 0) {
+      send({ type: "automation.run.review.batch", runIds, reviewState: "approved" });
+      advanceInboxSelection(new Set(runIds));
+    }
+    if (extraDismissKeys.length > 0) {
+      dismissInboxKeys(extraDismissKeys);
+    }
+    const total = runIds.length + extraDismissKeys.length;
+    if (total > 0) showWorkbenchToast(`已批量归档 ${total} 项`);
+  }
+
+  function openTargetSession(path?: string, workspace?: string, agentId?: string): void {
+    if (!path) return;
+    send({
+      type: "session.open",
+      path,
+      ...(workspace ? { workspace } : {}),
+      ...(agentId ? { agentId } : {})
+    });
+    onOpenSession();
   }
 
   function handleReopenReview(runId: string): void {
@@ -1513,7 +1696,7 @@ export function AutomationCenter({
     onOpenSession();
   }
 
-  function openCanvasSession(target: CanvasTarget): void {
+  function openCanvasSession(target: ReviewCanvasTarget): void {
     if (target.kind === "queued") return;
     if (target.kind === "run") {
       if (target.run.status === "skipped" || !target.run.sessionId) return;
@@ -1545,9 +1728,18 @@ export function AutomationCenter({
     send({ type: "automation.run", id: task.id, agentId: task.agentId });
   }
 
-  // 类邮箱快捷键：J / K 上下切换，E 归档当前项，R 打回回复。
+  // 类邮箱快捷键：J / K 跨来源上下切换，A 主批准/验收，E 归档，R 回复。
   useEffect(() => {
     if (view === "tasks" || dispatchOpen || form) return;
+    const isSameSelection = (a: UnifiedInboxSelection, b: CanvasTarget | undefined): boolean => {
+      if (!b || a.kind !== b.kind) return false;
+      if (a.kind === "run" && b.kind === "run") return a.id === b.run.id;
+      if (a.kind === "permission" && b.kind === "permission") return a.id === b.item.request.id;
+      if (a.kind === "question" && b.kind === "question") return a.id === b.item.request.id;
+      if (a.kind === "team-blocker" && b.kind === "team-blocker") return a.key === b.item.key;
+      if (a.kind === "session-done" && b.kind === "session-done") return a.key === b.item.key;
+      return false;
+    };
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       const active = document.activeElement as HTMLElement | null;
@@ -1556,24 +1748,47 @@ export function AutomationCenter({
       const key = event.key.toLowerCase();
       if (view === "inbox") {
         if (key === "j" || key === "k") {
-          if (visibleInboxRuns.length === 0) return;
-          const currentId = resolvedInboxTarget?.kind === "run" ? resolvedInboxTarget.run.id : undefined;
-          const idx = currentId ? visibleInboxRuns.findIndex((r) => r.id === currentId) : -1;
+          if (visibleUnifiedSelections.length === 0) return;
+          const idx = visibleUnifiedSelections.findIndex((sel) => isSameSelection(sel, resolvedInboxTarget));
           const nextIdx = key === "j"
-            ? (idx < 0 ? 0 : Math.min(visibleInboxRuns.length - 1, idx + 1))
+            ? (idx < 0 ? 0 : Math.min(visibleUnifiedSelections.length - 1, idx + 1))
             : (idx <= 0 ? 0 : idx - 1);
-          const next = visibleInboxRuns[nextIdx];
+          const next = visibleUnifiedSelections[nextIdx];
           if (next) {
             event.preventDefault();
-            setInboxSelection({ kind: "run", id: next.id });
+            setInboxSelection(next);
+          }
+        } else if (key === "a") {
+          if (resolvedInboxTarget?.kind === "permission") {
+            event.preventDefault();
+            void resolvePermission(resolvedInboxTarget.item.request.id, "allow-once");
+          } else if (resolvedInboxTarget?.kind === "run") {
+            event.preventDefault();
+            handleApproveRun(resolvedInboxTarget.run.id);
+          } else if (resolvedInboxTarget?.kind === "team-blocker") {
+            event.preventDefault();
+            handleDismissInboxItem(resolvedInboxTarget.item.key, `已忽略「${resolvedInboxTarget.item.member.name}」卡点`);
+          } else if (resolvedInboxTarget?.kind === "session-done") {
+            event.preventDefault();
+            handleDismissInboxItem(resolvedInboxTarget.item.key, `已标为已读：${resolvedInboxTarget.item.session.title}`);
           }
         } else if (key === "e") {
           if (resolvedInboxTarget?.kind === "run") {
             event.preventDefault();
             handleApproveRun(resolvedInboxTarget.run.id);
+          } else if (resolvedInboxTarget?.kind === "team-blocker") {
+            event.preventDefault();
+            handleDismissInboxItem(resolvedInboxTarget.item.key, `已忽略「${resolvedInboxTarget.item.member.name}」卡点`);
+          } else if (resolvedInboxTarget?.kind === "session-done") {
+            event.preventDefault();
+            handleDismissInboxItem(resolvedInboxTarget.item.key, `已标为已读：${resolvedInboxTarget.item.session.title}`);
           }
         } else if (key === "r") {
-          if (resolvedInboxTarget?.kind === "run" && resolvedInboxTarget.run.status !== "skipped") {
+          if (
+            (resolvedInboxTarget?.kind === "run" && resolvedInboxTarget.run.status !== "skipped")
+            || resolvedInboxTarget?.kind === "team-blocker"
+            || resolvedInboxTarget?.kind === "session-done"
+          ) {
             event.preventDefault();
             setReplySignal((n) => n + 1);
           }
@@ -1597,7 +1812,7 @@ export function AutomationCenter({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 快捷键响应最新列表与选中项
-  }, [view, dispatchOpen, form, visibleInboxRuns, resolvedInboxTarget, filteredHistoryRuns, resolvedHistoryTarget]);
+  }, [view, dispatchOpen, form, visibleUnifiedSelections, resolvedInboxTarget, filteredHistoryRuns, resolvedHistoryTarget]);
 
   const capacityTooltip = [
     `并发槽位：${activeTaskIds.size}/${config.maxConcurrent}（不同工作区并发，同工作区自动串行互斥）`,
@@ -1777,7 +1992,15 @@ export function AutomationCenter({
                 {dispatchPermissions.map((req) => {
                   const dispatch = req.principal.dispatch!;
                   return (
-                    <div key={req.id} className="workbench-live-chip approval" data-permission-id={req.id}>
+                    <div
+                      key={req.id}
+                      className="workbench-live-chip approval"
+                      data-permission-id={req.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setInboxSelection({ kind: "permission", id: req.id })}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "permission", id: req.id }); } }}
+                    >
                       <div className="workbench-live-chip-head">
                         <AlertTriangle size={12} className="tone-warn" />
                         <strong>待审批 · {dispatch.agentName}</strong>
@@ -1916,17 +2139,39 @@ export function AutomationCenter({
                       仅待验收
                     </button>
                   </div>
-                  {inboxItemsCount > 0 && (
+                  {inboxItemsCount > 0 && (visibleInboxRuns.length > 0 || filteredSessionNotices.length > 0 || filteredTeamBlockers.length > 0) && (
                     <button
                       type="button"
                       className="workbench-mark-all-btn"
                       data-action="clear-inbox"
-                      title="将当前筛选出的全部待处理/待验收/简报一次性归档"
-                      onClick={() => handleBatchApprove(visibleInboxRuns.map((item) => item.id))}
+                      title="将当前筛选出的全部待处理/待验收/简报与会话回执归档（高危权限审批与提问保留）"
+                      onClick={() => handleBatchApprove(
+                        visibleInboxRuns.map((item) => item.id),
+                        [...filteredSessionNotices.map((item) => item.key), ...filteredTeamBlockers.map((item) => item.key)]
+                      )}
                     >
                       全部已读
                     </button>
                   )}
+                </div>
+
+                <div className="workbench-source-filters" role="group" aria-label="按来源筛选">
+                  {SOURCE_FILTERS.map((filter) => {
+                    const count = sourceCounts[filter.value];
+                    return (
+                      <button
+                        key={filter.value}
+                        type="button"
+                        data-source-filter={filter.value}
+                        className={`workbench-source-chip${sourceFilter === filter.value ? " active" : ""}`}
+                        aria-pressed={sourceFilter === filter.value}
+                        onClick={() => setSourceFilter(filter.value)}
+                      >
+                        <span>{filter.label}</span>
+                        {count > 0 ? <em>{count}</em> : null}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1952,6 +2197,132 @@ export function AutomationCenter({
                 </div>
               ) : (
                 <div className="workbench-mail-scroll">
+                  {visibleDecisionCount > 0 && (
+                    <section className="workbench-mail-group" data-group="decision" aria-label="需我拍板分组">
+                      <header className="workbench-mail-group-head decision">
+                        <span>需我拍板</span>
+                        <div className="workbench-mail-group-right">
+                          <em>{visibleDecisionCount}</em>
+                        </div>
+                      </header>
+                      <div className="workbench-mail-rows">
+                        {filteredPermissions.map((item) => {
+                          const where = workspaceLabelFor(item.workspace);
+                          const selected = resolvedInboxTarget?.kind === "permission" && resolvedInboxTarget.item.request.id === item.request.id;
+                          return (
+                            <div
+                              key={item.key}
+                              data-inbox-key={item.key}
+                              role="button"
+                              tabIndex={0}
+                              className={`workbench-mail-row decision permission${selected ? " selected" : ""}`}
+                              onClick={() => setInboxSelection({ kind: "permission", id: item.request.id })}
+                              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "permission", id: item.request.id }); } }}
+                            >
+                              <div className="workbench-mail-row-meta">
+                                <div className="workbench-mail-row-sender">
+                                  <span className="workbench-mail-dot attention" aria-hidden="true" />
+                                  <span className="workbench-mail-agent">{item.agentName}</span>
+                                  {where ? <span className="workbench-mail-ws">· {where}</span> : null}
+                                </div>
+                                <span className="workbench-mail-time">{toolLabel(item.request.toolName)}</span>
+                              </div>
+                              <div className="workbench-mail-subject-line">
+                                <strong title={item.title}>{item.title}</strong>
+                              </div>
+                              <p className="workbench-mail-snippet">{item.sourceName}</p>
+                              <div className="workbench-mail-foot">
+                                <div className="workbench-mail-chips">
+                                  {item.isDispatch && <span className="workbench-mini-tag">派发单</span>}
+                                </div>
+                                <span className="workbench-ticket-badge error">权限审批</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {filteredQuestions.map((item) => {
+                          const where = workspaceLabelFor(item.workspace);
+                          const selected = resolvedInboxTarget?.kind === "question" && resolvedInboxTarget.item.request.id === item.request.id;
+                          return (
+                            <div
+                              key={item.key}
+                              data-inbox-key={item.key}
+                              role="button"
+                              tabIndex={0}
+                              className={`workbench-mail-row decision question${selected ? " selected" : ""}`}
+                              onClick={() => setInboxSelection({ kind: "question", id: item.request.id })}
+                              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "question", id: item.request.id }); } }}
+                            >
+                              <div className="workbench-mail-row-meta">
+                                <div className="workbench-mail-row-sender">
+                                  <span className="workbench-mail-dot review" aria-hidden="true" />
+                                  <span className="workbench-mail-agent">{item.agentName}</span>
+                                  {where ? <span className="workbench-mail-ws">· {where}</span> : null}
+                                </div>
+                                <span className="workbench-mail-time">{`${item.request.questions.length} 题`}</span>
+                              </div>
+                              <div className="workbench-mail-subject-line">
+                                <strong title={item.title}>{item.title}</strong>
+                              </div>
+                              <p className="workbench-mail-snippet">{item.sourceName}</p>
+                              <div className="workbench-mail-foot">
+                                <div className="workbench-mail-chips" />
+                                <span className="workbench-ticket-badge warning">待回答提问</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {filteredTeamBlockers.map((item) => {
+                          const where = workspaceLabelFor(item.workspace);
+                          const selected = resolvedInboxTarget?.kind === "team-blocker" && resolvedInboxTarget.item.key === item.key;
+                          return (
+                            <div
+                              key={item.key}
+                              data-inbox-key={item.key}
+                              role="button"
+                              tabIndex={0}
+                              className={`workbench-mail-row decision team-blocker${selected ? " selected" : ""}`}
+                              onClick={() => setInboxSelection({ kind: "team-blocker", key: item.key })}
+                              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "team-blocker", key: item.key }); } }}
+                            >
+                              <div className="workbench-mail-row-meta">
+                                <div className="workbench-mail-row-sender">
+                                  <span className="workbench-mail-dot review" aria-hidden="true" />
+                                  <span className="workbench-mail-agent">{item.member.name}</span>
+                                  {where ? <span className="workbench-mail-ws">· {where}</span> : null}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="workbench-quick-approve dismiss"
+                                  title="忽略并归档"
+                                  aria-label={`忽略卡点：${item.member.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    handleDismissInboxItem(item.key, `已忽略「${item.member.name}」卡点`);
+                                  }}
+                                >
+                                  <X size={11} />
+                                </button>
+                              </div>
+                              <div className="workbench-mail-subject-line">
+                                <strong title={item.member.taskSubject ?? item.sessionTitle}>{item.member.taskSubject ?? item.sessionTitle}</strong>
+                              </div>
+                              {item.member.error && <p className="workbench-mail-snippet error">{item.member.error}</p>}
+                              <div className="workbench-mail-foot">
+                                <div className="workbench-mail-chips">
+                                  <span className="workbench-mini-tag"><Users size={10} />团队</span>
+                                </div>
+                                <span className="workbench-ticket-badge warning">团队卡点</span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
                   {attentionList.length > 0 && (
                     <section className="workbench-mail-group" data-group="attention" aria-label="需处理分组">
                       <header className="workbench-mail-group-head attention">
@@ -1994,6 +2365,77 @@ export function AutomationCenter({
                     </section>
                   )}
 
+                  {filteredSessionNotices.length > 0 && (
+                    <section className="workbench-mail-group" data-group="sessions" aria-label="后台会话回执分组">
+                      <header className="workbench-mail-group-head sessions">
+                        <span>后台会话回执</span>
+                        <div className="workbench-mail-group-right">
+                          <button
+                            type="button"
+                            className="workbench-group-clear"
+                            onClick={() => handleBatchApprove([], filteredSessionNotices.map((item) => item.key))}
+                          >
+                            全部已读
+                          </button>
+                          <em>{filteredSessionNotices.length}</em>
+                        </div>
+                      </header>
+                      <div className="workbench-mail-rows">
+                        {filteredSessionNotices.map((item) => {
+                          const where = workspaceLabelFor(item.session.workspace);
+                          const selected = resolvedInboxTarget?.kind === "session-done" && resolvedInboxTarget.item.key === item.key;
+                          const ts = item.session.completedAt ?? item.session.modifiedAt;
+                          return (
+                            <div
+                              key={item.key}
+                              data-inbox-key={item.key}
+                              data-session-id={item.session.id}
+                              role="button"
+                              tabIndex={0}
+                              className={`workbench-mail-row session-notice ${item.status}${selected ? " selected" : ""}`}
+                              onClick={() => setInboxSelection({ kind: "session-done", key: item.key })}
+                              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setInboxSelection({ kind: "session-done", key: item.key }); } }}
+                            >
+                              <div className="workbench-mail-row-meta">
+                                <div className="workbench-mail-row-sender">
+                                  <span className={`workbench-mail-dot ${item.status === "failed" ? "attention" : "briefing"}`} aria-hidden="true" />
+                                  <span className="workbench-mail-agent">{item.agentName}</span>
+                                  {where ? <span className="workbench-mail-ws">· {where}</span> : null}
+                                </div>
+                                <div className="workbench-mail-row-right">
+                                  <span className="workbench-mail-time">{formatShortTime(ts, now)}</span>
+                                  <button
+                                    type="button"
+                                    className="workbench-quick-approve"
+                                    title="标为已读"
+                                    aria-label={`标为已读：${item.session.title}`}
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      handleDismissInboxItem(item.key, `已标为已读：${item.session.title}`);
+                                    }}
+                                  >
+                                    <Check size={11} />
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="workbench-mail-subject-line">
+                                <strong title={item.session.title}>{item.session.title}</strong>
+                              </div>
+                              <div className="workbench-mail-foot">
+                                <div className="workbench-mail-chips">
+                                  <span className="workbench-mini-tag">{`${item.session.messageCount} 条消息`}</span>
+                                </div>
+                                <span className={`workbench-ticket-badge ${item.status === "failed" ? "error" : item.status === "aborted" ? "warning" : "primary"}`}>
+                                  {item.status === "failed" ? "执行失败" : item.status === "aborted" ? "已中止" : "后台已完成"}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
                   {briefingList.length > 0 && (
                     <section className="workbench-mail-group" data-group="briefing" aria-label="最新简报分组">
                       <header className="workbench-mail-group-head briefing">
@@ -2019,12 +2461,58 @@ export function AutomationCenter({
 
               <footer className="workbench-kbd-foot" aria-hidden="true">
                 <span><kbd>J</kbd> / <kbd>K</kbd> 切换</span>
-                <span><kbd>E</kbd> 归档 · <kbd>R</kbd> 打回</span>
+                <span><kbd>A</kbd> 批准 · <kbd>E</kbd> 归档 · <kbd>R</kbd> 回复</span>
               </footer>
             </aside>
 
             <main className="workbench-canvas-pane">
-              {resolvedInboxTarget ? (
+              {resolvedInboxTarget?.kind === "permission" ? (
+                <PermissionDecisionCanvas
+                  item={resolvedInboxTarget.item}
+                  workspaceLabel={workspaceLabelFor(resolvedInboxTarget.item.workspace)}
+                  onResolve={(id, decision) => void resolvePermission(id, decision)}
+                  onOpenSession={resolvedInboxTarget.item.sessionPath
+                    ? () => openTargetSession(resolvedInboxTarget.item.sessionPath, resolvedInboxTarget.item.workspace, resolvedInboxTarget.item.sessionAgentId)
+                    : undefined}
+                />
+              ) : resolvedInboxTarget?.kind === "question" ? (
+                <QuestionDecisionCanvas
+                  item={resolvedInboxTarget.item}
+                  workspaceLabel={workspaceLabelFor(resolvedInboxTarget.item.workspace)}
+                  onResolved={(message) => {
+                    setInboxSelection(undefined);
+                    showWorkbenchToast(message);
+                  }}
+                  onOpenSession={resolvedInboxTarget.item.sessionPath
+                    ? () => openTargetSession(resolvedInboxTarget.item.sessionPath, resolvedInboxTarget.item.workspace, resolvedInboxTarget.item.sessionAgentId)
+                    : undefined}
+                  onError={setActionError}
+                />
+              ) : resolvedInboxTarget?.kind === "team-blocker" ? (
+                <TeamBlockerCanvas
+                  item={resolvedInboxTarget.item}
+                  workspaceLabel={workspaceLabelFor(resolvedInboxTarget.item.workspace)}
+                  replySignal={replySignal}
+                  onDismiss={handleDismissInboxItem}
+                  onOpenSession={resolvedInboxTarget.item.sessionPath
+                    ? () => openTargetSession(resolvedInboxTarget.item.sessionPath, resolvedInboxTarget.item.workspace, resolvedInboxTarget.item.agentId)
+                    : undefined}
+                  onError={setActionError}
+                />
+              ) : resolvedInboxTarget?.kind === "session-done" ? (
+                <SessionNoticeCanvas
+                  item={resolvedInboxTarget.item}
+                  workspaceLabel={workspaceLabelFor(resolvedInboxTarget.item.session.workspace)}
+                  replySignal={replySignal}
+                  onDismiss={handleDismissInboxItem}
+                  onOpenSession={() => openTargetSession(
+                    resolvedInboxTarget.item.session.path,
+                    resolvedInboxTarget.item.session.workspace,
+                    resolvedInboxTarget.item.session.agentId
+                  )}
+                  onError={setActionError}
+                />
+              ) : resolvedInboxTarget ? (
                 <ReviewCanvas
                   target={resolvedInboxTarget}
                   tasks={automation}
@@ -2523,6 +3011,18 @@ export function AutomationCenter({
           <span>{toast.message}</span>
           {toast.undoRunId && (
             <button type="button" className="workbench-toast-undo" onClick={() => handleReopenReview(toast.undoRunId!)}>
+              撤销
+            </button>
+          )}
+          {toast.undoDismissKey && (
+            <button
+              type="button"
+              className="workbench-toast-undo"
+              onClick={() => {
+                restoreInboxKey(toast.undoDismissKey!);
+                setToast(null);
+              }}
+            >
               撤销
             </button>
           )}

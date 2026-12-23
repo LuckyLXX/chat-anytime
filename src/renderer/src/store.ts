@@ -1003,6 +1003,11 @@ interface DesktopState {
   automationTranscriptErrors: Record<string, string>;
   /** 上次打开工作台审阅异常的时间戳（用于侧栏工作台徽标计数，打开后清零）。 */
   automationSeenAttentionAt: number;
+  /** 收件箱内已被用户手动忽略/已读的跨来源条目键（会话终态回执 / 团队卡点）。 */
+  dismissedInboxKeys: string[];
+  dismissInboxKey(key: string): void;
+  dismissInboxKeys(keys: string[]): void;
+  restoreInboxKey(key: string): void;
   /** 最近一次自动化任务运行结果；App 监听变化，仅在失败/中止时弹 toast。 */
   automationRun?: AutomationRunInfo;
   /** toast「查看结果」直达信号。 */
@@ -1364,6 +1369,35 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   })(),
   permissions: [],
   questions: [],
+  dismissedInboxKeys: [],
+  dismissInboxKey(key) {
+    set((state) => (
+      state.dismissedInboxKeys.includes(key)
+        ? state
+        : { dismissedInboxKeys: [...state.dismissedInboxKeys, key] }
+    ));
+  },
+  dismissInboxKeys(keys) {
+    if (keys.length === 0) return;
+    set((state) => {
+      const existing = new Set(state.dismissedInboxKeys);
+      let changed = false;
+      for (const key of keys) {
+        if (!existing.has(key)) {
+          existing.add(key);
+          changed = true;
+        }
+      }
+      return changed ? { dismissedInboxKeys: [...existing] } : state;
+    });
+  },
+  restoreInboxKey(key) {
+    set((state) => (
+      state.dismissedInboxKeys.includes(key)
+        ? { dismissedInboxKeys: state.dismissedInboxKeys.filter((item) => item !== key) }
+        : state
+    ));
+  },
   hookRuns: {},
   rollbacks: {},
   transcripts: {},

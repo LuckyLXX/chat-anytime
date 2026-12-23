@@ -36,7 +36,12 @@ afterEach(() => {
     automationQueue: { active: [], queued: [] },
     automationTranscripts: {},
     automationTranscriptErrors: {},
-    snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: [], sessions: [] }
+    permissions: [],
+    questions: [],
+    dismissedInboxKeys: [],
+    paneStates: {},
+    parkedPanels: {},
+    snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: [], sessions: [], team: undefined, sessionId: undefined }
   });
 });
 
@@ -408,5 +413,121 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
     expect(undoBtn).not.toBeNull();
     act(() => undoBtn!.click());
     expect(sent).toContainEqual({ type: "automation.run.review", runId: "run-1", reviewState: "pending" });
+  });
+
+  it("surfaces session permissions, ask_question, team blockers, and unread session notices with source filters and inline actions", async () => {
+    const now = Date.now();
+    useDesktopStore.setState({
+      permissions: [
+        {
+          id: "perm-sess-1",
+          toolName: "bash",
+          summary: "npm run db:migrate",
+          args: { command: "npm run db:migrate" },
+          risk: "command",
+          principal: { kind: "session", sessionId: "sess-auth" }
+        } as unknown as PermissionRequest
+      ],
+      questions: [
+        {
+          id: "q-1",
+          sessionId: "sess-bundle",
+          toolCallId: "tc-q1",
+          questions: [{ text: "如何拆分重型编辑器？", type: "single", options: ["按标签懒加载", "仅拆 Mermaid"] }]
+        }
+      ],
+      automationTranscripts: {
+        "sess-notes": {
+          live: false,
+          messages: [{ id: "m-notes", role: "assistant", timestamp: now - 1_000, blocks: [{ type: "text", text: "发布说明草稿已完成" }] }]
+        }
+      },
+      snapshot: {
+        ...useDesktopStore.getState().snapshot,
+        sessionId: "sess-team",
+        workspace: "D:\\projects\\demo",
+        agentId: "dev",
+        agentName: "开发助手",
+        team: {
+          running: 0,
+          members: [{ name: "db-analyst", status: "failed", error: "只读账号无法执行 EXPLAIN", taskSubject: "慢查询分析" }]
+        },
+        sessions: [
+          { id: "sess-auth", path: "D:\\s\\auth.jsonl", workspace: "D:\\projects\\demo", agentId: "dev", title: "鉴权改造", modifiedAt: now - 1_000, messageCount: 4 },
+          { id: "sess-bundle", path: "D:\\s\\bundle.jsonl", workspace: "D:\\projects\\demo", agentId: "dev", title: "首屏优化", modifiedAt: now - 2_000, messageCount: 6 },
+          { id: "sess-team", path: "D:\\s\\team.jsonl", workspace: "D:\\projects\\demo", agentId: "dev", title: "性能排查小组", modifiedAt: now - 3_000, messageCount: 8 },
+          { id: "sess-notes", path: "D:\\s\\notes.jsonl", workspace: "D:\\projects\\demo", agentId: "default", title: "梳理发布说明", modifiedAt: now - 4_000, messageCount: 10, runStatus: "completed", completedAt: now - 4_000 }
+        ]
+      }
+    });
+
+    act(() => {
+      root.render(
+        <AutomationCenter
+          models={[]}
+          providers={[]}
+          settings={settings}
+          workspacePath="D:\\projects\\demo"
+          activeAgentId="default"
+          initialTab="overview"
+          onClose={() => {}}
+          onOpenSession={() => {}}
+        />
+      );
+    });
+
+    // 需我拍板分组聚合权限、提问与团队卡点；后台会话回执分组展示已完成会话
+    expect(container.querySelector('[data-group="decision"]')?.textContent).toContain("npm run db:migrate");
+    expect(container.querySelector('[data-group="decision"]')?.textContent).toContain("如何拆分重型编辑器？");
+    expect(container.querySelector('[data-group="decision"]')?.textContent).toContain("db-analyst");
+    expect(container.querySelector('[data-group="sessions"]')?.textContent).toContain("梳理发布说明");
+
+    // 1. 权限审批默认选中右侧画布，按 A 允许一次
+    expect(container.querySelector('[data-decision-kind="permission"]')).not.toBeNull();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+      await Promise.resolve();
+    });
+    expect(sent).toContainEqual({ type: "permission.resolve", id: "perm-sess-1", decision: "allow-once" });
+
+    // 2. 提问项原地选择（首项含「推荐」）并提交回答
+    act(() => {
+      container.querySelector<HTMLElement>('[data-inbox-key="question:q-1"]')!.click();
+    });
+    expect(container.querySelector('[data-decision-kind="question"]')?.textContent).toContain("（推荐）");
+    act(() => {
+      container.querySelector<HTMLButtonElement>(".workbench-question-option")!.click();
+    });
+    await act(async () => {
+      [...container.querySelectorAll<HTMLButtonElement>(".workbench-decision-foot button")]
+        .find((b) => b.textContent?.includes("提交回答并继续"))!.click();
+      await Promise.resolve();
+    });
+    expect(sent).toContainEqual({ type: "question.resolve", id: "q-1", answers: ["按标签懒加载"] });
+    expect(useDesktopStore.getState().questions).toHaveLength(0);
+
+    // 3. 团队卡点发送指示并忽略，支持撤销
+    const blockerRow = container.querySelector<HTMLElement>('[data-inbox-key^="team:sess-team:db-analyst"]')!;
+    act(() => blockerRow.click());
+    const replyInput = container.querySelector<HTMLInputElement>('[data-decision-kind="team-blocker"] .workbench-decision-input')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(replyInput, "改用离线慢日志");
+      replyInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      [...container.querySelectorAll<HTMLButtonElement>(".workbench-decision-foot button")]
+        .find((b) => b.textContent?.includes("发送指示"))!.click();
+      await Promise.resolve();
+    });
+    expect(sent).toContainEqual({ type: "team.send", target: "db-analyst", text: "改用离线慢日志", sessionId: "sess-team" });
+    act(() => container.querySelector<HTMLButtonElement>(".workbench-toast-undo")!.click());
+    expect(useDesktopStore.getState().dismissedInboxKeys).toHaveLength(0);
+
+    // 4. 来源筛选「后台会话」仅显示会话相关条目，并可预览已完成回执正文与标为已读
+    act(() => container.querySelector<HTMLButtonElement>('[data-source-filter="session"]')!.click());
+    act(() => container.querySelector<HTMLElement>('[data-session-id="sess-notes"]')!.click());
+    expect(sent).toContainEqual({ type: "automation.run.transcript", sessionId: "sess-notes", agentId: "default" });
+    expect(container.querySelector('[data-decision-kind="session-done"]')?.textContent).toContain("发布说明草稿已完成");
   });
 });
