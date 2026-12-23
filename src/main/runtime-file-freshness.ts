@@ -60,12 +60,10 @@ export function sameWorkspacePath(left: string | undefined, right: string | unde
   return normalizeFilePathKey(left, platform) === normalizeFilePathKey(right, platform);
 }
 
-/** 解析 read/write/edit 工具的 `path` 参数（兼容 Pi 的 `@` 前缀与 `~` 家目录展开）。 */
+/** 解析 read/write/edit 工具的 `path` 参数（保留前导 `@` 与 Pi 1.11+ 对齐，仅展开 `~` 家目录）。 */
 export function resolveToolFilePath(workspace: string | undefined, rawPath: unknown): string | undefined {
   if (typeof rawPath !== "string") return undefined;
-  let cleaned = rawPath.trim();
-  if (!cleaned) return undefined;
-  if (cleaned.startsWith("@")) cleaned = cleaned.slice(1).trim();
+  const cleaned = rawPath.trim();
   if (!cleaned) return undefined;
   if (cleaned === "~") return resolve(homedir());
   if (cleaned.startsWith("~/") || cleaned.startsWith("~\\")) {

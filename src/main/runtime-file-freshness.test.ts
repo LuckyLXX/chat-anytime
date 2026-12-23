@@ -30,11 +30,11 @@ function bindExtension(deps: FileFreshnessExtensionDeps): Map<string, Handler> {
 }
 
 describe("runtime-file-freshness helpers", () => {
-  it("normalizes workspace matching and @-prefixed tool paths", () => {
+  it("normalizes workspace matching and preserves @-prefixed tool paths", () => {
     expect(sameWorkspacePath("D:\\Work\\Demo\\", "d:/work/demo", "win32")).toBe(true);
     expect(sameWorkspacePath("/tmp/a", "/tmp/b", "linux")).toBe(false);
     const workspace = resolve("D:/work/demo");
-    expect(resolveToolFilePath(workspace, "@docs/plan.md")).toBe(resolve(workspace, "docs/plan.md"));
+    expect(resolveToolFilePath(workspace, "@types/global.d.ts")).toBe(resolve(workspace, "@types/global.d.ts"));
     expect(resolveToolFilePath(workspace, "docs\\plan.md")).toBe(resolve(workspace, "docs/plan.md"));
     expect(resolveToolFilePath(workspace, "")).toBeUndefined();
   });
@@ -100,7 +100,7 @@ describe("createFileFreshnessExtension", () => {
     // 3. 即使软提醒已经消费过，只要模型没 read 过该文件，write / edit 仍被硬门禁拦截
     const blockedWrite = await onToolCall({ toolName: "write", input: { path: "docs/spec.md", content: "old" } });
     expect(blockedWrite).toMatchObject({ block: true, reason: expect.stringContaining("已被用户手动编辑") });
-    const blockedEdit = await onToolCall({ toolName: "edit", input: { path: "@docs/spec.md", oldText: "a", newText: "b" } });
+    const blockedEdit = await onToolCall({ toolName: "edit", input: { path: "./docs/spec.md", oldText: "a", newText: "b" } });
     expect(blockedEdit).toMatchObject({ block: true, reason: expect.stringContaining("请先调用 read") });
 
     // 失败的 read 不解除门禁

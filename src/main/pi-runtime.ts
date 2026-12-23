@@ -12760,6 +12760,11 @@ function shutdownRuntime(): void {
       // best-effort
     }
   }
+  try {
+    void Promise.resolve(modelRuntime?.dispose()).catch(() => {});
+  } catch {
+    // best-effort
+  }
   for (const store of agentMemoryStores.values()) {
     try {
       store.close();
