@@ -193,6 +193,8 @@ import { appendAutomationRun, isInterruptedDispatchAlreadyRecorded, readAutomati
 import { diffWorkspaceDeliverables, mergeRunDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
 import { createAutomationScheduler, type AutomationScheduler, type AutomationTrigger } from "./automation-scheduler.js";
 import { buildAutomationTools, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
+import { calendarTodosPathFor, createCalendarTodoStore, type CalendarTodoStore } from "./calendar-todo-store.js";
+import { buildCalendarTodoTools } from "./calendar-todo-tools.js";
 import { buildAutomationReminderText } from "./automation-delivery.js";
 import { resolveVisionModel } from "./vision.js";
 import { buildResourceCatalog } from "./resource-catalog.js";
@@ -390,6 +392,15 @@ let automationTasks: AutomationTask[] = [];
 let automationRuns: AutomationRunRecord[] = [];
 /** 自动化工作台全局运行策略（并发上限、默认超时）。 */
 let automationConfig: AutomationConfig = { ...DEFAULT_AUTOMATION_CONFIG };
+/** 全局日历与个人待办存储（懒加载自 `<agentDir>/pidesktop-calendar-todos.json`）。 */
+let calendarTodoStore: CalendarTodoStore | undefined;
+function getCalendarTodoStore(): CalendarTodoStore {
+  if (!calendarTodoStore) calendarTodoStore = createCalendarTodoStore(calendarTodosPathFor(getAgentDir()));
+  return calendarTodoStore;
+}
+function emitCalendarTodos(): void {
+  post({ type: "calendar-todos", todos: getCalendarTodoStore().list() });
+}
 /** 当前正在执行的后台自动化任务 → 会话 id（停止按钮按 taskId 定位本次运行）。 */
 const automationRunSessions = new Map<string, string>();
 /** 当前活跃运行的尝试次数元信息（供工作台展示重试状态）。 */
@@ -566,6 +577,8 @@ interface SessionRuntimeRecord {
   workerReportTools: ToolDefinition[];
   /** 作品发布工具（gallery_publish）；单个轻量定义，无条件激活。 */
   galleryTools: ToolDefinition[];
+  /** 日历与个人待办工具（calendar_todo）；按角色配置开关。 */
+  calendarTools: ToolDefinition[];
   /** Jev 快速决策通路（browser_jev_run，实验性、缺省关闭）。 */
   jevTools: ToolDefinition[];
   /** Jev 总闸的实时读取（settings.jev?.enabled === true，缺省关闭）；活动集重算时用。 */
@@ -1648,7 +1661,7 @@ function emitResourceCatalog(): void {
   const personalStatus = buildPersonalRuntimeStatus();
   post({
     type: "resources",
-    resources: buildResourceCatalog({ skills: nativeSkills, allSkills: allKnownSkills, commands: nativeCommands, mcpServers, todos, memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: visibleGalleryApps() })
+    resources: buildResourceCatalog({ skills: nativeSkills, allSkills: allKnownSkills, commands: nativeCommands, mcpServers, todos, calendarTodos: getCalendarTodoStore().list(), memory: memoryTopics, subagents: subagentCatalog, hooks: hookSummaries(activeRuntime?.workspace ?? workspace), hooksEnabled: settings?.hooks?.enabled !== false, automation: automationTasks, automationRuns, automationConfig, automationQueue: buildAutomationQueueState(), ...(personalStatus ? { personalStatus } : {}), gallery: visibleGalleryApps() })
   });
 }
 
@@ -6104,10 +6117,10 @@ function wrapModelRuntimeForVision(runtime: ModelRuntime): ModelRuntime {
  * MCP tools are NOT here: they register through Pi's built-in MCP extension
  * (mcp-bridge), living in the session tool registry instead.
  */
-function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "galleryTools" | "jevTools" | "teamTools">): ToolDefinition[] {
+function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "galleryTools" | "jevTools" | "teamTools" | "calendarTools">): ToolDefinition[] {
   // teamTools **注册常驻**（定义固定不变）：是否进活动集只由 toolNamesFor 按
   // 会话级 teamMode 决定，不在这里分叉。
-  return [...record.subagentTools, ...record.todoTools, ...record.memoryTools, ...record.questionTools, ...record.planTools, ...record.visionTools, ...record.browserTools, ...record.sshTools, ...record.computerTools, ...record.automationTools, ...record.galleryTools, ...record.jevTools, ...record.teamTools];
+  return [...record.subagentTools, ...record.todoTools, ...record.memoryTools, ...record.questionTools, ...record.planTools, ...record.visionTools, ...record.browserTools, ...record.sshTools, ...record.computerTools, ...record.automationTools, ...record.calendarTools, ...record.galleryTools, ...record.jevTools, ...record.teamTools];
 }
 
 /**
@@ -6122,13 +6135,14 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
   if (record.personalMode) {
     return runtimePersonal.personalSessionToolNames({
       personalTools: record.personalTools,
       automationTools: record.automationTools,
       memoryTools: record.memoryTools,
       visionTools: record.visionTools,
+      calendarTools: record.agent.toolOverrides?.calendar !== false ? record.calendarTools : [],
       includeVision
     });
   }
@@ -6192,6 +6206,8 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
     // 远大于普通工具，而绝大多数部署（内网）根本连不到 TypeSafe——不该替它们付这份
     // 前缀成本。开关 = settings.jev.enabled（缺省关闭），会话内不变则前缀整段有效。
     ...(record.jevGlobalEnabled() && browserActive ? record.jevTools.map((tool) => tool.name) : []),
+    // 日历与个人待办内置工具（1 个轻量定义，按助手配置开关）。
+    ...(record.agent.toolOverrides?.calendar !== false ? record.calendarTools.map((tool) => tool.name) : []),
     // codemode 常驻激活（上游注册即不激活，必须显式点名）；缺省 mode:"on"：其它工具
     // 保持声明，脚本额外可编排（纯增量，模型行为不变）。
     "codemode"
@@ -8166,7 +8182,12 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 需要 Lead 的 AgentSession 才能构造（记录装配后回填）。
   const teamRef: { runtime?: TeamRuntime } = {};
   const teamTools = buildTeamTools(teamRef);
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...personalTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
+  const calendarTools = buildCalendarTodoTools({
+    store: getCalendarTodoStore(),
+    onChanged: emitCalendarTodos,
+    isEnabled: () => recordAgent.toolOverrides?.calendar !== false
+  });
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...calendarTools, ...personalTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -8294,6 +8315,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       personalTools,
       workerReportTools,
       galleryTools,
+      calendarTools,
       jevTools,
       jevGlobalEnabled: () => settings?.jev?.enabled === true,
       computerGlobalEnabled: () => settings?.computer?.enabled !== false,
@@ -10362,6 +10384,25 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         .catch((error: unknown) => {
           post({ type: "error", message: `用量统计失败：${error instanceof Error ? error.message : String(error)}` });
         });
+      break;
+    }
+    case "calendar.todo.list": {
+      emitCalendarTodos();
+      break;
+    }
+    case "calendar.todo.create": {
+      getCalendarTodoStore().create({ ...command.input, source: command.input.source ?? "manual" });
+      emitCalendarTodos();
+      break;
+    }
+    case "calendar.todo.update": {
+      getCalendarTodoStore().update(command.id, command.patch);
+      emitCalendarTodos();
+      break;
+    }
+    case "calendar.todo.delete": {
+      getCalendarTodoStore().remove(command.id);
+      emitCalendarTodos();
       break;
     }
     case "automation.save": {

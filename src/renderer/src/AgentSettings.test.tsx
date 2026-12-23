@@ -289,6 +289,16 @@ describe("Skill 与工具开关", () => {
     const figmaRow = [...container.querySelectorAll(".agent-switch-row")].find((row) => row.textContent!.includes("figma"))!;
     expect(figmaRow.textContent).toContain("已在 MCP 设置中停用");
   });
+
+  it("扩展能力包含「日历与个人待办」开关并回写 toolOverrides.calendar", () => {
+    const handlers = render();
+    const calRow = [...container.querySelectorAll(".agent-switch-row")].find((row) => row.textContent!.includes("日历与个人待办"))!;
+    expect(calRow).toBeDefined();
+    const checkbox = calRow.querySelector<HTMLInputElement>("input")!;
+    expect(checkbox.checked).toBe(true);
+    click(checkbox);
+    expect(handlers.toolOverride).toEqual([["calendar", false]]);
+  });
 });
 
 describe("操作条", () => {

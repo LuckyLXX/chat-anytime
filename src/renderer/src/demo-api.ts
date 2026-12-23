@@ -1767,6 +1767,13 @@ export function createDemoApi(): DesktopApi {
           emit({ type: "resources", resources: structuredClone(demoResources) });
           break;
         }
+        case "calendar.todo.list":
+        case "calendar.todo.create":
+        case "calendar.todo.update":
+        case "calendar.todo.delete": {
+          // 演示环境轻量内存处理，保证 UI 操作不抛未识别命令错误。
+          return;
+        }
         case "automation.save": {
           const task = command.task;
           const index = demoAutomation.findIndex((item) => item.id === task.id);

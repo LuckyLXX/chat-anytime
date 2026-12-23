@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Archive,
   Bot,
+  CalendarDays,
   Check,
   Copy,
   ImagePlus,
@@ -353,6 +354,11 @@ export function AgentSettings({
                 <span className="agent-switch-icon"><Terminal size={13} /></span>
                 <span className="agent-switch-copy"><strong>SSH 远程终端</strong><small>14 个 ssh_* 工具</small></span>
                 <input type="checkbox" className="agent-switch" checked={agentToolEnabled(selectedAgent, "ssh")} onChange={(event) => onUpdateToolOverride("ssh", event.target.checked)} />
+              </label>
+              <label className="agent-switch-row">
+                <span className="agent-switch-icon"><CalendarDays size={13} /></span>
+                <span className="agent-switch-copy"><strong>日历与个人待办</strong><small>1 个 calendar_todo 工具，对话中查/建个人日程</small></span>
+                <input type="checkbox" className="agent-switch" checked={agentToolEnabled(selectedAgent, "calendar")} onChange={(event) => onUpdateToolOverride("calendar", event.target.checked)} />
               </label>
               {resources.mcpServers.map((server) => (
                 <label className="agent-switch-row" key={`mcp:${server.name}`} title={server.disabled ? "该服务器已在 MCP 设置中停用" : undefined}>

@@ -77,6 +77,7 @@ const toolLabels: Record<string, string> = {
   ask_question: "向用户提问",
   delegate_agent: "委派子代理",
   todo_write: "更新任务清单",
+  calendar_todo: "日历待办",
   memory_write: "写入长期记忆",
   memory_read: "读取长期记忆",
   memory_list: "列出长期记忆",

@@ -3285,6 +3285,8 @@ export interface ResourceCatalog {
   commands: CommandSummary[];
   mcpServers: McpServerSummary[];
   todos: Todo[];
+  /** 全局跨会话的日历与个人待办（bootstrap 初始注入；后续通过 calendar-todos 全量替换）。 */
+  calendarTodos?: CalendarTodo[];
   /** 激活助手的记忆主题摘要（面板治理视图，不经工作区过滤；正文按需读）。 */
   memory: MemoryEntry[];
   /** 三档合并后的子智能体定义（项目 > 用户全局 > 内置；同 id 或同名后者覆盖前者）。 */
@@ -3320,6 +3322,57 @@ export interface ResourceCatalog {
  */
 
 export type TodoStatus = "pending" | "in_progress" | "completed";
+
+export type CalendarTodoPriority = "low" | "medium" | "high";
+export type CalendarTodoStatus = "todo" | "done";
+export type CalendarTodoSource = "manual" | "ai";
+
+/** 全局跨会话的日历与个人待办（与会话级 ai todo_write 清单完全分离）。 */
+export interface CalendarTodo {
+  id: string;
+  title: string;
+  /** 可选本地日期 YYYY-MM-DD；缺省表示「随时待办（未排期）」。 */
+  dueDate?: string;
+  /** 可选时间 HH:mm。 */
+  dueTime?: string;
+  priority: CalendarTodoPriority;
+  status: CalendarTodoStatus;
+  /** 可选关联工作区绝对路径。 */
+  workspace?: string;
+  /** 可选关联助手 id（缺省表示自动/当前助手）。 */
+  agentId?: string;
+  note?: string;
+  source: CalendarTodoSource;
+  createdAt: number;
+  updatedAt: number;
+  completedAt?: number;
+}
+
+export interface CalendarTodoCreateInput {
+  title: string;
+  dueDate?: string;
+  dueTime?: string;
+  priority?: CalendarTodoPriority;
+  workspace?: string;
+  agentId?: string;
+  note?: string;
+  source?: CalendarTodoSource;
+}
+
+export interface CalendarTodoPatch {
+  title?: string;
+  /** 传 "" 清空日期（回到随时待办）。 */
+  dueDate?: string;
+  /** 传 "" 清空时间。 */
+  dueTime?: string;
+  priority?: CalendarTodoPriority;
+  status?: CalendarTodoStatus;
+  /** 传 "" 清空关联工作区。 */
+  workspace?: string;
+  /** 传 "" 清空关联助手。 */
+  agentId?: string;
+  note?: string;
+}
 
 /** dsh 式最小条目形状：整表替换语义下不需要稳定 id / 备注 / 时间戳。 */
 export interface Todo {
@@ -4205,6 +4258,11 @@ export type RuntimeCommand =
   | { type: "antigravity.process.start-result"; requestId: string; ok: false; error: string }
   /** main 进程转发的 Antigravity 子进程事件（stdout/stderr/exit）；handle 由 utility 分配。 */
   | { type: "antigravity.process.event"; handle: string; event: AntigravityProcessEvent }
+  // —— 日历与个人待办（全局跨会话） ——
+  | { type: "calendar.todo.list" }
+  | { type: "calendar.todo.create"; input: CalendarTodoCreateInput }
+  | { type: "calendar.todo.update"; id: string; patch: CalendarTodoPatch }
+  | { type: "calendar.todo.delete"; id: string }
   // —— 作品（Gallery）——
   /** 发布/更新作品（实体按钮与工具共用同一形状）：同「工作区+类型+入口」重复发布 = 更新；
    *  成功后推送全量 gallery.apps。人操作，不过 AI 权限门。 */
@@ -4430,6 +4488,8 @@ export type RuntimeMessage =
   /** 子代理完整记录读取失败（文件不存在等）；弹窗内展示，不走全局 toast。 */
   | { type: "subagent.transcript-error"; childSessionId: string; message: string }
   | { type: "log"; level: "info" | "warn"; message: string }
+  // —— 日历与个人待办推送（全量替换） ——
+  | { type: "calendar-todos"; todos: CalendarTodo[] }
   // —— 作品（Gallery）推送 ——
   /** 作品清单全量替换（发布/删除/更新/记录运行/启动时推送）。 */
   | { type: "gallery.apps"; apps: GalleryAppModel[] }

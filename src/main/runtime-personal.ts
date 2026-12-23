@@ -690,12 +690,14 @@ export function personalSessionToolNames(input: {
   automationTools: readonly ToolDefinition[];
   memoryTools: readonly ToolDefinition[];
   visionTools: readonly ToolDefinition[];
+  calendarTools?: readonly ToolDefinition[];
   includeVision: boolean;
 }): string[] {
   return [
     ...input.personalTools.map((tool) => tool.name),
     ...input.automationTools.map((tool) => tool.name),
     ...input.memoryTools.map((tool) => tool.name),
+    ...(input.calendarTools ? input.calendarTools.map((tool) => tool.name) : []),
     ...(input.includeVision ? input.visionTools.map((tool) => tool.name) : [])
   ];
 }

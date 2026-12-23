@@ -12,6 +12,7 @@ import {
   ArrowLeft,
   Bot,
   CalendarClock,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -63,6 +64,7 @@ import type {
   AutomationRunRecord,
   AutomationTask,
   BrowserBackgroundSessionInfo,
+  CalendarTodo,
   ChatMessage,
   DesktopSettings,
   MessageBlock,
@@ -100,6 +102,11 @@ import {
 } from "./lib/automation-task-view";
 import { workspaceKey } from "./lib/session-groups";
 import type { Artifact } from "./lib/content";
+import {
+  countDueTodayCalendarTodos,
+  formatDateKey
+} from "../../shared/calendar-todo";
+import { CalendarTodoView } from "./components/CalendarTodoView";
 import { TranscriptTimeline } from "./components/DelegationTranscript";
 import {
   PermissionDecisionCanvas,
@@ -124,8 +131,8 @@ import {
 } from "./lib/workbench-inbox";
 import { useDesktopStore } from "./store";
 
-export type AutomationCenterTab = "overview" | "tasks" | "runs";
-type ActiveView = "inbox" | "tasks" | "history";
+export type AutomationCenterTab = "overview" | "calendar" | "tasks" | "runs";
+type ActiveView = "inbox" | "calendar" | "tasks" | "history";
 type HistoryGroupMode = "day" | "task";
 type HistoryStatusFilter = "all" | "ok" | "error" | "aborted";
 type DetailTab = "output" | "files" | "transcript";
@@ -153,6 +160,8 @@ export interface AutomationCenterProps {
   onOpenFile?(relativePath: string, workspace?: string): void;
   /** 点击交付物文件 Diff 按钮时由宿主打开变更对比。 */
   onOpenFileDiff?(workspace: string, relativePath: string): void;
+  /** 点击个人 Todo「交给 AI 处理」时由宿主收起工作台并填入输入框。 */
+  onHandoffTodo?(todo: CalendarTodo): void;
 }
 
 type TaskFilter = "all" | "active" | "paused" | "dispatch";
@@ -221,6 +230,7 @@ const DAY_MS = 86_400_000;
 const WEEKDAY_LABEL = ["日", "一", "二", "三", "四", "五", "六"] as const;
 
 function normalizeView(tab?: AutomationCenterTab, initialTaskId?: string, hasHighlight?: boolean): ActiveView {
+  if (tab === "calendar") return "calendar";
   if (tab === "tasks") return "tasks";
   if (tab === "runs") return hasHighlight ? "inbox" : "history";
   if (tab === "overview") return "inbox";
@@ -1120,13 +1130,15 @@ export function AutomationCenter({
   onOpenSession,
   onOpenArtifact,
   onOpenFile,
-  onOpenFileDiff
+  onOpenFileDiff,
+  onHandoffTodo
 }: AutomationCenterProps): ReactNode {
   const automation = useDesktopStore((state) => state.automation);
   const runs = useDesktopStore((state) => state.automationRuns);
   const live = useDesktopStore((state) => state.automationRun);
   const queue = useDesktopStore((state) => state.automationQueue);
   const config = useDesktopStore((state) => state.automationConfig);
+  const calendarTodos = useDesktopStore((state) => state.calendarTodos);
   const storePermissions = useDesktopStore((state) => state.permissions);
   const questions = useDesktopStore((state) => state.questions);
   const snapshot = useDesktopStore((state) => state.snapshot);
@@ -1728,9 +1740,14 @@ export function AutomationCenter({
     send({ type: "automation.run", id: task.id, agentId: task.agentId });
   }
 
+  const calendarDueTodayCount = useMemo(
+    () => countDueTodayCalendarTodos(calendarTodos, formatDateKey(now)),
+    [calendarTodos, now]
+  );
+
   // 类邮箱快捷键：J / K 跨来源上下切换，A 主批准/验收，E 归档，R 回复。
   useEffect(() => {
-    if (view === "tasks" || dispatchOpen || form) return;
+    if (view === "tasks" || view === "calendar" || dispatchOpen || form) return;
     const isSameSelection = (a: UnifiedInboxSelection, b: CanvasTarget | undefined): boolean => {
       if (!b || a.kind !== b.kind) return false;
       if (a.kind === "run" && b.kind === "run") return a.id === b.run.id;
@@ -1928,6 +1945,17 @@ export function AutomationCenter({
                 : partitions.briefing.length > 0
                   ? <em>{partitions.briefing.length}</em>
                   : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={view === "calendar"}
+            className={view === "calendar" ? "active" : ""}
+            onClick={() => setView("calendar")}
+          >
+            <CalendarDays size={13} />
+            <span>日历</span>
+            {calendarDueTodayCount > 0 ? <em className="review">{calendarDueTodayCount}</em> : null}
           </button>
           <button
             type="button"
@@ -2543,6 +2571,18 @@ export function AutomationCenter({
             </main>
           </div>
         </div>
+      ) : view === "calendar" ? (
+        <CalendarTodoView
+          todos={calendarTodos}
+          automationTasks={automation}
+          agents={settings.agents}
+          workspaces={allWorkspaces}
+          defaultWorkspace={workspacePath ?? ""}
+          onCreate={(input) => send({ type: "calendar.todo.create", input: { ...input, source: "manual" } })}
+          onUpdate={(id, patch) => send({ type: "calendar.todo.update", id, patch })}
+          onDelete={(id) => send({ type: "calendar.todo.delete", id })}
+          onHandoffTodo={onHandoffTodo}
+        />
       ) : view === "history" ? (
         <div className="workbench-inbox-shell">
           <div className="workbench-inbox-stage">

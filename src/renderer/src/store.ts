@@ -959,6 +959,8 @@ interface DesktopState {
   /** Skill 附件按需预览缓存：`${skillId}:${relativePath}` → 预览内容（响应 skill.inspect-file）。 */
   skillFilePreviews: Record<string, SkillFilePreview>;
   todos: Todo[];
+  /** 全局跨会话的日历与个人待办。 */
+  calendarTodos: import("../../shared/protocol").CalendarTodo[];
   /** 会话全文检索状态（侧栏内联结果区）。 */
   sessionSearch: SessionSearchState;
   /**
@@ -1343,6 +1345,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   skillDetails: {},
   skillFilePreviews: {},
   todos: [],
+  calendarTodos: [],
   sessionSearch: { query: "", loading: false, hits: [] },
   paletteSearch: { query: "", loading: false, hits: [] },
   memory: [],
@@ -1455,6 +1458,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       questions: mergeQuestionRequests(bootstrap.questions ?? [], get().questions),
       permissions: mergePermissionRequests(bootstrap.permissions ?? [], get().permissions, permissionBootstrapDismissals),
       todos: bootstrap.resources?.todos ?? get().todos,
+      calendarTodos: bootstrap.resources?.calendarTodos ?? get().calendarTodos,
       memory: bootstrap.resources?.memory ?? get().memory,
       automation: bootstrap.resources?.automation ?? [],
       automationRuns: bootstrap.resources?.automationRuns ?? [],
@@ -1696,6 +1700,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         set((state) => ({
           resources: message.resources,
           ...(message.resources.automationConfig ? { automationConfig: message.resources.automationConfig } : {}),
+          ...(message.resources.calendarTodos ? { calendarTodos: message.resources.calendarTodos } : {}),
           ...(message.resources.automationQueue ? { automationQueue: message.resources.automationQueue } : {}),
           ...(message.resources.personalStatus ? { personalStatus: message.resources.personalStatus } : {}),
           ...(state.automation.length === 0 && message.resources.automation.length > 0 ? { automation: message.resources.automation } : {}),
@@ -1758,6 +1763,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "todos":
         set({ todos: message.todos });
+        break;
+      case "calendar-todos":
+        set({ calendarTodos: message.todos });
         break;
       case "session.inspect-result":
         set((state) => {

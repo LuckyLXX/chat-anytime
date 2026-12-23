@@ -1,4 +1,4 @@
-import type { AutomationConfig, AutomationQueueState, AutomationRunRecord, AutomationTask, CommandSummary, GalleryApp, HookSummary, McpServerSummary, MemoryEntry, PersonalRuntimeStatus, ResourceCatalog, SkillSummary, SubagentDefinition, Todo } from "../shared/protocol.js";
+import type { AutomationConfig, AutomationQueueState, AutomationRunRecord, AutomationTask, CalendarTodo, CommandSummary, GalleryApp, HookSummary, McpServerSummary, MemoryEntry, PersonalRuntimeStatus, ResourceCatalog, SkillSummary, SubagentDefinition, Todo } from "../shared/protocol.js";
 
 /**
  * The resource catalog is now a thin aggregate over the self-built capability
@@ -14,6 +14,8 @@ export interface ResourceCatalogInput {
   commands?: CommandSummary[];
   mcpServers?: McpServerSummary[];
   todos?: Todo[];
+  /** 全局跨会话的日历与个人待办。 */
+  calendarTodos?: CalendarTodo[];
   /** 激活助手的记忆主题摘要（面板治理视图，不经工作区过滤；正文按需读）。 */
   memory?: MemoryEntry[];
   /** 双作用域合并后的自定义子智能体定义（项目覆盖全局）。 */
@@ -59,6 +61,7 @@ export function buildResourceCatalog(input: ResourceCatalogInput): ResourceCatal
     commands: input.commands ? structuredClone(input.commands) : [],
     mcpServers: input.mcpServers ? structuredClone(input.mcpServers) : [],
     todos: input.todos ? structuredClone(input.todos) : [],
+    ...(input.calendarTodos ? { calendarTodos: structuredClone(input.calendarTodos) } : {}),
     memory: input.memory ? structuredClone(input.memory) : [],
     subagents: input.subagents ? structuredClone(input.subagents) : [],
     hooks: input.hooks ? structuredClone(input.hooks) : [],

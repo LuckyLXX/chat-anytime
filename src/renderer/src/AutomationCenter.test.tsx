@@ -38,6 +38,7 @@ afterEach(() => {
     automationTranscriptErrors: {},
     permissions: [],
     questions: [],
+    calendarTodos: [],
     dismissedInboxKeys: [],
     paneStates: {},
     parkedPanels: {},
@@ -529,5 +530,116 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
     act(() => container.querySelector<HTMLElement>('[data-session-id="sess-notes"]')!.click());
     expect(sent).toContainEqual({ type: "automation.run.transcript", sessionId: "sess-notes", agentId: "default" });
     expect(container.querySelector('[data-decision-kind="session-done"]')?.textContent).toContain("发布说明草稿已完成");
+  });
+
+  it("renders calendar tab with week/month switch, cron overlay, create/schedule/handoff Todo actions", () => {
+    const todayKey = (() => {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    })();
+    const handedOff: unknown[] = [];
+    act(() => {
+      useDesktopStore.setState({
+        automation: [task({ id: "t-daily", name: "每日巡检" })],
+        calendarTodos: [
+          {
+            id: "ct-1",
+            title: "评审鉴权 PR",
+            dueDate: todayKey,
+            dueTime: "15:00",
+            priority: "high",
+            status: "todo",
+            workspace: "D:\\projects\\demo",
+            agentId: "dev",
+            note: "重点看单飞刷新",
+            source: "ai",
+            createdAt: 1,
+            updatedAt: 1
+          },
+          {
+            id: "ct-2",
+            title: "清理旧实验分支",
+            priority: "low",
+            status: "todo",
+            source: "manual",
+            createdAt: 2,
+            updatedAt: 2
+          }
+        ]
+      });
+    });
+
+    act(() => {
+      root.render(
+        <AutomationCenter
+          models={[]}
+          providers={[]}
+          settings={settings}
+          workspacePath="D:\\projects\\demo"
+          activeAgentId="default"
+          initialTab="calendar"
+          onClose={() => {}}
+          onOpenSession={() => {}}
+          onHandoffTodo={(todo) => handedOff.push(todo)}
+        />
+      );
+    });
+
+    expect(container.querySelector(".calendar-week-grid")).not.toBeNull();
+    expect(container.textContent).toContain("评审鉴权 PR");
+    expect(container.textContent).toContain("每日巡检");
+    expect(container.textContent).toContain("AI建");
+    expect(container.textContent).toContain("开发助手");
+
+    // 切换月视图
+    act(() => {
+      [...container.querySelectorAll<HTMLButtonElement>(".calendar-todo-mode-switch button")]
+        .find((b) => b.textContent === "月视图")!.click();
+    });
+    expect(container.querySelector(".calendar-month-grid")).not.toBeNull();
+
+    // 关闭定时规则叠放
+    act(() => {
+      container.querySelector<HTMLInputElement>(".calendar-todo-cron-toggle input")!.click();
+    });
+    expect(container.querySelector(".calendar-cron-card")).toBeNull();
+
+    // 随时待办一键「排到今天」
+    act(() => {
+      [...container.querySelectorAll<HTMLButtonElement>(".calendar-backlog-item button")]
+        .find((b) => b.textContent === "排到今天")!.click();
+    });
+    expect(sent).toContainEqual({
+      type: "calendar.todo.update",
+      id: "ct-2",
+      patch: { dueDate: todayKey }
+    });
+
+    // 交给 AI 处理回调
+    act(() => container.querySelector<HTMLButtonElement>(".calendar-handoff-btn")!.click());
+    expect(handedOff).toHaveLength(1);
+
+    // 新建 Todo 表单提交（含可选助手）
+    act(() => {
+      [...container.querySelectorAll<HTMLButtonElement>(".calendar-todo-toolbar button")]
+        .find((b) => b.textContent?.includes("新建 Todo"))!.click();
+    });
+    const titleInput = container.querySelector<HTMLInputElement>('.calendar-todo-dialog input[required]')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(titleInput, "写周报提纲");
+      titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      container.querySelector<HTMLFormElement>(".calendar-todo-dialog")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    expect(sent).toContainEqual(expect.objectContaining({
+      type: "calendar.todo.create",
+      input: expect.objectContaining({
+        title: "写周报提纲",
+        dueDate: todayKey,
+        source: "manual"
+      })
+    }));
   });
 });

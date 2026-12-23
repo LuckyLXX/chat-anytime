@@ -5,6 +5,7 @@ import {
   ArchiveRestore,
   Bot,
   Boxes,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -126,6 +127,7 @@ import {
   countUnifiedInboxAttention,
   sessionNoticeKey
 } from "./lib/workbench-inbox";
+import { countDueTodayCalendarTodos, formatDateKey } from "../../shared/calendar-todo";
 import { buildGalleryDevContext, GALLERY_KIND_LABELS, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { insertGalleryDevelopmentText, requestGallerySession } from "./lib/gallery-develop";
 import { GalleryMenu } from "./components/GalleryMenu";
@@ -747,6 +749,7 @@ export function App(): ReactNode {
   const jevKeyConfigured = useDesktopStore((state) => state.jevKeyConfigured);
   const permissions = useDesktopStore((state) => state.permissions);
   const questions = useDesktopStore((state) => state.questions);
+  const calendarTodos = useDesktopStore((state) => state.calendarTodos);
   const error = useDesktopStore((state) => state.error);
   const checkpointResult = useDesktopStore((state) => state.checkpointResult);
   const automationRun = useDesktopStore((state) => state.automationRun);
@@ -2140,6 +2143,23 @@ export function App(): ReactNode {
   }, [automationQueue.active.length, automationRun?.status]);
   const dismissedInboxKeys = useDesktopStore((state) => state.dismissedInboxKeys);
   const teamBlockerCount = useDesktopStore(countTeamBlockersFromState);
+  const calendarDueTodayCount = useMemo(
+    () => countDueTodayCalendarTodos(calendarTodos, formatDateKey(Date.now())),
+    [calendarTodos]
+  );
+  const handleHandoffCalendarTodo = useCallback((todo: import("../../shared/protocol").CalendarTodo): void => {
+    closeAutomationCenter();
+    const lines = [
+      `请帮我处理这项待办：${todo.title}`,
+      ...(todo.dueDate ? [`计划日期：${todo.dueDate}${todo.dueTime ? ` ${todo.dueTime}` : ""}`] : []),
+      ...(todo.workspace ? [`工作区：${todo.workspace}`] : []),
+      ...(todo.agentId ? [`建议助手：${settings.agents.find((agent) => agent.id === todo.agentId)?.name ?? todo.agentId}`] : []),
+      ...(todo.note ? ["", todo.note] : [])
+    ];
+    const prompt = lines.join("\n");
+    const targetId = focusedPaneId ?? activeSessionId;
+    if (targetId) composerBridge.current.get(targetId)?.insertText(prompt);
+  }, [activeSessionId, closeAutomationCenter, focusedPaneId, settings.agents]);
   const automationAttentionCount = useMemo(() => {
     if (automationCenterOpen) return 0;
     const { attentionCount } = partitionWorkbenchRuns(automationRuns, automation);
@@ -3578,17 +3598,29 @@ export function App(): ReactNode {
         新建会话
       </button>
       <button
-        className={`automation-nav-button${automationCenterOpen ? " active" : ""}`}
+        className={`automation-nav-button${automationCenterOpen && automationCenterTab !== "calendar" ? " active" : ""}`}
         data-control="automation-open"
         type="button"
         title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台（派发与定时调度）"}
         aria-label="任务工作台"
         aria-pressed={automationCenterOpen}
-        onClick={() => { setSidebarFlyoutOpen(false); automationCenterOpen ? closeAutomationCenter() : openAutomationCenter(); }}
+        onClick={() => { setSidebarFlyoutOpen(false); automationCenterOpen && automationCenterTab !== "calendar" ? closeAutomationCenter() : openAutomationCenter("overview"); }}
       >
         <Zap size={15} />
         <span>任务工作台</span>
         {automationRunningCount > 0 ? <em className="automation-nav-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="automation-nav-badge attention">{automationAttentionCount}</em> : null}
+      </button>
+      <button
+        className={`automation-nav-button${automationCenterOpen && automationCenterTab === "calendar" ? " active" : ""}`}
+        type="button"
+        title={calendarDueTodayCount > 0 ? `日历与个人待办（今日到期 ${calendarDueTodayCount} 条）` : "日历与个人待办"}
+        aria-label="日历与个人待办"
+        aria-pressed={automationCenterOpen && automationCenterTab === "calendar"}
+        onClick={() => { setSidebarFlyoutOpen(false); automationCenterOpen && automationCenterTab === "calendar" ? closeAutomationCenter() : openAutomationCenter("calendar"); }}
+      >
+        <CalendarDays size={15} />
+        <span>日历待办</span>
+        {calendarDueTodayCount > 0 ? <em className="automation-nav-badge attention">{calendarDueTodayCount}</em> : null}
       </button>
       <div className="sidebar-footer">
         <button type="button" data-control="settings" onClick={() => { setSidebarFlyoutOpen(false); openSettings(); }}>
@@ -3876,7 +3908,8 @@ export function App(): ReactNode {
       )}
       <button className="new-session-button" data-control="new-session" type="button" title={`在当前工作区新建话题（${APP_SHORTCUT_LABELS["new-session"]}）`} disabled={!activeWorkspace} onClick={() => void createNewSession()}><MessageSquarePlus size={16} />新建话题</button>
       <div className="sidebar-nav-dock" role="toolbar" aria-label="快捷入口">
-        <button className={`sidebar-nav-dock-item${automationCenterOpen ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={automationCenterOpen} onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}><Zap size={16} />{automationRunningCount > 0 ? <em className="sidebar-nav-dock-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="sidebar-nav-dock-badge attention">{automationAttentionCount}</em> : null}</button>
+        <button className={`sidebar-nav-dock-item${automationCenterOpen && automationCenterTab !== "calendar" ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={automationCenterOpen && automationCenterTab !== "calendar"} onClick={() => automationCenterOpen && automationCenterTab !== "calendar" ? closeAutomationCenter() : openAutomationCenter()}><Zap size={16} />{automationRunningCount > 0 ? <em className="sidebar-nav-dock-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="sidebar-nav-dock-badge attention">{automationAttentionCount}</em> : null}</button>
+        <button className={`sidebar-nav-dock-item${automationCenterOpen && automationCenterTab === "calendar" ? " active" : ""}`} type="button" title={calendarDueTodayCount > 0 ? `日历与个人待办（今日到期 ${calendarDueTodayCount} 条）` : "日历与个人待办"} aria-label="日历与个人待办" aria-pressed={automationCenterOpen && automationCenterTab === "calendar"} onClick={() => automationCenterOpen && automationCenterTab === "calendar" ? closeAutomationCenter() : openAutomationCenter("calendar")}><CalendarDays size={16} />{calendarDueTodayCount > 0 ? <em className="sidebar-nav-dock-badge attention">{calendarDueTodayCount}</em> : null}</button>
         <button className={`sidebar-nav-dock-item${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={16} /></button>
         <button className={`sidebar-nav-dock-item${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={16} /></button>
         <button className="sidebar-nav-dock-item" data-control="ssh-open" type="button" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={16} /></button>
@@ -4791,6 +4824,7 @@ export function App(): ReactNode {
                 onOpenArtifact={(artifact) => { closeAutomationCenter(); openArtifactPreview(artifact); }}
                 onOpenFile={(relativePath, ws) => { closeAutomationCenter(); void openFilePreview(relativePath, ws); }}
                 onOpenFileDiff={(ws, relativePath) => { closeAutomationCenter(); void openRunFileDiff(ws, relativePath); }}
+                onHandoffTodo={handleHandoffCalendarTodo}
               />
             </ExitWrap>
           )}
