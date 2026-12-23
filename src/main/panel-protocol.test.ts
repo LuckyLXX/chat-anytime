@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { PANEL_MEASURE_HTML, PanelProtocolRoute, type PanelProtocolEndpoint } from "./panel-protocol.js";
 import { panelWorkHost, panelWorkUrl } from "../shared/protocol.js";
-import { PANEL_AI_ENDPOINT, PANEL_EVENTS_ENDPOINT, PANEL_MEASURE_PAGE, PANEL_MEMORY_ENDPOINT, PANEL_PUSH_ENDPOINT, PANEL_SDK_ENDPOINT, PANEL_SDK_SOURCE, PANEL_SESSION_ENDPOINT, PANEL_STATE_ENDPOINT, type PanelPushRecord, type PanelRequest } from "../shared/panel.js";
+import { PANEL_AI_ENDPOINT, PANEL_EVENTS_ENDPOINT, PANEL_MEASURE_PAGE, PANEL_MEMORY_ENDPOINT, PANEL_PUSH_ENDPOINT, PANEL_SDK_ENDPOINT, PANEL_SDK_SOURCE, PANEL_SESSION_ENDPOINT, PANEL_STATE_ENDPOINT, composePanelContextSubmission, parsePanelContextMessage, parsePanelSessionDispatchRequest, type PanelPushRecord, type PanelRequest } from "../shared/panel.js";
 import { PanelBridgeError, PanelPushStore } from "./panel-ai-bridge.js";
 
 /**
@@ -336,5 +336,70 @@ describe("PanelProtocolRoute Phase 2 底座端点（SDK / SSE / AI / 会话派�
     expect(snapRes.status).toBe(200);
     expect(await snapRes.json()).toMatchObject({ ok: true, latest: { channel: "tasks", summary: "新增 2 项" } });
     route.unmount("g-bidir");
+  });
+
+  it("解析胶囊元数据并支持上下文胶囊往返与 SDK workspace/composer 能力", () => {
+    const parsed = parsePanelSessionDispatchRequest({
+      text: "SELECT * FROM orders WHERE status = 'DUP';",
+      mode: "insert",
+      capsule: {
+        title: "ord_99214 · 重复扣款",
+        badge: "DB",
+        summary: "同一幂等键写入两条流水",
+        source: "AI DB Studio",
+        workspace: "d:/ws/pay-gateway"
+      }
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.request.capsule).toEqual({
+        title: "ord_99214 · 重复扣款",
+        badge: "DB",
+        summary: "同一幂等键写入两条流水",
+        source: "AI DB Studio",
+        workspace: "d:/ws/pay-gateway"
+      });
+    }
+    const invalidCapsule = parsePanelSessionDispatchRequest({ text: "hello", capsule: { title: "   " } });
+    expect(invalidCapsule.ok).toBe(true);
+    if (invalidCapsule.ok) expect(invalidCapsule.request.capsule).toBeUndefined();
+
+    const longTitle = parsePanelSessionDispatchRequest({
+      text: "body",
+      capsule: { title: "T".repeat(200), badge: "B".repeat(50), summary: "S".repeat(400) }
+    });
+    expect(longTitle.ok).toBe(true);
+    if (longTitle.ok) {
+      expect(longTitle.request.capsule?.title.length).toBe(120);
+      expect(longTitle.request.capsule?.badge?.length).toBe(24);
+      expect(longTitle.request.capsule?.summary?.length).toBe(240);
+    }
+
+    const composed = composePanelContextSubmission([
+      {
+        id: "c1",
+        appId: "g-db",
+        appTitle: "AI DB Studio",
+        badge: "DB",
+        title: "ord_99214 · 重复扣款",
+        summary: "两条 PAID 记录",
+        workspace: "d:/ws/pay-gateway",
+        text: "SELECT * FROM orders;"
+      }
+    ], "请定位根因");
+    const roundTrip = parsePanelContextMessage(composed);
+    expect(roundTrip).toBeDefined();
+    expect(roundTrip?.note).toBe("请定位根因");
+    expect(roundTrip?.capsules).toEqual([{
+      badge: "DB",
+      title: "ord_99214 · 重复扣款",
+      source: "AI DB Studio",
+      summary: "两条 PAID 记录"
+    }]);
+
+    expect(PANEL_SDK_SOURCE).toContain("workspace:");
+    expect(PANEL_SDK_SOURCE).toContain("onChange(listener)");
+    expect(PANEL_SDK_SOURCE).toContain("composer:");
+    expect(PANEL_SDK_SOURCE).toContain("insert(input)");
   });
 });

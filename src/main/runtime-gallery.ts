@@ -160,7 +160,11 @@ export function publishReceipt(input: PublishReceiptInput): string {
       lines.push(`提示：启动命令包含本机绝对路径（${sample}），后续打包发布到作品市场时他人可能无法运行；建议改为相对路径或 \${APP_DIR} 占位符。`);
     }
   }
-  lines.push(`作品池现有 ${total} 个，可在顶栏「作品」下拉或空会话的作品墙里运行/继续开发。`);
+  lines.push(
+    app.kind === "panel"
+      ? `作品池现有 ${total} 个；窗口型面板可在顶栏「作品」下拉或右侧预览栏停靠/钉选，也可随时弹出独立窗口。`
+      : `作品池现有 ${total} 个，可在顶栏「作品」下拉或空会话的作品墙里运行/继续开发。`
+  );
   return lines.join("\n");
 }
 
@@ -180,17 +184,11 @@ export function buildGalleryTools(ctx: GalleryToolContext): ToolDefinition[] {
       name: "gallery_publish",
       label: "发布作品",
       description: [
-        "把一个**已经做完、能运行、值得保留**的成果登记到作品墙（用户能一键运行、一键继续开发）。",
-        "kind=file 时 path 指入口文件（如导出的单文件 html）；kind=server 时 path 指项目目录，并给出启动命令 command 或服务地址 url。",
-        "path 是工作区内路径（文件或目录）；path 为目录时用 entry 指明目录内的页面（最终入口 = path/entry，清单只存最终入口）。改自己已经发布过的作品时带上 appId，它必须同工作区、同类型（省略则按「工作区+类型+最终入口」更新）。",
-        "**服务（kind=server）的进程一律是后台进程**：点「运行」由平台在后台 spawn 启动命令（**不占终端标签**，关掉页面也不会停），就绪判定与输出都进作品墙顶部的「运行中的服务」看板（可看日志、停止、重启）。所以 command 必须是**前台、非交互、长期运行**的命令（不能在就绪前自己结束：`pythonw` / `start` / `cmd /c start` 这类脱离进程树的启动器不行）。",
-        "服务型还有 runMode 两种：page（缺省）= 就绪后顺带打开页面（前端 dev server 这类有界面要看的）；background = 纯后台服务（反代 / API / 桥 / 给别的程序提供数据的进程），只起进程、不打开任何页面。分不清时问自己：这个地址打开会是给人看的页面吗？不是就 background。",
-        `kind=panel 时 path 指一个网页文件（.html/.htm/.svg）：它会被开成**独立小窗口**，主界面关掉后仍能展示（用它可以做常驻小工具/监控面板）。面板页可用相对自己 fetch("./__pidesktop_state.json") 读本机会话执行状态（只读），POST 同一地址 {"action":"show-main"} 唤回主界面 / {"action":"close"} 关窗 / {"action":"toggle"} 切换抽屉两态。窗口用 panel 声明：mode="window"（缺省，系统边框窗口）| "pet"（桌宠：透明无边框固定尺寸，页面自绘形状并用 CSS -webkit-app-region: drag 拖动，需自带关闭钮 POST close）| "drawer"（贴边抽屉：edge 声明贴哪条边 left/right/top/bottom，缺省 right，窗口在窄把手与完整面板两态切换，页面监听 resize 自适应渲染，点把手 POST toggle）；width/height/alwaysOnTop 三种形态通用（桌宠缺省置顶）。`,
-        `kind=panel 也可以带一个**本地服务**：同时声明 command（启动命令）与 url（探活地址，如 http://127.0.0.1:8791/api/health）时，点「运行」会先在**后台**起 command、探活通过后才开面板窗口（服务已在跑就直接开窗不重启；面板窗口关闭时平台自动停掉它起的服务）。面板页没有 preload 也跑不了外部命令，需要本地数据源（读数据库/跑 git/访问本机文件）的面板就是这么接的。**这两个字段必须成对**（只给一半会报错）；两个都不填 = 不依赖平台托管的本地服务。url 只用于探活，不当页面地址；地址可达但非平台进程时按外部服务复用，关窗不停它；平台已有同作品服务则复用并按归属管理。`,
-        "kind 怎么选（三种形态的运行环境与跨域能力差异——尤其要直连外部模型 API 时）先读 skill gallery-publish。",
-        "**每个作品都要有封面**（作品墙卡片头图）：不指定 cover 时自动截入口页；server 型在服务此刻可达时截服务页；入口本身是图片就直接用；仍拿不到画面则生成占位封面（渐变底 + 作品名，卡片不会裸图标）。想要好看的封面就用 cover 指定工作区里的一张图片（png/jpg/webp/gif/svg，建议 16:10、≥1024 宽）。",
-        "入口必须位于当前工作区内。同「工作区+类型+入口」重复发布是更新而非新增（改了标题/命令再发一次即可）。",
-        "只在成果确实完成时调用——临时脚本、中间产物不要发布，否则作品墙会被噪声塞满。"
+        "把已完成、可运行且值得保留的成果登记到作品墙（开发架构、可停靠微应用与 SDK 用法先读 skill gallery-app-builder；发布契约与形态选型先读 skill gallery-publish）。",
+        "path 为工作区内路径；为目录时用 entry 指明目录内的页面（server 禁传 entry）。更新既有作品请带上 appId（必须同工作区、同类型）。",
+        "server 以后台进程运行（runMode: page 缺省 / background 纯后台）；command 须前台非交互长期运行（禁用 pythonw / start 等启动器）。",
+        "panel 窗口型默认停靠右侧预览栏并可弹出独立窗口（pet/drawer 保持悬浮）；页面可读 ./__pidesktop_state.json 与 ./__pidesktop_sdk.js；可选本地服务 command 与探活 url 必须成对。",
+        "每个作品都要有封面：可传 cover 指定图片，否则自动截图，拿不到画面时生成占位封面。临时脚本/中间产物不要发布。"
       ].join(""),
       promptSnippet: "gallery_publish: 把完成的成果发布到作品墙",
       parameters: Type.Object({

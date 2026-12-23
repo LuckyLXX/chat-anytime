@@ -207,10 +207,40 @@ export type PanelAiStreamEvent =
   }
   | { type: "error"; message: string };
 
+/** 微应用向主输入框挂载的结构化上下文胶囊元数据（可选；兼容纯 text 派发）。 */
+export interface PanelComposerCapsule {
+  title: string;
+  badge?: string;
+  summary?: string;
+  source?: string;
+  workspace?: string;
+}
+
+/** 渲染端输入栏持有的微应用上下文胶囊条目。 */
+export interface PanelContextCapsule {
+  id: string;
+  appId: string;
+  appTitle: string;
+  title: string;
+  badge?: string;
+  summary?: string;
+  workspace?: string;
+  text: string;
+}
+
+/** 消息气泡解析出的微应用上下文卡片。 */
+export interface ParsedPanelContextMessage {
+  contextBlock: string;
+  capsules: Array<{ badge?: string; title: string; source?: string; summary?: string }>;
+  note: string;
+}
+
 export interface PanelSessionDispatchRequest {
   text: string;
   /** insert（缺省，写入输入框等用户确认）/ send（直接提交发送）。 */
   mode: "insert" | "send";
+  /** 可选：携带结构化胶囊元信息（渲染端会渲染为输入框上方可展开上下文胶囊）。 */
+  capsule?: PanelComposerCapsule;
   /** true = 在作品所在工作区新建一个干净话题后再写入/发送。 */
   newSession?: boolean;
   /** 是否把主窗口唤回前台（缺省 true）。 */
@@ -495,9 +525,91 @@ export function parsePanelSessionDispatchRequest(body: unknown): { ok: true; req
   }
   const mode = record.mode === "send" ? "send" : "insert";
   const request: PanelSessionDispatchRequest = { text, mode };
+  if (isPlainRecord(record.capsule)) {
+    const rawTitle = typeof record.capsule.title === "string" ? record.capsule.title.trim() : "";
+    if (rawTitle) {
+      const capsule: PanelComposerCapsule = { title: rawTitle.slice(0, 120) };
+      if (typeof record.capsule.badge === "string" && record.capsule.badge.trim()) {
+        capsule.badge = record.capsule.badge.trim().slice(0, 24);
+      }
+      if (typeof record.capsule.summary === "string" && record.capsule.summary.trim()) {
+        capsule.summary = record.capsule.summary.trim().slice(0, 240);
+      }
+      if (typeof record.capsule.source === "string" && record.capsule.source.trim()) {
+        capsule.source = record.capsule.source.trim().slice(0, 80);
+      }
+      if (typeof record.capsule.workspace === "string" && record.capsule.workspace.trim()) {
+        capsule.workspace = record.capsule.workspace.trim().slice(0, 260);
+      }
+      request.capsule = capsule;
+    }
+  }
   if (record.newSession === true) request.newSession = true;
   if (record.showMain === false) request.showMain = false;
   return { ok: true, request };
+}
+
+/** 将微应用上下文胶囊数组与用户需求正文拼成结构化发送文本（供气泡折叠解析）。 */
+export function composePanelContextSubmission(capsules: readonly PanelContextCapsule[], userNote?: string): string {
+  const cleanNote = userNote?.trim() ?? "";
+  if (capsules.length === 0) return cleanNote;
+  const blocks = capsules.map((cap, idx) => {
+    const headerParts = [
+      `#${idx + 1}`,
+      cap.badge ? `[${cap.badge}]` : "",
+      cap.title,
+      cap.appTitle ? `（来源：${cap.appTitle}）` : ""
+    ].filter(Boolean);
+    const lines = [headerParts.join(" ")];
+    if (cap.summary) lines.push(`摘要：${cap.summary}`);
+    if (cap.workspace) lines.push(`工作区：${cap.workspace}`);
+    lines.push(cap.text.trim());
+    return lines.join("\n");
+  });
+  const contextBlock = `【微应用上下文】\n${blocks.join("\n---\n")}`;
+  if (!cleanNote) return `${contextBlock}\n\n请结合以上微应用上下文帮我排查或处理。`;
+  return `${contextBlock}\n\n${cleanNote}`;
+}
+
+/** 解析以 `【微应用上下文】\n` 开头的消息，拆出胶囊摘要与用户正文，供聊天用户气泡折叠渲染。 */
+export function parsePanelContextMessage(text: string): ParsedPanelContextMessage | undefined {
+  const normalized = text.replace(/\r\n/gu, "\n").trim();
+  if (!normalized.startsWith("【微应用上下文】\n")) return undefined;
+  const splitIndex = normalized.indexOf("\n\n");
+  const contextBlock = splitIndex >= 0 ? normalized.slice(0, splitIndex).trim() : normalized;
+  const note = splitIndex >= 0 ? normalized.slice(splitIndex + 2).trim() : "";
+  const body = contextBlock.slice("【微应用上下文】\n".length);
+  const rawChunks = body.split("\n---\n").map((chunk) => chunk.trim()).filter(Boolean);
+  const capsules = rawChunks.map((chunk) => {
+    const lines = chunk.split("\n");
+    let header = (lines[0] ?? "").trim().replace(/^#\d+\s+/u, "");
+    let source: string | undefined;
+    const sourceMatch = /（来源：([^）]+)）$/u.exec(header);
+    if (sourceMatch) {
+      source = sourceMatch[1]!.trim();
+      header = header.slice(0, sourceMatch.index).trim();
+    }
+    let badge: string | undefined;
+    const badgeMatch = /^\[([^\]]+)\]\s+/u.exec(header);
+    if (badgeMatch) {
+      badge = badgeMatch[1]!.trim();
+      header = header.slice(badgeMatch[0].length).trim();
+    }
+    let summary: string | undefined;
+    for (const line of lines.slice(1)) {
+      if (line.startsWith("摘要：")) {
+        summary = line.slice(3).trim() || undefined;
+        break;
+      }
+    }
+    return {
+      ...(badge ? { badge } : {}),
+      title: header || source || "微应用上下文",
+      ...(source ? { source } : {}),
+      ...(summary ? { summary } : {})
+    };
+  });
+  return { contextBlock, capsules, note };
 }
 
 /** 解析长期记忆桥接请求（search / get / save；纯函数）。 */
@@ -773,6 +885,54 @@ export const pidesktop = {
       };
     }
   },
+  workspace: {
+    async current() {
+      const state = await pidesktop.getState();
+      const wsPath = (state && state.app && typeof state.app.workspace === "string") ? state.app.workspace : "";
+      const parts = wsPath.split(/[\\\\/]/).filter(Boolean);
+      return {
+        path: wsPath,
+        name: parts.length > 0 ? parts[parts.length - 1] : "",
+        activeSessionId: (state && typeof state.activeSessionId === "string") ? state.activeSessionId : "",
+        state
+      };
+    },
+    onChange(listener) {
+      let lastPath = undefined;
+      return pidesktop.onState((state) => {
+        const wsPath = (state && state.app && typeof state.app.workspace === "string") ? state.app.workspace : "";
+        if (wsPath === lastPath) return;
+        lastPath = wsPath;
+        const parts = wsPath.split(/[\\\\/]/).filter(Boolean);
+        listener({
+          path: wsPath,
+          name: parts.length > 0 ? parts[parts.length - 1] : "",
+          activeSessionId: (state && typeof state.activeSessionId === "string") ? state.activeSessionId : "",
+          state
+        });
+      });
+    }
+  },
+  composer: {
+    async insert(input) {
+      const payload = typeof input === "string" ? { text: input } : (input || {});
+      const { send, title, badge, summary, source, workspace, ...rest } = payload;
+      const capsule = (title || badge || summary)
+        ? {
+            title: title || summary || badge || "微应用上下文",
+            ...(badge ? { badge } : {}),
+            ...(summary ? { summary } : {}),
+            ...(source ? { source } : {}),
+            ...(workspace ? { workspace } : {})
+          }
+        : undefined;
+      return pidesktop.session.send({
+        ...rest,
+        mode: send ? "send" : "insert",
+        ...(capsule ? { capsule } : {})
+      });
+    }
+  },
   session: {
     async send(input) {
       const res = await fetch("./${PANEL_SESSION_ENDPOINT}", {
@@ -823,6 +983,6 @@ export function panelDevHint(): string {
     `窗口形态（panel.mode）：缺省 "window"（系统边框窗口）；"pet" 桌宠 = 透明无边框固定尺寸，页面须 body 背景透明自绘形状，页面自带关闭钮 POST close；"drawer" 贴边抽屉 = 停靠 edge（left/right/top/bottom，缺省 right），窗口在窄把手与完整面板两态切换，页面监听 resize 按窗口尺寸自适应渲染两态，点把手 POST toggle。`,
     `拖动可分两层：整窗拖动区用 CSS -webkit-app-region: drag（该区域**收不到鼠标事件**，右键菜单/点击必须放在 no-drag 元素上）；交互元素上标 no-drag，否则点不到。`,
     `面板里可以直接 fetch 外部 http(s) API（包括没有 CORS 的自建/中转模型服务）：跨域由平台在主进程统一处理，不要自己搭本地代理。`,
-    `平台底座能力（可直接 import { pidesktop } from "./${PANEL_SDK_ENDPOINT}"，或直接 fetch 虚拟端点）：① 实时状态与反向推送事件流 EventSource("./${PANEL_EVENTS_ENDPOINT}")（监听 "state" 拿 sessions/live/pendingPermissions/pendingQuestions；监听 "push" 实时接收主对话 AI 通过 gallery_panel_push 推来的结构化数据，也可用 GET "./${PANEL_PUSH_ENDPOINT}" 读最近推送快照）；② 零 Key AI 推理与原生工具调用 GET/POST "./${PANEL_AI_ENDPOINT}"（需声明 capabilities:["ai.complete"]；GET/pidesktop.ai.models() 可查本机已配模型与支持的思考等级，POST 支持 model / thinkingLevel / tools（JSON Schema）/ toolChoice 与 role:"tool" 回传，SDK 提供 pidesktop.ai.complete / stream / runTools）；③ 向主会话派发 POST "./${PANEL_SESSION_ENDPOINT}"（需声明 capabilities:["session.send"]）；④ 读写长期记忆 POST "./${PANEL_MEMORY_ENDPOINT}"（需声明 capabilities:["memory.read"] / ["memory.write"]，支持 search/get/save）。`
+    `平台底座能力（可直接 import { pidesktop } from "./${PANEL_SDK_ENDPOINT}"，或直接 fetch 虚拟端点）：① 实时状态、工作区联动与反向推送：pidesktop.workspace.current() / onChange()（切换项目自动联动）、EventSource("./${PANEL_EVENTS_ENDPOINT}")（监听 "state" 与 "push"）、GET "./${PANEL_PUSH_ENDPOINT}"；② 零 Key AI 推理与原生工具调用 GET/POST "./${PANEL_AI_ENDPOINT}"（需 capabilities:["ai.complete"]）；③ 向主会话派发/挂上下文胶囊：pidesktop.composer.insert({ title, badge, summary, text }) 或 POST "./${PANEL_SESSION_ENDPOINT}"（需 capabilities:["session.send"]）；④ 读写长期记忆 POST "./${PANEL_MEMORY_ENDPOINT}"（需 capabilities:["memory.read"] / ["memory.write"]）。窗口型面板默认停靠右侧预览栏并可弹出独立窗口，请做好窄宽（≤680px）响应式适配。`
   ].join("\n");
 }

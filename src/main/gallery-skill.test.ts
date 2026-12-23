@@ -21,46 +21,57 @@ import { describe, expect, it } from "vitest";
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
+const builderSkillPath = join(here, "..", "..", "resources", "skills", "gallery-app-builder", "SKILL.md");
+const builderSkill = readFileSync(builderSkillPath, "utf8");
 const skillPath = join(here, "..", "..", "resources", "skills", "gallery-publish", "SKILL.md");
 const skill = readFileSync(skillPath, "utf8");
 const runtimeGallery = readFileSync(join(here, "runtime-gallery.ts"), "utf8");
 
-describe("内置 skill gallery-publish", () => {
-  it("frontmatter 合法：有 name 与 description（系统提示靠它触发）", () => {
-    const match = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(skill);
-    expect(match, "SKILL.md 缺 frontmatter（--- 包裹的头）").toBeDefined();
-    expect(match![1]).toMatch(/^name:\s*\S+/mu);
-    expect(match![1]).toMatch(/^description:\s*\S+/mu);
-    // description 是唯一常驻成本，也是触发条件：必须覆盖「做作品/发布」与「直连外部 API」两类场景。
-    expect(match![1]).toMatch(/发布/u);
-    expect(match![1]).toMatch(/外部\s*API/u);
+describe("内置 skill gallery-app-builder 与 gallery-publish", () => {
+  it("两份 skill frontmatter 合法：有 name 与 description（系统提示靠它触发）", () => {
+    const pubMatch = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(skill);
+    expect(pubMatch, "gallery-publish/SKILL.md 缺 frontmatter").toBeDefined();
+    expect(pubMatch![1]).toMatch(/^name:\s*\S+/mu);
+    expect(pubMatch![1]).toMatch(/^description:\s*\S+/mu);
+    expect(pubMatch![1]).toMatch(/发布/u);
+    expect(pubMatch![1]).toMatch(/外部\s*API/u);
+
+    const buildMatch = /^---\r?\n([\s\S]*?)\r?\n---/u.exec(builderSkill);
+    expect(buildMatch, "gallery-app-builder/SKILL.md 缺 frontmatter").toBeDefined();
+    expect(buildMatch![1]).toMatch(/^name:\s*\S+/mu);
+    expect(buildMatch![1]).toMatch(/^description:\s*\S+/mu);
+    expect(buildMatch![1]).toMatch(/微应用/u);
+    expect(buildMatch![1]).toMatch(/panel/u);
   });
 
-  it("正文保留三条跨域硬边界（canvas 会话踩坑的实体）", () => {
+  it("gallery-app-builder 保留三条跨域硬边界、双宽响应式与新版 SDK 用法", () => {
     // ① 面板有平台放宽，别写代理
-    expect(skill).toContain("不要为面板作品写本地代理");
+    expect(builderSkill).toContain("不要为面板作品写本地代理");
     // ② 内置浏览器是「正常浏览器」语义，不放宽是刻意设计
-    expect(skill).toContain("「正常浏览器」语义");
+    expect(builderSkill).toContain("「正常浏览器」语义");
     // ③ 只有 file（离线单文件）+ 无 CORS 接口才落到本地代理这条退路
-    expect(skill).toContain("才写本地代理");
-  });
-
-  it("形态选择规则与验证口径在场（决策依据不可缺）", () => {
-    expect(skill).toContain("首选 panel");
-    // 验证口径：内置浏览器被拦 ≠ 运行时被拦
-    expect(skill).toContain("不等于");
+    expect(builderSkill).toContain("才写本地代理");
+    // 形态选择规则与验证口径在场
+    expect(builderSkill).toContain("首选 panel");
+    expect(builderSkill).toContain("不等于");
+    expect(builderSkill).toContain("受信任的本地代码");
+    // #5 微应用规范
+    expect(builderSkill).toContain("workspace.onChange");
+    expect(builderSkill).toContain("composer.insert");
+    expect(builderSkill).toContain("680px");
+    expect(builderSkill).toContain("gallery-publish");
   });
 
   it("服务型作品的后台进程事实在场（2026-11-12：进程不再占标签页）", () => {
-    // 这条事实是发布决策的一部分：启动命令必须能非交互长期运行，纯后台服务要标 runMode
     expect(skill).toContain("后台进程");
     expect(skill).toContain("运行中的服务");
     expect(skill).toContain('runMode: "background"');
     expect(skill).toContain("非交互地长期运行");
   });
 
-  it("gallery_publish 工具描述的指针与 skill 目录名一致", () => {
+  it("gallery_publish 工具描述指针同时指向 gallery-app-builder 与 gallery-publish", () => {
     expect(runtimeGallery).toContain("先读 skill gallery-publish");
+    expect(runtimeGallery).toContain("gallery-app-builder");
   });
 
   it("path / entry 的最终入口规则在场（2026-11-16 统一术语：清单只存最终入口）", () => {
@@ -95,8 +106,8 @@ describe("内置 skill gallery-publish", () => {
     expect(skill).toContain("数据分裂");
   });
 
-  it("安全边界与发布前自检清单在场（受信任本地代码 / 最终入口 / 服务所有权 / reload / 封面）", () => {
-    expect(skill).toContain("受信任的本地代码");
+  it("安全边界指向与发布前自检清单在场（最终入口 / 服务所有权 / reload / 封面）", () => {
+    expect(skill).toContain("gallery-app-builder");
     expect(skill).toContain("最终入口对");
     expect(skill).toContain("服务所有权对");
     expect(skill).toContain("页面是新代码");

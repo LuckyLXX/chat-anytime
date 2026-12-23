@@ -41,7 +41,7 @@ describe("skillPathsFor", () => {
 describe("bundled skill assets (repo contract)", () => {
   const repoRoot = resolve(__dirname, "../..");
   const skillsRoot = join(repoRoot, "resources", "skills");
-  const bundledSlugs = ["automation", "chatanytime-config", "chatanytime-skill-creator", "computer-use", "drawio", "gallery-publish", "generative-ui", "humanize-report", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
+  const bundledSlugs = ["automation", "chatanytime-config", "chatanytime-skill-creator", "computer-use", "drawio", "gallery-app-builder", "gallery-publish", "generative-ui", "humanize-report", "memory-organize", "pidesktop-theme-creator", "web-tasks"];
 
   it("ships the bundled skill dirs with their runtime assets", () => {
     // 这些路径是发行契约：electron-builder 的 extraResources 把 resources/skills
@@ -66,6 +66,7 @@ describe("bundled skill assets (repo contract)", () => {
       expect(existsSync(join(skillsRoot, "pidesktop-theme-creator", asset)), `pidesktop-theme-creator/${asset} 缺失`).toBe(true);
     }
     expect(existsSync(join(skillsRoot, "generative-ui", "assets", "tailwindcss-browser.js")), "generative-ui/assets/tailwindcss-browser.js 缺失").toBe(true);
+    expect(existsSync(join(skillsRoot, "gallery-app-builder", "references", "panel-microapp-template.html")), "gallery-app-builder/references/panel-microapp-template.html 缺失").toBe(true);
     expect(existsSync(join(skillsRoot, "drawio", "scripts", "validate_drawio.mjs")), "drawio/scripts/validate_drawio.mjs 缺失").toBe(true);
     for (const asset of [
       "scripts/check_skill.py",
@@ -129,6 +130,7 @@ describe("bundled skill assets (repo contract)", () => {
     expect(bySlug.get("computer-use")?.name).toBe("电脑控制");
     expect(bySlug.get("chatanytime-config")?.name).toBe("ChatAnyTime 配置");
     expect(bySlug.get("chatanytime-skill-creator")?.name).toBe("ChatAnyTime 技能创建器");
+    expect(bySlug.get("gallery-app-builder")?.name).toBe("作品开发");
     expect(bySlug.get("gallery-publish")?.name).toBe("作品发布");
     expect(bySlug.get("drawio")?.name).toBe("draw.io 流程图与架构图");
     expect(bySlug.get("pidesktop-theme-creator")?.name).toBe("pidesktop-theme-creator");

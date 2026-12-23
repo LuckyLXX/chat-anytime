@@ -315,6 +315,8 @@ const REQUIRED_SKILLS = [
   'computer-use/test/selfcheck.py',
   'drawio/SKILL.md',
   'drawio/scripts/validate_drawio.mjs',
+  'gallery-app-builder/SKILL.md',
+  'gallery-app-builder/references/panel-microapp-template.html',
   'gallery-publish/SKILL.md',
   'generative-ui/SKILL.md',
   'generative-ui/assets/tailwindcss-browser.js',

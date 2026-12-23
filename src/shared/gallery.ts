@@ -1448,7 +1448,7 @@ export function composeGalleryDevMessage(app: GalleryApp): string {
     republishExample.capabilities = app.capabilities;
   }
   lines.push(
-    `更新协议：继续开发前先读入口及相关代码；保持同一 kind（${app.kind}）与入口，改完验证后调用 gallery_publish(${JSON.stringify(republishExample)}) 确认回执为「更新」；面板 SDK/窗口/发布细则见内置 skill gallery-publish。`
+    `更新协议：继续开发前先读入口及相关代码；保持同一 kind（${app.kind}）与入口，改完验证后调用 gallery_publish(${JSON.stringify(republishExample)}) 确认回执为「更新」；开发与面板 SDK/停靠适配见内置 skill gallery-app-builder，发布校验见 gallery-publish。`
   );
   return lines.join("\n");
 }

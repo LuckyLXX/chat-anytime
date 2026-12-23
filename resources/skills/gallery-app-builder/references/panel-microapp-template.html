@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>项目微应用骨架模板</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+      --bg: #0f141d;
+      --card: #161d29;
+      --border: rgba(255, 255, 255, 0.12);
+      --text: #e8edf5;
+      --muted: #93a0b5;
+      --accent: #4c8dff;
+      --ok: #34d399;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f5f7fb;
+        --card: #ffffff;
+        --border: rgba(15, 23, 42, 0.12);
+        --text: #0f172a;
+        --muted: #64748b;
+        --accent: #2563eb;
+        --ok: #059669;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: var(--card);
+    }
+    .title-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+    .title-group strong { font-size: 13px; white-space: nowrap; }
+    .ws-pill {
+      max-width: 180px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .actions { display: flex; align-items: center; gap: 6px; }
+    button {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 240px minmax(0, 1fr);
+      gap: 12px;
+      padding: 12px;
+    }
+    .card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--card);
+      padding: 12px;
+      min-width: 0;
+    }
+    .status { color: var(--ok); font-size: 12px; }
+    .muted { color: var(--muted); font-size: 12px; }
+    /* 停靠在右侧预览栏的窄宽适配（380px–680px） */
+    @media (max-width: 680px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="header">
+    <div class="title-group">
+      <strong>项目微应用</strong>
+      <span class="ws-pill" id="ws-label">未连接工作区</span>
+    </div>
+    <div class="actions">
+      <button type="button" id="follow-btn">跟随工作区：开</button>
+      <button type="button" class="primary" id="send-btn">送进对话排查</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card">
+      <div><strong>摘要</strong></div>
+      <p class="muted" id="meta-text">等待宿主 SDK 推送当前工作区状态…</p>
+      <div class="status" id="toast" aria-live="polite"></div>
+    </section>
+    <section class="card">
+      <div><strong>详情区</strong></div>
+      <p class="muted">窄宽（≤680px）自动单列堆叠适配右侧停靠栏；宽屏（独立窗口或全屏）自动展开双栏。</p>
+    </section>
+  </main>
+
+  <script type="module">
+    const FOLLOW_KEY = "microapp.follow-ws.v1";
+    const wsLabel = document.getElementById("ws-label");
+    const metaText = document.getElementById("meta-text");
+    const followBtn = document.getElementById("follow-btn");
+    const sendBtn = document.getElementById("send-btn");
+    const toastEl = document.getElementById("toast");
+
+    let followWorkspace = localStorage.getItem(FOLLOW_KEY) !== "false";
+    let currentWorkspace = { path: "", name: "" };
+    let sdk = null;
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      setTimeout(() => { if (toastEl.textContent === msg) toastEl.textContent = ""; }, 2600);
+    }
+
+    function renderFollowBtn() {
+      followBtn.textContent = followWorkspace ? "跟随工作区：开" : "跟随工作区：锁定";
+    }
+
+    function applyWorkspace(ws) {
+      if (!ws?.path) return;
+      currentWorkspace = ws;
+      wsLabel.textContent = ws.name || ws.path;
+      wsLabel.title = ws.path;
+      metaText.textContent = `当前挂载工作区：${ws.path}`;
+    }
+
+    followBtn.addEventListener("click", () => {
+      followWorkspace = !followWorkspace;
+      localStorage.setItem(FOLLOW_KEY, String(followWorkspace));
+      renderFollowBtn();
+    });
+
+    sendBtn.addEventListener("click", async () => {
+      if (!sdk?.composer?.insert) {
+        showToast("当前不在 PiDesktop 面板宿主内，无法回传对话");
+        return;
+      }
+      try {
+        await sdk.composer.insert({
+          badge: "APP",
+          title: `${currentWorkspace.name || "当前项目"} · 检查上下文`,
+          summary: "来自微应用的示例诊断信息",
+          text: `工作区：${currentWorkspace.path || "(未知)"}\n请协助检查该项目的最新状态。`
+        });
+        showToast("已挂载到左侧输入框上下文胶囊");
+      } catch (err) {
+        showToast(err?.message || "发送失败（请确认已授权 session.send）");
+      }
+    });
+
+    renderFollowBtn();
+    if (location.protocol === "pidesktop-file:") {
+      try {
+        const mod = await import("./__pidesktop_sdk.js");
+        sdk = mod?.pidesktop ?? null;
+        if (sdk?.workspace?.onChange) {
+          sdk.workspace.onChange((ws) => {
+            if (followWorkspace || !currentWorkspace.path) applyWorkspace(ws);
+          });
+        }
+      } catch {
+        metaText.textContent = "未加载到宿主 SDK";
+      }
+    }
+  </script>
+</body>
+</html>
