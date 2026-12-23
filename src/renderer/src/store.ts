@@ -309,6 +309,20 @@ function mergeExecutionsPreservingIdentity(previous: RuntimeSnapshot["executions
  * 新数组引用；直接透传会让订阅它的选择器（侧栏分组、分屏校验）在流式期间每帧
  * 触发。SessionSummary 全部是原始值字段，逐项浅比较即可。
  */
+function sameSessionFork(
+  left: RuntimeSnapshot["sessions"][number]["fork"],
+  right: RuntimeSnapshot["sessions"][number]["fork"]
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return left.parentSessionId === right.parentSessionId
+    && left.parentSessionPath === right.parentSessionPath
+    && left.parentTitle === right.parentTitle
+    && left.fromTurnIndex === right.fromTurnIndex
+    && left.mode === right.mode
+    && left.forkedAt === right.forkedAt;
+}
+
 export function mergeSessionsPreservingIdentity(previous: RuntimeSnapshot["sessions"], incoming: RuntimeSnapshot["sessions"]): RuntimeSnapshot["sessions"] {
   if (previous === incoming) return previous;
   if (previous.length !== incoming.length) return incoming;
@@ -320,7 +334,8 @@ export function mergeSessionsPreservingIdentity(previous: RuntimeSnapshot["sessi
       && item.pinned === other.pinned && item.archived === other.archived && item.runStatus === other.runStatus
       // 「已完成」标记（2026-11-13）：parked 会话回合结束时只有这两个字段变化，
       // 漏比就会被早退吞掉——切走后顶部「已完成」分区不刷新。
-      && item.completedAt === other.completedAt && item.completedOutcome === other.completedOutcome;
+      && item.completedAt === other.completedAt && item.completedOutcome === other.completedOutcome
+      && sameSessionFork(item.fork, other.fork);
   });
   return equal ? previous : incoming;
 }

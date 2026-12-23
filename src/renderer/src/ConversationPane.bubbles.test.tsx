@@ -744,4 +744,101 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     expect(onFork).toHaveBeenCalledWith(message, 1, "split");
     expect(document.body.querySelector(".message-fork-menu")).toBeNull();
   });
+
+  it("母会话存在子分支与切回子分支时稳定渲染锚点胶囊和溯源条，不触发 selector 无限循环", () => {
+    const host = globalThis as unknown as { ResizeObserver?: unknown; IntersectionObserver?: unknown; window: unknown; piDesktop?: unknown };
+    host.ResizeObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} };
+    host.IntersectionObserver ??= class { observe(): void {} unobserve(): void {} disconnect(): void {} takeRecords(): unknown[] { return []; } };
+    host.window ??= host;
+    host.piDesktop = {
+      send: vi.fn().mockResolvedValue(undefined),
+      onRuntimeMessage: () => () => undefined,
+      searchWorkspaceFiles: vi.fn().mockResolvedValue({ entries: [] })
+    };
+
+    const user1: ChatMessage = { id: "u-p1", uuid: "u-p1", role: "user", timestamp: 1000, blocks: [{ type: "text", text: "母会话提问" }] };
+    const assistant1: ChatMessage = { id: "a-p1", uuid: "a-p1", role: "assistant", timestamp: 1100, streaming: false, blocks: [{ type: "text", text: "母会话回答" }] };
+    const sessions = [
+      { id: "s-parent", path: "D:/s/parent.jsonl", workspace: "D:/repo", agentId: "default", title: "母会话", modifiedAt: 1100, messageCount: 2 },
+      {
+        id: "s-child",
+        path: "D:/s/child.jsonl",
+        workspace: "D:/repo",
+        agentId: "default",
+        title: "母会话 · 第 1 轮分支",
+        modifiedAt: 1200,
+        messageCount: 2,
+        fork: {
+          parentSessionId: "s-parent",
+          parentSessionPath: "D:/s/parent.jsonl",
+          parentTitle: "母会话",
+          fromTurnIndex: 1,
+          mode: "after-assistant" as const,
+          forkedAt: 1200
+        }
+      }
+    ];
+
+    const baseSnapshot = (sessionId: string): RuntimeSnapshot => ({
+      agentId: "default",
+      agentName: "默认助手",
+      thinkingLevel: "medium",
+      busy: false,
+      status: "",
+      sessionId,
+      workspace: "D:/repo",
+      messages: [user1, assistant1],
+      executions: [],
+      queuedMessages: [],
+      backgroundProcesses: [],
+      sessions,
+      recentWorkspaces: []
+    });
+
+    act(() => {
+      useDesktopStore.setState({ snapshot: baseSnapshot("s-parent") });
+      root.render(
+        <ConversationPane
+          sessionId="s-parent"
+          onNewSession={vi.fn()}
+          onOpenArtifact={vi.fn()}
+          onOpenFile={vi.fn()}
+          onOpenDiff={vi.fn()}
+          onOpenPlanDetail={vi.fn()}
+          onOpenMemoryTopic={vi.fn()}
+          onActionError={vi.fn()}
+          onForkMessage={vi.fn()}
+          canSplitFork
+          onOpenForkParent={vi.fn()}
+          onOpenForkChild={vi.fn()}
+        />
+      );
+    });
+
+    expect(container.querySelector(".fork-anchor-pill")?.textContent).toContain("第 1 轮已分叉");
+
+    // 切到子分支：溯源条渲染且无崩溃
+    act(() => {
+      useDesktopStore.setState({ snapshot: baseSnapshot("s-child") });
+      root.render(
+        <ConversationPane
+          sessionId="s-child"
+          onNewSession={vi.fn()}
+          onOpenArtifact={vi.fn()}
+          onOpenFile={vi.fn()}
+          onOpenDiff={vi.fn()}
+          onOpenPlanDetail={vi.fn()}
+          onOpenMemoryTopic={vi.fn()}
+          onActionError={vi.fn()}
+          onForkMessage={vi.fn()}
+          canSplitFork
+          onOpenForkParent={vi.fn()}
+          onOpenForkChild={vi.fn()}
+        />
+      );
+    });
+
+    expect(container.querySelector(".fork-origin-banner")?.textContent).toContain("分支自「母会话」");
+    expect(container.querySelector(".fork-anchor-pill")).toBeNull();
+  });
 });

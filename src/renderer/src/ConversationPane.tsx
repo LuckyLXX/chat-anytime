@@ -3387,33 +3387,24 @@ export const ConversationPane = memo(function ConversationPane({
     onForkMessage({ sourceSessionId, message: target, turnIndex: turn.index + 1, delivery });
   }, [displayMessages, onForkMessage, sessionId]);
 
-  const forkChildrenByTurn = useDesktopStore((state) => {
-    if (!paneSessionId) return undefined;
-    let found = false;
-    for (const item of state.snapshot.sessions) {
-      if (item.fork?.parentSessionId === paneSessionId && item.fork.fromTurnIndex !== undefined) {
-        found = true;
-        break;
-      }
-    }
-    return found
-      ? state.snapshot.sessions.filter((item) => item.fork?.parentSessionId === paneSessionId && item.fork.fromTurnIndex !== undefined)
-      : undefined;
-  });
+  const allSessions = useDesktopStore((state) => state.snapshot.sessions);
 
   const forkChildrenMap = useMemo(() => {
-    if (!forkChildrenByTurn || forkChildrenByTurn.length === 0) return undefined;
-    const map = new Map<number, SessionSummary[]>();
-    for (const child of forkChildrenByTurn) {
-      const turnIdx = child.fork?.fromTurnIndex;
+    if (!paneSessionId) return undefined;
+    let map: Map<number, SessionSummary[]> | undefined;
+    for (const child of allSessions) {
+      if (child.fork?.parentSessionId !== paneSessionId) continue;
+      const turnIdx = child.fork.fromTurnIndex;
       if (turnIdx === undefined) continue;
+      if (!map) map = new Map<number, SessionSummary[]>();
       const list = map.get(turnIdx) ?? [];
       list.push(child);
       map.set(turnIdx, list);
     }
+    if (!map) return undefined;
     for (const list of map.values()) list.sort((a, b) => b.modifiedAt - a.modifiedAt);
     return map;
-  }, [forkChildrenByTurn]);
+  }, [allSessions, paneSessionId]);
 
   const turnIndexForMessages = useMemo(() => {
     let current = 0;
