@@ -7,7 +7,11 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { SshEventData } from "../shared/protocol.js";
 import {
+  SFTP_EDIT_MAX_BYTES,
   SshSftpTransferService,
+  applyTextEol,
+  detectBinaryBuffer,
+  detectTextEol,
   formatRemoteMode,
   formatRemoteSize,
   formatRemoteTime,
@@ -129,6 +133,17 @@ describe("ssh-sftp pure helpers", () => {
     expect(formatRemoteMode(0o644, "file")).toBe("-rw-r--r--");
     expect(formatRemoteMode(0o777, "link")).toBe("lrwxrwxrwx");
     expect(formatRemoteMode(0, "file")).toBeUndefined();
+  });
+
+  it("detects binary buffers and text EOL conventions accurately", () => {
+    expect(detectBinaryBuffer(Buffer.from("hello\nworld\t123\r\n", "utf8"))).toBe(false);
+    expect(detectBinaryBuffer(Buffer.from("中文配置=true\n", "utf8"))).toBe(false);
+    expect(detectBinaryBuffer(Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x02]))).toBe(true);
+    expect(detectTextEol("a\nb\nc\n")).toBe("lf");
+    expect(detectTextEol("a\r\nb\r\nc\r\n")).toBe("crlf");
+    expect(detectTextEol("")).toBe("lf");
+    expect(applyTextEol("a\r\nb\nc", "lf")).toBe("a\nb\nc");
+    expect(applyTextEol("a\nb\nc", "crlf")).toBe("a\r\nb\r\nc");
   });
 });
 
@@ -447,6 +462,60 @@ describe("SshSftpTransferService", () => {
     await expect(service.upload("t1", { localPath, remoteDir: "/root" })).rejects.toThrow("Permission denied");
     expect(sftp.unlinked).toEqual([]);
     expect(sftp.files.get("/root/readonly.conf")!.toString()).toBe("keep-me");
+  });
+
+  it("reads and writes remote text files with EOL preservation, binary/size guard, and conflict detection", async () => {
+    const { service, sftp } = createHarness();
+    sftp.dirs.add("/root");
+    sftp.dirs.add("/root/sub");
+    sftp.files.set("/root/app.env", Buffer.from("PORT=8080\r\nDEBUG=true\r\n", "utf8"));
+    sftp.files.set("/root/bin.dat", Buffer.from([0x00, 0x01, 0x02, 0x03]));
+
+    // 读取 CRLF 文件并归一化编辑内容，同时记录原始 eol=crlf
+    const loaded = await service.readTextFile("~/app.env");
+    expect(loaded.path).toBe("/root/app.env");
+    expect(loaded.eol).toBe("crlf");
+    expect(loaded.content).toBe("PORT=8080\nDEBUG=true\n");
+    expect(loaded.permissions).toBe("-rw-r--r--");
+
+    // 拦截二进制文件与目录
+    await expect(service.readTextFile("/root/bin.dat")).rejects.toThrow("二进制文件");
+    await expect(service.readTextFile("/root/sub")).rejects.toThrow("不能编辑文件夹");
+
+    // 拦截超过 2 MB 的大文件
+    sftp.files.set("/root/huge.log", Buffer.alloc(SFTP_EDIT_MAX_BYTES + 1, 65));
+    await expect(service.readTextFile("/root/huge.log")).rejects.toThrow("超过在线编辑上限");
+
+    // 正常保存并按指定 eol 写回
+    const saved = await service.writeTextFile("/root/app.env", "PORT=9090\nDEBUG=false\n", {
+      eol: "lf",
+      expectedMtimeMs: loaded.mtimeMs,
+      expectedSize: loaded.size
+    });
+    expect(saved.status).toBe("saved");
+    expect(sftp.files.get("/root/app.env")!.toString("utf8")).toBe("PORT=9090\nDEBUG=false\n");
+
+    // 远端被外部改写后，未 force 保存应返回 conflict；传 force: true 才覆盖
+    sftp.files.set("/root/app.env", Buffer.from("PORT=9999\nEXTERNAL=1\n", "utf8"));
+    const conflict = await service.writeTextFile("/root/app.env", "PORT=7070\n", {
+      eol: "lf",
+      expectedMtimeMs: saved.status === "saved" ? saved.mtimeMs : 0,
+      expectedSize: saved.status === "saved" ? saved.size : 0
+    });
+    expect(conflict.status).toBe("conflict");
+    expect(sftp.files.get("/root/app.env")!.toString("utf8")).toBe("PORT=9999\nEXTERNAL=1\n");
+
+    const forced = await service.writeTextFile("/root/app.env", "PORT=7070\n", {
+      eol: "lf",
+      expectedSize: 1,
+      force: true
+    });
+    expect(forced.status).toBe("saved");
+    expect(sftp.files.get("/root/app.env")!.toString("utf8")).toBe("PORT=7070\n");
+
+    // 权限不足时给出 sudo 提示
+    sftp.openError = Object.assign(new Error("Permission denied"), { code: 3 });
+    await expect(service.writeTextFile("/root/app.env", "x")).rejects.toThrow("sudo");
   });
 
   // ——— 上传流水线（2026-09-21 修复「上传每次都超时」后补的契约）———

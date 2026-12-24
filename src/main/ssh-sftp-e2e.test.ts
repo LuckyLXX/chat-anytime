@@ -262,4 +262,51 @@ describe("real ssh2 end-to-end upload", () => {
 
     server.stop();
   }, 60_000);
+
+  it("reads and writes a remote text file through a real SFTPWrapper", async () => {
+    const server = await startServer();
+    const remotePath = join(server.remoteRoot, "nginx.conf");
+    writeLocalFile(remotePath, 0);
+    const fd = openSync(remotePath, "w");
+    writeSync(fd, "server {\r\n  listen 80;\r\n}\r\n");
+    closeSync(fd);
+
+    const outcome = await new Promise<{ readContent: string; eol: string; written: string }>((resolve, reject) => {
+      const client = new Client();
+      client.on("ready", () => {
+        client.sftp((err, realSftp) => {
+          if (err) return reject(err);
+          const svc = new SshSftpTransferService({
+            sftp: realSftp as never,
+            terminalId: "e2e",
+            publish: () => {}
+          });
+          svc.readTextFile(remotePath)
+            .then(async (loaded) => {
+              const saved = await svc.writeTextFile(remotePath, "server {\n  listen 443;\n}\n", {
+                eol: "lf",
+                expectedMtimeMs: loaded.mtimeMs,
+                expectedSize: loaded.size
+              });
+              if (saved.status !== "saved") throw new Error(`unexpected status: ${saved.status}`);
+              client.end();
+              resolve({
+                readContent: loaded.content,
+                eol: loaded.eol,
+                written: readFileSync(remotePath, "utf8")
+              });
+            })
+            .catch((e: Error) => { client.end(); reject(e); });
+        });
+      });
+      client.on("error", reject);
+      client.connect({ host: "127.0.0.1", port: server.port, username: "u", password: "p" });
+    });
+
+    expect(outcome.eol).toBe("crlf");
+    expect(outcome.readContent).toBe("server {\n  listen 80;\n}\n");
+    expect(outcome.written).toBe("server {\n  listen 443;\n}\n");
+
+    server.stop();
+  }, 60_000);
 });

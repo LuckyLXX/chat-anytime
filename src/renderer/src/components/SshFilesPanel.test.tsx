@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SshEventData, SshRemoteEntry } from "../../../shared/protocol";
+import { inferEditorLanguage } from "./SshFileEditorModal";
 import { SshFilesPanel } from "./SshFilesPanel";
 
 /**
@@ -41,10 +42,30 @@ let pathsByFileName: Record<string, string>;
 /** 抛异常的取路径实现（模拟 webUtils 对非磁盘来源抛错），用于钉住 try/catch 不崩。 */
 let throwOnPathFor: boolean;
 
-const ssh = vi.fn(async (command: { type: string; path?: string }) => {
+const ssh = vi.fn(async (command: { type: string; path?: string; content?: string; force?: boolean; expectedSize?: number }) => {
   if (command.type === "sftp.list") {
     const target = command.path ?? HOME;
     return { kind: "sftp-listing", path: target, home: HOME, entries: tree[target] ?? [] };
+  }
+  if (command.type === "sftp.read-text") {
+    return {
+      kind: "sftp-text",
+      path: command.path ?? `${HOME}/notes.txt`,
+      content: "line1\nline2\n",
+      size: 12,
+      mtimeMs: 1_700_000_000_000,
+      permissions: "-rw-r--r--",
+      eol: "lf" as const
+    };
+  }
+  if (command.type === "sftp.write-text") {
+    return {
+      kind: "sftp-text-saved",
+      path: command.path ?? `${HOME}/notes.txt`,
+      size: (command.content ?? "").length,
+      mtimeMs: 1_700_000_060_000,
+      permissions: "-rw-r--r--"
+    };
   }
   return { kind: "void" };
 });
@@ -449,5 +470,96 @@ describe("SshFilesPanel 地址栏、右键菜单、导航历史与终端目录�
       filterInput.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect([...container.querySelectorAll<HTMLButtonElement>(".ssh-files-row")].map((el) => el.dataset.name)).toEqual(["notes.txt"]);
+  });
+
+  it("右键文件菜单提供「编辑」选项，弹出居中大浮窗支持编辑保存、贴靠切换与未保存确认", async () => {
+    const dockEl = document.createElement("div");
+    document.body.append(dockEl);
+    try {
+      await act(async () => {
+        root.render(
+          <SshFilesPanel
+            terminalId="t"
+            hostName="prod-web-01"
+            workspace="D:/ws"
+            editorDockContainer={dockEl}
+            onError={(message) => { errors.push(message); }}
+          />
+        );
+      });
+      await act(async () => {});
+
+      // 右键目录：不应显示「编辑」
+      act(() => {
+        row("app").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 }));
+      });
+      const dirMenuLabels = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].map((el) => el.textContent ?? "");
+      expect(dirMenuLabels.some((text) => text.startsWith("编辑"))).toBe(false);
+
+      // 右键普通文件：顶部显示「编辑」，点击后弹出居中模态编辑窗口
+      act(() => {
+        row("notes.txt").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 50 }));
+      });
+      const editItem = [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes("编辑"));
+      expect(editItem).toBeDefined();
+      await act(async () => { editItem!.click(); });
+      await act(async () => {});
+
+      expect(ssh).toHaveBeenCalledWith({ type: "sftp.read-text", terminalId: "t", path: `${HOME}/notes.txt` });
+      const modal = document.body.querySelector(".ssh-editor-window.is-modal");
+      expect(modal).not.toBeNull();
+      expect(modal!.textContent).toContain("prod-web-01");
+
+      // 修改内容后出现未保存徽标，点保存发 sftp.write-text 并刷新目录
+      const textarea = modal!.querySelector<HTMLTextAreaElement>(".ssh-editor-textarea")!;
+      expect(textarea.value).toBe("line1\nline2\n");
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      act(() => {
+        setter.call(textarea, "line1-updated\nline2\n");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      expect(modal!.querySelector(".ssh-editor-dirty")).not.toBeNull();
+
+      const saveBtn = modal!.querySelector<HTMLButtonElement>(".ssh-editor-save-btn")!;
+      await act(async () => { saveBtn.click(); });
+      expect(ssh).toHaveBeenCalledWith({
+        type: "sftp.write-text",
+        terminalId: "t",
+        path: `${HOME}/notes.txt`,
+        content: "line1-updated\nline2\n",
+        eol: "lf",
+        expectedMtimeMs: 1_700_000_000_000,
+        expectedSize: 12
+      });
+      expect(modal!.querySelector(".ssh-editor-dirty")).toBeNull();
+
+      // 一键切到「贴靠右侧」模式，编辑器挂载进 dockEl（不遮挡左侧 AI 对话）
+      const dockBtn = modal!.querySelector<HTMLButtonElement>('button[aria-label="贴靠到右侧"]')!;
+      click(dockBtn);
+      expect(dockEl.querySelector(".ssh-editor-window.is-docked")).not.toBeNull();
+      expect(document.body.querySelector(".ssh-editor-backdrop")).toBeNull();
+
+      // 有未保存改动时关闭弹出确认框
+      const dockedTextarea = dockEl.querySelector<HTMLTextAreaElement>(".ssh-editor-textarea")!;
+      act(() => {
+        setter.call(dockedTextarea, "unsaved-change");
+        dockedTextarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      click(dockEl.querySelector<HTMLButtonElement>('button[aria-label="关闭编辑器"]')!);
+      expect(dockEl.querySelector('[role="alertdialog"]')).not.toBeNull();
+      click(dockEl.querySelector<HTMLButtonElement>('[role="alertdialog"] .danger-button')!);
+      expect(dockEl.querySelector(".ssh-editor-window")).toBeNull();
+    } finally {
+      dockEl.remove();
+    }
+  });
+
+  it("按远端文件名与内容合理推断语法高亮语言", () => {
+    expect(inferEditorLanguage("/etc/nginx/conf.d/api.conf", "server {\n  listen 80;\n}")).toBe("nginx");
+    expect(inferEditorLanguage("/etc/sysctl.conf", "net.ipv4.ip_forward = 1")).toBe("ini");
+    expect(inferEditorLanguage("/app/.env.production")).toBe("properties");
+    expect(inferEditorLanguage("/app/Dockerfile.prod")).toBe("dockerfile");
+    expect(inferEditorLanguage("/app/deploy.sh")).toBe("bash");
+    expect(inferEditorLanguage("/app/docker-compose.yml")).toBe("yaml");
   });
 });

@@ -9,6 +9,7 @@ import {
   Eye,
   EyeOff,
   File as FileIcon,
+  FilePenLine,
   FilePlus,
   Folder,
   FolderOpen,
@@ -42,6 +43,7 @@ import type { SshEventData, SshRemoteEntry } from "../../../shared/protocol";
 import { useOverlayLayer } from "../lib/overlay-layers";
 import { quotePosixShellArg, resolveRemotePath } from "../lib/ssh-cwd-tracker";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { SshFileEditorModal } from "./SshFileEditorModal";
 
 /**
  * SSH 远端文件抽屉（寄生在 ssh-terminal 标签内，不是独立 tab）。
@@ -201,16 +203,20 @@ function SshFilesDialogView({ dialog, onClose }: { dialog: SshFilesDialog; onClo
 
 export function SshFilesPanel({
   terminalId,
+  hostName,
   workspace,
   initialPath,
   terminalCwd,
+  editorDockContainer,
   onTerminalInput,
   onError
 }: {
   terminalId: string;
+  hostName?: string;
   workspace?: string;
   initialPath?: string;
   terminalCwd?: SshTerminalCwdSync;
+  editorDockContainer?: HTMLElement | null;
   onTerminalInput?(data: string): void;
   onError(message: string): void;
 }): ReactNode {
@@ -233,6 +239,7 @@ export function SshFilesPanel({
   const [navState, setNavState] = useState({ canBack: false, canForward: false });
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [dialog, setDialog] = useState<SshFilesDialog | null>(null);
+  const [editingRemotePath, setEditingRemotePath] = useState<string | null>(null);
 
   // 传输 id 由渲染端生成（一次操作一个 base id，多文件在主进程拆成 base#N）。
   const transferSeqRef = useRef(0);
@@ -691,6 +698,17 @@ export function SshFilesPanel({
     const downloadableFiles = selectedEntries.filter((item) => item.kind !== "directory");
     const items: ContextMenuItem[] = [];
 
+    if (single && single.kind !== "directory") {
+      items.push({
+        label: "编辑",
+        icon: <FilePenLine size={14} />,
+        hint: "F4",
+        disabled: busy,
+        onClick: () => setEditingRemotePath(fullPath)
+      });
+      if (single.kind !== "link") items.push({ divider: true });
+    }
+
     if (single && (single.kind === "directory" || single.kind === "link")) {
       items.push({
         label: single.kind === "directory" ? "打开目录" : "尝试作为目录打开",
@@ -893,6 +911,14 @@ export function SshFilesPanel({
       if (target) {
         event.preventDefault();
         promptRename(target);
+      }
+      return;
+    }
+    if (event.key === "F4" && selected.length === 1 && !busy) {
+      const target = all.find((entry) => entry.name === selected[0]);
+      if (target && target.kind !== "directory") {
+        event.preventDefault();
+        setEditingRemotePath(joinRemote(pathRef.current, target.name));
       }
       return;
     }
@@ -1232,6 +1258,16 @@ export function SshFilesPanel({
           不 portal 时 position:fixed 会以预览面板而非视口为包含块，导致菜单偏移到面板外被裁切。 */}
       {menu && createPortal(<ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />, document.body)}
       {dialog && createPortal(<SshFilesDialogView dialog={dialog} onClose={() => setDialog(null)} />, document.body)}
+      {editingRemotePath && (
+        <SshFileEditorModal
+          terminalId={terminalId}
+          hostName={hostName}
+          remotePath={editingRemotePath}
+          dockContainer={editorDockContainer}
+          onSaved={refresh}
+          onClose={() => setEditingRemotePath(null)}
+        />
+      )}
     </div>
   );
 }

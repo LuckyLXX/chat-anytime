@@ -1,0 +1,1134 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SSH SFTP 远端文件编辑器 · 交互原型</title>
+<style>
+  :root {
+    --font-sans: "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    --radius: 10px;
+    --radius-sm: 6px;
+  }
+
+  [data-theme="dark"] {
+    --bg: #111318;
+    --surface: #171a21;
+    --surface-raised: #1e222b;
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-input: #13161c;
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+    --text: #e6e9f0;
+    --text-muted: #8c95a6;
+    --text-faint: #5e6675;
+    --accent: #5b8def;
+    --accent-soft: rgba(91, 141, 239, 0.16);
+    --accent-text: #8bb4ff;
+    --ok: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.14);
+    --warn: #f59e0b;
+    --warn-soft: rgba(245, 158, 11, 0.14);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.14);
+    --code-bg: #12151b;
+    --gutter-bg: #14171f;
+    --term-bg: #0f1217;
+    --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.07);
+    --shadow-md: 0 10px 28px rgba(0, 0, 0, 0.45);
+    --backdrop: rgba(6, 8, 12, 0.62);
+    --tok-kw: #c792ea;
+    --tok-str: #a5d6a7;
+    --tok-num: #f78c6c;
+    --tok-com: #647087;
+    --tok-key: #82aaff;
+    --tok-var: #ffcb6b;
+  }
+
+  [data-theme="light"] {
+    --bg: #f3f5f9;
+    --surface: #ffffff;
+    --surface-raised: #f8f9fc;
+    --surface-hover: rgba(15, 23, 42, 0.05);
+    --surface-input: #f8fafc;
+    --border: rgba(15, 23, 42, 0.1);
+    --border-strong: rgba(15, 23, 42, 0.18);
+    --text: #1a202c;
+    --text-muted: #5a6578;
+    --text-faint: #8b95a6;
+    --accent: #2563eb;
+    --accent-soft: rgba(37, 99, 235, 0.11);
+    --accent-text: #1d4ed8;
+    --ok: #059669;
+    --ok-soft: rgba(5, 150, 105, 0.12);
+    --warn: #b45309;
+    --warn-soft: rgba(180, 83, 9, 0.12);
+    --danger: #dc2626;
+    --danger-soft: rgba(220, 38, 38, 0.1);
+    --code-bg: #fafbfd;
+    --gutter-bg: #f3f5f9;
+    --term-bg: #151922;
+    --shadow-lg: 0 22px 58px rgba(15, 23, 42, 0.22), 0 0 0 1px rgba(15, 23, 42, 0.08);
+    --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.14);
+    --backdrop: rgba(15, 23, 42, 0.36);
+    --tok-kw: #7c3aed;
+    --tok-str: #047857;
+    --tok-num: #c2410c;
+    --tok-com: #94a3b8;
+    --tok-key: #1d4ed8;
+    --tok-var: #b45309;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font: 13px/1.5 var(--font-sans); background: var(--bg); color: var(--text); overflow: hidden; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+
+  /* 顶部原型切换栏 */
+  .proto-bar {
+    height: 44px; padding: 0 14px; display: flex; align-items: center; gap: 10px;
+    background: var(--surface); border-bottom: 1px solid var(--border); user-select: none;
+  }
+  .proto-badge {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 99px;
+    background: var(--accent-soft); color: var(--accent-text); font-weight: 600; font-size: 11.5px; white-space: nowrap;
+  }
+  .seg {
+    display: inline-flex; padding: 2px; border-radius: 8px; background: var(--surface-raised);
+    border: 1px solid var(--border); gap: 2px;
+  }
+  .seg button {
+    height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--text-muted); font-size: 12px; cursor: pointer; white-space: nowrap; transition: all .12s;
+  }
+  .seg button:hover { color: var(--text); }
+  .seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+  .proto-spacer { flex: 1; }
+  .proto-hint { font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .proto-btn {
+    height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px;
+    background: var(--surface-raised); color: var(--text); font-size: 12px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+  }
+  .proto-btn:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+
+  /* 模拟 PiDesktop 主双栏（左 AI 对话 + 右 SSH 预览栏） */
+  .app-shell {
+    height: calc(100% - 44px); display: grid; grid-template-columns: minmax(320px, 1fr) minmax(460px, 1.15fr);
+    position: relative; overflow: hidden;
+  }
+
+  /* 左侧对话面板 */
+  .chat-pane {
+    display: flex; flex-direction: column; border-right: 1px solid var(--border);
+    background: var(--bg); min-width: 0; min-height: 0;
+  }
+  .pane-head {
+    height: 38px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between;
+    border-bottom: 1px solid var(--border); background: var(--surface); font-size: 12.5px; font-weight: 600;
+  }
+  .chat-body { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: 92%; padding: 10px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.6; }
+  .msg.user { align-self: flex-end; background: var(--accent-soft); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+  .msg.ai { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }
+  .msg code { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 5px; border-radius: 4px; background: var(--surface-raised); }
+  .msg pre {
+    margin: 8px 0 0; padding: 8px 10px; border-radius: 7px; background: var(--code-bg);
+    border: 1px solid var(--border); font-family: var(--font-mono); font-size: 11.5px; overflow: auto;
+  }
+  .chat-tip {
+    margin: 0 14px 12px; padding: 9px 11px; border-radius: 8px; font-size: 12px; line-height: 1.55;
+    border: 1px dashed var(--border-strong); color: var(--text-muted); background: var(--surface);
+  }
+  .chat-tip strong { color: var(--text); }
+
+  /* 右侧预览栏（含 Tab 与 SSH 控制台） */
+  .preview-pane {
+    position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface);
+  }
+  .preview-tabs {
+    height: 38px; padding: 0 8px; display: flex; align-items: flex-end; gap: 4px;
+    border-bottom: 1px solid var(--border); background: var(--surface-raised); overflow-x: auto;
+  }
+  .preview-tab {
+    height: 31px; padding: 0 10px; border: 1px solid transparent; border-bottom: 0;
+    border-radius: 7px 7px 0 0; background: transparent; color: var(--text-muted);
+    display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; white-space: nowrap;
+  }
+  .preview-tab:hover { color: var(--text); background: var(--surface-hover); }
+  .preview-tab.active {
+    background: var(--surface); color: var(--text); border-color: var(--border);
+    position: relative; top: 1px; font-weight: 600;
+  }
+  .preview-tab .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .preview-tab .dirty-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+  .preview-tab .tab-x {
+    width: 16px; height: 16px; border: 0; border-radius: 4px; background: transparent;
+    color: var(--text-muted); cursor: pointer; display: grid; place-items: center; padding: 0;
+  }
+  .preview-tab .tab-x:hover { background: var(--surface-hover); color: var(--text); }
+
+  /* SSH 上下分屏 */
+  .ssh-pane {
+    flex: 1; display: flex; flex-direction: column; min-height: 0; position: relative;
+  }
+  .xterm-sim {
+    flex: 1 1 46%; min-height: 120px; background: var(--term-bg); color: #d8dee9;
+    padding: 12px 14px; font-family: var(--font-mono); font-size: 12px; line-height: 1.65; overflow: auto;
+  }
+  .xterm-sim .ps1-user { color: #34d399; }
+  .xterm-sim .ps1-path { color: #60a5fa; }
+  .xterm-sim .dim { color: #6b7280; }
+  .xterm-sim .err { color: #f87171; }
+  .xterm-sim .ok { color: #34d399; }
+
+  .ssh-actions-bar {
+    height: 34px; padding: 0 10px; display: flex; align-items: center; gap: 8px;
+    border-top: 1px solid var(--border); background: var(--surface);
+  }
+  .cwd-chip {
+    display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 6px;
+    background: var(--surface-raised); color: var(--text-muted); font-family: var(--font-mono); font-size: 11px; margin-right: auto;
+  }
+  .files-toggle {
+    height: 26px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--accent);
+    color: var(--accent-text); background: var(--accent-soft); font-size: 11.5px; cursor: pointer;
+  }
+
+  /* SFTP 面板 */
+  .sftp-pane {
+    flex: 1 1 54%; min-height: 180px; display: flex; flex-direction: column;
+    border-top: 1px solid var(--border); background: var(--surface);
+  }
+  .sftp-toolbar {
+    display: flex; align-items: center; gap: 6px; padding: 5px 8px;
+    border-bottom: 1px solid var(--border); background: var(--surface-raised);
+  }
+  .sftp-path {
+    flex: 1; height: 25px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--surface-input); display: flex; align-items: center; gap: 4px;
+    font-family: var(--font-mono); font-size: 11.5px; color: var(--text);
+  }
+  .sftp-action {
+    height: 25px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px;
+    background: transparent; color: var(--text-muted); font-size: 11.5px; cursor: pointer;
+  }
+  .sftp-action.primary { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); }
+  .sftp-cols, .sftp-row {
+    display: grid; grid-template-columns: 20px minmax(0, 1fr) 74px 96px 64px;
+    align-items: center; gap: 8px; padding: 0 10px;
+  }
+  .sftp-cols {
+    height: 24px; border-bottom: 1px solid var(--border); color: var(--text-muted);
+    font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em;
+  }
+  .sftp-cols .num, .sftp-row .num { text-align: right; font-family: var(--font-mono); }
+  .sftp-list { flex: 1; overflow: auto; padding: 4px 6px; }
+  .sftp-row {
+    width: 100%; height: 29px; border: 0; border-radius: 6px; background: transparent;
+    text-align: left; cursor: pointer; color: var(--text); font-size: 12.5px;
+  }
+  .sftp-row:hover { background: var(--surface-hover); }
+  .sftp-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+  .sftp-row .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sftp-row .meta { color: var(--text-muted); font-size: 11px; }
+  .sftp-row .quick-edit {
+    justify-self: end; height: 21px; padding: 0 7px; border-radius: 5px;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text-muted);
+    font-size: 11px; opacity: 0; cursor: pointer; transition: opacity .12s;
+  }
+  .sftp-row:hover .quick-edit, .sftp-row.selected .quick-edit { opacity: 1; }
+  .sftp-row .quick-edit:hover { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
+
+  /* 右键菜单 */
+  .ctx-menu {
+    position: fixed; z-index: 90; min-width: 210px; padding: 5px;
+    border-radius: 10px; border: 1px solid var(--border-strong);
+    background: var(--surface); box-shadow: var(--shadow-md); display: none;
+  }
+  .ctx-menu.open { display: block; }
+  .ctx-item {
+    width: 100%; height: 30px; padding: 0 9px; border: 0; border-radius: 6px;
+    background: transparent; display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; cursor: pointer; text-align: left; color: var(--text);
+  }
+  .ctx-item:hover:not(:disabled) { background: var(--surface-hover); }
+  .ctx-item.highlight { color: var(--accent-text); font-weight: 600; background: var(--accent-soft); }
+  .ctx-item.highlight:hover { background: color-mix(in srgb, var(--accent) 24%, transparent); }
+  .ctx-item.danger { color: var(--danger); }
+  .ctx-item:disabled { opacity: .4; cursor: default; }
+  .ctx-item .hint { margin-left: auto; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); }
+  .ctx-div { height: 1px; margin: 4px 6px; background: var(--border); }
+
+  /* 编辑器宿主（三种形态） */
+  .editor-backdrop {
+    position: fixed; inset: 44px 0 0 0; z-index: 60; background: var(--backdrop);
+    backdrop-filter: blur(3px); display: none; align-items: center; justify-content: center; padding: 24px;
+  }
+  .editor-backdrop.open { display: flex; }
+
+  .editor-window {
+    display: flex; flex-direction: column; min-height: 0; min-width: 0;
+    background: var(--surface); color: var(--text); overflow: hidden;
+  }
+  /* 形态 A：居中模态浮窗 */
+  .editor-window.mode-modal {
+    width: min(940px, 90vw); height: min(78vh, 700px);
+    border-radius: 12px; border: 1px solid var(--border-strong); box-shadow: var(--shadow-lg);
+  }
+  .editor-window.mode-modal.maximized {
+    width: calc(100vw - 24px); height: calc(100vh - 68px); border-radius: 10px;
+  }
+  /* 形态 B：贴靠 SSH 控制台内层（不挡左侧 AI 对话） */
+  .editor-dock-host {
+    position: absolute; inset: 0; z-index: 40; display: none; flex-direction: column;
+    background: var(--surface);
+  }
+  .editor-dock-host.open { display: flex; }
+  .editor-window.mode-dock, .editor-window.mode-tab {
+    width: 100%; height: 100%; border: 0; border-radius: 0; box-shadow: none;
+  }
+
+  /* 编辑器头部 */
+  .ed-head {
+    flex: 0 0 auto; padding: 8px 12px; display: flex; align-items: center; gap: 10px;
+    border-bottom: 1px solid var(--border); background: var(--surface-raised);
+  }
+  .ed-title-wrap { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+  .ed-title-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+  .ed-filename { font-size: 13.5px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ed-dirty {
+    display: none; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 99px;
+    background: var(--warn-soft); color: var(--warn); font-size: 11px; font-weight: 600;
+  }
+  .ed-dirty.show { display: inline-flex; }
+  .ed-path-line { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); min-width: 0; }
+  .ed-host-pill {
+    padding: 0 6px; border-radius: 4px; background: var(--ok-soft); color: var(--ok); font-weight: 600; flex: 0 0 auto;
+  }
+  .ed-remote-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .ed-remote-path:hover { color: var(--accent-text); text-decoration: underline; }
+
+  .ed-tools { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+  .ed-icon-btn {
+    height: 28px; min-width: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px;
+    background: transparent; color: var(--text-muted); cursor: pointer; font-size: 12px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  }
+  .ed-icon-btn:hover { color: var(--text); background: var(--surface-hover); border-color: var(--border); }
+  .ed-icon-btn.active { color: var(--accent-text); background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+  .ed-save-btn {
+    height: 28px; padding: 0 12px; border: 1px solid var(--accent); border-radius: 7px;
+    background: var(--accent); color: #fff; font-size: 12px; font-weight: 600; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .ed-save-btn:disabled { opacity: .45; cursor: default; }
+
+  /* 冲突 / 警告横幅 */
+  .ed-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px;
+  }
+  .ed-banner.show { display: flex; }
+  .ed-banner.warn { background: var(--warn-soft); color: var(--text); border-bottom-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+  .ed-banner.danger { background: var(--danger-soft); color: var(--text); border-bottom-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+  .ed-banner-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+  .ed-banner-actions button {
+    height: 24px; padding: 0 9px; border-radius: 6px; border: 1px solid var(--border-strong);
+    background: var(--surface); font-size: 11.5px; cursor: pointer;
+  }
+
+  /* 查找替换栏 */
+  .ed-find {
+    display: none; align-items: center; gap: 6px; padding: 6px 12px;
+    border-bottom: 1px solid var(--border); background: var(--surface-raised); flex-wrap: wrap;
+  }
+  .ed-find.show { display: flex; }
+  .ed-find input {
+    height: 26px; width: 185px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px;
+    background: var(--surface-input); font-family: var(--font-mono); font-size: 12px; outline: none;
+  }
+  .ed-find input:focus { border-color: var(--accent); }
+  .ed-find-count { font-size: 11px; color: var(--text-muted); font-family: var(--font-mono); min-width: 58px; }
+
+  /* 编辑器正文（行号槽 + 高亮叠加 textarea） */
+  .ed-body {
+    flex: 1; min-height: 0; display: flex; position: relative; background: var(--code-bg); overflow: hidden;
+  }
+  .ed-gutter {
+    flex: 0 0 48px; padding: 12px 8px 12px 0; text-align: right; user-select: none;
+    background: var(--gutter-bg); border-right: 1px solid var(--border);
+    color: var(--text-faint); font-family: var(--font-mono); font-size: 12.5px; line-height: 20px; overflow: hidden;
+  }
+  .ed-stage {
+    flex: 1; position: relative; min-width: 0; overflow: hidden;
+  }
+  .ed-highlight, .ed-textarea {
+    position: absolute; inset: 0; margin: 0; padding: 12px 14px; border: 0;
+    font-family: var(--font-mono); font-size: 12.5px; line-height: 20px; tab-size: 2;
+    white-space: pre; overflow: auto; word-wrap: normal;
+  }
+  .ed-stage.wrap .ed-highlight, .ed-stage.wrap .ed-textarea { white-space: pre-wrap; word-break: break-word; }
+  .ed-highlight { pointer-events: none; color: var(--text); }
+  .ed-textarea {
+    background: transparent; color: transparent; caret-color: var(--accent); resize: none; outline: none;
+  }
+  .ed-textarea::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+  .tok-kw { color: var(--tok-kw); }
+  .tok-str { color: var(--tok-str); }
+  .tok-num { color: var(--tok-num); }
+  .tok-com { color: var(--tok-com); font-style: italic; }
+  .tok-key { color: var(--tok-key); }
+  .tok-var { color: var(--tok-var); }
+
+  /* 底部状态栏 */
+  .ed-status {
+    flex: 0 0 auto; height: 28px; padding: 0 12px; display: flex; align-items: center; gap: 12px;
+    border-top: 1px solid var(--border); background: var(--surface-raised);
+    color: var(--text-muted); font-size: 11px; font-family: var(--font-mono);
+  }
+  .ed-status select, .ed-status button {
+    border: 0; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer;
+    padding: 2px 5px; border-radius: 4px;
+  }
+  .ed-status select:hover, .ed-status button:hover { background: var(--surface-hover); color: var(--text); }
+  .ed-status-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .ed-saved-pill { color: var(--ok); }
+
+  /* 轻提示 Toast 与二级确认弹窗 */
+  .toast {
+    position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 120;
+    padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-strong);
+    background: var(--surface); box-shadow: var(--shadow-md); font-size: 12.5px; display: none;
+  }
+  .toast.show { display: block; }
+  .confirm-mask {
+    position: fixed; inset: 0; z-index: 110; background: var(--backdrop);
+    display: none; align-items: center; justify-content: center;
+  }
+  .confirm-mask.show { display: flex; }
+  .confirm-box {
+    width: min(420px, 92vw); padding: 18px; border-radius: 12px;
+    background: var(--surface); border: 1px solid var(--border-strong); box-shadow: var(--shadow-lg);
+  }
+  .confirm-box h3 { margin: 0 0 6px; font-size: 14.5px; }
+  .confirm-box p { margin: 0 0 14px; font-size: 12.5px; color: var(--text-muted); line-height: 1.55; }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+  .confirm-actions button {
+    height: 30px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--surface-raised); cursor: pointer; font-size: 12px;
+  }
+  .confirm-actions .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .confirm-actions .btn-danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 45%, transparent); color: var(--danger); }
+</style>
+</head>
+<body>
+  <header class="proto-bar">
+    <span class="proto-badge">SSH 远端文件编辑器 · 交互原型</span>
+    <div class="seg" role="tablist" aria-label="编辑窗口展示形态">
+      <button type="button" class="active" data-mode="modal">方案 A：居中大浮窗（推荐）</button>
+      <button type="button" data-mode="dock">方案 B：贴靠 SSH 控制台（不挡 AI）</button>
+      <button type="button" data-mode="tab">方案 C：预览区独立标签页</button>
+    </div>
+    <span class="proto-spacer"></span>
+    <span class="proto-hint">提示：在右侧 SFTP 文件列表<strong>右键点击文件</strong> →「编辑」，或直接点悬浮按钮</span>
+    <button type="button" class="proto-btn" id="btn-sim-conflict" title="打开编辑器后点击，模拟远端文件在编辑期间被外部改写">模拟保存冲突</button>
+    <button type="button" class="proto-btn" id="btn-theme">浅色 / 深色</button>
+  </header>
+
+  <main class="app-shell">
+    <!-- 左侧：模拟 AI 对话区 -->
+    <section class="chat-pane">
+      <div class="pane-head">
+        <span>AI 对话 · prod-web-01 排障</span>
+        <span style="font-size:11px;color:var(--text-muted);font-weight:400;">用于观察是否遮挡对话</span>
+      </div>
+      <div class="chat-body">
+        <div class="msg user">帮我看下 <code>/etc/nginx/conf.d/api.conf</code> 为什么偶尔 502，是不是上游超时太短？</div>
+        <div class="msg ai">
+          建议把 <code>proxy_read_timeout</code> 从 <code>30s</code> 调整为 <code>90s</code>，并加上 <code>proxy_next_upstream error timeout;</code>：
+          <pre>proxy_connect_timeout 10s;
+proxy_read_timeout 90s;
+proxy_next_upstream error timeout http_502;</pre>
+          你可以直接在右侧 SFTP 里右键 <code>api.conf</code> 点「编辑」改完保存，然后在终端跑 <code>nginx -t &amp;&amp; nginx -s reload</code>。
+        </div>
+      </div>
+      <div class="chat-tip">
+        <strong>形态对比小贴士：</strong><br>
+        • <strong>方案 A（居中大浮窗）</strong>：视野最宽敞，长配置行不折行，右上角仍支持一键「贴靠右侧」看 AI 对话或「全屏」。<br>
+        • <strong>方案 B（贴靠控制台）</strong>：永远不遮挡左侧 AI 对话，方便边抄 AI 建议边改；需要宽屏时可点「放大成浮窗」。<br>
+        • <strong>方案 C（独立标签页）</strong>：可同时开多个远端文件 Tab，并随时切回 SSH 终端执行测试命令。
+      </div>
+    </section>
+
+    <!-- 右侧：模拟预览区（SSH 终端 + SFTP 文件面板） -->
+    <section class="preview-pane" id="preview-pane">
+      <div class="preview-tabs" id="preview-tabs">
+        <button type="button" class="preview-tab active" data-tab="ssh">
+          <span class="dot"></span>
+          <span>SSH · prod-web-01</span>
+        </button>
+      </div>
+
+      <div class="ssh-pane" id="ssh-pane">
+        <div class="xterm-sim" id="xterm-sim">
+          <div><span class="ps1-user">root@prod-web-01</span>:<span class="ps1-path">/etc/nginx/conf.d</span># ls -la</div>
+          <div class="dim">total 24</div>
+          <div>-rw-r--r-- 1 root root  742 Dec 24 17:10 api.conf</div>
+          <div>-rw-r--r-- 1 root root  398 Dec 24 16:40 .env.production</div>
+          <div>-rwxr-xr-x 1 root root  520 Dec 24 15:12 reload.sh</div>
+          <div><span class="ps1-user">root@prod-web-01</span>:<span class="ps1-path">/etc/nginx/conf.d</span># <span style="opacity:.6">█</span></div>
+        </div>
+
+        <div class="ssh-actions-bar">
+          <span class="cwd-chip">📁 /etc/nginx/conf.d</span>
+          <button type="button" class="files-toggle">收起文件</button>
+        </div>
+
+        <div class="sftp-pane">
+          <div class="sftp-toolbar">
+            <div class="sftp-path">/ / etc / nginx / <strong>conf.d</strong></div>
+            <button type="button" class="sftp-action primary" id="btn-sim-upload">上传（同名覆盖）</button>
+            <button type="button" class="sftp-action">下载</button>
+          </div>
+          <div class="sftp-cols">
+            <span></span>
+            <span>名称 ↑</span>
+            <span class="num">大小</span>
+            <span class="num">修改时间</span>
+            <span></span>
+          </div>
+          <div class="sftp-list" id="sftp-list"></div>
+        </div>
+
+        <!-- 方案 B 宿主：覆盖右侧 SSH 控制台内部 -->
+        <div class="editor-dock-host" id="dock-host"></div>
+      </div>
+
+      <!-- 方案 C 宿主：独立标签页内容区 -->
+      <div class="editor-dock-host" id="tab-host" style="top:38px;"></div>
+    </section>
+  </main>
+
+  <!-- 方案 A 宿主：居中模态浮窗 -->
+  <div class="editor-backdrop" id="modal-backdrop"></div>
+
+  <!-- 编辑器模板（动态挂入当前形态的宿主） -->
+  <template id="editor-tpl">
+    <div class="editor-window">
+      <div class="ed-head">
+        <div class="ed-title-wrap">
+          <div class="ed-title-line">
+            <span class="ed-filename" data-el="filename"></span>
+            <span class="ed-dirty" data-el="dirty">● 未保存</span>
+          </div>
+          <div class="ed-path-line">
+            <span class="ed-host-pill">prod-web-01</span>
+            <span class="ed-remote-path" data-el="path" title="点击复制远端路径"></span>
+          </div>
+        </div>
+        <div class="ed-tools">
+          <button type="button" class="ed-icon-btn" data-act="find" title="查找与替换 (Ctrl+F)">查找</button>
+          <button type="button" class="ed-icon-btn" data-act="wrap" title="切换自动换行">换行</button>
+          <button type="button" class="ed-icon-btn" data-act="reload" title="从远端重新加载">重载</button>
+          <button type="button" class="ed-icon-btn" data-act="toggle-dock" title="切换居中浮窗 / 贴靠右侧不挡对话">贴靠</button>
+          <button type="button" class="ed-icon-btn" data-act="maximize" title="最大化 / 还原">全屏</button>
+          <button type="button" class="ed-save-btn" data-act="save" title="保存到远端 (Ctrl+S)">保存</button>
+          <button type="button" class="ed-icon-btn" data-act="close" title="关闭 (Esc)">✕</button>
+        </div>
+      </div>
+
+      <div class="ed-banner warn" data-el="conflict-banner">
+        <span>⚠ 远端文件在打开后已被外部修改（mtime 变化）。继续保存将覆盖远端改动。</span>
+        <div class="ed-banner-actions">
+          <button type="button" data-act="reload-force">放弃并重载远端</button>
+          <button type="button" data-act="save-force" style="color:var(--warn);font-weight:600;">仍覆盖保存</button>
+        </div>
+      </div>
+
+      <div class="ed-find" data-el="find-bar">
+        <input type="text" data-el="find-input" placeholder="查找内容…">
+        <span class="ed-find-count" data-el="find-count">0 匹配</span>
+        <input type="text" data-el="replace-input" placeholder="替换为…">
+        <button type="button" class="proto-btn" style="height:26px;" data-act="find-next">下一个</button>
+        <button type="button" class="proto-btn" style="height:26px;" data-act="replace-all">全部替换</button>
+        <button type="button" class="ed-icon-btn" data-act="find-close">✕</button>
+      </div>
+
+      <div class="ed-body">
+        <div class="ed-gutter" data-el="gutter">1</div>
+        <div class="ed-stage" data-el="stage">
+          <pre class="ed-highlight" data-el="highlight" aria-hidden="true"></pre>
+          <textarea class="ed-textarea" data-el="textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></textarea>
+        </div>
+      </div>
+
+      <div class="ed-status">
+        <select data-el="lang" aria-label="语法高亮语言">
+          <option value="nginx">Nginx</option>
+          <option value="yaml">YAML</option>
+          <option value="bash">Shell</option>
+          <option value="properties">.env / INI</option>
+          <option value="json">JSON</option>
+          <option value="text">纯文本</option>
+        </select>
+        <span data-el="cursor">Ln 1, Col 1</span>
+        <button type="button" data-act="toggle-eol" data-el="eol" title="默认保持远端原样行尾（Linux 推荐 LF），点击可切换">LF</button>
+        <span>UTF-8</span>
+        <span data-el="perm">-rw-r--r--</span>
+        <span data-el="size">0 B</span>
+        <div class="ed-status-right">
+          <span class="ed-saved-pill" data-el="saved-msg"></span>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <!-- SFTP 右键菜单 -->
+  <div class="ctx-menu" id="ctx-menu" role="menu"></div>
+
+  <!-- 未保存确认弹窗 -->
+  <div class="confirm-mask" id="confirm-mask">
+    <div class="confirm-box" role="alertdialog">
+      <h3>文件有未保存的更改</h3>
+      <p id="confirm-desc">关闭前是否将修改保存回远端服务器？</p>
+      <div class="confirm-actions">
+        <button type="button" id="cf-cancel">继续编辑</button>
+        <button type="button" class="btn-danger" id="cf-discard">放弃更改</button>
+        <button type="button" class="btn-primary" id="cf-save">保存并关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+const FILES = [
+  {
+    name: "snippets", kind: "dir", size: "-", perm: "drwxr-xr-x", mtime: "12-24 14:00"
+  },
+  {
+    name: "api.conf", kind: "file", lang: "nginx", perm: "-rw-r--r--", mtime: "12-24 17:10", eol: "LF",
+    content: `# API 反向代理配置\nupstream backend_pool {\n  server 10.0.12.8:8080 weight=3;\n  server 10.0.12.9:8080 weight=2;\n  keepalive 32;\n}\n\nserver {\n  listen 443 ssl http2;\n  server_name api.example.com;\n\n  location /v1/ {\n    proxy_pass http://backend_pool;\n    proxy_connect_timeout 10s;\n    proxy_read_timeout 30s;\n    proxy_set_header Host $host;\n    proxy_set_header X-Real-IP $remote_addr;\n  }\n}\n`
+  },
+  {
+    name: ".env.production", kind: "file", lang: "properties", perm: "-rw-------", mtime: "12-24 16:40", eol: "LF",
+    content: `# 生产环境变量（仅 root 可读写 0600）\nNODE_ENV=production\nPORT=8080\nLOG_LEVEL=info\nREDIS_URL=redis://10.0.12.20:6379/0\nRATE_LIMIT_RPM=600\nENABLE_METRICS=true\n`
+  },
+  {
+    name: "docker-compose.yml", kind: "file", lang: "yaml", perm: "-rw-r--r--", mtime: "12-24 15:52", eol: "LF",
+    content: `services:\n  gateway:\n    image: nginx:1.27-alpine\n    restart: unless-stopped\n    ports:\n      - "80:80"\n      - "443:443"\n    volumes:\n      - ./conf.d:/etc/nginx/conf.d:ro\n    healthcheck:\n      test: ["CMD", "nginx", "-t"]\n      interval: 30s\n      retries: 3\n`
+  },
+  {
+    name: "reload.sh", kind: "file", lang: "bash", perm: "-rwxr-xr-x", mtime: "12-24 15:12", eol: "LF",
+    content: `#!/usr/bin/env bash\nset -euo pipefail\n\necho "[1/2] 校验 Nginx 配置..."\nnginx -t\n\necho "[2/2] 平滑重载配置..."\nnginx -s reload\necho "完成！"\n`
+  },
+  {
+    name: "access.log", kind: "file", oversize: "18.4 MB", perm: "-rw-r-----", mtime: "12-24 17:22", size: "18.4 MB"
+  },
+  {
+    name: "backup-20261224.tar.gz", kind: "file", binary: true, perm: "-rw-r--r--", mtime: "12-24 03:00", size: "4.2 MB"
+  }
+];
+
+let mode = "modal"; // modal | dock | tab
+let selectedName = "api.conf";
+let activeFile = null;
+let openTabFiles = []; // 方案 C 支持多文件标签
+let editorState = new Map(); // name -> { draft, saved, eol, lang, conflict, wrap, maximized, savedAt }
+
+const sftpList = document.getElementById("sftp-list");
+const ctxMenu = document.getElementById("ctx-menu");
+const modalBackdrop = document.getElementById("modal-backdrop");
+const dockHost = document.getElementById("dock-host");
+const tabHost = document.getElementById("tab-host");
+const previewTabs = document.getElementById("preview-tabs");
+const toastEl = document.getElementById("toast");
+const confirmMask = document.getElementById("confirm-mask");
+let toastTimer;
+
+function toast(msg) {
+  toastEl.textContent = msg;
+  toastEl.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => toastEl.classList.remove("show"), 2600);
+}
+
+function formatBytes(n) {
+  if (n < 1024) return n + " B";
+  return (n / 1024).toFixed(1) + " KB";
+}
+
+function getFileState(file) {
+  if (!editorState.has(file.name)) {
+    editorState.set(file.name, {
+      draft: file.content,
+      saved: file.content,
+      eol: file.eol || "LF",
+      lang: file.lang || "text",
+      conflict: false,
+      wrap: false,
+      maximized: false,
+      savedAt: ""
+    });
+  }
+  return editorState.get(file.name);
+}
+
+function renderSftpList() {
+  sftpList.innerHTML = "";
+  FILES.forEach((f) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "sftp-row" + (selectedName === f.name ? " selected" : "");
+    const sizeText = f.size || formatBytes(new Blob([f.content || ""]).size);
+    const icon = f.kind === "dir" ? "📁" : (f.binary ? "📦" : "📄");
+    row.innerHTML = `
+      <span>${icon}</span>
+      <span class="name">${f.name}</span>
+      <span class="num meta">${sizeText}</span>
+      <span class="num meta">${f.mtime}</span>
+      ${f.kind === "file" ? `<span class="quick-edit" data-qedit="1">编辑</span>` : `<span></span>`}
+    `;
+    row.addEventListener("click", (e) => {
+      selectedName = f.name;
+      renderSftpList();
+      if (e.target.dataset.qedit) openEditor(f);
+    });
+    row.addEventListener("dblclick", () => {
+      if (f.kind === "file") openEditor(f);
+      else toast("进入目录：/etc/nginx/conf.d/" + f.name);
+    });
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      selectedName = f.name;
+      renderSftpList();
+      showContextMenu(f, e.clientX, e.clientY);
+    });
+    sftpList.appendChild(row);
+  });
+}
+
+function showContextMenu(file, x, y) {
+  const items = [];
+  if (file.kind === "dir") {
+    items.push({ label: "打开目录", onClick: () => toast("进入目录 " + file.name) });
+    items.push({ label: "在终端中进入此目录", onClick: () => toast("终端执行：cd /etc/nginx/conf.d/" + file.name) });
+    items.push({ label: "上传文件到此目录…", onClick: () => toast("上传文件（同名自动覆盖）") });
+  } else {
+    items.push({
+      label: "✎ 编辑",
+      hint: "F4",
+      highlight: true,
+      onClick: () => openEditor(file)
+    });
+    items.push({ divider: true });
+    items.push({ label: "下载到工作区", onClick: () => toast("开始下载 " + file.name) });
+    items.push({ label: "发送路径到终端", onClick: () => toast("已发送 '/etc/nginx/conf.d/" + file.name + "' 到终端") });
+  }
+  items.push({ label: "复制远端路径", onClick: () => toast("已复制 /etc/nginx/conf.d/" + file.name) });
+  items.push({ divider: true });
+  items.push({ label: "重命名", hint: "F2", onClick: () => toast("重命名 " + file.name) });
+  items.push({ label: "删除", hint: "Del", danger: true, onClick: () => toast("删除确认：" + file.name) });
+
+  ctxMenu.innerHTML = "";
+  items.forEach((it) => {
+    if (it.divider) {
+      const d = document.createElement("div");
+      d.className = "ctx-div";
+      ctxMenu.appendChild(d);
+      return;
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "ctx-item" + (it.highlight ? " highlight" : "") + (it.danger ? " danger" : "");
+    btn.innerHTML = `<span>${it.label}</span>${it.hint ? `<span class="hint">${it.hint}</span>` : ""}`;
+    btn.onclick = () => { hideContextMenu(); it.onClick(); };
+    ctxMenu.appendChild(btn);
+  });
+  ctxMenu.classList.add("open");
+  const rect = ctxMenu.getBoundingClientRect();
+  ctxMenu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + "px";
+  ctxMenu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + "px";
+}
+
+function hideContextMenu() { ctxMenu.classList.remove("open"); }
+window.addEventListener("click", hideContextMenu);
+
+function escHtml(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function highlightCode(text, lang) {
+  const safe = escHtml(text);
+  if (lang === "text") return safe + "\n";
+  return safe.split("\n").map((line) => {
+    if (/^\s*#/.test(line)) return `<span class="tok-com">${line}</span>`;
+    let out = line;
+    out = out.replace(/(".*?"|'.*?')/g, '<span class="tok-str">$1</span>');
+    out = out.replace(/(\$[A-Za-z_]\w*)/g, '<span class="tok-var">$1</span>');
+    if (lang === "nginx") {
+      out = out.replace(/^(\s*)(upstream|server|location|listen|server_name|proxy_pass|proxy_connect_timeout|proxy_read_timeout|proxy_set_header|proxy_next_upstream|keepalive)\b/, '$1<span class="tok-kw">$2</span>');
+    } else if (lang === "yaml") {
+      out = out.replace(/^(\s*)([\w.-]+)(:)/, '$1<span class="tok-key">$2</span>$3');
+    } else if (lang === "properties") {
+      out = out.replace(/^([A-Z0-9_]+)(=)/, '<span class="tok-key">$1</span>$2');
+    } else if (lang === "bash") {
+      out = out.replace(/\b(set|echo|if|then|fi|for|do|done|export)\b/g, '<span class="tok-kw">$1</span>');
+    }
+    out = out.replace(/\b(\d+[smhd]?)\b/g, '<span class="tok-num">$1</span>');
+    return out;
+  }).join("\n") + "\n";
+}
+
+function openEditor(file) {
+  if (file.binary) {
+    toast("⛔ 检测到二进制文件（" + file.name + "），已拦截文本编辑以避免写坏文件；请使用下载。");
+    return;
+  }
+  if (file.oversize) {
+    toast("⚠ 文件体积超过 2 MB（" + file.oversize + "），建议下载到本地或在终端使用 tail / less 查看。");
+    return;
+  }
+  activeFile = file;
+  if (!openTabFiles.some((f) => f.name === file.name)) openTabFiles.push(file);
+  renderTabs();
+  mountEditor();
+}
+
+function renderTabs() {
+  previewTabs.innerHTML = "";
+  const sshTab = document.createElement("button");
+  sshTab.type = "button";
+  const sshActive = mode !== "tab" || !activeFile;
+  sshTab.className = "preview-tab" + (sshActive ? " active" : "");
+  sshTab.innerHTML = `<span class="dot"></span><span>SSH · prod-web-01</span>`;
+  sshTab.onclick = () => {
+    if (mode === "tab") {
+      tabHost.classList.remove("open");
+      activeFile = null;
+      renderTabs();
+    }
+  };
+  previewTabs.appendChild(sshTab);
+
+  if (mode === "tab") {
+    openTabFiles.forEach((f) => {
+      const st = getFileState(f);
+      const dirty = st.draft !== st.saved;
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "preview-tab" + (activeFile?.name === f.name ? " active" : "");
+      tab.innerHTML = `${dirty ? '<span class="dirty-dot"></span>' : '<span>📄</span>'}<span>${f.name}</span><span class="tab-x" data-close="${f.name}">✕</span>`;
+      tab.onclick = (e) => {
+        if (e.target.dataset.close) {
+          requestCloseEditor(f);
+          return;
+        }
+        activeFile = f;
+        renderTabs();
+        mountEditor();
+      };
+      previewTabs.appendChild(tab);
+    });
+  }
+}
+
+function clearAllHosts() {
+  modalBackdrop.classList.remove("open");
+  modalBackdrop.innerHTML = "";
+  dockHost.classList.remove("open");
+  dockHost.innerHTML = "";
+  tabHost.classList.remove("open");
+  tabHost.innerHTML = "";
+}
+
+function mountEditor() {
+  clearAllHosts();
+  if (!activeFile) return;
+
+  const file = activeFile;
+  const st = getFileState(file);
+  const frag = document.getElementById("editor-tpl").content.cloneNode(true);
+  const win = frag.querySelector(".editor-window");
+  win.classList.add(mode === "modal" ? "mode-modal" : mode === "dock" ? "mode-dock" : "mode-tab");
+  if (mode === "modal" && st.maximized) win.classList.add("maximized");
+
+  const $ = (name) => win.querySelector(`[data-el="${name}"]`);
+  const $act = (name) => win.querySelector(`[data-act="${name}"]`);
+
+  $("filename").textContent = file.name;
+  $("path").textContent = "/etc/nginx/conf.d/" + file.name;
+  $("perm").textContent = file.perm;
+  $("lang").value = st.lang;
+  $("eol").textContent = st.eol;
+
+  const textarea = $("textarea");
+  const highlight = $("highlight");
+  const gutter = $("gutter");
+  const stage = $("stage");
+  const dirtyBadge = $("dirty");
+  const saveBtn = $act("save");
+  const conflictBanner = $("conflict-banner");
+  const findBar = $("find-bar");
+  const findInput = $("find-input");
+  const replaceInput = $("replace-input");
+  const findCount = $("find-count");
+
+  textarea.value = st.draft;
+  if (st.wrap) { stage.classList.add("wrap"); $act("wrap").classList.add("active"); }
+  if (st.conflict) conflictBanner.classList.add("show");
+
+  // 根据模式调整切换按钮文案
+  const toggleDockBtn = $act("toggle-dock");
+  const maxBtn = $act("maximize");
+  if (mode === "modal") {
+    toggleDockBtn.textContent = "贴靠右侧";
+    toggleDockBtn.title = "切到右侧控制台内嵌模式，不遮挡左侧 AI 对话";
+    maxBtn.style.display = "";
+    maxBtn.textContent = st.maximized ? "还原" : "全屏";
+  } else if (mode === "dock") {
+    toggleDockBtn.textContent = "弹出大窗";
+    toggleDockBtn.title = "弹出为居中宽屏浮窗";
+    maxBtn.style.display = "none";
+  } else {
+    toggleDockBtn.textContent = "弹出大窗";
+    maxBtn.style.display = "none";
+  }
+
+  function syncView() {
+    st.draft = textarea.value;
+    highlight.innerHTML = highlightCode(st.draft, st.lang);
+    const lines = st.draft.split("\n").length;
+    gutter.textContent = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
+    const dirty = st.draft !== st.saved;
+    dirtyBadge.classList.toggle("show", dirty);
+    saveBtn.disabled = !dirty && !st.conflict;
+    $("size").textContent = formatBytes(new Blob([st.draft]).size);
+    $("saved-msg").textContent = st.savedAt ? `✓ 已写回远端 · ${st.savedAt}` : "";
+    renderTabs();
+  }
+
+  function syncCursor() {
+    const before = textarea.value.slice(0, textarea.selectionStart);
+    const parts = before.split("\n");
+    const ln = parts.length;
+    const col = parts[parts.length - 1].length + 1;
+    const sel = textarea.selectionEnd - textarea.selectionStart;
+    $("cursor").textContent = `Ln ${ln}, Col ${col}` + (sel > 0 ? ` (${sel} 选中)` : "");
+  }
+
+  textarea.addEventListener("input", () => { syncView(); syncCursor(); updateFindCount(); });
+  textarea.addEventListener("click", syncCursor);
+  textarea.addEventListener("keyup", syncCursor);
+  textarea.addEventListener("scroll", () => {
+    highlight.scrollTop = textarea.scrollTop;
+    highlight.scrollLeft = textarea.scrollLeft;
+    gutter.scrollTop = textarea.scrollTop;
+  });
+
+  // Tab 缩进 / Shift+Tab 反缩进 / Ctrl+S / Ctrl+F / Esc
+  textarea.addEventListener("keydown", (e) => {
+    if (e.key === "Tab") {
+      e.preventDefault();
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      if (!e.shiftKey) {
+        textarea.setRangeText("  ", start, end, "end");
+      } else if (start >= 2 && textarea.value.slice(start - 2, start) === "  ") {
+        textarea.setRangeText("", start - 2, start, "end");
+      }
+      syncView(); syncCursor();
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      doSave(false);
+    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      findBar.classList.add("show");
+      findInput.focus();
+      findInput.select();
+    } else if (e.key === "Escape") {
+      if (findBar.classList.contains("show")) {
+        findBar.classList.remove("show");
+        textarea.focus();
+      } else {
+        requestCloseEditor(file);
+      }
+    }
+  });
+
+  function doSave(force) {
+    if (st.conflict && !force) {
+      conflictBanner.classList.add("show");
+      toast("⚠ 远端文件已变化，请在顶部横幅选择「仍覆盖保存」或「重载」");
+      return;
+    }
+    st.saved = st.draft;
+    st.conflict = false;
+    conflictBanner.classList.remove("show");
+    const now = new Date();
+    st.savedAt = now.toTimeString().slice(0, 8);
+    file.content = st.saved;
+    syncView();
+    renderSftpList();
+    // 顺便在终端写一条浅灰提示，模拟真实体验
+    toast(`✓ 已保存 /etc/nginx/conf.d/${file.name}（保留 ${file.perm} 与 ${st.eol} 行尾）`);
+  }
+
+  function updateFindCount() {
+    const q = findInput.value;
+    if (!q) { findCount.textContent = "0 匹配"; return; }
+    const m = textarea.value.split(q).length - 1;
+    findCount.textContent = m + " 匹配";
+  }
+
+  findInput.addEventListener("input", updateFindCount);
+  $act("find").onclick = () => {
+    const open = findBar.classList.toggle("show");
+    if (open) { findInput.focus(); findInput.select(); }
+  };
+  $act("find-close").onclick = () => { findBar.classList.remove("show"); textarea.focus(); };
+  $act("find-next").onclick = () => {
+    const q = findInput.value;
+    if (!q) return;
+    const from = textarea.selectionEnd;
+    let idx = textarea.value.indexOf(q, from);
+    if (idx < 0) idx = textarea.value.indexOf(q, 0);
+    if (idx >= 0) {
+      textarea.focus();
+      textarea.setSelectionRange(idx, idx + q.length);
+      syncCursor();
+    }
+  };
+  $act("replace-all").onclick = () => {
+    const q = findInput.value;
+    if (!q) return;
+    const count = textarea.value.split(q).length - 1;
+    if (!count) return;
+    textarea.value = textarea.value.split(q).join(replaceInput.value);
+    syncView();
+    updateFindCount();
+    toast(`已替换 ${count} 处`);
+  };
+
+  $act("wrap").onclick = () => {
+    st.wrap = !st.wrap;
+    stage.classList.toggle("wrap", st.wrap);
+    $act("wrap").classList.toggle("active", st.wrap);
+  };
+  $act("reload").onclick = () => {
+    textarea.value = st.saved;
+    st.conflict = false;
+    conflictBanner.classList.remove("show");
+    syncView();
+    toast("已从远端重新拉取最新版本");
+  };
+  $act("reload-force").onclick = $act("reload").onclick;
+  $act("save").onclick = () => doSave(false);
+  $act("save-force").onclick = () => doSave(true);
+  $act("close").onclick = () => requestCloseEditor(file);
+  $act("maximize").onclick = () => {
+    st.maximized = !st.maximized;
+    win.classList.toggle("maximized", st.maximized);
+    maxBtn.textContent = st.maximized ? "还原" : "全屏";
+  };
+  $act("toggle-dock").onclick = () => {
+    setMode(mode === "modal" ? "dock" : "modal");
+  };
+  $act("toggle-eol").onclick = () => {
+    st.eol = st.eol === "LF" ? "CRLF" : "LF";
+    $("eol").textContent = st.eol;
+    toast("已切换行尾为 " + st.eol + "（保存时按此格式写回）");
+  };
+  $("lang").onchange = (e) => {
+    st.lang = e.target.value;
+    syncView();
+  };
+  $("path").onclick = () => toast("已复制远端路径：/etc/nginx/conf.d/" + file.name);
+
+  if (mode === "modal") {
+    modalBackdrop.appendChild(win);
+    modalBackdrop.classList.add("open");
+    modalBackdrop.onclick = (e) => { if (e.target === modalBackdrop) requestCloseEditor(file); };
+  } else if (mode === "dock") {
+    dockHost.appendChild(win);
+    dockHost.classList.add("open");
+  } else {
+    tabHost.appendChild(win);
+    tabHost.classList.add("open");
+  }
+
+  syncView();
+  syncCursor();
+  setTimeout(() => textarea.focus(), 10);
+}
+
+function requestCloseEditor(file) {
+  const st = getFileState(file);
+  if (st.draft === st.saved) {
+    forceClose(file);
+    return;
+  }
+  document.getElementById("confirm-desc").textContent = `「${file.name}」有尚未写回服务器的更改，关闭前要保存吗？`;
+  confirmMask.classList.add("show");
+  document.getElementById("cf-cancel").onclick = () => confirmMask.classList.remove("show");
+  document.getElementById("cf-discard").onclick = () => {
+    st.draft = st.saved;
+    confirmMask.classList.remove("show");
+    forceClose(file);
+  };
+  document.getElementById("cf-save").onclick = () => {
+    st.saved = st.draft;
+    st.conflict = false;
+    file.content = st.saved;
+    confirmMask.classList.remove("show");
+    forceClose(file);
+    toast(`✓ 已保存 ${file.name} 并关闭`);
+  };
+}
+
+function forceClose(file) {
+  openTabFiles = openTabFiles.filter((f) => f.name !== file.name);
+  if (activeFile?.name === file.name) {
+    activeFile = mode === "tab" ? (openTabFiles[openTabFiles.length - 1] || null) : null;
+  }
+  if (activeFile) mountEditor();
+  else clearAllHosts();
+  renderTabs();
+}
+
+function setMode(next) {
+  mode = next;
+  document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.mode === next));
+  renderTabs();
+  if (activeFile) mountEditor();
+  else clearAllHosts();
+}
+
+document.querySelectorAll(".seg button").forEach((b) => {
+  b.addEventListener("click", () => setMode(b.dataset.mode));
+});
+
+document.getElementById("btn-theme").onclick = () => {
+  const html = document.documentElement;
+  html.dataset.theme = html.dataset.theme === "dark" ? "light" : "dark";
+};
+
+document.getElementById("btn-sim-conflict").onclick = () => {
+  if (!activeFile) openEditor(FILES[1]);
+  const st = getFileState(activeFile);
+  st.conflict = true;
+  mountEditor();
+  toast("已模拟：远端文件在编辑期间被他人修改");
+};
+
+document.getElementById("btn-sim-upload").onclick = () => {
+  toast("✓ 已覆盖上传 api.conf（同名文件默认直接覆盖，不再生成 api-1.conf）");
+};
+
+renderSftpList();
+// 首次进入自动打开 api.conf，方便一眼看到编辑窗口；关闭后可右键列表重新打开
+openEditor(FILES[1]);
+</script>
+</body>
+</html>

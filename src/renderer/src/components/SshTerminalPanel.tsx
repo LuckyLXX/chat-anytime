@@ -79,8 +79,13 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
   const [splitPct, setSplitPct] = useState<number>(() => readSplitPct());
   const [dragging, setDragging] = useState(false);
   const [resettingFingerprint, setResettingFingerprint] = useState(false);
+  const [paneElement, setPaneElement] = useState<HTMLDivElement | null>(null);
   const apiRef = useRef<XtermApi | undefined>(undefined);
   const paneRef = useRef<HTMLDivElement | undefined>(undefined);
+  const setPaneNode = useCallback((element: HTMLDivElement | null): void => {
+    paneRef.current = element ?? undefined;
+    setPaneElement((prev) => (prev === element ? prev : element));
+  }, []);
   const draggingRef = useRef(false);
   const splitPctRef = useRef(splitPct);
   const cwdTrackerRef = useRef(createSshCwdTracker());
@@ -257,7 +262,11 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
   const fingerprintMismatch = state.status === "closed" && Boolean(state.error?.includes("指纹与已记录的不一致"));
 
   return (
-    <div className="terminal-pane ssh-terminal-pane" data-pane="terminal" ref={(element) => { paneRef.current = element ?? undefined; }}>
+    <div
+      className="terminal-pane ssh-terminal-pane"
+      data-pane="terminal"
+      ref={setPaneNode}
+    >
       <XtermView key={terminalId} onReady={handleReady} onInput={handleInput} onResize={handleResize} focus highlightPrompt canPaste={state.status === "connected"} />
       {/* 操作条：固定在终端下方，抽屉开关就在这里（所以永远不会被抽屉盖住）。 */}
       {state.status === "connected" && (
@@ -311,9 +320,11 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
         <div className="ssh-files-drawer" style={{ flexBasis: `${splitPct}%` }}>
           <SshFilesPanel
             terminalId={terminalId}
+            hostName={hostName}
             workspace={workspace}
             initialPath={drawerInitialPath}
             terminalCwd={terminalCwd}
+            editorDockContainer={paneElement}
             onTerminalInput={handleInput}
             onError={setActionError}
           />

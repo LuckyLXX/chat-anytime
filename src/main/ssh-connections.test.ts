@@ -236,14 +236,28 @@ class FakeSftp implements SshSftpLike {
     return Readable.from([bytes]) as never;
   }
 
-  // 上传流水线的三原语：本文件的用例只跑下载，这里给出“能跑但用不到”的最简实现。
-  open(path: string, _flags: string, callback: (error: Error | undefined, handle: Buffer | undefined) => void): void {
+  private readonly handlePaths = new Map<number, string>();
+  private nextHandle = 1;
+
+  open(path: string, flags: string, callback: (error: Error | undefined, handle: Buffer | undefined) => void): void {
     this.openCalls.push(path);
-    this.files.set(path, Buffer.alloc(0));
-    callback(undefined, Buffer.alloc(4));
+    if (flags.includes("w")) this.files.set(path, Buffer.alloc(0));
+    const id = this.nextHandle++;
+    this.handlePaths.set(id, path);
+    const handle = Buffer.allocUnsafe(4);
+    handle.writeUInt32BE(id, 0);
+    callback(undefined, handle);
   }
 
-  write(_handle: Buffer, _buffer: Buffer, _offset: number, _length: number, _position: number, callback: (error: Error | undefined) => void): void {
+  write(handle: Buffer, buffer: Buffer, offset: number, length: number, position: number, callback: (error: Error | undefined) => void): void {
+    const path = this.handlePaths.get(handle.readUInt32BE(0));
+    if (path) {
+      const existing = this.files.get(path) ?? Buffer.alloc(0);
+      const next = Buffer.alloc(Math.max(existing.length, position + length));
+      existing.copy(next);
+      buffer.copy(next, position, offset, offset + length);
+      this.files.set(path, next);
+    }
     callback(undefined);
   }
 
@@ -1395,6 +1409,42 @@ describe("ssh-connections SFTP command dispatch", () => {
 
     await harness.manager.handleAsync({ type: "sftp.delete", terminalId: "t1", paths: ["/root/readme.txt"] });
     expect(channel.unlinkCalls).toEqual(["/root/readme.txt"]);
+  });
+
+  it("dispatches sftp.read-text and sftp.write-text including conflict detection", async () => {
+    const harness = await connected();
+    const channel = harness.clients[0]!.sftpChannel!;
+    channel.files.set("/root/nginx.conf", Buffer.from("server {\n  listen 80;\n}\n", "utf8"));
+
+    const loaded = await harness.manager.handleAsync({ type: "sftp.read-text", terminalId: "t1", path: "/root/nginx.conf" });
+    expect(loaded).toMatchObject({
+      kind: "sftp-text",
+      path: "/root/nginx.conf",
+      content: "server {\n  listen 80;\n}\n",
+      eol: "lf"
+    });
+
+    const saved = await harness.manager.handleAsync({
+      type: "sftp.write-text",
+      terminalId: "t1",
+      path: "/root/nginx.conf",
+      content: "server {\n  listen 443;\n}\n",
+      eol: "lf",
+      expectedMtimeMs: loaded && loaded.kind === "sftp-text" ? loaded.mtimeMs : 0,
+      expectedSize: loaded && loaded.kind === "sftp-text" ? loaded.size : 0
+    });
+    expect(saved).toMatchObject({ kind: "sftp-text-saved", path: "/root/nginx.conf" });
+    expect(channel.files.get("/root/nginx.conf")!.toString("utf8")).toBe("server {\n  listen 443;\n}\n");
+
+    channel.files.set("/root/nginx.conf", Buffer.from("external-change", "utf8"));
+    const conflict = await harness.manager.handleAsync({
+      type: "sftp.write-text",
+      terminalId: "t1",
+      path: "/root/nginx.conf",
+      content: "mine",
+      expectedSize: saved && saved.kind === "sftp-text-saved" ? saved.size : 0
+    });
+    expect(conflict).toMatchObject({ kind: "sftp-text-conflict", path: "/root/nginx.conf", remoteSize: 15 });
   });
 });
 

@@ -3329,6 +3329,68 @@ html[data-ui-motion="off"] .resource-split-page .resource-switch input, html[dat
 /* 错误提示做成 flex 同级项而非浮层：避免盖住文件面板的操作（它是可以消失的提示条）。 */
 .ssh-files-error { flex: 0 0 auto; display: flex; align-items: flex-start; gap: 8px; margin: 0 10px 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--danger, #dc2626); background: var(--danger-soft, color-mix(in srgb, #dc2626 14%, transparent)); color: var(--text); font-size: 12px; line-height: 1.5; }
 .ssh-files-error span { flex: 1 1 auto; }
+
+/* —— SSH SFTP 远端文本编辑器（居中大浮窗，支持一键贴靠右侧 SSH 控制台 / 最大化）—— */
+.ssh-editor-backdrop { z-index: 62; padding: 20px; }
+.ssh-editor-dock-host { position: absolute; inset: 0; z-index: 12; display: flex; flex-direction: column; min-height: 0; background: var(--surface); }
+.ssh-editor-window { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--surface); color: var(--text); overflow: hidden; }
+.ssh-editor-window.is-modal { width: min(940px, 90vw); height: min(78vh, 720px); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow-lg, 0 24px 60px rgba(0, 0, 0, .42)); }
+.ssh-editor-window.is-modal.is-maximized { width: calc(100vw - 28px); height: calc(100vh - 28px); border-radius: 10px; }
+.ssh-editor-window.is-docked { width: 100%; height: 100%; border: 0; border-radius: 0; }
+.ssh-editor-head { flex: 0 0 auto; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--surface-raised, var(--surface)); }
+.ssh-editor-title-wrap { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ssh-editor-title-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.ssh-editor-file-icon { flex: 0 0 auto; color: var(--accent); }
+.ssh-editor-filename { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-editor-dirty { flex: 0 0 auto; padding: 1px 7px; border-radius: 99px; background: color-mix(in srgb, var(--warning, #d97706) 16%, transparent); color: var(--warning, #d97706); font-size: 11px; font-weight: 600; }
+.ssh-editor-path-line { display: flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--mono-font, monospace); font-size: 11px; color: var(--text-muted); }
+.ssh-editor-host-pill { flex: 0 0 auto; padding: 0 6px; border-radius: 4px; background: color-mix(in srgb, var(--success-text, #16a34a) 15%, transparent); color: var(--success-text, #16a34a); font-weight: 600; }
+.ssh-editor-path-btn { display: inline-flex; align-items: center; gap: 5px; min-width: 0; padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; }
+.ssh-editor-path-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssh-editor-path-btn svg { flex: 0 0 auto; opacity: .65; }
+.ssh-editor-path-btn:hover { color: var(--accent-text, var(--accent)); background: var(--surface-button-hover); }
+.ssh-editor-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 5px; }
+.ssh-editor-toolbtn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 28px; height: 28px; padding: 0 6px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11.5px; cursor: pointer; }
+.ssh-editor-toolbtn:hover:not(:disabled) { color: var(--text); border-color: var(--border); background: var(--surface-button-hover); }
+.ssh-editor-toolbtn.active { color: var(--accent-text, var(--accent)); border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.ssh-editor-toolbtn:disabled { opacity: .4; cursor: default; }
+.ssh-editor-save-btn { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 11px; font-size: 12px; }
+.ssh-editor-banner { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.ssh-editor-banner.warn { background: color-mix(in srgb, var(--warning, #d97706) 14%, var(--surface)); }
+.ssh-editor-banner.danger { background: color-mix(in srgb, var(--danger, #dc2626) 12%, var(--surface)); }
+.ssh-editor-banner-text { display: flex; align-items: center; gap: 7px; min-width: 0; line-height: 1.45; }
+.ssh-editor-banner-text svg { flex: 0 0 auto; }
+.ssh-editor-banner.warn .ssh-editor-banner-text svg { color: var(--warning, #d97706); }
+.ssh-editor-banner.danger .ssh-editor-banner-text svg { color: var(--danger, #dc2626); }
+.ssh-editor-banner-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.ssh-editor-banner-actions button { height: 26px; padding: 0 10px; font-size: 11.5px; }
+.ssh-editor-find { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface-raised, var(--surface)); }
+.ssh-editor-find-input { width: 170px; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-input, var(--surface)); color: var(--text); font-family: var(--mono-font, monospace); font-size: 12px; outline: none; }
+.ssh-editor-find-input:focus { border-color: var(--accent); }
+.ssh-editor-case-btn { height: 26px; min-width: 26px; font-family: var(--mono-font, monospace); font-size: 11px; font-weight: 600; }
+.ssh-editor-find-count { min-width: 52px; font-family: var(--mono-font, monospace); font-size: 11px; color: var(--text-muted); }
+.ssh-editor-find-btn { display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; font-size: 11.5px; }
+.ssh-editor-body { flex: 1 1 auto; min-height: 0; display: flex; position: relative; background: var(--code-surface, var(--surface)); overflow: hidden; }
+.ssh-editor-state { flex: 1 1 auto; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 28px; color: var(--text-muted); text-align: center; font-size: 13px; }
+.ssh-editor-state.error svg { color: var(--warning, #d97706); }
+.ssh-editor-state strong { color: var(--text); font-size: 14px; }
+.ssh-editor-state p { max-width: 48ch; margin: 0; font-size: 12.5px; line-height: 1.6; }
+.ssh-editor-state-actions { display: flex; gap: 8px; margin-top: 4px; }
+.ssh-editor-gutter { flex: 0 0 48px; padding: 12px 9px 12px 0; border-right: 1px solid var(--border); background: color-mix(in srgb, var(--code-surface, var(--surface)) 86%, var(--surface)); color: var(--text-muted); opacity: .6; font-family: var(--mono-font, monospace); font-size: 12.5px; line-height: 20px; text-align: right; white-space: pre; user-select: none; overflow: hidden; }
+.ssh-editor-stage { flex: 1 1 auto; min-width: 0; position: relative; overflow: hidden; }
+.ssh-editor-highlight, .ssh-editor-textarea { position: absolute; inset: 0; margin: 0; padding: 12px 14px; border: 0; font-family: var(--mono-font, monospace); font-size: 12.5px; line-height: 20px; tab-size: 2; white-space: pre; overflow: auto; word-wrap: normal; }
+.ssh-editor-stage.wrap .ssh-editor-highlight, .ssh-editor-stage.wrap .ssh-editor-textarea { white-space: pre-wrap; word-break: break-word; }
+.ssh-editor-highlight { pointer-events: none; background: transparent; color: var(--code-text, var(--text)); border-radius: 0; }
+.ssh-editor-textarea { background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--accent); resize: none; outline: none; }
+.ssh-editor-textarea::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+.ssh-editor-status { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; height: 28px; padding: 0 12px; border-top: 1px solid var(--border); background: var(--surface-raised, var(--surface)); color: var(--text-muted); font-family: var(--mono-font, monospace); font-size: 11px; }
+.ssh-editor-lang-select, .ssh-editor-eol-btn { border: 0; border-radius: 4px; padding: 2px 5px; background: transparent; color: var(--text-muted); font: inherit; cursor: pointer; outline: none; }
+.ssh-editor-lang-select:hover:not(:disabled), .ssh-editor-eol-btn:hover:not(:disabled) { color: var(--text); background: var(--surface-button-hover); }
+.ssh-editor-lang-select option { background: var(--surface); color: var(--text); }
+.ssh-editor-status-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.ssh-editor-saved-pill { display: inline-flex; align-items: center; gap: 4px; color: var(--success-text, #16a34a); }
+.ssh-editor-confirm-mask { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; padding: 20px; background: var(--overlay); }
+.ssh-editor-confirm-box { width: min(420px, 100%); }
 .ssh-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .ssh-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; }
 .ssh-insecure-warning { display: flex; gap: 8px; align-items: flex-start; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--warning-border, #d97706); background: var(--warning-bg, color-mix(in srgb, #d97706 12%, transparent)); font-size: 12px; line-height: 1.55; }

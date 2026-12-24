@@ -70,6 +70,8 @@ const STALL_VERIFY_TIMEOUT_MS = 15_000;
 const SFTP_META_TIMEOUT_MS = 30_000;
 /** 下载收尾等待远端 CLOSE 确认的超时上限：防止远端静默丢失 CLOSE 回复把 active 锁死。 */
 const SFTP_CLOSE_TIMEOUT_MS = 15_000;
+/** 在线文本编辑体积上限（2 MB）：防止误开大日志卡死渲染进程或耗尽内存。 */
+export const SFTP_EDIT_MAX_BYTES = 2 * 1024 * 1024;
 
 /** 空闲预算收敛：下限 1 秒（单测要能跑到），上限 SFTP_MAX_TIMEOUT_MS。 */
 function resolveIdleTimeout(timeoutMs?: number): number {
@@ -318,6 +320,57 @@ export function safeRemoteName(raw: string): string {
   return sanitizeDownloadName(basename(raw.replace(/\\/gu, "/")));
 }
 
+/**
+ * 粗筛二进制文件（扫描前 8KB）：含 NUL 字节或控制字符占比异常高即判定为二进制，
+ * 避免在线文本编辑器打开压缩包/可执行文件/图片并在保存时损坏原文件。
+ */
+export function detectBinaryBuffer(buffer: Buffer): boolean {
+  const sampleLen = Math.min(buffer.byteLength, 8192);
+  if (sampleLen === 0) return false;
+  let suspicious = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const byte = buffer[i]!;
+    if (byte === 0) return true;
+    // 允许常见空白控制符：\t(9) \n(10) \v(11) \f(12) \r(13) 以及 ESC(27)
+    if (byte < 32 && byte !== 9 && byte !== 10 && byte !== 11 && byte !== 12 && byte !== 13 && byte !== 27) {
+      suspicious += 1;
+    }
+  }
+  return suspicious / sampleLen > 0.1;
+}
+
+/** 识别文本原有行尾格式：CRLF 数量多于裸 LF 时判为 crlf，其余一律 lf（Linux 默认）。 */
+export function detectTextEol(text: string): "lf" | "crlf" {
+  let crlf = 0;
+  let lfOnly = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      if (i > 0 && text.charCodeAt(i - 1) === 13) crlf += 1;
+      else lfOnly += 1;
+    }
+  }
+  return crlf > 0 && crlf >= lfOnly ? "crlf" : "lf";
+}
+
+/** 按指定行尾格式规整文本（编辑态内部统一使用 `\n`，写回前按选定行尾还原）。 */
+export function applyTextEol(text: string, eol: "lf" | "crlf"): string {
+  const normalized = text.replace(/\r\n?/gu, "\n");
+  return eol === "crlf" ? normalized.replace(/\n/gu, "\r\n") : normalized;
+}
+
+export interface SftpReadTextOutcome {
+  path: string;
+  content: string;
+  size: number;
+  mtimeMs: number;
+  permissions?: string;
+  eol: "lf" | "crlf";
+}
+
+export type SftpWriteTextOutcome =
+  | { status: "saved"; path: string; size: number; mtimeMs: number; permissions?: string }
+  | { status: "conflict"; path: string; remoteSize: number; remoteMtimeMs: number };
+
 // ——— 传输服务 ———
 
 export interface SftpUploadRequest {
@@ -471,6 +524,80 @@ export class SshSftpTransferService {
     for (const target of targets) {
       await this.removeEntry(target, 0);
     }
+  }
+
+  /** 读取远端文本文件（在线编辑用）：带体积上限、二进制拦截与行尾格式检测。 */
+  async readTextFile(remotePath: string): Promise<SftpReadTextOutcome> {
+    this.assertUsable();
+    const home = await this.home();
+    const target = normalizeRemotePath(remotePath, home);
+    if (target === "/") throw new Error("不能编辑根目录 `/`");
+    const stats = await this.remoteStats(target, true);
+    if (!stats) throw new Error(`远端文件不存在或无法访问：${target}`);
+    if (stats.isDirectory()) throw new Error(`不能编辑文件夹：${target}`);
+    if (stats.size > SFTP_EDIT_MAX_BYTES) {
+      throw new Error(`文件过大（${formatRemoteSize(stats.size, "file")}），超过在线编辑上限（2 MB），请下载到本地或在终端中查看`);
+    }
+    const buffer = await this.readRemoteBytes(target, SFTP_EDIT_MAX_BYTES);
+    if (detectBinaryBuffer(buffer)) {
+      throw new Error("检测到二进制文件，已阻止文本编辑以避免损坏文件，请改为下载到本地");
+    }
+    const rawText = buffer.toString("utf8");
+    const eol = detectTextEol(rawText);
+    const content = rawText.replace(/\r\n/gu, "\n");
+    const permissions = formatRemoteMode(stats.mode, remoteEntryKind(stats));
+    const mtimeMs = Number.isFinite(stats.mtime) && stats.mtime > 0 ? stats.mtime * 1000 : 0;
+    return {
+      path: target,
+      content,
+      size: buffer.byteLength,
+      mtimeMs,
+      ...(permissions ? { permissions } : {}),
+      eol
+    };
+  }
+
+  /**
+   * 原位写回远端文本文件（保留 Linux 原权限位与符号链接指向）。
+   * 若提供 expectedMtimeMs / expectedSize 且未 force，写前先核对远端元信息，发现外部改动时返回 conflict。
+   */
+  async writeTextFile(
+    remotePath: string,
+    content: string,
+    options: { eol?: "lf" | "crlf"; expectedMtimeMs?: number; expectedSize?: number; force?: boolean } = {}
+  ): Promise<SftpWriteTextOutcome> {
+    this.assertUsable();
+    const home = await this.home();
+    const target = normalizeRemotePath(remotePath, home);
+    if (target === "/") throw new Error("不允许写入根目录 `/`");
+    const finalText = options.eol ? applyTextEol(content, options.eol) : content;
+    const payload = Buffer.from(finalText, "utf8");
+    if (payload.byteLength > SFTP_EDIT_MAX_BYTES) {
+      throw new Error(`保存内容过大（${formatRemoteSize(payload.byteLength, "file")}），超过在线编辑上限（2 MB）`);
+    }
+    const current = await this.remoteStats(target, true);
+    if (current?.isDirectory()) {
+      throw new Error(`远端目标是文件夹，无法写入：${target}`);
+    }
+    if (!options.force && current && (options.expectedMtimeMs !== undefined || options.expectedSize !== undefined)) {
+      const remoteMtimeMs = Number.isFinite(current.mtime) && current.mtime > 0 ? current.mtime * 1000 : 0;
+      const mtimeChanged = options.expectedMtimeMs !== undefined && remoteMtimeMs !== options.expectedMtimeMs;
+      const sizeChanged = options.expectedSize !== undefined && current.size !== options.expectedSize;
+      if (mtimeChanged || sizeChanged) {
+        return { status: "conflict", path: target, remoteSize: current.size, remoteMtimeMs };
+      }
+    }
+    await this.writeRemoteBytes(target, payload);
+    const after = await this.remoteStats(target, true);
+    const permissions = after ? formatRemoteMode(after.mode, remoteEntryKind(after)) : undefined;
+    const mtimeMs = after && Number.isFinite(after.mtime) && after.mtime > 0 ? after.mtime * 1000 : Date.now();
+    return {
+      status: "saved",
+      path: target,
+      size: after ? after.size : payload.byteLength,
+      mtimeMs,
+      ...(permissions ? { permissions } : {})
+    };
   }
 
   /**
@@ -694,6 +821,133 @@ export class SshSftpTransferService {
 
   private async remoteExists(remotePath: string): Promise<boolean> {
     return (await this.remoteStats(remotePath, false)) !== undefined;
+  }
+
+  /** 读取远端小文件到内存缓冲（在线编辑专用，带体积上限与超时保护）。 */
+  private async readRemoteBytes(target: string, maxBytes: number): Promise<Buffer> {
+    const sftpRead = this.sftp.read;
+    if (typeof sftpRead === "function") {
+      const handle = await this.runMetaOp<Buffer>(`打开远端文件超时：${target}`, (done) => {
+        this.sftp.open(target, "r", (error, opened) => {
+          if (error || !opened) done(new Error(error ? describeSftpError(error, `读取远端文件失败：${target}`) : `无法打开远端文件：${target}`));
+          else done(undefined, opened);
+        });
+      });
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      try {
+        while (true) {
+          const buf = Buffer.allocUnsafe(DOWNLOAD_CHUNK_BYTES);
+          const bytesRead = await this.runMetaOp<number>(`读取远端文件超时：${target}`, (done) => {
+            sftpRead.call(this.sftp, handle, buf, 0, buf.length, offset, (error, readCount) => {
+              if (error) done(new Error(describeSftpError(error, `读取远端文件失败：${target}`)));
+              else done(undefined, readCount ?? 0);
+            });
+          });
+          if (bytesRead <= 0) break;
+          offset += bytesRead;
+          if (offset > maxBytes) {
+            throw new Error(`文件过大，超过在线编辑上限（${formatRemoteSize(maxBytes, "file")}），请下载到本地或在终端中查看`);
+          }
+          chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+        }
+      } finally {
+        try {
+          await this.runMetaOp(`关闭远端文件句柄超时：${target}`, (done) => {
+            this.sftp.close(handle, () => done(undefined));
+          });
+        } catch {
+          // 关闭失败不掩盖读取结果或原始错误
+        }
+      }
+      return Buffer.concat(chunks, offset);
+    }
+
+    return new Promise<Buffer>((resolveBytes, rejectBytes) => {
+      let settled = false;
+      const chunks: Buffer[] = [];
+      let total = 0;
+      let stream: NodeJS.ReadableStream;
+      const finish = (error: Error | undefined, value?: Buffer): void => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) {
+          try { (stream as { destroy?: () => void })?.destroy?.(); } catch { /* 幂等 */ }
+          rejectBytes(error);
+        } else {
+          resolveBytes(value!);
+        }
+      };
+      const timer = setTimeout(() => {
+        finish(new Error(`读取远端文件超时：${target}（${Math.round(this.metaTimeoutMs / 1000)} 秒未响应）`));
+      }, this.metaTimeoutMs);
+      timer.unref?.();
+      try {
+        stream = this.sftp.createReadStream(target);
+      } catch (error) {
+        finish(error instanceof Error ? new Error(describeSftpError(error, `读取远端文件失败：${target}`)) : new Error(String(error)));
+        return;
+      }
+      stream.on("data", (chunk: Buffer | string) => {
+        if (settled) return;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+        total += buf.byteLength;
+        if (total > maxBytes) {
+          finish(new Error(`文件过大，超过在线编辑上限（${formatRemoteSize(maxBytes, "file")}），请下载到本地或在终端中查看`));
+          return;
+        }
+        chunks.push(buf);
+      });
+      stream.on("error", (error: Error) => {
+        finish(new Error(describeSftpError(error, `读取远端文件失败：${target}`)));
+      });
+      stream.on("end", () => {
+        finish(undefined, Buffer.concat(chunks, total));
+      });
+    });
+  }
+
+  /** 原位覆盖写入远端小文件（在线编辑保存专用，使用 OPEN("w") 保留原权限位与软链接指向）。 */
+  private async writeRemoteBytes(target: string, payload: Buffer): Promise<void> {
+    const formatWriteError = (error: Error, prefix: string): Error => {
+      const code = (error as { code?: unknown }).code;
+      const base = describeSftpError(error, prefix);
+      if (code === 3 || /permission denied/iu.test(error.message)) {
+        return new Error(`${base}（权限不足，可在终端使用 sudo 编辑）`);
+      }
+      return new Error(base);
+    };
+    const handle = await this.runMetaOp<Buffer>(`打开远端文件写入超时：${target}`, (done) => {
+      this.sftp.open(target, "w", (error, opened) => {
+        if (error || !opened) done(error ? formatWriteError(error, `保存远端文件失败：${target}`) : new Error(`无法写入远端文件：${target}`));
+        else done(undefined, opened);
+      });
+    });
+    let closed = false;
+    try {
+      for (let offset = 0; offset < payload.byteLength; offset += UPLOAD_CHUNK_BYTES) {
+        const length = Math.min(UPLOAD_CHUNK_BYTES, payload.byteLength - offset);
+        await this.runMetaOp(`写入远端文件超时：${target}`, (done) => {
+          this.sftp.write(handle, payload, offset, length, offset, (error) => {
+            if (error) done(formatWriteError(error, `保存远端文件失败：${target}`));
+            else done(undefined);
+          });
+        });
+      }
+      await this.runMetaOp(`关闭远端文件句柄超时：${target}`, (done) => {
+        this.sftp.close(handle, (error) => {
+          closed = true;
+          if (error) done(formatWriteError(error, `保存远端文件收尾失败：${target}`));
+          else done(undefined);
+        });
+      });
+    } catch (error) {
+      if (!closed) {
+        try { this.sftp.close(handle, () => {}); } catch { /* 幂等 */ }
+      }
+      throw error;
+    }
   }
 
   private async removeEntry(target: string, depth: number): Promise<void> {

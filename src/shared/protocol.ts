@@ -2173,6 +2173,19 @@ export type SshCommand =
   | { type: "sftp.rename"; terminalId: string; from: string; to: string }
   /** 删除远端文件或目录（目录递归删除，符号链接仅移除链接本身；禁止删除根目录 `/`）。 */
   | { type: "sftp.delete"; terminalId: string; paths: string[] }
+  /** 读取远端文本文件内容（在线编辑用；带体积上限与二进制检测）。 */
+  | { type: "sftp.read-text"; terminalId: string; path: string }
+  /** 原位写回远端文本文件（在线编辑保存用；支持保存前冲突检测与强制覆盖）。 */
+  | {
+      type: "sftp.write-text";
+      terminalId: string;
+      path: string;
+      content: string;
+      eol?: "lf" | "crlf";
+      expectedMtimeMs?: number;
+      expectedSize?: number;
+      force?: boolean;
+    }
   // ——— 后台排障（triage）———
   // 与交互终端完全隔离：主进程另开**临时非 PTY exec 通道**（复用同一主机库凭据、
   // 连接参数与已知指纹；缺凭据/未信任指纹一律 fail closed，绝不 reveal 终端标签）。
@@ -2198,6 +2211,12 @@ export type SshCommandResult =
   | { kind: "connect" }
   /** 远端目录列表（sftp.list 的同步返回；传输进度走 transfer 事件）。 */
   | { kind: "sftp-listing"; path: string; /** 远端 home（面包屑「主目录」用）；解析失败时缺省。 */ home?: string; entries: SshRemoteEntry[] }
+  /** 远端文本文件读取结果（sftp.read-text）。 */
+  | { kind: "sftp-text"; path: string; content: string; size: number; mtimeMs: number; permissions?: string; eol: "lf" | "crlf" }
+  /** 远端文本文件保存结果（sftp.write-text 成功）。 */
+  | { kind: "sftp-text-saved"; path: string; size: number; mtimeMs: number; permissions?: string }
+  /** 远端文本文件保存冲突（打开后远端被外部修改，等待用户决定覆盖或重载）。 */
+  | { kind: "sftp-text-conflict"; path: string; remoteSize: number; remoteMtimeMs: number }
   // ——— 后台排障（triage）———
   | SshTriageCommandResult
   // ——— 批量执行（ssh.batch.*）———

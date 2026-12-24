@@ -1676,6 +1676,30 @@ export class SshConnectionManager {
       return { kind: "void" };
     }
 
+    if (command.type === "sftp.read-text") {
+      const result = await service.readTextFile(command.path);
+      return { kind: "sftp-text", ...result };
+    }
+
+    if (command.type === "sftp.write-text") {
+      const result = await service.writeTextFile(command.path, command.content, {
+        ...(command.eol ? { eol: command.eol } : {}),
+        ...(command.expectedMtimeMs !== undefined ? { expectedMtimeMs: command.expectedMtimeMs } : {}),
+        ...(command.expectedSize !== undefined ? { expectedSize: command.expectedSize } : {}),
+        ...(command.force ? { force: true } : {})
+      });
+      if (result.status === "conflict") {
+        return { kind: "sftp-text-conflict", path: result.path, remoteSize: result.remoteSize, remoteMtimeMs: result.remoteMtimeMs };
+      }
+      return {
+        kind: "sftp-text-saved",
+        path: result.path,
+        size: result.size,
+        mtimeMs: result.mtimeMs,
+        ...(result.permissions ? { permissions: result.permissions } : {})
+      };
+    }
+
     if (command.type === "sftp.upload") {
       const failures: string[] = [];
       try {

@@ -2553,6 +2553,16 @@ function isSshCommand(value: unknown): value is SshCommand {
       return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && typeof command.from === "string" && command.from.trim() !== "" && typeof command.to === "string" && command.to.trim() !== "";
     case "sftp.delete":
       return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && Array.isArray(command.paths) && command.paths.length > 0 && command.paths.every((item) => typeof item === "string" && item.trim() !== "");
+    case "sftp.read-text":
+      return typeof command.terminalId === "string" && command.terminalId.trim() !== "" && typeof command.path === "string" && command.path.trim() !== "";
+    case "sftp.write-text":
+      return typeof command.terminalId === "string" && command.terminalId.trim() !== ""
+        && typeof command.path === "string" && command.path.trim() !== ""
+        && typeof command.content === "string"
+        && (command.eol === undefined || command.eol === "lf" || command.eol === "crlf")
+        && (command.expectedMtimeMs === undefined || (typeof command.expectedMtimeMs === "number" && Number.isFinite(command.expectedMtimeMs)))
+        && (command.expectedSize === undefined || (typeof command.expectedSize === "number" && Number.isFinite(command.expectedSize)))
+        && (command.force === undefined || typeof command.force === "boolean");
     // —— 后台排障（triage）：只校验形状，检查项参数与主机身份由主进程进一步把关。 ——
     case "triage.start":
       return Array.isArray(command.hostIds) && command.hostIds.length > 0 && command.hostIds.every((id) => typeof id === "string" && id.trim() !== "")
