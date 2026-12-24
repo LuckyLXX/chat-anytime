@@ -1,6 +1,6 @@
-/* ChatAnyTime（CA）产品说明文档内容库（v3.8.0，共 5 大板块 · 21 篇完整指南） */
+/* ChatAnyTime（CA）产品说明文档内容库（v3.8.1，共 5 大板块 · 21 篇完整指南） */
 window.CHATANYTIME_DOCS = {
-  version: "3.8.0",
+  version: "3.8.1",
   groups: [
     {
       id: "start",
@@ -38,7 +38,7 @@ window.CHATANYTIME_DOCS = {
       keywords: ["概览", "介绍", "架构", "主界面", "导览", "产品说明", "CA", "新特性", "时间机器", "今日驾驶舱", "批注篮", "可停靠微应用"],
       html: `
         <section class="hero-banner">
-          <span class="hero-eyebrow">ChatAnyTime（CA）桌面 AI 工作台 · v3.8.0 官方使用手册</span>
+          <span class="hero-eyebrow">ChatAnyTime（CA）桌面 AI 工作台 · v3.8.1 官方使用手册</span>
           <h1 class="hero-title">把大模型、本地工程、扩展工具与作品交付放进同一张工作台</h1>
           <p class="hero-desc">
             ChatAnyTime（简称 <strong>CA</strong>）是基于 Pi Agent 运行时的全功能桌面 AI 工作台。你可以在本地安全地连接任意模型服务商、定制专属 Agent 角色、用<strong>会话时间机器</strong>探索分支方案、借<strong>右侧批注篮</strong>精准驱动修改、在<strong>全源决策收件箱与今日驾驶舱</strong>统筹工作与日历待办，并把 AI 产出的成果作为<strong>可停靠项目微应用</strong>沉淀到作品墙与三大扩展市场。
@@ -90,7 +90,7 @@ window.CHATANYTIME_DOCS = {
           <div class="ui-mockup-bar">
             <span class="ui-mockup-dots"><i></i><i></i><i></i></span>
             <span>顶栏：工程 / 总控模式直切 · 工作区切换 · 作品下拉 · 分屏 · 浏览器 · 设置（Ctrl+,）</span>
-            <span>v3.8.0</span>
+            <span>v3.8.1</span>
           </div>
           <div class="ui-mockup-grid">
             <div class="ui-zone">
