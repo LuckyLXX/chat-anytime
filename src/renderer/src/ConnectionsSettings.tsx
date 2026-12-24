@@ -1,5 +1,6 @@
 import { ArrowLeft, ChevronRight, MessageSquare, Radio, Smartphone, Webhook } from "lucide-react";
 import type { ReactNode } from "react";
+import { WEBHOOK_DEFAULT_PORT } from "../../shared/webhook";
 import { ImChannelSettings } from "./ImChannelSettings";
 import { RemoteMobileSettings } from "./RemoteMobileSettings";
 import { WebhookSettings } from "./WebhookSettings";
@@ -107,7 +108,7 @@ export function ConnectionsSettings({ detail, onSelectDetail }: ConnectionsSetti
       tone: webhookTone,
       statusLabel: webhookStatusLabel,
       metrics: [
-        `端口：${webhookConfig?.port ?? 8787}`,
+        `端口：${webhookConfig?.port ?? WEBHOOK_DEFAULT_PORT}`,
         `启用规则：${webhookActiveRules}`
       ]
     },

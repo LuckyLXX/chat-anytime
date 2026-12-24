@@ -2412,10 +2412,15 @@ async function reopenAutomationSessionById(
   return liveSessions.get(targetSessionId);
 }
 
+/** 判断候选 live 会话是否属于「用户可见的个人总控主线」（排除隐藏的 Webhook 静默分诊会话，防止回报/审批串台）。 */
+function isPersonalMainCandidate(candidate: SessionRuntimeRecord | undefined): candidate is SessionRuntimeRecord {
+  return Boolean(candidate?.personalMode && !webhookTriageSessionIds.has(candidate.session.sessionId));
+}
+
 /** 将占位 `"personal-main"` 解析为当前存活个人主线会话的真实 sessionId，确保权限确认弹窗能准确浮出到总控视图。 */
 function resolveLivePersonalReplyTarget(fallback?: AutomationReplyTarget): AutomationReplyTarget {
-  const livePersonal = (activeRuntime?.personalMode ? activeRuntime : undefined)
-    ?? [...liveSessions.values()].find((candidate) => candidate.personalMode);
+  const livePersonal = (isPersonalMainCandidate(activeRuntime) ? activeRuntime : undefined)
+    ?? [...liveSessions.values()].find((candidate) => isPersonalMainCandidate(candidate));
   if (!livePersonal) {
     return fallback ?? { sessionId: "personal-main", source: "personal" };
   }
@@ -3970,9 +3975,9 @@ async function ensurePersonalMainSession(options: {
   const savedPath = !options.fresh && settings?.personal?.mainSessionPath ? resolve(settings.personal.mainSessionPath) : undefined;
 
   if (!options.fresh) {
-    // 1) 命中 live 主线会话：直接复用并叠加 IM 标记（桌面与外部 Bot 真共享同一实例）。
+    // 1) 命中 live 主线会话：直接复用并叠加 IM 标记（桌面与外部 Bot 真共享同一实例；排除隐藏的 Webhook 静默分诊会话）。
     const live = [...liveSessions.values()].find((candidate) => {
-      if (!candidate.personalMode || candidate.agent.id !== personalAgent.id) return false;
+      if (!isPersonalMainCandidate(candidate) || candidate.agent.id !== personalAgent.id) return false;
       if (!savedPath) return true;
       const file = candidate.session.sessionManager.getSessionFile();
       return !file || resolve(file).toLowerCase() === savedPath.toLowerCase();
@@ -4440,14 +4445,75 @@ async function deliverPersonalTaskCallback(
 
 const webhookTriageSessionIds = new Set<string>();
 let webhookTriageSessionId: string | undefined;
+let webhookTriageTurnCount = 0;
+const WEBHOOK_TRIAGE_MAX_TURNS = 10;
+const WEBHOOK_PENDING_QUEUE_LIMIT = 50;
+const WEBHOOK_TRANSIENT_MAX_RETRIES = 3;
+const WEBHOOK_RETRY_DELAY_MS = 1_500;
+
+interface PendingWebhookDispatch {
+  rule: WebhookRule;
+  event: WebhookNormalizedEvent;
+  deliveryIds: string[];
+  prompt: string;
+  silentTriage: boolean;
+  summary: string;
+  retries: number;
+  queuedNotified?: boolean;
+}
+
+const pendingWebhookDispatches: PendingWebhookDispatch[] = [];
+let webhookDispatchPumping = false;
+let webhookRetryTimer: ReturnType<typeof setTimeout> | undefined;
+
+function reportWebhookOutcome(deliveryIds: readonly string[], status: "accepted" | "filtered" | "error", reason?: string): void {
+  if (deliveryIds.length === 0) return;
+  post({
+    type: "webhook.delivery.outcome",
+    deliveryIds: [...deliveryIds],
+    status,
+    ...(reason ? { reason } : {})
+  });
+}
+
+function isPersonalSessionBusyForWebhook(record: SessionRuntimeRecord): boolean {
+  return runActive(record) || record.session.isCompacting;
+}
+
+function isTransientWebhookPromptError(error: unknown): boolean {
+  const msg = errorText(error);
+  return /already processing|compaction is in progress/iu.test(msg);
+}
+
+function scheduleWebhookDispatchRetry(): void {
+  if (webhookRetryTimer || runtimeShuttingDown) return;
+  webhookRetryTimer = setTimeout(() => {
+    webhookRetryTimer = undefined;
+    if (pendingWebhookDispatches.length > 0) {
+      void pumpPendingWebhookDispatches();
+    }
+  }, WEBHOOK_RETRY_DELAY_MS);
+  webhookRetryTimer.unref?.();
+}
 
 async function ensurePersonalWebhookTriageSession(): Promise<SessionRuntimeRecord> {
   if (!modelRuntime) throw new Error("模型运行时尚未初始化");
   const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
   if (webhookTriageSessionId) {
     const existing = liveSessions.get(webhookTriageSessionId);
-    if (existing && existing.agent.id === personalAgent.id) return existing;
-    webhookTriageSessionId = undefined;
+    if (existing && existing.agent.id === personalAgent.id) {
+      // 静默分诊会话定期按回合数轮换（空闲时新建），防止上下文无限膨胀反复触发自动压缩
+      if (webhookTriageTurnCount >= WEBHOOK_TRIAGE_MAX_TURNS && !isPersonalSessionBusyForWebhook(existing)) {
+        disposeRecord(existing, { cacheForReopen: false });
+        webhookTriageSessionId = undefined;
+        webhookTriageTurnCount = 0;
+      } else {
+        return existing;
+      }
+    } else {
+      webhookTriageSessionId = undefined;
+      webhookTriageTurnCount = 0;
+    }
   }
   const home = personalHomeDir();
   const sessionDir = agentWorkspaceSessionDir(getAgentDir(), personalAgent.id, home);
@@ -4469,10 +4535,120 @@ async function ensurePersonalWebhookTriageSession(): Promise<SessionRuntimeRecor
     throw new Error("Webhook 静默分诊会话创建失败");
   }
   webhookTriageSessionId = newSessionId;
+  webhookTriageTurnCount = 0;
   return created;
 }
 
+/**
+ * 串行排空待投递的 Webhook 总控请求（personal-main 与 personal-silent 两条通道互不阻塞）：
+ * - 当目标会话正在运行或压缩上下文时保留在队列头部，待 `agent_settled` / `compaction_end` 后自动拉起；
+ * - 彻底避免并发 `createSession` 互杀、`target.busy` 预检竞态、`compaction` 丢事件与前轮报错搁浅。
+ */
+async function pumpPendingWebhookDispatches(): Promise<void> {
+  if (webhookDispatchPumping || runtimeShuttingDown || pendingWebhookDispatches.length === 0) return;
+  webhookDispatchPumping = true;
+  try {
+    for (const silentTriage of [false, true]) {
+      while (!runtimeShuttingDown) {
+        const idx = pendingWebhookDispatches.findIndex((entry) => entry.silentTriage === silentTriage);
+        if (idx < 0) break;
+        const item = pendingWebhookDispatches[idx]!;
+        let target: SessionRuntimeRecord;
+        try {
+          target = silentTriage
+            ? await ensurePersonalWebhookTriageSession()
+            : await ensurePersonalMainSession({ activate: false });
+        } catch (error) {
+          pendingWebhookDispatches.splice(idx, 1);
+          const msg = `唤起总控会话失败：${errorText(error)}`;
+          reportWebhookOutcome(item.deliveryIds, "error", msg);
+          post({ type: "log", level: "warn", message: `Webhook「${item.rule.name}」${msg}` });
+          continue;
+        }
+        if (!target.session.model) {
+          pendingWebhookDispatches.splice(idx, 1);
+          const msg = "个人总控尚未配置可用模型";
+          reportWebhookOutcome(item.deliveryIds, "error", msg);
+          post({ type: "log", level: "warn", message: `Webhook「${item.rule.name}」无法分析：${msg}` });
+          continue;
+        }
+        if (isPersonalSessionBusyForWebhook(target)) {
+          if (!item.queuedNotified) {
+            item.queuedNotified = true;
+            reportWebhookOutcome(
+              item.deliveryIds,
+              "accepted",
+              target.session.isCompacting
+                ? "总控正在压缩上下文，已排队等待压缩结束后自动触发"
+                : "总控当前忙碌，已排队等待本轮结束后自动触发"
+            );
+          }
+          break;
+        }
+
+        // 目标空闲：立即移出队列并同步置 busy，保证同一通道后续条目严格排队
+        pendingWebhookDispatches.splice(idx, 1);
+        if (silentTriage) webhookTriageTurnCount += 1;
+        post({ type: "log", level: "info", message: `Webhook「${item.rule.name}」已送达总控${silentTriage ? "（静默分诊）" : ""}：${item.summary}` });
+        reportWebhookOutcome(item.deliveryIds, "accepted", silentTriage ? "已送达总控静默分诊" : "已送达总控主线分析");
+
+        const handlePromptError = (error: unknown, managedByIm: boolean): boolean => {
+          if (isTransientWebhookPromptError(error) && item.retries < WEBHOOK_TRANSIENT_MAX_RETRIES) {
+            if (liveSessions.has(target.session.sessionId) && !target.session.isStreaming) {
+              completeTurn(target);
+              target.busy = false;
+              target.status = "就绪";
+              emitState();
+              emitPaneStateFor(target);
+            }
+            pendingWebhookDispatches.unshift({ ...item, retries: item.retries + 1, queuedNotified: true });
+            reportWebhookOutcome(item.deliveryIds, "accepted", "总控状态切换中，已自动重新排队等待触发");
+            scheduleWebhookDispatchRetry();
+            return true;
+          }
+          const msg = `总控处理失败：${errorText(error)}`;
+          if (!managedByIm && liveSessions.has(target.session.sessionId)) {
+            completeTurn(target);
+            target.busy = false;
+            target.status = "Webhook 分析失败";
+            setTerminalRunStatus(target, "failed");
+            emitState();
+            emitPaneStateFor(target);
+          }
+          reportWebhookOutcome(item.deliveryIds, "error", msg);
+          post({ type: "log", level: "warn", message: `总控处理 Webhook「${item.rule.name}」失败：${errorText(error)}` });
+          if (pendingWebhookDispatches.length > 0) {
+            queueMicrotask(() => void pumpPendingWebhookDispatches());
+          }
+          return false;
+        };
+
+        if (!silentTriage && target.im) {
+          startImTurn(target, item.prompt, {
+            onError: (error) => handlePromptError(error, true)
+          });
+          break;
+        }
+
+        target.busy = true;
+        target.status = `分析 Webhook：${item.rule.name}`;
+        target.abortRequested = false;
+        target.runStatus = "running";
+        patchSessionRunStatus(target);
+        beginTurn(target);
+        if (target === activeRuntime) emitState();
+        emitPaneStateFor(target);
+        void target.session.prompt(item.prompt).catch((error) => handlePromptError(error, false));
+        break;
+      }
+    }
+  } finally {
+    webhookDispatchPumping = false;
+  }
+}
+
 async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNormalizedEvent): Promise<void> {
+  const deliveryIds = event.deliveryIds?.length ? event.deliveryIds : [event.deliveryId];
   const summary = summarizeWebhookEvent(event);
   const matchedRoute = matchPersonalRouteForWebhook(rule, event, settings?.personal?.routes);
   const resolvedWorkspace = rule.workspace?.trim() || matchedRoute?.workspace;
@@ -4495,8 +4671,15 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
   const proactiveMode = effectivePersonalProactiveMode(settings?.personal);
 
   // 模式 1：直连后台助手（跳过首轮总控 LLM 分诊，跑完仍按总控通道汇报）
-  if (rule.deliveryMode === "direct" && resolvedWorkspace) {
+  if (rule.deliveryMode === "direct") {
+    if (!resolvedWorkspace) {
+      const msg = "直连模式未配置工作区，且未能按仓库名匹配到总控项目路由，请在规则中指定工作区或绑定路由";
+      reportWebhookOutcome(deliveryIds, "error", msg);
+      post({ type: "log", level: "warn", message: `Webhook「${rule.name}」${msg}：${summary}` });
+      return;
+    }
     if (personalEnabled && proactiveMode === "off") {
+      reportWebhookOutcome(deliveryIds, "filtered", "个人总控主动模式为 off，已跳过");
       post({ type: "log", level: "info", message: `Webhook「${rule.name}」已接收，但个人总控主动模式为 off，已跳过：${summary}` });
       return;
     }
@@ -4516,36 +4699,49 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
         ...(gitTarget ? { gitTarget } : {})
       });
       emitPersonalStatus();
+      reportWebhookOutcome(deliveryIds, "accepted", "观察模式：已生成拟派单建议卡待批准");
       post({ type: "log", level: "info", message: `Webhook「${rule.name}」已生成拟派单建议卡（观察模式）：${summary}` });
       return;
     }
     const replyTo = personalEnabled
       ? resolveLivePersonalReplyTarget({ sessionId: "personal-main", source: "personal" })
       : undefined;
-    dispatchAutomationTask({
-      name: taskName,
-      prompt: directPrompt,
-      workspace: resolvedWorkspace,
-      agentId: targetAgent.id,
-      accessMode: effectiveAccessMode,
-      ...(matchedRoute?.worktreeIsolation ? { worktreeIsolation: true } : {}),
-      ...(gitTarget ? { gitTarget } : {}),
-      ...(replyTo ? { replyTo } : {})
-    }, targetAgent.id);
-    post({ type: "log", level: "info", message: `Webhook「${rule.name}」已直连派发给「${targetAgent.name}」：${summary}` });
+    try {
+      dispatchAutomationTask({
+        name: taskName,
+        prompt: directPrompt,
+        workspace: resolvedWorkspace,
+        agentId: targetAgent.id,
+        accessMode: effectiveAccessMode,
+        ...(matchedRoute?.worktreeIsolation ? { worktreeIsolation: true } : {}),
+        ...(gitTarget ? { gitTarget } : {}),
+        ...(replyTo ? { replyTo } : {})
+      }, targetAgent.id);
+    } catch (error) {
+      const msg = `直连派单失败：${errorText(error)}`;
+      reportWebhookOutcome(deliveryIds, "error", msg);
+      post({ type: "log", level: "warn", message: `Webhook「${rule.name}」${msg}` });
+      return;
+    }
+    const pausedNote = automationScheduler?.paused() ? "（后台调度当前已暂停，已排队等待恢复）" : "";
+    reportWebhookOutcome(deliveryIds, "accepted", `已直连派发给「${targetAgent.name}」${pausedNote}`);
+    post({ type: "log", level: "info", message: `Webhook「${rule.name}」已直连派发给「${targetAgent.name}」${pausedNote}：${summary}` });
     return;
   }
 
   // 模式 2/3：交由个人总控分析与动态派单（personal-main / personal-silent）
   if (!personalEnabled) {
+    const msg = "个人总控模式尚未开启（请在设置中开启个人总控，或将规则改为直连后台助手并指定工作区）";
+    reportWebhookOutcome(deliveryIds, "error", msg);
     post({
       type: "log",
       level: "warn",
-      message: `收到 Webhook「${rule.name}」（${summary}），但「个人总控模式」尚未开启；请在设置中开启个人总控，或将规则投递模式改为「直连后台助手」并指定工作区。`
+      message: `收到 Webhook「${rule.name}」（${summary}），但${msg}`
     });
     return;
   }
   if (proactiveMode === "off") {
+    reportWebhookOutcome(deliveryIds, "filtered", "个人总控主动模式为 off，已忽略");
     post({ type: "log", level: "info", message: `Webhook「${rule.name}」已接收，但个人总控主动模式为 off，已忽略：${summary}` });
     return;
   }
@@ -4565,49 +4761,22 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
     prompt += "\n\n【观察模式要求】当前总控处于观察模式（observe），调用 `task_dispatch` 时请务必传 `proactive: true`，由系统生成拟派单建议卡等待用户一键确认。";
   }
 
-  let target: SessionRuntimeRecord | undefined;
-  try {
-    target = silentTriage
-      ? await ensurePersonalWebhookTriageSession()
-      : await ensurePersonalMainSession({ activate: false });
-  } catch (error) {
-    post({ type: "log", level: "warn", message: `Webhook「${rule.name}」唤起总控会话失败：${errorText(error)}` });
+  if (pendingWebhookDispatches.length >= WEBHOOK_PENDING_QUEUE_LIMIT) {
+    const msg = `待处理 Webhook 队列已达上限（${WEBHOOK_PENDING_QUEUE_LIMIT} 条），已拒绝本次入队`;
+    reportWebhookOutcome(deliveryIds, "error", msg);
+    post({ type: "log", level: "warn", message: `Webhook「${rule.name}」${msg}` });
     return;
   }
-  if (!target.session.model) {
-    post({ type: "log", level: "warn", message: `Webhook「${rule.name}」无法分析：个人总控尚未配置可用模型` });
-    return;
-  }
-
-  post({ type: "log", level: "info", message: `Webhook「${rule.name}」已送达总控${silentTriage ? "（静默分诊）" : ""}：${summary}` });
-
-  if (runActive(target)) {
-    await target.session.prompt(prompt, { streamingBehavior: "followUp" });
-    return;
-  }
-  if (!silentTriage && target.im) {
-    startImTurn(target, prompt);
-    return;
-  }
-
-  target.busy = true;
-  target.status = `分析 Webhook：${rule.name}`;
-  target.abortRequested = false;
-  target.runStatus = "running";
-  patchSessionRunStatus(target);
-  beginTurn(target);
-  if (target === activeRuntime) emitState();
-  emitPaneStateFor(target);
-  void target.session.prompt(prompt).catch((error) => {
-    if (!liveSessions.has(target!.session.sessionId)) return;
-    completeTurn(target!);
-    target!.busy = false;
-    target!.status = "Webhook 分析失败";
-    setTerminalRunStatus(target!, "failed");
-    post({ type: "log", level: "warn", message: `总控处理 Webhook「${rule.name}」失败：${errorText(error)}` });
-    emitState();
-    emitPaneStateFor(target!);
+  pendingWebhookDispatches.push({
+    rule,
+    event,
+    deliveryIds,
+    prompt,
+    silentTriage,
+    summary,
+    retries: 0
   });
+  await pumpPendingWebhookDispatches();
 }
 
 /**
@@ -5326,6 +5495,10 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
     record.session.dispose();
   } catch {
     // dispose is best-effort; the record is dropped regardless
+  }
+  if (webhookTriageSessionId === record.session.sessionId) {
+    webhookTriageSessionId = undefined;
+    webhookTriageTurnCount = 0;
   }
   permissionBroker.reset(record.session.sessionId);
   questionBroker.reset(record.session.sessionId);
@@ -6569,10 +6742,11 @@ function drainImPromptQueue(record: SessionRuntimeRecord): void {
  * 启动一个 IM 回合。与 session.prompt 命令同款纪律（todo 回合清空、打点、状态
  * 推送、失败兜底），但目标可以是 parked 会话（用户没在看它，也要能干活）。
  */
-function startImTurn(record: SessionRuntimeRecord, text: string): void {
+function startImTurn(record: SessionRuntimeRecord, text: string, options?: { onError?: (error: unknown) => boolean | void }): void {
   if (!liveSessions.has(record.session.sessionId)) return;
   if (!record.session.model) {
     post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "error", error: "还没有可用模型，请先在桌面端配置并选择模型" });
+    options?.onError?.(new Error("还没有可用模型，请先在桌面端配置并选择模型"));
     return;
   }
   record.busy = true;
@@ -6586,13 +6760,17 @@ function startImTurn(record: SessionRuntimeRecord, text: string): void {
   emitPaneStateFor(record);
   void record.session.prompt(text).catch((error) => {
     if (!liveSessions.has(record.session.sessionId)) return;
-    completeTurn(record);
-    record.busy = false;
-    record.status = "请求失败";
-    setTerminalRunStatus(record, "failed");
+    if (options?.onError?.(error) === true) return;
+    const stillStreaming = record.session.isStreaming;
+    if (!stillStreaming) {
+      completeTurn(record);
+      record.busy = false;
+      record.status = "请求失败";
+      setTerminalRunStatus(record, "failed");
+    }
     post({ type: "error", message: errorText(error) });
     const im = record.im;
-    if (im && !im.ended) {
+    if (im && !im.ended && !stillStreaming) {
       // prompt 在 agent_start 之前就抛（模型/网络）：不会有 agent_end 来收尾。
       im.ended = true;
       im.turnOpen = false;
@@ -6670,13 +6848,14 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       flushTurnSkillUsage(record);
       // 回合定稿后等待在途产物探测完成、复核磁盘存在性，并在空闲后释放工作区监听句柄。
       void settleTurnArtifacts(record);
-      // Personal 主线本轮定稿：关闭本轮隐式派发批次，检查是否有极速完成的批次或忙期间攒下的 Outbox 需合并投递。
+      // Personal 主线本轮定稿：关闭本轮隐式派发批次，检查是否有极速完成的批次、忙期间攒下的 Outbox 或待投递 Webhook 需排空。
       if (record.personalMode) {
         const finishedBatchId = record.personalDispatchTurnBatchId;
         record.personalDispatchTurnBatchId = undefined;
         queueMicrotask(() => {
           if (finishedBatchId) evaluatePersonalBatchFlush(finishedBatchId);
           if (personalReliability?.dueCallbacks().length) void pumpPersonalCallbackOutbox();
+          if (pendingWebhookDispatches.length > 0) void pumpPendingWebhookDispatches();
         });
       }
       // busy/状态变了就是生命周期帧，必须立即刷（几十毫秒的收尾窗口也要如实推送）。
@@ -6909,6 +7088,9 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       // 压缩把消息替换为摘要：构成明细立即跟随缩小（占用总量要等下一次
       // usage 采样才更新，明细不受此限制）。
       refreshContextBreakdown(record);
+      if (record.personalMode && pendingWebhookDispatches.length > 0) {
+        queueMicrotask(() => void pumpPendingWebhookDispatches());
+      }
       break;
     }
     case "auto_retry_start":
@@ -11874,7 +12056,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         checkPersonalBatchDigests();
       }
       const allLivePersonal = [...liveSessions.values()].filter((candidate) => candidate.personalMode);
-      const livePersonal = activeRuntime?.personalMode ? activeRuntime : allLivePersonal[0];
+      const livePersonal = isPersonalMainCandidate(activeRuntime)
+        ? activeRuntime
+        : allLivePersonal.find((candidate) => isPersonalMainCandidate(candidate));
       const resolvedPersonal = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], next);
       if (profileChanged) {
         for (const candidate of allLivePersonal) {
@@ -12051,9 +12235,14 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "webhook.event": {
-      void handleIncomingWebhookEvent(command.rule, command.event).catch((error) => {
-        post({ type: "log", level: "warn", message: `处理 Webhook 事件异常：${errorText(error)}` });
-      });
+      try {
+        await handleIncomingWebhookEvent(command.rule, command.event);
+      } catch (error) {
+        const deliveryIds = command.event.deliveryIds?.length ? command.event.deliveryIds : [command.event.deliveryId];
+        const msg = `处理 Webhook 事件异常：${errorText(error)}`;
+        reportWebhookOutcome(deliveryIds, "error", msg);
+        post({ type: "log", level: "warn", message: msg });
+      }
       break;
     }
     case "im.prompt": {
@@ -12856,6 +13045,11 @@ function shutdownRuntime(): void {
     clearTimeout(liveFlushTimer);
     liveFlushTimer = undefined;
   }
+  if (webhookRetryTimer) {
+    clearTimeout(webhookRetryTimer);
+    webhookRetryTimer = undefined;
+  }
+  pendingWebhookDispatches.length = 0;
   for (const controller of panelAiControllers.values()) controller.abort();
   panelAiControllers.clear();
   codexBridge.shutdown();

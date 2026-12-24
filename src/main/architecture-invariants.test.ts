@@ -182,6 +182,20 @@ describe("§4–§8 工具接口、代码高亮、安全与单 Composer 不变�
     expect(shellKill).toContain("controller.abort()");
     expect(shellKill).not.toContain("session.abort");
   });
+
+  it("Webhook 入站串行入队、静默分诊与主线隔离、并把运行时结果回写投递记录", () => {
+    const runtime = stripComments(read("src/main/pi-runtime.ts"));
+    expect(runtime).toContain("await handleIncomingWebhookEvent(command.rule, command.event)");
+    expect(runtime).not.toContain("void handleIncomingWebhookEvent(");
+    expect(runtime).toContain("isPersonalMainCandidate(");
+    expect(runtime).toContain("record.session.isCompacting");
+    expect(runtime).toContain("pumpPendingWebhookDispatches()");
+    expect(runtime).toContain('"webhook.delivery.outcome"');
+
+    const mainIndex = stripComments(read("src/main/index.ts"));
+    expect(mainIndex).toContain('message.type === "webhook.delivery.outcome"');
+    expect(mainIndex).toContain("webhookGateway?.updateDeliveryOutcome(");
+  });
 });
 
 describe("§9 & §11 版本同步与内置 Skill 三处一致性", () => {

@@ -1035,6 +1035,8 @@ function ensureWebhookGateway(): WebhookGateway {
       deleteSecret: (ruleId) => deleteCredential(webhookCredentialKey(ruleId)),
       onEvent: (rule, event) => {
         if (!runtimeProcess) {
+          const deliveryIds = event.deliveryIds?.length ? event.deliveryIds : [event.deliveryId];
+          webhookGateway?.updateDeliveryOutcome(deliveryIds, "error", "CA 运行时尚未就绪，事件未能触发");
           pushRuntimeMessage({ type: "log", level: "warn", message: `收到 Webhook「${rule.name}」，但 CA 运行时尚未就绪` });
           return;
         }
@@ -1744,6 +1746,11 @@ function startRuntime(): void {
     // 渲染端；permission / permission.dismiss 仍继续走下面（桌面与手机双通道，
     // 先到先得，broker 幂等）。
     if (imGateway?.handleRuntimeMessage(message)) return;
+    // 入站 Webhook 执行结果回执（内部协议，不直接转发渲染端）：回写投递历史并由网关推送最新 deliveries。
+    if (message.type === "webhook.delivery.outcome") {
+      webhookGateway?.updateDeliveryOutcome(message.deliveryIds, message.status, message.reason);
+      return;
+    }
     // Personal 主线会话文件路径回报（内部协议，不转发渲染端）：持久化 mainSessionPath，
     // 保证重启后桌面 Personal 模式与外部单一 Bot 自动命中同一条共享主线。
     if (message.type === "personal.mainSession") {

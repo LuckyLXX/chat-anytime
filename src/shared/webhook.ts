@@ -34,6 +34,10 @@ export const WEBHOOK_DELIVERY_LOG_LIMIT = 100;
 export const WEBHOOK_MAX_COMMITS_IN_SUMMARY = 15;
 export const WEBHOOK_MAX_FILES_IN_SUMMARY = 40;
 export const WEBHOOK_GITEE_TIMESTAMP_WINDOW_MS = 5 * 60 * 1000;
+/** 带平台唯一交付头（X-Gitee-Delivery / X-GitHub-Delivery / X-Gitlab-Event-UUID）时的幂等去重窗口（24 小时）。 */
+export const WEBHOOK_HEADER_DEDUPE_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** 缺少平台交付头时的退化指纹去重窗口（30 秒）：吸收网关/平台瞬时重传，同时避免永久锁死二次评论、PR 多次更新或回滚重推。 */
+export const WEBHOOK_FALLBACK_DEDUPE_WINDOW_MS = 30 * 1000;
 
 const VALID_RULE_ID = /^[A-Za-z0-9_-]{1,48}$/u;
 const VALID_PROVIDERS: readonly WebhookProvider[] = ["gitee", "github", "gitlab", "generic"];
@@ -436,6 +440,46 @@ function parseGitHubPayload(
     };
   }
 
+  if (eventType === "note") {
+    const comment = recordOf(body.comment);
+    const issue = recordOf(body.issue);
+    const pr = recordOf(body.pull_request);
+    const head = recordOf(pr?.head);
+    const base = recordOf(pr?.base);
+    const branch = trimmed(head?.ref) || undefined;
+    const targetBranch = trimmed(base?.ref) || undefined;
+    const prNumber = typeof pr?.number === "number"
+      ? pr.number
+      : typeof issue?.number === "number"
+        ? issue.number
+        : undefined;
+    const prTitle = trimmed(pr?.title) || trimmed(issue?.title) || undefined;
+    const prUrl = trimmed(comment?.html_url) || trimmed(pr?.html_url) || trimmed(issue?.html_url) || undefined;
+    const commentBody = trimmed(comment?.body) || undefined;
+    return {
+      deliveryId,
+      ruleId: rule.id,
+      ruleName: rule.name,
+      provider: "github",
+      eventType,
+      rawEvent,
+      ...(trimmed(body.action) ? { action: trimmed(body.action) } : {}),
+      ...(repoName ? { repoName } : {}),
+      ...(repoFullName ? { repoFullName } : {}),
+      ...(repoUrl ? { repoUrl } : {}),
+      ...(branch ? { branch, ref: `refs/heads/${branch}` } : {}),
+      ...(targetBranch ? { targetBranch } : {}),
+      ...(trimmed(base?.sha) ? { beforeSha: trimmed(base?.sha) } : {}),
+      ...(trimmed(head?.sha) ? { afterSha: trimmed(head?.sha) } : {}),
+      ...(prNumber !== undefined ? { prNumber } : {}),
+      ...(prTitle ? { prTitle } : {}),
+      ...(prUrl ? { prUrl } : {}),
+      ...(commentBody ? { commentBody: clip(commentBody, 600) } : {}),
+      ...(sender ? { sender } : {}),
+      receivedAt
+    };
+  }
+
   const ref = trimmed(body.ref) || undefined;
   const branch = stripGitRefPrefix(ref);
   const { commits, changedFiles } = extractCommitList(body.commits);
@@ -469,7 +513,8 @@ function parseGitLabPayload(
   receivedAt: number
 ): WebhookNormalizedEvent {
   const rawEvent = readHeader(headers, "x-gitlab-event") || trimmed(body.object_kind) || "push";
-  const kind = trimmed(body.object_kind).toLowerCase() || rawEvent.toLowerCase();
+  // 兼容缺少 object_kind 时回退到 X-Gitlab-Event（如 "Merge Request Hook" 带空格）
+  const kind = (trimmed(body.object_kind) || rawEvent).toLowerCase().replace(/[\s-]+/gu, "_");
   const eventType: WebhookEventType = kind.includes("merge_request")
     ? "merge_request"
     : kind.includes("tag")
@@ -510,6 +555,37 @@ function parseGitLabPayload(
       ...(trimmed(attrs?.title) ? { prTitle: trimmed(attrs?.title) } : {}),
       ...(trimmed(attrs?.description) ? { prBody: clip(trimmed(attrs?.description), 800) } : {}),
       ...(trimmed(attrs?.url) ? { prUrl: trimmed(attrs?.url) } : {}),
+      ...(sender ? { sender } : {}),
+      receivedAt
+    };
+  }
+
+  if (eventType === "note") {
+    const attrs = recordOf(body.object_attributes);
+    const mr = recordOf(body.merge_request);
+    const lastCommit = recordOf(mr?.last_commit);
+    const branch = trimmed(mr?.source_branch) || undefined;
+    const targetBranch = trimmed(mr?.target_branch) || undefined;
+    const prNumber = typeof mr?.iid === "number" ? mr.iid : undefined;
+    const commentBody = trimmed(attrs?.note) || trimmed(attrs?.description) || undefined;
+    return {
+      deliveryId,
+      ruleId: rule.id,
+      ruleName: rule.name,
+      provider: "gitlab",
+      eventType,
+      rawEvent,
+      ...(trimmed(attrs?.action) ? { action: trimmed(attrs?.action) } : {}),
+      ...(repoName ? { repoName } : {}),
+      ...(repoFullName ? { repoFullName } : {}),
+      ...(repoUrl ? { repoUrl } : {}),
+      ...(branch ? { branch, ref: `refs/heads/${branch}` } : {}),
+      ...(targetBranch ? { targetBranch } : {}),
+      ...(trimmed(lastCommit?.id) ? { afterSha: trimmed(lastCommit?.id) } : {}),
+      ...(prNumber !== undefined ? { prNumber } : {}),
+      ...(trimmed(mr?.title) ? { prTitle: trimmed(mr?.title) } : {}),
+      ...(trimmed(attrs?.url) || trimmed(mr?.url) ? { prUrl: trimmed(attrs?.url) || trimmed(mr?.url) } : {}),
+      ...(commentBody ? { commentBody: clip(commentBody, 600) } : {}),
       ...(sender ? { sender } : {}),
       receivedAt
     };
@@ -637,11 +713,16 @@ export function evaluateWebhookFilter(rule: WebhookRule, event: WebhookNormalize
   }
 
   if (rule.branches && rule.branches.length > 0) {
-    // PR 事件同时检查源分支与目标分支，命中任一即放行。
-    const branchMatched = branchMatchesPatterns(event.branch, rule.branches)
-      || (event.eventType === "merge_request" && branchMatchesPatterns(event.targetBranch, rule.branches));
-    if (!branchMatched) {
-      return { allow: false, reason: `分支 ${event.branch ?? "(未知)"} 不匹配规则分支（${rule.branches.join(", ")}）` };
+    // 评论事件在部分平台（如 GitHub issue_comment / 非 PR 评论）载荷不含分支字段，此时不按分支误杀；
+    // 若载荷携带源/目标分支（PR / MR / 含 PR 上下文的评论），命中任一即放行。
+    const skipBranchFilter = event.eventType === "note" && !event.branch && !event.targetBranch;
+    if (!skipBranchFilter) {
+      const checkTarget = event.eventType === "merge_request" || event.eventType === "note";
+      const branchMatched = branchMatchesPatterns(event.branch, rule.branches)
+        || (checkTarget && branchMatchesPatterns(event.targetBranch, rule.branches));
+      if (!branchMatched) {
+        return { allow: false, reason: `分支 ${event.branch ?? "(未知)"} 不匹配规则分支（${rule.branches.join(", ")}）` };
+      }
     }
   }
 
@@ -696,6 +777,10 @@ export function computeWebhookDedupeKey(
   return parts.join("|");
 }
 
+export function isWebhookHeaderDedupeKey(key: string): boolean {
+  return key.includes(":hdr:");
+}
+
 /** 计算同分支连续推送的防抖聚合键（仅对 push 聚合，PR/评论保持独立）。 */
 export function computeWebhookCoalesceKey(event: WebhookNormalizedEvent): string | undefined {
   if (event.eventType !== "push") return undefined;
@@ -710,7 +795,14 @@ export function coalesceWebhookEvents(events: readonly WebhookNormalizedEvent[])
   const commits: WebhookCommitSummary[] = [];
   const seenSha = new Set<string>();
   const fileSet = new Set<string>();
+  const deliveryIds: string[] = [];
+  const seenDelivery = new Set<string>();
   for (const item of events) {
+    for (const id of item.deliveryIds ?? [item.deliveryId]) {
+      if (!id || seenDelivery.has(id)) continue;
+      seenDelivery.add(id);
+      deliveryIds.push(id);
+    }
     for (const commit of item.commits ?? []) {
       if (seenSha.has(commit.sha)) continue;
       seenSha.add(commit.sha);
@@ -725,6 +817,7 @@ export function coalesceWebhookEvents(events: readonly WebhookNormalizedEvent[])
     ...(first.beforeSha ? { beforeSha: first.beforeSha } : {}),
     ...(commits.length > 0 ? { commits } : {}),
     ...(fileSet.size > 0 ? { changedFiles: [...fileSet] } : {}),
+    deliveryIds,
     coalescedCount: events.length
   };
 }

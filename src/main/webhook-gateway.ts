@@ -16,6 +16,7 @@ import {
   computeWebhookCoalesceKey,
   computeWebhookDedupeKey,
   evaluateWebhookFilter,
+  isWebhookHeaderDedupeKey,
   normalizeWebhookConfig,
   normalizeWebhookPayload,
   normalizeWebhookRule,
@@ -23,7 +24,9 @@ import {
   WEBHOOK_DEFAULT_HOST,
   WEBHOOK_DEFAULT_PORT,
   WEBHOOK_DELIVERY_LOG_LIMIT,
+  WEBHOOK_FALLBACK_DEDUPE_WINDOW_MS,
   WEBHOOK_GITEE_TIMESTAMP_WINDOW_MS,
+  WEBHOOK_HEADER_DEDUPE_WINDOW_MS,
   WEBHOOK_MAX_BODY_BYTES,
   WEBHOOK_SEEN_LIMIT
 } from "../shared/webhook.js";
@@ -41,6 +44,8 @@ export interface WebhookPersistedStore {
   version: 1;
   config: WebhookGatewayConfig;
   seen: string[];
+  /** 每个去重键最近一次命中的毫秒时间戳（用于无交付头退化指纹短窗口 TTL 与过期清理）。 */
+  seenAt?: Record<string, number>;
   deliveries: WebhookDeliveryRecord[];
 }
 
@@ -114,8 +119,18 @@ export function verifyWebhookAuth(input: {
       return { ok: false, status: 401, error: "缺少 X-Gitee-Token 签名头" };
     }
     const tsNum = Number(timestamp);
-    if (!Number.isFinite(tsNum) || Math.abs(now - tsNum) > WEBHOOK_GITEE_TIMESTAMP_WINDOW_MS) {
-      return { ok: false, status: 401, error: "X-Gitee-Timestamp 超出有效时间窗口（±5 分钟）" };
+    // 兼容部分内网系统发送 10 位 Unix 秒级时间戳（标准 Gitee 为 13 位毫秒）
+    const tsMs = tsNum > 0 && tsNum < 1e11 ? tsNum * 1000 : tsNum;
+    const deltaMs = Math.abs(now - tsMs);
+    if (!Number.isFinite(tsMs) || deltaMs > WEBHOOK_GITEE_TIMESTAMP_WINDOW_MS) {
+      const deltaSec = Number.isFinite(deltaMs) ? Math.round(deltaMs / 1000) : -1;
+      return {
+        ok: false,
+        status: 401,
+        error: deltaSec >= 0
+          ? `X-Gitee-Timestamp 超出有效时间窗口（±5 分钟，当前时钟偏差约 ${deltaSec} 秒，请核对本机与代码平台时钟）`
+          : "X-Gitee-Timestamp 格式非法"
+      };
     }
     const expected = createHmac("sha256", trimmedSecret)
       .update(`${timestamp}\n${trimmedSecret}`, "utf8")
@@ -186,16 +201,52 @@ async function readRawBody(req: IncomingMessage, maxBytes: number): Promise<{ ok
   return { ok: true, raw: Buffer.concat(chunks) };
 }
 
-function collectLanIpv4Addresses(): string[] {
-  const interfaces = networkInterfaces();
-  const ips: string[] = [];
-  for (const entries of Object.values(interfaces)) {
-    for (const entry of entries ?? []) {
-      if (entry.family !== "IPv4" || entry.internal) continue;
-      if (!ips.includes(entry.address)) ips.push(entry.address);
+function parseWebhookRequestBody(
+  rawText: string,
+  contentType: string
+): { ok: true; body: unknown; normalizedJsonText: string } | { ok: false } {
+  const trimmedText = rawText.trim();
+  if (!trimmedText) return { ok: true, body: {}, normalizedJsonText: "{}" };
+  const isFormUrlEncoded = contentType.toLowerCase().includes("application/x-www-form-urlencoded");
+  if (!isFormUrlEncoded) {
+    try {
+      return { ok: true, body: JSON.parse(trimmedText), normalizedJsonText: rawText };
+    } catch {
+      // 部分旧版平台未正确声明 Content-Type 却按 payload=%7B...%7D 表单编码发送，做一次兼容兜底
     }
   }
-  return ips;
+  if (isFormUrlEncoded || trimmedText.startsWith("payload=")) {
+    try {
+      const params = new URLSearchParams(trimmedText);
+      const payload = params.get("payload")?.trim();
+      if (!payload) return { ok: false };
+      return { ok: true, body: JSON.parse(payload), normalizedJsonText: payload };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: false };
+}
+
+const VIRTUAL_NIC_PATTERN = /\b(vethernet|wsl|hyper-v|docker|vmware|vmnet|virtualbox|vbox|loopback|tailscale|zerotier|utun|tun|tap|virbr|br-)\b/iu;
+
+function collectLanIpv4Addresses(): string[] {
+  const interfaces = networkInterfaces();
+  const physical: string[] = [];
+  const fallback: string[] = [];
+  const seen = new Set<string>();
+  for (const [name, entries] of Object.entries(interfaces)) {
+    const isVirtualName = VIRTUAL_NIC_PATTERN.test(name);
+    for (const entry of entries ?? []) {
+      if (entry.family !== "IPv4" || entry.internal) continue;
+      if (seen.has(entry.address)) continue;
+      seen.add(entry.address);
+      const isLinkLocal = entry.address.startsWith("169.254.");
+      if (isVirtualName || isLinkLocal) fallback.push(entry.address);
+      else physical.push(entry.address);
+    }
+  }
+  return [...physical, ...fallback];
 }
 
 function emptyStore(): WebhookPersistedStore {
@@ -208,13 +259,16 @@ function emptyStore(): WebhookPersistedStore {
       rules: []
     },
     seen: [],
+    seenAt: {},
     deliveries: []
   };
 }
 
 interface PendingCoalesceBucket {
+  ruleId: string;
   rule: WebhookRule;
   events: WebhookNormalizedEvent[];
+  dedupeKeys: string[];
   timer: ReturnType<typeof setTimeout>;
 }
 
@@ -229,6 +283,7 @@ export class WebhookGateway {
   private lastError: string | undefined;
   private updatedAt: number;
   private readonly pendingCoalesce = new Map<string, PendingCoalesceBucket>();
+  private startChain: Promise<void> = Promise.resolve();
   private disposed = false;
 
   constructor(private readonly deps: WebhookGatewayDeps) {
@@ -261,10 +316,19 @@ export class WebhookGateway {
     const seen = Array.isArray(obj.seen)
       ? obj.seen.filter((item): item is string => typeof item === "string" && item.trim() !== "").slice(-WEBHOOK_SEEN_LIMIT)
       : [];
+    const seenSet = new Set(seen);
+    const seenAt: Record<string, number> = {};
+    if (obj.seenAt && typeof obj.seenAt === "object" && !Array.isArray(obj.seenAt)) {
+      for (const [k, v] of Object.entries(obj.seenAt as Record<string, unknown>)) {
+        if (seenSet.has(k) && typeof v === "number" && Number.isFinite(v)) {
+          seenAt[k] = v;
+        }
+      }
+    }
     const deliveries = Array.isArray(obj.deliveries)
       ? (obj.deliveries as WebhookDeliveryRecord[]).slice(-WEBHOOK_DELIVERY_LOG_LIMIT)
       : [];
-    return { version: 1, config, seen, deliveries };
+    return { version: 1, config, seen, seenAt, deliveries };
   }
 
   private persistStore(): void {
@@ -319,12 +383,72 @@ export class WebhookGateway {
     this.deps.onDeliveriesChange?.(this.deliveries());
   }
 
-  private markSeen(key: string): void {
-    if (this.store.seen.includes(key)) return;
-    this.store.seen.push(key);
-    if (this.store.seen.length > WEBHOOK_SEEN_LIMIT) {
-      this.store.seen = this.store.seen.slice(-WEBHOOK_SEEN_LIMIT);
+  private isRecentlySeen(key: string, nowMs: number): boolean {
+    if (!this.store.seen.includes(key)) return false;
+    const seenAt = this.store.seenAt?.[key];
+    if (isWebhookHeaderDedupeKey(key)) {
+      // 平台唯一交付头：无时间戳（旧版数据）或 24h 内均视为重复投递
+      if (seenAt === undefined) return true;
+      return nowMs - seenAt <= WEBHOOK_HEADER_DEDUPE_WINDOW_MS;
     }
+    // 退化字段指纹（无交付头）：仅在短窗口（30 秒）内防重传，绝不永久锁死后续合法触发
+    if (seenAt === undefined) return false;
+    return nowMs - seenAt <= WEBHOOK_FALLBACK_DEDUPE_WINDOW_MS;
+  }
+
+  private markSeen(key: string, nowMs: number): void {
+    const seenAtMap = (this.store.seenAt ??= {});
+    const existingIdx = this.store.seen.indexOf(key);
+    if (existingIdx >= 0) this.store.seen.splice(existingIdx, 1);
+    this.store.seen.push(key);
+    seenAtMap[key] = nowMs;
+
+    // 顺手清理已过期的去重记录，避免无效键挤占上限
+    const pruned: string[] = [];
+    for (const item of this.store.seen) {
+      const ts = seenAtMap[item];
+      const windowMs = isWebhookHeaderDedupeKey(item)
+        ? WEBHOOK_HEADER_DEDUPE_WINDOW_MS
+        : WEBHOOK_FALLBACK_DEDUPE_WINDOW_MS;
+      if (ts !== undefined && nowMs - ts > windowMs) {
+        delete seenAtMap[item];
+        continue;
+      }
+      pruned.push(item);
+    }
+    if (pruned.length > WEBHOOK_SEEN_LIMIT) {
+      const dropped = pruned.splice(0, pruned.length - WEBHOOK_SEEN_LIMIT);
+      for (const oldKey of dropped) delete seenAtMap[oldKey];
+    }
+    this.store.seen = pruned;
+  }
+
+  private unmarkSeen(keys: readonly string[]): void {
+    if (keys.length === 0) return;
+    const dropSet = new Set(keys);
+    this.store.seen = this.store.seen.filter((item) => !dropSet.has(item));
+    if (this.store.seenAt) {
+      for (const key of keys) delete this.store.seenAt[key];
+    }
+  }
+
+  /** 由运行时回写已接收投递的真实执行结果（避免下游失败或门禁跳过后界面仍显示绿色「已派发」）。 */
+  updateDeliveryOutcome(deliveryIds: readonly string[], status: "accepted" | "filtered" | "error", reason?: string): void {
+    if (deliveryIds.length === 0) return;
+    const targetIds = new Set(deliveryIds);
+    let changed = false;
+    for (const record of this.store.deliveries) {
+      if (!targetIds.has(record.id)) continue;
+      record.status = status;
+      if (reason !== undefined) {
+        record.reason = reason || undefined;
+      }
+      changed = true;
+    }
+    if (!changed) return;
+    this.persistStore();
+    this.emitStatus();
+    this.deps.onDeliveriesChange?.(this.deliveries());
   }
 
   config(): WebhookGatewayConfig {
@@ -367,7 +491,13 @@ export class WebhookGateway {
     this.deps.onConfigChange?.(this.config());
   }
 
-  async start(): Promise<void> {
+  start(): Promise<void> {
+    const task = this.startChain.then(() => this.startUnlocked(), () => this.startUnlocked());
+    this.startChain = task.catch(() => undefined);
+    return task;
+  }
+
+  private async startUnlocked(): Promise<void> {
     if (this.disposed) return;
     const cfg = this.store.config;
     if (!cfg.enabled) {
@@ -377,6 +507,7 @@ export class WebhookGateway {
       return;
     }
     await this.stopServer();
+    if (this.disposed) return;
     this.lastError = undefined;
     await new Promise<void>((resolve) => {
       const created = createServer((req, res) => {
@@ -417,6 +548,9 @@ export class WebhookGateway {
     if (!existing) return;
     await new Promise<void>((resolve) => {
       existing.close(() => resolve());
+      // 主动关闭内网反向代理或 Git 平台保持的空闲 keep-alive 连接，防止重绑端口阻塞
+      existing.closeIdleConnections?.();
+      existing.closeAllConnections?.();
     });
   }
 
@@ -466,13 +600,24 @@ export class WebhookGateway {
   deleteRule(ruleId: string): { ok: boolean } {
     this.store.config.rules = this.store.config.rules.filter((item) => item.id !== ruleId);
     this.deps.deleteSecret(ruleId);
+    // 清理该规则仍在防抖窗口中的待派发事件
+    const cancelledDeliveryIds: string[] = [];
+    for (const [key, bucket] of this.pendingCoalesce.entries()) {
+      if (bucket.ruleId !== ruleId) continue;
+      clearTimeout(bucket.timer);
+      this.pendingCoalesce.delete(key);
+      cancelledDeliveryIds.push(...bucket.events.flatMap((e) => e.deliveryIds ?? [e.deliveryId]));
+    }
+    if (cancelledDeliveryIds.length > 0) {
+      this.updateDeliveryOutcome(cancelledDeliveryIds, "filtered", "防抖等待期间规则已删除");
+    }
     this.persistStore();
     this.emitConfig();
     this.emitStatus();
     return { ok: true };
   }
 
-  private dispatchWithCoalesce(rule: WebhookRule, event: WebhookNormalizedEvent): void {
+  private dispatchWithCoalesce(rule: WebhookRule, event: WebhookNormalizedEvent, dedupeKey?: string): void {
     const coalesceKey = rule.debounceSeconds > 0 ? computeWebhookCoalesceKey(event) : undefined;
     if (!coalesceKey) {
       this.deps.onEvent(rule, event);
@@ -482,6 +627,7 @@ export class WebhookGateway {
     if (existing) {
       clearTimeout(existing.timer);
       existing.events.push(event);
+      if (dedupeKey) existing.dedupeKeys.push(dedupeKey);
       existing.rule = rule;
       existing.timer = setTimeout(() => {
         this.flushCoalesceKey(coalesceKey);
@@ -490,8 +636,10 @@ export class WebhookGateway {
       return;
     }
     const bucket: PendingCoalesceBucket = {
+      ruleId: rule.id,
       rule,
       events: [event],
+      dedupeKeys: dedupeKey ? [dedupeKey] : [],
       timer: setTimeout(() => {
         this.flushCoalesceKey(coalesceKey);
       }, rule.debounceSeconds * 1000)
@@ -505,8 +653,14 @@ export class WebhookGateway {
     if (!bucket) return;
     this.pendingCoalesce.delete(key);
     if (bucket.events.length === 0) return;
+    const latestRule = this.store.config.rules.find((item) => item.id === bucket.ruleId);
+    const allDeliveryIds = bucket.events.flatMap((item) => item.deliveryIds ?? [item.deliveryId]);
+    if (!latestRule || !latestRule.enabled) {
+      this.updateDeliveryOutcome(allDeliveryIds, "filtered", "防抖等待期间规则已停用或删除");
+      return;
+    }
     const merged = coalesceWebhookEvents(bucket.events);
-    this.deps.onEvent(bucket.rule, merged);
+    this.deps.onEvent(latestRule, merged);
   }
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -568,10 +722,9 @@ export class WebhookGateway {
     }
 
     const rawText = bodyResult.raw.toString("utf8");
-    let parsedBody: unknown;
-    try {
-      parsedBody = rawText.trim() ? JSON.parse(rawText) : {};
-    } catch {
+    const contentType = headerValue(req.headers, "content-type");
+    const parsedResult = parseWebhookRequestBody(rawText, contentType);
+    if (!parsedResult.ok) {
       this.recordDelivery({
         id: deliveryId,
         ruleId: rule.id,
@@ -580,15 +733,16 @@ export class WebhookGateway {
         eventType: "generic",
         rawEvent: "invalid-json",
         status: "error",
-        reason: "请求体不是合法 JSON",
+        reason: "请求体不是合法 JSON（也未解析到表单 payload JSON）",
         httpStatus: 400,
         receivedAt
       });
       sendJson(res, 400, { ok: false, error: "请求体不是合法 JSON" });
       return;
     }
+    const parsedBody = parsedResult.body;
 
-    const payloadPath = this.savePayloadFile(deliveryId, rawText);
+    const payloadPath = this.savePayloadFile(deliveryId, parsedResult.normalizedJsonText);
     const event = normalizeWebhookPayload({
       rule,
       deliveryId,
@@ -621,7 +775,7 @@ export class WebhookGateway {
     }
 
     const dedupeKey = computeWebhookDedupeKey(rule.id, req.headers, event);
-    if (this.store.seen.includes(dedupeKey)) {
+    if (this.isRecentlySeen(dedupeKey, receivedAt)) {
       this.recordDelivery({
         id: deliveryId,
         ruleId: rule.id,
@@ -666,7 +820,8 @@ export class WebhookGateway {
       return;
     }
 
-    this.markSeen(dedupeKey);
+    this.markSeen(dedupeKey, receivedAt);
+    const willDebounce = rule.debounceSeconds > 0 && Boolean(computeWebhookCoalesceKey(event));
     this.recordDelivery({
       id: deliveryId,
       ruleId: rule.id,
@@ -678,13 +833,14 @@ export class WebhookGateway {
       ...(event.branch ? { branch: event.branch } : {}),
       ...(event.sender ? { sender: event.sender } : {}),
       status: "accepted",
+      ...(willDebounce ? { reason: `已接收，防抖合并等待中（${rule.debounceSeconds}s）` } : {}),
       httpStatus: 202,
       receivedAt,
       ...(payloadPath ? { payloadPath } : {}),
       summary
     });
 
-    this.dispatchWithCoalesce(rule, event);
+    this.dispatchWithCoalesce(rule, event, dedupeKey);
     sendJson(res, 202, { ok: true, deliveryId, accepted: true, summary });
   }
 
@@ -813,10 +969,18 @@ export class WebhookGateway {
 
   async dispose(): Promise<void> {
     this.disposed = true;
+    const droppedDeliveryIds: string[] = [];
+    const droppedDedupeKeys: string[] = [];
     for (const bucket of this.pendingCoalesce.values()) {
       clearTimeout(bucket.timer);
+      droppedDeliveryIds.push(...bucket.events.flatMap((e) => e.deliveryIds ?? [e.deliveryId]));
+      droppedDedupeKeys.push(...bucket.dedupeKeys);
     }
     this.pendingCoalesce.clear();
+    if (droppedDedupeKeys.length > 0) this.unmarkSeen(droppedDedupeKeys);
+    if (droppedDeliveryIds.length > 0) {
+      this.updateDeliveryOutcome(droppedDeliveryIds, "error", "防抖合并期间应用退出，事件未触发（可点击重放）");
+    }
     await this.stopServer();
   }
 }

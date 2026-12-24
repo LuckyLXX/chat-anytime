@@ -192,6 +192,7 @@ describe("shared/webhook", () => {
     expect(merged.beforeSha).toBe("1111111111111111111111111111111111111111");
     expect(merged.afterSha).toBe("3333333333333333333333333333333333333333");
     expect(merged.coalescedCount).toBe(2);
+    expect(merged.deliveryIds).toEqual(["d1", "d2"]);
     expect(merged.changedFiles).toEqual(["a.ts", "b.ts"]);
 
     const prompt = formatWebhookPromptForPersonal({
@@ -207,5 +208,84 @@ describe("shared/webhook", () => {
 
     const directPrompt = formatWebhookPromptForDirectTask({ rule: GITEE_RULE, event: merged });
     expect(directPrompt).toContain("git diff 1111111111111111111111111111111111111111..3333333333333333333333333333333333333333");
+  });
+
+  it("兼容 GitLab 空格事件头、GitLab/GitHub 评论事件及无分支评论不被默认分支过滤误杀", () => {
+    const gitlabRule: WebhookRule = {
+      ...GITEE_RULE,
+      id: "gl-svc",
+      provider: "gitlab",
+      authMode: "token",
+      events: ["push", "merge_request", "note"],
+      branches: ["main", "release/*"]
+    };
+    const mrWithoutObjectKind = normalizeWebhookPayload({
+      rule: gitlabRule,
+      deliveryId: "gl-mr-1",
+      headers: { "x-gitlab-event": "Merge Request Hook" },
+      receivedAt: 1000,
+      body: {
+        project: { name: "order-svc", path_with_namespace: "pay/order-svc" },
+        object_attributes: {
+          action: "open",
+          iid: 7,
+          title: "新增对账接口",
+          source_branch: "feat/reconcile",
+          target_branch: "main",
+          last_commit: { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+        }
+      }
+    });
+    expect(mrWithoutObjectKind.eventType).toBe("merge_request");
+    expect(evaluateWebhookFilter(gitlabRule, mrWithoutObjectKind)).toEqual({ allow: true });
+
+    const gitlabNote = normalizeWebhookPayload({
+      rule: gitlabRule,
+      deliveryId: "gl-note-1",
+      headers: { "x-gitlab-event": "Note Hook" },
+      receivedAt: 2000,
+      body: {
+        object_kind: "note",
+        project: { name: "order-svc", path_with_namespace: "pay/order-svc" },
+        object_attributes: { note: "/review 请重点看事务边界", url: "https://gitlab.local/pay/order-svc/-/merge_requests/7#note_1" },
+        merge_request: {
+          iid: 7,
+          title: "新增对账接口",
+          source_branch: "feat/reconcile",
+          target_branch: "main",
+          last_commit: { id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+        }
+      }
+    });
+    expect(gitlabNote.eventType).toBe("note");
+    expect(gitlabNote.commentBody).toContain("/review");
+    expect(gitlabNote.prNumber).toBe(7);
+    expect(gitlabNote.targetBranch).toBe("main");
+    expect(evaluateWebhookFilter(gitlabRule, gitlabNote)).toEqual({ allow: true });
+
+    const githubRule: WebhookRule = {
+      ...GITEE_RULE,
+      id: "gh-svc",
+      provider: "github",
+      authMode: "hmac-sha256",
+      events: ["push", "merge_request", "note"],
+      branches: ["main"]
+    };
+    const githubIssueComment = normalizeWebhookPayload({
+      rule: githubRule,
+      deliveryId: "gh-note-1",
+      headers: { "x-github-event": "issue_comment" },
+      receivedAt: 3000,
+      body: {
+        action: "created",
+        repository: { name: "order-svc", full_name: "pay/order-svc" },
+        issue: { number: 15, title: "重构支付回调" },
+        comment: { body: "/review", html_url: "https://github.local/pay/order-svc/pull/15#issuecomment-1" }
+      }
+    });
+    expect(githubIssueComment.eventType).toBe("note");
+    expect(githubIssueComment.commentBody).toBe("/review");
+    expect(githubIssueComment.prNumber).toBe(15);
+    expect(evaluateWebhookFilter(githubRule, githubIssueComment)).toEqual({ allow: true });
   });
 });

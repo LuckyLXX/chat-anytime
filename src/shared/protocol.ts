@@ -3246,6 +3246,8 @@ export interface WebhookNormalizedEvent {
   receivedAt: number;
   /** 原始 JSON 载荷落盘路径（避免大 JSON 塞进模型上下文）。 */
   payloadPath?: string;
+  /** 防抖合并后的所有关联投递记录 id（用于运行时结果回写全部对应投递）。 */
+  deliveryIds?: string[];
   /** 防抖合并的原始事件条数（>1 时展示）。 */
   coalescedCount?: number;
 }
@@ -4440,6 +4442,8 @@ export type RuntimeMessage =
   | { type: "webhook.status"; status: WebhookGatewayStatus }
   | { type: "webhook.deliveries"; items: WebhookDeliveryRecord[] }
   | { type: "webhook.op-result"; requestId: string; ok: boolean; message?: string; error?: string }
+  /** 运行时对已接收 Webhook 的真实投递结果回执（utility → main，回写投递历史，不直接转发渲染端）。 */
+  | { type: "webhook.delivery.outcome"; deliveryIds: string[]; status: "accepted" | "filtered" | "error"; reason?: string }
   | { type: "permission"; request: PermissionRequest }
   | { type: "permission.dismiss"; id: string }
   | { type: "question"; request: QuestionRequest }
