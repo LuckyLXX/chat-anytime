@@ -140,10 +140,10 @@ export function paintPromptLine(text: string, palette: PromptPalette): string | 
     split.user +
     pathColor +
     split.after +
+    (groups.gap ?? "") +
     sigilColor +
     sigil +
-    RESET_FOREGROUND +
-    (groups.gap ?? "");
+    RESET_FOREGROUND;
   return lead.sequences + painted + lead.rest.slice(matched[0].length);
 }
 

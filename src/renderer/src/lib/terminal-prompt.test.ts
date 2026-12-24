@@ -67,6 +67,11 @@ describe("paintPromptLine", () => {
     expect(result).toContain("\x1b[39m ls -la --color=auto");
   });
 
+  it("preserves spacing before the sigil without swapping characters", () => {
+    const result = painted("[root@localhost ~] # echo hi");
+    expect(stripAnsi(result)).toBe("[root@localhost ~] # echo hi");
+  });
+
   it("keeps zero-width control sequences that precede the prompt", () => {
     const result = painted("\x1b[Kdeploy@web-01:~$ ");
     expect(result.startsWith("\x1b[K")).toBe(true);

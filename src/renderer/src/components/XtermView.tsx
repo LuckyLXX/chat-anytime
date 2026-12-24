@@ -382,18 +382,38 @@ export function XtermView({
     if (focus) terminal.focus();
 
     let resizeTimer: number | undefined;
+    let disposed = false;
+    let lastCols = Math.max(2, terminal.cols);
+    let lastRows = Math.max(2, terminal.rows);
+    const emitResizeIfChanged = (): void => {
+      const cols = Math.max(2, terminal.cols);
+      const rows = Math.max(2, terminal.rows);
+      if (cols === lastCols && rows === lastRows) return;
+      lastCols = cols;
+      lastRows = rows;
+      resizeRef.current(cols, rows);
+    };
     const observer = new ResizeObserver(() => {
       // Hidden panels report zero size; fitting then would collapse the grid.
       if (container.clientWidth === 0 || container.clientHeight === 0) return;
       fitAddon.fit();
       window.clearTimeout(resizeTimer);
       resizeTimer = window.setTimeout(() => {
-        resizeRef.current(Math.max(2, terminal.cols), Math.max(2, terminal.rows));
+        emitResizeIfChanged();
       }, 100);
     });
     observer.observe(container);
 
+    // 字体加载完成前后单元格宽度可能变化，但容器像素宽高不变（ResizeObserver 不会触发），
+    // 补一次 fit 以避免远端 PTY 列宽与实际渲染列宽偏差。
+    void document.fonts?.ready?.then(() => {
+      if (disposed || container.clientWidth === 0 || container.clientHeight === 0) return;
+      fitAddon.fit();
+      emitResizeIfChanged();
+    });
+
     return () => {
+      disposed = true;
       observer.disconnect();
       window.clearTimeout(resizeTimer);
       pasteTokenRef.current += 1;

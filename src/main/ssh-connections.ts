@@ -189,6 +189,8 @@ interface PendingExec {
   outputTail: string;
   /** 仅用于跨 chunk 识别 OSC marker 的极小滚动窗口（O(1) 空间、O(N) 时间）。 */
   scanTail: string;
+  /** 仅在本次 AI 命令执行期间生效的探针回显过滤器，交互态不激活以免吞掉历史命令导致 readline 错位。 */
+  echoFilter: MarkerEchoFilter;
   timer: ReturnType<typeof setTimeout>;
   resolve: (result: { exitCode: number | null; timedOut: boolean }) => void;
 }
@@ -234,6 +236,12 @@ interface ConnectionRecord {
   client: SshClientLike;
   stream?: SshShellStreamLike;
   status: "connecting" | "connected" | "closed";
+  /** 渲染端最近声明的目标终端尺寸（握手期间 resize 先暂存，ready 时直接以最新尺寸建 shell）。 */
+  cols: number;
+  rows: number;
+  /** 已实际下发给远端 PTY 的尺寸（避免重复发相同尺寸的 window-change / SIGWINCH）。 */
+  appliedCols?: number;
+  appliedRows?: number;
   scrollback: string;
   pending: string;
   /** 探测连接（TOFU 待确认）拿到的指纹；非空时 error/close 事件静默。 */
@@ -255,8 +263,6 @@ interface ConnectionRecord {
   sftpChannel?: SshSftpLike;
   /** 已取消的多文件传输批次 ID 集合（确保取消当前文件时中止同批剩余文件）。 */
   cancelledBatches: Set<string>;
-  /** 显示流净化器：剔除 marker 命令的字面回显（跨 chunk 安全）。 */
-  echoFilter: (chunk: string) => string;
   disposeListeners(): void;
 }
 
@@ -387,7 +393,12 @@ const MARKER_ECHO_CANDIDATE_LIMIT = 256;
  * 文本暂扣到匹配完成或失配为止，失配即原样吐回输出，不丢字符）。
  * 匹配不中（如 zsh 语法高亮在回显里插了转义）退化为不过滤，无害。
  */
-export function createMarkerEchoFilter(): (chunk: string) => string {
+export type MarkerEchoFilter = ((chunk: string) => string) & {
+  /** 吐出尚未确认的候选前缀并复位状态机（AI 命令超时或结束时调用，绝不丢字符）。 */
+  flush(): string;
+};
+
+export function createMarkerEchoFilter(): MarkerEchoFilter {
   // 目标序列被拆成固定文本段：前 3 段是字面量（与 markerPrintfCommand 共用，
   // 测试样本因此不会与真实回显漂移），第 4 段是序号（至少一位数字），第 5 段是尾。
   const literals = [MARKER_ECHO_HEAD, MARKER_ECHO_ESC, MARKER_ECHO_OSC] as const;
@@ -514,11 +525,17 @@ export function createMarkerEchoFilter(): (chunk: string) => string {
     }
   };
 
-  return (chunk: string): string => {
+  const filter = ((chunk: string): string => {
     out = "";
     for (const c of chunk) feed(c);
     return out;
+  }) as MarkerEchoFilter;
+  filter.flush = (): string => {
+    out = "";
+    flush();
+    return out;
   };
+  return filter;
 }
 
 export function hostMatches(summary: SshHostSummary, query: string): boolean {
@@ -611,9 +628,8 @@ export class SshConnectionManager {
       case "input": this.connections.get(command.terminalId)?.stream?.write(command.data); return { kind: "void" };
       case "resize": {
         const record = this.connections.get(command.terminalId);
-        // 参数顺序必须是 (rows, cols, height, width)——ssh2 的签名如此，见 SshShellStreamLike 注释。
-        // 像素两项沿用 ssh2 reqPty 的默认值（640×480），只是装饰性信息。
-        if (record?.stream) record.stream.setWindow(clampDimension(command.rows, 24), clampDimension(command.cols, 80), 480, 640);
+        // 即使握手尚未完成也先记录目标尺寸；ready / 复用连接时统一同步，绝不丢 resize。
+        if (record) this.applyWindowSize(record, command.cols, command.rows);
         return { kind: "void" };
       }
       case "kill": this.kill(command.terminalId); return { kind: "void" };
@@ -686,6 +702,9 @@ export class SshConnectionManager {
   ): SshCommandResult {
     const existing = this.connections.get(terminalId);
     if (existing && existing.status !== "closed") {
+      // AI 以 80x24 建连后由界面接管（或切标签重挂载）时，必须把真实面板尺寸同步到远端 PTY，
+      // 否则远端 readline 仍按 80 列折行、翻多行历史必然错位花屏。
+      this.applyWindowSize(existing, cols, rows);
       if (existing.scrollback) this.deps.publish(terminalId, { type: "data", terminalId, data: existing.scrollback });
       this.deps.publish(terminalId, { type: "status", terminalId, status: existing.status });
       return { kind: "connect" };
@@ -834,10 +853,11 @@ export class SshConnectionManager {
       username: stored.username,
       client: this.deps.createClient(),
       status: "connecting",
+      cols: clampDimension(cols, 80),
+      rows: clampDimension(rows, 24),
       scrollback: "",
       pending: "",
       cancelledBatches: new Set(),
-      echoFilter: createMarkerEchoFilter(),
       ...(options.failFastOnAuthRejection ? { failFastOnAuthRejection: true } : {}),
       disposeListeners: () => {}
     };
@@ -897,7 +917,9 @@ export class SshConnectionManager {
 
     on("ready", (() => {
       if (record.status === "closed") return; // 握手期间已被 kill（用户关标签/取消）
-      record.client.shell({ term: "xterm-256color", cols: clampDimension(cols, 80), rows: clampDimension(rows, 24) }, (error, stream) => {
+      const openedCols = record.cols;
+      const openedRows = record.rows;
+      record.client.shell({ term: "xterm-256color", cols: openedCols, rows: openedRows }, (error, stream) => {
         if (record.status === "closed") {
           stream?.close();
           return;
@@ -925,7 +947,13 @@ export class SshConnectionManager {
           }
         }
         record.stream = stream;
+        record.appliedCols = openedCols;
+        record.appliedRows = openedRows;
         record.status = "connected";
+        // 若 shell 异步打开期间又收到了新 resize，立刻补发 window-change。
+        if (record.cols !== openedCols || record.rows !== openedRows) {
+          this.applyWindowSize(record, record.cols, record.rows);
+        }
         if (record.trustedFingerprint) {
           this.deps.knownHosts.put(record.host, record.port, record.trustedFingerprint);
           record.trustedFingerprint = undefined;
@@ -2198,11 +2226,17 @@ export class SshConnectionManager {
         return;
       }
       const seq = ++this.execSequence;
+      const echoFilter = createMarkerEchoFilter();
       const pending: PendingExec = {
         seq,
         outputTail: "",
         scanTail: "",
-        timer: setTimeout(() => finish({ exitCode: null, timedOut: true }), timeoutMs),
+        echoFilter,
+        timer: setTimeout(() => {
+          const leftover = echoFilter.flush();
+          if (leftover) this.enqueueRaw(record, leftover);
+          finish({ exitCode: null, timedOut: true });
+        }, timeoutMs),
         resolve: (result) => {
           clearTimeout(pending.timer);
           finish(result);
@@ -2218,9 +2252,25 @@ export class SshConnectionManager {
         });
       };
       record.pendingExec = pending;
-      // 一次写入整段（换行触发执行）；回显自然出现在用户窗口——需求核心。
-      record.stream.write(`${command}\n${markerPrintfCommand(seq)}\n`);
+      // 一次写入整段（换行触发执行）；探针行加前导空格，在开启 HISTCONTROL=ignorespace/ignoreboth
+      // 的 shell 中不污染历史记录。
+      record.stream.write(`${command}\n ${markerPrintfCommand(seq)}\n`);
     });
+  }
+
+  /** 记录最新终端尺寸；若 shell 已就绪且尺寸有变化，按 ssh2 口径 (rows, cols) 下发 window-change。 */
+  private applyWindowSize(record: ConnectionRecord, cols: number, rows: number): void {
+    const nextCols = clampDimension(cols, record.cols);
+    const nextRows = clampDimension(rows, record.rows);
+    record.cols = nextCols;
+    record.rows = nextRows;
+    if (record.stream && (record.appliedCols !== nextCols || record.appliedRows !== nextRows)) {
+      record.appliedCols = nextCols;
+      record.appliedRows = nextRows;
+      // 参数顺序必须是 (rows, cols, height, width)——ssh2 的签名如此，见 SshShellStreamLike 注释。
+      // 像素两项沿用 ssh2 reqPty 的默认值（640×480），只是装饰性信息。
+      record.stream.setWindow(nextRows, nextCols, 480, 640);
+    }
   }
 
   // ——— 数据流（terminal-pty 同款批量 flush） ———
@@ -2228,10 +2278,17 @@ export class SshConnectionManager {
   private enqueue(terminalId: string, chunk: string): void {
     const record = this.connections.get(terminalId);
     if (!record) return;
-    // 剔除 marker 命令的终端回显（用户不该看到探针行）；净化后的流同时进
-    // scrollback、AI 输出收集与 publish，三处口径一致。
-    chunk = record.echoFilter(chunk);
-    if (!chunk) return;
+    // 仅在 AI 命令执行期间过滤探针行回显：交互态绝不吞任何可见字符，否则用户按上键
+    // 翻历史记录时若遇到历史里的 printf 探针被静默吃掉，会导致远端 readline 与 xterm 光标错位。
+    if (record.pendingExec) {
+      chunk = record.pendingExec.echoFilter(chunk);
+      if (!chunk) return;
+    }
+    this.enqueueRaw(record, chunk);
+  }
+
+  private enqueueRaw(record: ConnectionRecord, chunk: string): void {
+    const terminalId = record.terminalId;
     record.scrollback = appendScrollback(record.scrollback, chunk);
     if (record.pendingExec) {
       const pending = record.pendingExec;
@@ -2248,6 +2305,11 @@ export class SshConnectionManager {
         if (belIndex >= 0) {
           const codeText = afterMarker.slice(0, belIndex).trim();
           const exitCode = /^\d+$/.test(codeText) ? Number.parseInt(codeText, 10) : null;
+          const leftover = pending.echoFilter.flush();
+          if (leftover) {
+            chunk += leftover;
+            record.scrollback = appendScrollback(record.scrollback, leftover);
+          }
           record.pendingExec = undefined;
           pending.resolve({ exitCode, timedOut: false });
         } else {

@@ -205,7 +205,18 @@ export function SshTerminalPanel({ terminalId, hostId, hostName, workspace, init
         return;
       }
       if (event.type === "status") {
-        if (event.status === "connected") setState({ status: "connected" });
+        if (event.status === "connected") {
+          setState({ status: "connected" });
+          const current = apiRef.current?.terminal;
+          if (current) {
+            void window.piDesktop.ssh({
+              type: "resize",
+              terminalId,
+              cols: Math.max(2, current.cols),
+              rows: Math.max(2, current.rows)
+            });
+          }
+        }
         else if (event.status === "connecting") setState({ status: "connecting", detail: event.detail });
         else setState({ status: "closed", detail: event.detail });
         return;

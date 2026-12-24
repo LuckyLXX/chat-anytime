@@ -71,6 +71,7 @@ class FakeClient implements SshClientLike {
   execs: string[] = [];
   execError: Error | undefined;
   shellStream: FakeShellStream | undefined;
+  shellOptions: { term: string; cols: number; rows: number } | undefined;
   shellError: Error | undefined;
   sftpError: Error | undefined;
   /** 提前建好（而非在 sftp() 里懒建）：测试需要在连接前就预置远端目录/文件。 */
@@ -154,7 +155,8 @@ class FakeClient implements SshClientLike {
     return this;
   }
 
-  shell(_options: { term: string; cols: number; rows: number }, callback: (error: Error | undefined, stream: SshShellStreamLike) => void): void {
+  shell(options: { term: string; cols: number; rows: number }, callback: (error: Error | undefined, stream: SshShellStreamLike) => void): void {
+    this.shellOptions = options;
     if (this.shellError) {
       queueMicrotask(() => callback(this.shellError, undefined as never));
       return;
@@ -669,6 +671,27 @@ describe("SshConnectionManager.connect (renderer channel)", () => {
     await sleep(5);
     harness.manager.handle({ type: "resize", terminalId: "t1", cols: 132, rows: 37 });
     expect(harness.clients[0]!.shellStream!.windows).toEqual([[37, 132, 480, 640]]);
+    // 相同尺寸不重复下发 SIGWINCH
+    harness.manager.handle({ type: "resize", terminalId: "t1", cols: 132, rows: 37 });
+    expect(harness.clients[0]!.shellStream!.windows).toEqual([[37, 132, 480, 640]]);
+  });
+
+  it("reuses an existing connection with updated panel dimensions and preserves resize during handshake", async () => {
+    const harness = createHarness();
+    const hosts = harness.manager.handle({ type: "hosts" });
+    const hostId = hosts.kind === "hosts" ? hosts.hosts[0]!.id : "";
+
+    // 握手期间收到 resize：ready 后直接用最新尺寸打开 shell，不再丢弃 resize。
+    harness.manager.handle({ type: "connect", terminalId: "t1", hostId, cols: 80, rows: 24, trustFingerprint: true });
+    harness.manager.handle({ type: "resize", terminalId: "t1", cols: 140, rows: 42 });
+    await sleep(2);
+    harness.clients[0]!.emitReady();
+    await sleep(5);
+    expect(harness.clients[0]!.shellOptions).toEqual({ term: "xterm-256color", cols: 140, rows: 42 });
+
+    // 复用已有连接（典型场景：AI 以 80x24 建连后界面以 128x36 打开标签）时立即同步 PTY 尺寸。
+    harness.manager.handle({ type: "connect", terminalId: "t1", hostId, cols: 128, rows: 36 });
+    expect(harness.clients[0]!.shellStream!.windows).toEqual([[36, 128, 480, 640]]);
   });
 
   // 首连自动信任（settings.ssh.autoTrustFingerprint）：同一道 hostVerifier 判断，
@@ -888,6 +911,27 @@ describe("SshConnectionManager.handleAutomation (AI channel)", () => {
     expect(result.data.output).toContain("load average");
     // 字面 printf 回显保留（无 ANSI），真实 marker 被剥掉。
     expect(result.data.output).not.toContain("\x1b");
+  });
+
+  it("does not swallow marker printf history echoes during interactive terminal usage (Up arrow)", async () => {
+    const { harness, ai } = await connectHarness();
+    await ai({ op: "connect", host: "prod" });
+    const stream = harness.clients[0]!.shellStream!;
+    const execPromise = ai({ op: "exec", command: "uptime", timeoutMs: 5000 });
+    emitCommandOutcome(stream, "uptime", "ok\n", 0, 1);
+    await execPromise;
+    await sleep(10);
+
+    // AI 命令结束后进入交互态：用户按上键翻历史若翻出 printf 探针，必须原样显示，绝不吞字打乱 readline 光标。
+    harness.published.length = 0;
+    const historyRecall = markerPrintfCommand(1);
+    stream.emit(historyRecall);
+    await sleep(10);
+    const dataText = harness.published
+      .filter((event) => event.type === "data")
+      .map((event) => (event.type === "data" ? event.data : ""))
+      .join("");
+    expect(dataText).toBe(historyRecall);
   });
 
   it("times out without killing the connection and reports partial output", async () => {
