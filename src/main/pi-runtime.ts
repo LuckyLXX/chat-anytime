@@ -212,6 +212,7 @@ import {
   effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
+  extractSyntheticQuestionTaskId,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
   isPersonalRunNeedingRecovery,
@@ -221,6 +222,7 @@ import {
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_HOME_DIR_NAME,
   resolvePersonalReworkAccessMode,
+  resolvePersonalTargetRun,
   type PersonalTaskSupersedeTarget
 } from "../shared/personal.js";
 import * as runtimePersonal from "./runtime-personal.js";
@@ -2538,6 +2540,9 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   const timeoutMinutes = task.timeoutMinutes !== undefined ? task.timeoutMinutes : automationConfig.defaultTimeoutMinutes;
   const timeoutMs = timeoutMinutes > 0 ? timeoutMinutes * 60_000 : 0;
   const startedAt = Date.now();
+  // 预分配本次运行的正式 runId：运行中 onWorkerReport 紧急推送待拍板问题与结算落盘共用同一个 id，
+  // 避免回调里的合成 question-* runId 在结算后找不到对应运行记录。
+  const runId = randomUUID();
   const isolatedWorktree = Boolean(activeWorktree);
   const shouldCompleteOneShot = !rework && task.schedule.kind !== "cron" && (task.kind === "dispatch" || trigger === "cron");
   const beforeGit = await snapshotWorkspaceGitState(runWorkspace);
@@ -2563,7 +2568,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         if (question && !deliveredQuestionsInRun.has(question)) {
           deliveredQuestionsInRun.add(question);
           enqueuePersonalCallback(effectiveReplyTo, {
-            runId: `question-${recordTaskId}-${Date.now()}`,
+            runId,
             taskId: recordTaskId,
             taskName: task.name,
             agentName: runAgent.name,
@@ -2827,7 +2832,6 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
   if (activeWorktree?.detached && task.gitTarget?.cleanupOnFinish !== false) {
     void cleanupPersonalWorktree(initialWorkspace, activeWorktree.path);
   }
-  const runId = randomUUID();
   const recordedSessionId = finalSessionId || randomUUID();
   const effectivePolicy = inferAutomationCompletionPolicy({
     explicit: task.completionPolicy,
@@ -3828,11 +3832,12 @@ function personalToolContextFor(
       return results;
     },
     workerAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
-    findRun: ({ runId, taskId }) => {
-      if (runId) return automationRuns.find((run) => run.id === runId);
-      if (taskId) return automationRuns.find((run) => run.taskId === taskId);
-      return automationRuns[0];
-    },
+    findRun: ({ runId, taskId }) => resolvePersonalTargetRun(automationRuns, {
+      runId,
+      taskId,
+      fallbackLatest: true,
+      excludeSkipped: false
+    }),
     readRunFullReport: (run) => {
       const live = run.sessionId ? liveSessions.get(run.sessionId) : undefined;
       if (live) {
@@ -3843,21 +3848,29 @@ function personalToolContextFor(
     },
     followupTask: async (input) => {
       const mode: runtimePersonal.PersonalFollowupMode = input.mode === "steer" ? "steer" : "followUp";
+      const effectiveTaskId = input.taskId?.trim() || extractSyntheticQuestionTaskId(input.runId);
       const snap = automationScheduler?.snapshot();
 
       // 1) 运行中：直接向活跃后台会话注入 steer / followUp（同一回合内无缝生效并统一回报）。
       const matchActive = snap?.active.find((entry) => {
-        if (input.taskId && entry.task.id === input.taskId) return true;
+        if (effectiveTaskId && entry.task.id === effectiveTaskId) return true;
         const rw = automationReworkContexts.get(entry.task.id);
-        if (rw && input.taskId && rw.originalTaskId === input.taskId) return true;
+        if (rw && effectiveTaskId && rw.originalTaskId === effectiveTaskId) return true;
         if (rw && input.runId && rw.sourceRunId === input.runId) return true;
         return false;
       });
-      const activeTaskId = matchActive?.task.id ?? (input.taskId && automationRunSessions.has(input.taskId) ? input.taskId : undefined);
+      const activeTaskId = matchActive?.task.id ?? (effectiveTaskId && automationRunSessions.has(effectiveTaskId) ? effectiveTaskId : undefined);
       if (activeTaskId) {
         const runningSessionId = automationRunSessions.get(activeTaskId);
         const live = runningSessionId ? liveSessions.get(runningSessionId) : undefined;
         if (live && runActive(live)) {
+          const currentReport = automationWorkerReports.get(activeTaskId);
+          if (currentReport?.humanQuestion) {
+            automationWorkerReports.set(activeTaskId, { ...currentReport, humanQuestion: undefined, questionOptions: undefined });
+            emitAutomationQueue();
+          }
+          // 同步刷新会话权限至当前路由/全局上限，避免总控口头拍板后仍困在首次只读降权模式。
+          live.accessModeOverride = resolvePersonalReworkAccessMode(settings?.personal, live.workspace);
           const injectedText = `[个人总控${mode === "steer" ? "实时纠偏" : "追加指令"}]\n${input.feedback}`;
           await live.session.prompt(injectedText, { streamingBehavior: mode });
           emitState();
@@ -3871,9 +3884,9 @@ function personalToolContextFor(
 
       // 2) 排队中（尚未启动）：把追加说明并入待执行任务 prompt，启动后一次性落实。
       const matchQueued = snap?.queued.find((entry) => {
-        if (input.taskId && entry.task.id === input.taskId) return true;
+        if (effectiveTaskId && entry.task.id === effectiveTaskId) return true;
         const rw = automationReworkContexts.get(entry.task.id);
-        if (rw && input.taskId && rw.originalTaskId === input.taskId) return true;
+        if (rw && effectiveTaskId && rw.originalTaskId === effectiveTaskId) return true;
         if (rw && input.runId && rw.sourceRunId === input.runId) return true;
         return false;
       });
@@ -3886,14 +3899,13 @@ function personalToolContextFor(
         }
       }
 
-      // 3) 已结束（或刚结束的竞态兜底）：走原会话打回续跑并保留 replyTo 闭环。
-      const targetRun = input.runId
-        ? automationRuns.find((run) => run.id === input.runId)
-        : input.taskId
-          ? automationRuns.find((run) => run.taskId === input.taskId && run.status !== "skipped")
-          : undefined;
+      // 3) 已结束（或刚结束的竞态兜底）：优先按 runId 定位，未命中时自动回退到 taskId（兼容旧合成 question-* runId）。
+      const targetRun = resolvePersonalTargetRun(automationRuns, {
+        runId: input.runId,
+        taskId: effectiveTaskId
+      });
       if (!targetRun) {
-        throw new Error(`未找到可追加或续跑的后台任务（${input.taskId ?? input.runId ?? ""}）`);
+        throw new Error(`未找到可追加或续跑的后台任务（${effectiveTaskId ?? input.runId ?? ""}）`);
       }
       const started = rejectAndReworkAutomationRun(targetRun.id, input.feedback, buildReplyTo());
       return { delivery: "rework", ...started };
@@ -12223,10 +12235,12 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         emitPaneStateFor(live);
         break;
       }
-      const targetRunId = command.runId
-        ?? (command.taskId ? automationRuns.find((run) => run.taskId === command.taskId && run.status !== "skipped")?.id : undefined);
-      if (targetRunId) {
-        rejectAndReworkAutomationRun(targetRunId, `[用户拍板答复]\n${answer}`);
+      const targetRun = resolvePersonalTargetRun(automationRuns, {
+        runId: command.runId,
+        taskId: command.taskId
+      });
+      if (targetRun) {
+        rejectAndReworkAutomationRun(targetRun.id, `[用户拍板答复]\n${answer}`);
       }
       break;
     }

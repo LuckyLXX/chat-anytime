@@ -335,6 +335,8 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("resolvePersonalReworkAccessMode(settings?.personal");
     expect(runtime).toContain("live.accessModeOverride = task.accessMode;");
     expect(runtime).toContain("options.alreadyDeliveredUrgent");
+    expect(runtime).toContain("resolvePersonalTargetRun(automationRuns,");
+    expect(runtime).not.toContain("runId: `question-${recordTaskId}-");
     expect(runtime).toContain("mergeRunDeliverables(");
     expect(runtime).toContain("function supersedePendingFailureRuns(");
     expect(runtime).toContain("function restoreSupersededFailureRuns(");

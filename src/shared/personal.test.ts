@@ -8,6 +8,7 @@ import {
   effectivePersonalDigestIntervalSeconds,
   effectivePersonalProactiveMode,
   effectivePersonalWorkerAccessMode,
+  extractSyntheticQuestionTaskId,
   extractRunFinalReportMarkdown,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
@@ -26,6 +27,7 @@ import {
   resolvePersonalPrimaryChannel,
   resolvePersonalReworkAccessMode,
   resolvePersonalTagline,
+  resolvePersonalTargetRun,
   sanitizeArchivedRunError
 } from "./personal.js";
 import type { AgentProfile, ImChannelConfig, ImSettings } from "./protocol.js";
@@ -521,5 +523,32 @@ describe("shared/personal", () => {
     expect(parsed?.status).toBe("error");
     expect(parsed?.error).toBe("执行超时（超过 45 分钟已自动中止）");
     expect(parsed?.preview).toBe("已更新版本号，等待打包阶段超时");
+  });
+
+  it("extractSyntheticQuestionTaskId & resolvePersonalTargetRun fall back from synthetic/stale runId to taskId", () => {
+    const taskId = "0ecb3cce-b027-4091-9618-923a79740d86";
+    const syntheticRunId = `question-${taskId}-1798081031189`;
+    expect(extractSyntheticQuestionTaskId(syntheticRunId)).toBe(taskId);
+    expect(extractSyntheticQuestionTaskId("normal-uuid-run-id")).toBeUndefined();
+
+    const runs = [
+      { id: "run-skipped", taskId, status: "skipped" as const },
+      { id: "run-real-2", taskId, status: "ok" as const },
+      { id: "run-real-1", taskId, status: "ok" as const },
+      { id: "run-other", taskId: "other-task", status: "ok" as const }
+    ];
+
+    // 精确复现：同时传入旧版合成 question-* runId 与真实 taskId，必须回退到该 taskId 的最近有效运行记录。
+    expect(resolvePersonalTargetRun(runs, { runId: syntheticRunId, taskId })?.id).toBe("run-real-2");
+    // 即使只传了合成 question-* runId（未显式传 taskId），也能从中解析 taskId 命中。
+    expect(resolvePersonalTargetRun(runs, { runId: syntheticRunId })?.id).toBe("run-real-2");
+    // 精确 runId 命中时优先返回对应轮次（不被同 taskId 的更新轮次覆盖）。
+    expect(resolvePersonalTargetRun(runs, { runId: "run-real-1", taskId })?.id).toBe("run-real-1");
+    // 过期/被裁剪的 runId + 有效 taskId 回退到 taskId。
+    expect(resolvePersonalTargetRun(runs, { runId: "pruned-run-id", taskId })?.id).toBe("run-real-2");
+    // task_followup 场景未传目标时不盲目回退到最新无关任务；task_result 开启 fallbackLatest 时兜底最新记录。
+    expect(resolvePersonalTargetRun(runs, {})).toBeUndefined();
+    expect(resolvePersonalTargetRun(runs, { fallbackLatest: true })?.id).toBe("run-real-2");
+    expect(resolvePersonalTargetRun(runs, { fallbackLatest: true, excludeSkipped: false })?.id).toBe("run-skipped");
   });
 });

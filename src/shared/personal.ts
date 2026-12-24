@@ -951,3 +951,44 @@ export function extractRunFinalReportMarkdown(messages: readonly ChatMessage[] |
   }
   return undefined;
 }
+
+const SYNTHETIC_QUESTION_RUN_ID_RE = /^question-(.+)-\d{10,}$/u;
+
+/** 从旧版紧急待拍板回调合成的 `question-<taskId>-<ts>` 中提取原始 `taskId`。 */
+export function extractSyntheticQuestionTaskId(runId?: string): string | undefined {
+  const trimmedId = runId?.trim();
+  if (!trimmedId) return undefined;
+  const match = SYNTHETIC_QUESTION_RUN_ID_RE.exec(trimmedId);
+  const extracted = match?.[1]?.trim();
+  return extracted || undefined;
+}
+
+/**
+ * 解析总控 `task_followup` / `task_result` / 拍板答复定位的历史运行记录：
+ * 1) 优先按 `runId` 精确匹配；
+ * 2) `runId` 未命中（例如旧会话里的合成 `question-<taskId>-<ts>`、或前轮已被裁剪/替换的 runId）时，
+ *    自动回退到显式 `taskId`（或从合成 `question-<taskId>-<ts>` 提取出的 `taskId`）查找最近一条有效记录；
+ * 3) 均未指定目标时，仅在 `fallbackLatest: true` 时回退到最新记录（`task_result` 允许，`task_followup` 禁止误续跑无关任务）。
+ */
+export function resolvePersonalTargetRun<T extends Pick<AutomationRunRecord, "id" | "taskId" | "status">>(
+  runs: readonly T[],
+  input: { runId?: string; taskId?: string; fallbackLatest?: boolean; excludeSkipped?: boolean }
+): T | undefined {
+  const runId = input.runId?.trim();
+  const explicitTaskId = input.taskId?.trim();
+  const excludeSkipped = input.excludeSkipped !== false;
+  const usable = (run: T): boolean => !excludeSkipped || run.status !== "skipped";
+  if (runId) {
+    const exact = runs.find((run) => run.id === runId && usable(run));
+    if (exact) return exact;
+  }
+  const targetTaskId = explicitTaskId || extractSyntheticQuestionTaskId(runId);
+  if (targetTaskId) {
+    const byTask = runs.find((run) => run.taskId === targetTaskId && usable(run));
+    if (byTask) return byTask;
+  }
+  if (input.fallbackLatest && !runId && !targetTaskId) {
+    return runs.find(usable) ?? runs[0];
+  }
+  return undefined;
+}
