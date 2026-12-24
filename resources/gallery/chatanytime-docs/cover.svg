@@ -72,7 +72,7 @@
       <circle cx="28" cy="27" r="13" fill="#1e293b" stroke="#64748b" stroke-width="1.5"/>
       <text x="28" y="32" text-anchor="middle" font-family="-apple-system, sans-serif" font-size="13" font-weight="800" fill="#cbd5e1">3</text>
       <text x="54" y="24" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700" fill="#f1f5f9">全模块速查 · 21 篇实战文档</text>
-      <text x="54" y="42" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#94a3b8">作品市场 · Webhook · 运行环境 · 记忆 · SSH</text>
+      <text x="54" y="42" font-family="-apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5" fill="#94a3b8">时间机器 · 批注篮 · 今日驾驶舱 · 微应用 · 主题</text>
     </g>
   </g>
 
@@ -98,15 +98,15 @@
     <text x="18" y="122" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#94a3b8">产品概览</text>
 
     <text x="16" y="156" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="10" font-weight="700" fill="#64748b">核心模块</text>
-    <text x="18" y="178" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">模型服务</text>
-    <text x="18" y="202" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">Agent 角色</text>
-    <text x="18" y="226" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">子智能体 &amp; 团队</text>
-    <text x="18" y="250" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">作品墙 &amp; 市场</text>
-    <text x="18" y="274" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">更新与运行环境</text>
-    <text x="18" y="298" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">MCP &amp; Skill</text>
-    <text x="18" y="322" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">Webhook &amp; 自动化</text>
-    <text x="18" y="346" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">飞书 &amp; 远程</text>
-    <text x="18" y="370" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">SSH &amp; 电脑控制</text>
+    <text x="18" y="178" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">工作区 &amp; 时间机器</text>
+    <text x="18" y="202" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">预览 &amp; 批注篮</text>
+    <text x="18" y="226" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">外观 &amp; 主题商店</text>
+    <text x="18" y="250" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">模型 &amp; Agent 角色</text>
+    <text x="18" y="274" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">子智能体 &amp; 个人总控</text>
+    <text x="18" y="298" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">作品墙 &amp; 微应用</text>
+    <text x="18" y="322" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">MCP &amp; 技能中心</text>
+    <text x="18" y="346" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">工作台 &amp; 日历待办</text>
+    <text x="18" y="370" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">SSH &amp; 外部连接</text>
     <text x="18" y="394" font-family="-apple-system, 'PingFang SC', sans-serif" font-size="11" fill="#cbd5e1">快捷键 &amp; FAQ</text>
 
     <!-- 正文区 -->
