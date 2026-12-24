@@ -4480,6 +4480,8 @@ export type RuntimeMessage =
   | { type: "ssh-automation.request"; requestId: string; sessionKey: string; request: SshAutomationRequest }
   /** utility 进程通知某 Pi 会话已销毁（LRU 驱逐/删除会话/移除工作区；同 id 重建不发）——main 侧释放并关闭其绑定的自动化标签页。 */
   | { type: "browser-automation.session-disposed"; sessionKey: string }
+  /** utility 进程通知某后台自动化任务已结束——main 侧释放其后台浏览器归属（未在前台围观的自动关闭，前台围观中的降级为普通可关闭标签）。 */
+  | { type: "browser-automation.background-finished"; sessionKey: string }
   /** utility 进程请求取消某会话正在进行或挂起的浏览器操作（如 AbortSignal 触发 / session.abort）。 */
   | { type: "browser-automation.cancel-session"; sessionKey: string }
   /** utility 进程请求渲染设计导出缩略图；main 完成后以 design-snapshot.result 命令回传。 */

@@ -2368,6 +2368,67 @@ describe("background browser automation mode", () => {
     expect(preview.closed.length).toBe(2);
   });
 
+  it("auto-closes hidden background tab on task finish, and downgrades foreground-viewed tab instead of yanking it", async () => {
+    const { preview, backgroundHosted, backgroundOwned } = makeBackgroundCapablePreview(["default"]);
+    const clearedOwnership: string[] = [];
+    (preview as unknown as Record<string, unknown>).clearBackgroundOwnership = (id: string) => {
+      clearedOwnership.push(id);
+      backgroundHosted.delete(id);
+      backgroundOwned.delete(id);
+    };
+    const snapshots: Array<Array<{ sessionKey: string; tabId: string }>> = [];
+    const controller = new BrowserAutomationController(
+      preview,
+      undefined,
+      undefined,
+      (sessions) => snapshots.push(sessions.map((s) => ({ sessionKey: s.sessionKey, tabId: s.tabId })))
+    );
+    controllers.push(controller);
+
+    await controller.handle("worker-hidden", { op: "navigate", url: "https://example.com/hidden" }, { background: true });
+    await controller.handle("worker-watched", { op: "navigate", url: "https://example.com/watched" }, { background: true });
+    expect(snapshots.at(-1)?.length).toBe(2);
+    const hiddenTabId = snapshots.at(-1)!.find((s) => s.sessionKey === "worker-hidden")!.tabId;
+    const watchedTabId = snapshots.at(-1)!.find((s) => s.sessionKey === "worker-watched")!.tabId;
+
+    // Simulate user pulling worker-watched into foreground preview.
+    backgroundHosted.delete(watchedTabId);
+    preview.rendered.add(watchedTabId);
+
+    // Task finish for hidden worker closes & destroys the background tab immediately.
+    controller.releaseBackgroundSession("worker-hidden");
+    expect(preview.closed).toContain(hiddenTabId);
+    expect(snapshots.at(-1)?.map((s) => s.sessionKey)).toEqual(["worker-watched"]);
+
+    // Task finish for foreground-watched worker preserves the visible tab but clears background ownership & badge.
+    controller.releaseBackgroundSession("worker-watched");
+    expect(preview.closed).not.toContain(watchedTabId);
+    expect(clearedOwnership).toEqual([watchedTabId]);
+    expect(snapshots.at(-1)).toEqual([]);
+  });
+
+  it("handleTabClosed clears background session bindings and badge when user manually closes a background browser tab", async () => {
+    const { preview } = makeBackgroundCapablePreview(["default"]);
+    const snapshots: Array<Array<{ sessionKey: string; tabId: string }>> = [];
+    const controller = new BrowserAutomationController(
+      preview,
+      undefined,
+      undefined,
+      (sessions) => snapshots.push(sessions.map((s) => ({ sessionKey: s.sessionKey, tabId: s.tabId })))
+    );
+    controllers.push(controller);
+
+    await controller.handle("worker-manual", { op: "navigate", url: "https://example.com/manual" }, { background: true });
+    expect(snapshots.at(-1)?.length).toBe(1);
+    const tabId = snapshots.at(-1)![0]!.tabId;
+
+    // Simulate main previewController closing the tab from user clicking "关闭浏览器".
+    await preview.handle({ type: "close", tabId });
+    controller.handleTabClosed(tabId);
+    expect(snapshots.at(-1)).toEqual([]);
+    expect(controller.isBackgroundTab(tabId)).toBe(false);
+  });
+
   it("prevents two concurrent foreground sessions from colliding on the same foreground tab", async () => {
     const preview = makeFakePreview(["default"]);
     const controller = new BrowserAutomationController(preview);

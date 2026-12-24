@@ -55,7 +55,7 @@ interface ViewportRect {
   height: number;
 }
 
-export function BrowserPreview({ suspended = false, tabId = "default", focusAddress, onPickSend, onTextSelection, onStateChange, onSendToBackground }: { suspended?: boolean; tabId?: string; /** 一次性聚焦地址栏的令牌（「打开浏览器」命令/快捷键新建标签时传入）；同一令牌只消费一次。 */ focusAddress?: number; onPickSend?: (pick: BrowserElementPick, note: string) => void; onTextSelection?: (selection: BrowserTextSelection) => Promise<void>; onStateChange?: (state: BrowserPreviewState) => void; onSendToBackground?: (tabId: string) => void }): ReactNode {
+export function BrowserPreview({ suspended = false, tabId = "default", focusAddress, onPickSend, onTextSelection, onStateChange, onSendToBackground, onForceClose }: { suspended?: boolean; tabId?: string; /** 一次性聚焦地址栏的令牌（「打开浏览器」命令/快捷键新建标签时传入）；同一令牌只消费一次。 */ focusAddress?: number; onPickSend?: (pick: BrowserElementPick, note: string) => void; onTextSelection?: (selection: BrowserTextSelection) => Promise<void>; onStateChange?: (state: BrowserPreviewState) => void; onSendToBackground?: (tabId: string) => void; onForceClose?: (tabId: string) => void }): ReactNode {
   const viewportRef = useRef<HTMLDivElement>(null);
   const addressInputRef = useRef<HTMLInputElement>(null);
   const handledFocusTokenRef = useRef<number | undefined>(undefined);
@@ -468,11 +468,24 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
         <div className="browser-background-banner" role="status">
           <Globe2 size={13} />
           <span>后台助手浏览器（实时围观 / 可手动扫码或操作，放回后台不中断任务）</span>
-          {onSendToBackground && (
-            <button type="button" className="browser-background-return" onClick={() => onSendToBackground(tabId)}>
-              放回后台
-            </button>
-          )}
+          <div className="browser-background-actions">
+            {onSendToBackground && (
+              <button type="button" className="browser-background-return" onClick={() => onSendToBackground(tabId)}>
+                放回后台
+              </button>
+            )}
+            {onForceClose && (
+              <button
+                type="button"
+                className="browser-background-close"
+                title="立即关闭并销毁此后台浏览器（将取消其正在进行的浏览器操作）"
+                onClick={() => onForceClose(tabId)}
+              >
+                <X size={12} />
+                <span>关闭浏览器</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
       {state.handoff && (

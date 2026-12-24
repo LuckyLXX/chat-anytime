@@ -674,6 +674,22 @@ export class BrowserPreviewController {
   }
 
   /**
+   * 解除某个标签页的后台自动化归属（例如后台任务已结束但用户正在前台围观该页面）：
+   * 保留页面不打断查看，去掉「后台助手浏览器」标记使其成为普通可关闭标签，并在空闲时释放离屏宿主窗口。
+   */
+  clearBackgroundOwnership(tabId: string): void {
+    const wrapper = this.tabs.get(tabId);
+    if (!wrapper || !wrapper.background) return;
+    wrapper.background = false;
+    if (wrapper.hostedIn === "background" && wrapper.view) {
+      this.detachView(wrapper);
+      wrapper.hostedIn = "main";
+    }
+    this.updateState(tabId, { backgroundOwned: false, background: false });
+    this.releaseBackgroundHostIfIdle();
+  }
+
+  /**
    * 记下一条未知标签的矩形（见 `pendingBounds` 的注释）。上限是防脏 id 把 map 撑大；
    * 正常渲染端的标签数是个位数，撑到上限只会退化成「丢掉最旧的暂存值」。
    */

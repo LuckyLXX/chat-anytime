@@ -355,7 +355,9 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(app).toContain("personal-session-list");
     expect(app).toContain("hideAutomationOriginBanner={!isViewingPersonalMain}");
     expect(app).toContain("onBrowserSendToBackground={sendBrowserTabToBackground}");
+    expect(app).toContain("onBrowserForceClose={closeBackgroundBrowserTab}");
     expect(app).toContain('event.action === "background-sessions"');
+    expect(runtime).toContain('type: "browser-automation.background-finished"');
     expect(app).toContain('type: "personal.save"');
     expect(app).toContain('type: "personal.focusMain"');
     expect(app).toContain('type: "personal.callbacks.flush"');

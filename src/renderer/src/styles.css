@@ -7269,7 +7269,17 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.browser-background-return {
+.browser-background-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.browser-background-return,
+.browser-background-close {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   flex: 0 0 auto;
   height: 22px;
   padding: 0 8px;
@@ -7284,6 +7294,14 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
 .browser-background-return:hover {
   background: var(--accent);
   color: var(--on-accent);
+}
+.browser-background-close {
+  border-color: var(--danger-border, color-mix(in srgb, var(--danger-text) 35%, transparent));
+  color: var(--danger-text);
+}
+.browser-background-close:hover {
+  background: var(--danger-soft);
+  border-color: var(--danger-text);
 }
 .personal-chat-stage {
   display: flex;

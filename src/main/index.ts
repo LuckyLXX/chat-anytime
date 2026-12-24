@@ -1942,6 +1942,11 @@ function startRuntime(): void {
       browserAutomationController?.releaseSession(message.sessionKey);
       return;
     }
+    if (message.type === "browser-automation.background-finished") {
+      // 后台任务执行完毕：未在前台围观的后台浏览器自动关闭销毁，前台围观中的降级为普通标签。
+      browserAutomationController?.releaseBackgroundSession(message.sessionKey);
+      return;
+    }
     if (message.type === "browser-automation.cancel-session") {
       browserAutomationController?.cancelSession(message.sessionKey);
       return;
@@ -2106,6 +2111,9 @@ function createWindow(): void {
       browserAutomationController.emitBackgroundSessions();
     }
   }, (event) => {
+    if (event.action === "closed") {
+      browserAutomationController?.handleTabClosed(event.tabId);
+    }
     // AI（或用户）创建/关闭标签页时同步预览面板的标签列表。
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:tabs", event);
   }, (pick) => {

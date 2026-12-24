@@ -2770,6 +2770,12 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     await new Promise((resolveDelay) => setTimeout(resolveDelay, backoffMs));
   }
 
+  const finishedBrowserSessionIds = new Set(attemptSessionIds);
+  if (finalSessionId) finishedBrowserSessionIds.add(finalSessionId);
+  for (const finishedSessionId of finishedBrowserSessionIds) {
+    post({ type: "browser-automation.background-finished", sessionKey: finishedSessionId });
+  }
+
   const workerReport = automationWorkerReports.get(task.id);
   automationWorkerReports.delete(task.id);
   automationActiveWorktrees.delete(task.id);

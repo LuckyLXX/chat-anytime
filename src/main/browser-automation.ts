@@ -2256,6 +2256,51 @@ export class BrowserAutomationController {
   }
 
   /**
+   * 后台自动化任务执行完毕后的自动收尾：
+   * - 解除该会话的后台登记与标签绑定；
+   * - 若标签仍在后台隐藏且无其他会话绑定/无进行中操作，立即关闭销毁释放进程内存；
+   * - 若用户正好在前台围观该页面，不突兀抢关页面，而是降级为普通标签（去掉后台横幅，允许用户随时点 × 关闭）。
+   */
+  releaseBackgroundSession(sessionKey: string): void {
+    const wasBackground = this.backgroundSessions.delete(sessionKey);
+    if (!wasBackground) return;
+    const tabId = this.sessionTabs.get(sessionKey);
+    this.sessionTabs.delete(sessionKey);
+    if (tabId && tabId.startsWith(AUTOMATION_TAB_PREFIX)) {
+      const stillBound = [...this.sessionTabs.values()].includes(tabId);
+      if (!stillBound && !this.busyTabs.has(tabId)) {
+        const hostedInBg = this.preview.isTabBackgroundHosted?.(tabId) === true;
+        const foregroundVisible = !hostedInBg && this.preview.isTabRendered(tabId);
+        if (foregroundVisible) {
+          this.preview.clearBackgroundOwnership?.(tabId);
+        } else {
+          this.closeAutomationTab(tabId);
+        }
+      }
+    }
+    this.emitBackgroundSessions();
+  }
+
+  /**
+   * 同步处理标签页被外部或用户手动关闭的事件：
+   * 取消该标签上挂起或执行中的操作，清理绑定与后台会话登记，并刷新后台浏览器快照。
+   */
+  handleTabClosed(tabId: string): void {
+    const affectedBackground = this.isBackgroundTab(tabId);
+    if (this.busyTabs.has(tabId) || this.handoffWaiters.has(tabId) || this.takeoverBarriers.has(tabId)) {
+      this.cancelTab(tabId);
+    }
+    this.clearTabState(tabId);
+    let removedAnyBackground = affectedBackground;
+    for (const [sessionKey, boundTabId] of [...this.sessionTabs]) {
+      if (boundTabId !== tabId) continue;
+      this.sessionTabs.delete(sessionKey);
+      if (this.backgroundSessions.delete(sessionKey)) removedAnyBackground = true;
+    }
+    if (removedAnyBackground) this.emitBackgroundSessions();
+  }
+
+  /**
    * Close orphaned automation tabs: unbound, idle past the threshold, and not currently visible in the user's foreground.
    * Background-hosted tabs always report `isTabRendered === true` (for CDP screenshots), so we must NOT exempt
    * hidden background-hosted tabs from sweeping — only foreground-rendered tabs the user is actually viewing.
