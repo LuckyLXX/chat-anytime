@@ -167,7 +167,7 @@ import {
   resolvePersonalDisplayName,
   type ParsedPersonalTaskCallback
 } from "../../shared/personal";
-import { isAutomationSessionSummary } from "../../shared/session-origin";
+import { isAutomationSessionSummary, isBackgroundAutomationRun } from "../../shared/session-origin";
 import { AgentAvatar } from "./components/AgentAvatar";
 import { selectableCatalogModels } from "./lib/model-list";
 import { currentQuestionRequest, useDesktopStore } from "./store";
@@ -2198,10 +2198,10 @@ export const ConversationPane = memo(function ConversationPane({
   const automationQueue = useDesktopStore((state) => state.automationQueue);
   const automationOrigin = useMemo(() => {
     const currentId = data.sessionId ?? sessionId;
-    if (!currentId) return undefined;
+    if (!currentId || isPersonalMainPane) return undefined;
     const isAuto = sessionSummary ? isAutomationSessionSummary(sessionSummary) : false;
     const origin = sessionSummary?.origin?.kind === "automation" ? sessionSummary.origin : undefined;
-    const matchedRun = automationRuns.find((run) => run.sessionId === currentId);
+    const matchedRun = automationRuns.find((run) => run.sessionId === currentId && isBackgroundAutomationRun(run));
     const activeEntry = automationQueue.active.find((entry) => entry.sessionId === currentId || (origin?.taskId && entry.taskId === origin.taskId));
     if (!isAuto && !origin && !matchedRun && !activeEntry) return undefined;
     const taskId = origin?.taskId ?? matchedRun?.taskId ?? activeEntry?.taskId;
@@ -2223,7 +2223,7 @@ export const ConversationPane = memo(function ConversationPane({
       newerRun,
       olderRun
     };
-  }, [data.sessionId, data.busy, sessionId, sessionSummary, automationTasks, automationRuns, automationQueue.active]);
+  }, [data.sessionId, data.busy, sessionId, isPersonalMainPane, sessionSummary, automationTasks, automationRuns, automationQueue.active]);
   const ready = useDesktopStore((state) => state.ready);
   const questions = useDesktopStore((state) => state.questions);
   const question = currentQuestionRequest(questions, data.sessionId);

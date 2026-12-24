@@ -1,4 +1,4 @@
-import type { SessionForkInfo, SessionOrigin, SessionSummary } from "./protocol.js";
+import type { AutomationRunRecord, SessionForkInfo, SessionOrigin, SessionSummary } from "./protocol.js";
 import { PERSONAL_BUILTIN_AGENT_ID } from "./personal.js";
 
 /**
@@ -127,4 +127,47 @@ export function isPersonalSessionSummary(
     return normalizeSessionPathKey(session.path) === normalizeSessionPathKey(mainSessionPath);
   }
   return false;
+}
+
+/**
+ * 是否为独立后台运行的自动化记录（排除「投递进既有会话」的定时提醒记录）。
+ * `deliveryMode: "session"` / `status: "delivered"` 仅表示把提醒投递回原对话，
+ * 不代表目标会话本身起源于后台自动化任务。
+ */
+export function isBackgroundAutomationRun(
+  run: Pick<AutomationRunRecord, "deliveryMode" | "status">
+): boolean {
+  return run.deliveryMode !== "session" && run.status !== "delivered";
+}
+
+/**
+ * 判定 Personal 模式下主区当前是否正处于总控自身会话（而非钻进后台助手/工程会话查看）。
+ *
+ * 必须先判定会话本身的 Personal 归属，再看是否命中 `automationRuns` / 队列：
+ * 总控模式下在总控会话内创建的会话绑定定时提醒（`deliveryMode: "session"`）触发后，
+ * `automationRuns` 里会出现 `sessionId === 当前总控会话` 的投递记录；不能因此把总控会话
+ * 误判成后台助手会话而弹出「返回总控」横幅。
+ */
+export function isViewingPersonalMainSession(input: {
+  personalModeActive: boolean;
+  activeAgentId?: string;
+  activeSessionFile?: string;
+  activeSessionSummary?: Pick<SessionSummary, "origin" | "agentId" | "path">;
+  mainSessionPath?: string;
+  hasActiveQueueTask?: boolean;
+  hasRecentRun?: boolean;
+}): boolean {
+  if (!input.personalModeActive) return true;
+  if (input.activeSessionSummary && isPersonalSessionSummary(input.activeSessionSummary, input.mainSessionPath)) {
+    return true;
+  }
+  if (input.activeAgentId?.toLowerCase() === PERSONAL_BUILTIN_AGENT_ID) return true;
+  const saved = input.mainSessionPath?.trim();
+  const current = input.activeSessionFile?.trim();
+  if (saved && current && normalizeSessionPathKey(saved) === normalizeSessionPathKey(current)) {
+    return true;
+  }
+  if (input.hasActiveQueueTask || input.hasRecentRun) return false;
+  if (saved && current) return false;
+  return !input.activeSessionSummary || input.activeSessionSummary.origin?.kind !== "automation";
 }

@@ -304,7 +304,7 @@ export function PersonalModeDrawer({
           <span className="personal-task-name">
             {mode === "failure"
               ? <XCircle size={13} className="tone-error" />
-              : run.status === "ok"
+              : run.status === "ok" || run.status === "delivered"
                 ? <CheckCircle2 size={13} className="tone-ok" />
                 : run.status === "aborted"
                   ? <CircleStop size={13} className="tone-muted" />

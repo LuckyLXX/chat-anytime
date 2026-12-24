@@ -164,7 +164,7 @@ import { APP_SHORTCUT_LABELS, matchAppShortcut } from "./lib/keyboard-shortcuts"
 import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFromKey } from "./lib/preview-split";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
 import { nextActivePreviewTabId } from "./lib/preview-tabs";
-import { isAutomationSessionSummary, isPersonalSessionSummary } from "../../shared/session-origin";
+import { isAutomationSessionSummary, isPersonalSessionSummary, isViewingPersonalMainSession } from "../../shared/session-origin";
 import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
 import { requestSessionFork, waitAndPrefillForkMessage } from "./lib/session-fork-client";
 import { pickTopicAgentId } from "./lib/topic-agent";
@@ -938,18 +938,15 @@ export function App(): ReactNode {
       olderRun: idx >= 0 && idx + 1 < taskRuns.length ? taskRuns[idx + 1] : undefined
     };
   }, [viewingActiveQueueTask, viewingRecentRun, activeSessionSummary, automation, automationRuns]);
-  const isViewingPersonalMain = useMemo(() => {
-    if (!personalModeActive) return true;
-    if (viewingActiveQueueTask || viewingRecentRun) return false;
-    if (activeSessionSummary?.origin?.kind === "personal") return true;
-    if (activeAgentId === PERSONAL_BUILTIN_AGENT_ID) return true;
-    const saved = personalSettings?.mainSessionPath?.trim();
-    const current = activeSessionFile?.trim();
-    if (saved && current) {
-      return saved.replace(/\\/gu, "/").toLowerCase() === current.replace(/\\/gu, "/").toLowerCase();
-    }
-    return !activeSessionSummary || activeSessionSummary.origin?.kind !== "automation";
-  }, [personalModeActive, viewingActiveQueueTask, viewingRecentRun, activeSessionSummary, activeAgentId, personalSettings?.mainSessionPath, activeSessionFile]);
+  const isViewingPersonalMain = useMemo(() => isViewingPersonalMainSession({
+    personalModeActive,
+    activeAgentId,
+    activeSessionFile,
+    activeSessionSummary,
+    mainSessionPath: personalSettings?.mainSessionPath,
+    hasActiveQueueTask: Boolean(viewingActiveQueueTask),
+    hasRecentRun: Boolean(viewingRecentRun)
+  }), [personalModeActive, viewingActiveQueueTask, viewingRecentRun, activeSessionSummary, activeAgentId, personalSettings?.mainSessionPath, activeSessionFile]);
   const galleryApps = useDesktopStore((state) => state.galleryApps);
   // 后台服务看板的数据（主进程推送；进程不随页面/主窗口关闭而停）。
   const galleryServices = useDesktopStore((state) => state.galleryServices);
@@ -5087,11 +5084,15 @@ export function App(): ReactNode {
                   const runDurationText = runDurationSec !== undefined
                     ? (runDurationSec < 60 ? `${runDurationSec}s` : `${Math.floor(runDurationSec / 60)}m${runDurationSec % 60 > 0 ? `${runDurationSec % 60}s` : ""}`)
                     : undefined;
-                  const statusTone = isRunning ? "running" : (viewingRecentRun?.status ?? "muted");
+                  const statusTone = isRunning
+                    ? "running"
+                    : viewingRecentRun?.status === "delivered"
+                      ? "ok"
+                      : (viewingRecentRun?.status ?? "muted");
                   const statusText = isRunning
                     ? "实时运行中"
                     : viewingRecentRun
-                      ? `${viewingRecentRun.status === "ok" ? "成功" : viewingRecentRun.status === "aborted" ? "已中止" : "失败"}${runDurationText ? ` · ${runDurationText}` : ""}`
+                      ? `${viewingRecentRun.status === "ok" ? "成功" : viewingRecentRun.status === "delivered" ? "已投递" : viewingRecentRun.status === "aborted" ? "已中止" : "失败"}${runDurationText ? ` · ${runDurationText}` : ""}`
                       : "后台任务";
                   const stopTarget = viewingActiveQueueTask
                     ? { id: viewingActiveQueueTask.taskId, agentId: viewingActiveQueueTask.agentId }
