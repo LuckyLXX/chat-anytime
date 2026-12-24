@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bot, GitBranch, User } from "lucide-react";
 import type { TurnSummary } from "../lib/turn-summary";
+import { formatFullDateTime, formatRelativeDateTime } from "../lib/message-time";
 
 interface TurnMinimapProps {
   turns: TurnSummary[];
@@ -32,6 +33,8 @@ function TurnPopCard({
   onMouseEnter(): void;
   onMouseLeave(): void;
 }): ReactNode {
+  const timeLabel = formatRelativeDateTime(turn.timestamp);
+  const timeFull = formatFullDateTime(turn.timestamp);
   return (
     <div
       className="turn-thumb-pop"
@@ -42,6 +45,11 @@ function TurnPopCard({
       <div className="turn-thumb-pop-head">
         <User size={12} />
         <span className="turn-thumb-pop-label">用户</span>
+        {timeLabel && (
+          <time className="turn-thumb-pop-time" title={timeFull}>
+            {timeLabel}
+          </time>
+        )}
       </div>
       <p className="turn-thumb-pop-text">{turn.userText || "（仅图片/无文本）"}</p>
       {turn.aiText && (

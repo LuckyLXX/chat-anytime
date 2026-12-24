@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { SessionSearchHit } from "../../../shared/protocol";
+import { formatFullDateTime, formatRelativeDateTime } from "../lib/message-time";
 
 /**
  * 侧栏内联的会话全文检索结果。
@@ -49,12 +50,15 @@ export function SessionSearchResults({ query, hits, loading, error, scanned, age
       </div>
       {error ? <p className="session-search-empty">{error}</p> : null}
       {!loading && !error && hits.length === 0 ? <p className="session-search-empty">没有匹配的消息</p> : null}
-      {hits.map((hit, index) => (
+      {hits.map((hit, index) => {
+        const hitTime = formatRelativeDateTime(hit.timestamp);
+        const hitFullTime = formatFullDateTime(hit.timestamp);
+        return (
         <button
           type="button"
           key={`${hit.path}:${String(hit.timestamp)}:${hit.role}:${String(index)}`}
           className="session-search-hit"
-          title={`${hit.title} · ${hit.workspace}`}
+          title={`${hit.title} · ${hit.workspace}${hitFullTime ? ` · ${hitFullTime}` : ""}`}
           onClick={() => onOpen(hit)}
         >
           <span className="session-search-hit-head">
@@ -62,10 +66,12 @@ export function SessionSearchResults({ query, hits, loading, error, scanned, age
             {agentNames ? <span className="session-agent-badge" title={`助手：${agentNames[hit.agentId] ?? "已归档助手"}`}>{agentNames[hit.agentId] ?? "已归档助手"}</span> : null}
             <em>{hit.role === "user" ? "你" : "助手"}</em>
             {hit.archived ? <span className="session-search-hit-archived">已归档</span> : null}
+            {hitTime ? <time className="session-search-hit-time" title={hitFullTime}>{hitTime}</time> : null}
           </span>
           <span className="session-search-hit-snippet">{highlightSnippet(hit.snippet, query)}</span>
         </button>
-      ))}
+        );
+      })}
     </section>
   );
 }

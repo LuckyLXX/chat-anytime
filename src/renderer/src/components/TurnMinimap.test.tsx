@@ -6,8 +6,8 @@ import type { TurnSummary } from "../lib/turn-summary";
 import { TurnMinimap } from "./TurnMinimap";
 
 const turns: TurnSummary[] = [
-  { key: "t1", index: 0, userText: "第一轮提问", aiText: "第一轮回复", messageCount: 2 },
-  { key: "t2", index: 1, userText: "第二轮提问", aiText: "第二轮回复", messageCount: 2 }
+  { key: "t1", index: 0, userText: "第一轮提问", aiText: "第一轮回复", messageCount: 2, timestamp: new Date(2026, 11, 24, 9, 15, 0).getTime() },
+  { key: "t2", index: 1, userText: "第二轮提问", aiText: "第二轮回复", messageCount: 2, timestamp: new Date(2026, 11, 24, 16, 18, 0).getTime() }
 ];
 
 describe("TurnMinimap", () => {
@@ -52,6 +52,7 @@ describe("TurnMinimap", () => {
     const pop = container.querySelector("[data-turn-pop]");
     expect(pop).not.toBeNull();
     expect(pop?.textContent).toContain("第 2 轮");
+    expect(pop?.querySelector(".turn-thumb-pop-time")?.textContent).toContain("16:18");
 
     const splitBtn = container.querySelector<HTMLButtonElement>('[data-action="minimap-fork-split"]')!;
     act(() => splitBtn.click());

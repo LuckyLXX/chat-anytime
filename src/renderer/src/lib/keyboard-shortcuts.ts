@@ -13,12 +13,13 @@
  * - Alt 一律不匹配（AltGr 在部分键盘布局上表现为 Ctrl+Alt，不能被当成命令）；
  * - `repeat` 由调用方过滤（按住 Ctrl+N 不该连开一串话题）。
  */
-export type AppShortcutCommand = "palette" | "new-session" | "browser" | "settings";
+export type AppShortcutCommand = "palette" | "new-session" | "today" | "browser" | "settings";
 
 /** 给界面与面板徽章看的平台无关写法（与 Accelerator 的 CommandOrControl 对齐）。 */
 export const APP_SHORTCUT_LABELS: Record<AppShortcutCommand, string> = {
   palette: "Ctrl+K",
   "new-session": "Ctrl+N",
+  today: "Ctrl+Shift+H",
   browser: "Ctrl+Shift+B",
   settings: "Ctrl+,"
 };
@@ -39,7 +40,11 @@ export function matchAppShortcut(event: ShortcutEventLike): AppShortcutCommand |
   const modifier = event.ctrlKey === true || event.metaKey === true;
   if (!modifier || event.altKey === true) return undefined;
   const key = event.key.toLowerCase();
-  if (event.shiftKey === true) return key === "b" ? "browser" : undefined;
+  if (event.shiftKey === true) {
+    if (key === "b") return "browser";
+    if (key === "h") return "today";
+    return undefined;
+  }
   if (key === "k") return "palette";
   if (key === "n") return "new-session";
   if (key === ",") return "settings";

@@ -18,9 +18,10 @@ function key(keyName: string, overrides: Partial<{ ctrl: boolean; meta: boolean;
 }
 
 describe("matchAppShortcut", () => {
-  it("maps the four window shortcuts", () => {
+  it("maps the window shortcuts including Today cockpit", () => {
     expect(matchAppShortcut(key("k"))).toBe("palette");
     expect(matchAppShortcut(key("N"))).toBe("new-session");
+    expect(matchAppShortcut(key("h", { shift: true }))).toBe("today");
     expect(matchAppShortcut(key("b", { shift: true }))).toBe("browser");
     expect(matchAppShortcut(key(","))).toBe("settings");
   });
@@ -31,8 +32,9 @@ describe("matchAppShortcut", () => {
   });
 
   it("requires the exact shift state", () => {
-    // Ctrl+B 不抢（输入框/编辑器里的加粗），Ctrl+Shift+K 也不抢。
+    // Ctrl+B / Ctrl+H 不抢，Ctrl+Shift+K 也不抢。
     expect(matchAppShortcut(key("b"))).toBeUndefined();
+    expect(matchAppShortcut(key("h"))).toBeUndefined();
     expect(matchAppShortcut(key("k", { shift: true }))).toBeUndefined();
     expect(matchAppShortcut(key("n", { shift: true }))).toBeUndefined();
   });
@@ -53,6 +55,7 @@ describe("APP_SHORTCUT_LABELS", () => {
     expect(APP_SHORTCUT_LABELS).toEqual({
       palette: "Ctrl+K",
       "new-session": "Ctrl+N",
+      today: "Ctrl+Shift+H",
       browser: "Ctrl+Shift+B",
       settings: "Ctrl+,"
     });

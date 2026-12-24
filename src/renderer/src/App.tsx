@@ -161,6 +161,7 @@ import type { AutomationRunsHighlight } from "./AutomationRuns";
 import { CommandPalette } from "./components/CommandPalette";
 import type { PaletteAction } from "./lib/command-palette";
 import { APP_SHORTCUT_LABELS, matchAppShortcut } from "./lib/keyboard-shortcuts";
+import { formatFullDateTime, formatSessionListTime } from "./lib/message-time";
 import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFromKey } from "./lib/preview-split";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
 import { nextActivePreviewTabId } from "./lib/preview-tabs";
@@ -3940,8 +3941,32 @@ export function App(): ReactNode {
     ];
   }
 
+  const todayCockpitOpen = automationCenterOpen && automationCenterTab === "today";
+  const workbenchInboxOpen = automationCenterOpen && automationCenterTab !== "calendar" && automationCenterTab !== "today";
+  const todayBadgeCount = automationAttentionCount + calendarDueTodayCount;
+  const todayEntryTitle = (() => {
+    const parts: string[] = [];
+    if (automationAttentionCount > 0) parts.push(`${automationAttentionCount} 项待拍板`);
+    if (calendarDueTodayCount > 0) parts.push(`${calendarDueTodayCount} 条今日到期 Todo`);
+    return parts.length > 0
+      ? `今日驾驶舱（${parts.join(" · ")} · ${APP_SHORTCUT_LABELS.today}）`
+      : `今日驾驶舱（${APP_SHORTCUT_LABELS.today}）`;
+  })();
+
   const personalSidebarInner = (
     <>
+      <button
+        type="button"
+        className={`sidebar-today-entry${todayCockpitOpen ? " active" : ""}`}
+        title={todayEntryTitle}
+        aria-label="今日驾驶舱"
+        aria-pressed={todayCockpitOpen}
+        onClick={() => { setSidebarFlyoutOpen(false); todayCockpitOpen ? closeAutomationCenter() : openAutomationCenter({ tab: "today" }); }}
+      >
+        <Sun size={15} className="sidebar-today-icon" aria-hidden="true" />
+        <span className="sidebar-today-label">今日驾驶舱</span>
+        {todayBadgeCount > 0 ? <em className={`sidebar-today-badge${automationAttentionCount > 0 ? " attention" : ""}`}>{todayBadgeCount}</em> : null}
+      </button>
       <label className="sidebar-search">
         <Search size={14} />
         <input
@@ -4008,7 +4033,8 @@ export function App(): ReactNode {
           personalVisibleSessions.map((item) => {
             const rowActive = item.id === activeSessionId;
             const isMainBound = Boolean(personalSettings?.mainSessionPath && sameSessionPath(item.path, personalSettings.mainSessionPath));
-            const dateText = new Date(item.modifiedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" });
+            const dateText = formatSessionListTime(item.modifiedAt);
+            const fullDateText = formatFullDateTime(item.modifiedAt);
             return (
               <button
                 key={item.path}
@@ -4036,7 +4062,7 @@ export function App(): ReactNode {
                     <strong>{item.title}</strong>
                     {isMainBound ? <span className="personal-main-badge" title="当前共享主线（桌面与外部单一 Bot 共用）">主线</span> : null}
                   </span>
-                  <small>{item.messageCount > 0 ? `${dateText} · ${item.messageCount} 条` : dateText}</small>
+                  <small title={fullDateText || undefined}>{item.messageCount > 0 ? `${dateText} · ${item.messageCount} 条` : dateText}</small>
                 </span>
                 {(item.runStatus && item.runStatus !== "running") || item.pinned || item.archived ? (
                   <div className="session-item-meta">
@@ -4063,13 +4089,13 @@ export function App(): ReactNode {
         新建会话
       </button>
       <button
-        className={`automation-nav-button${automationCenterOpen && automationCenterTab !== "calendar" ? " active" : ""}`}
+        className={`automation-nav-button${workbenchInboxOpen ? " active" : ""}`}
         data-control="automation-open"
         type="button"
         title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台（派发与定时调度）"}
         aria-label="任务工作台"
-        aria-pressed={automationCenterOpen}
-        onClick={() => { setSidebarFlyoutOpen(false); automationCenterOpen && automationCenterTab !== "calendar" ? closeAutomationCenter() : openAutomationCenter("overview"); }}
+        aria-pressed={workbenchInboxOpen}
+        onClick={() => { setSidebarFlyoutOpen(false); workbenchInboxOpen ? closeAutomationCenter() : openAutomationCenter("overview"); }}
       >
         <Zap size={15} />
         <span>任务工作台</span>
@@ -4112,6 +4138,18 @@ export function App(): ReactNode {
         </>
       ) : (
         <>
+          <button
+            type="button"
+            className={`sidebar-today-entry${todayCockpitOpen ? " active" : ""}`}
+            title={todayEntryTitle}
+            aria-label="今日驾驶舱"
+            aria-pressed={todayCockpitOpen}
+            onClick={() => { setSidebarFlyoutOpen(false); todayCockpitOpen ? closeAutomationCenter() : openAutomationCenter({ tab: "today" }); }}
+          >
+            <Sun size={15} className="sidebar-today-icon" aria-hidden="true" />
+            <span className="sidebar-today-label">今日驾驶舱</span>
+            {todayBadgeCount > 0 ? <em className={`sidebar-today-badge${automationAttentionCount > 0 ? " attention" : ""}`}>{todayBadgeCount}</em> : null}
+          </button>
           <div className="sidebar-tabs" role="tablist" aria-label="侧栏视图">
             <button type="button" role="tab" aria-selected={sidebarTab === "agents"} className={sidebarTab === "agents" ? "active" : ""} onClick={() => { setSidebarTab("agents"); setSidebarQuery(""); }}><Users size={14} />助手<span>{settings.agents.filter((agent) => !agent.archived).length}</span></button>
             <button type="button" role="tab" aria-selected={sidebarTab === "topics"} className={sidebarTab === "topics" ? "active" : ""} onClick={() => { setSidebarTab("topics"); setSidebarQuery(""); }}><Folder size={14} />工作区<span>{workspaceCount}</span></button>
@@ -4347,7 +4385,7 @@ export function App(): ReactNode {
                           {openingSession && sameSessionPath(openingSession.path, item.path) ? <LoaderCircle size={14} className="spinning" /> : sessionMultiSelect ? (rowSelected ? <CheckCircle2 size={14} /> : <Circle size={14} />) : item.fork ? <GitBranch size={14} className="session-branch-icon" /> : <MessageCircle size={14} />}
                           <span>
                             <span className="session-item-heading"><strong>{item.title}</strong><span className="session-agent-badge" title={`助手：${agentName}`}>{agentName}</span></span>
-                            <small>{new Date(item.modifiedAt).toLocaleDateString("zh-CN", { month: "short", day: "numeric" })}</small>
+                            <small title={formatFullDateTime(item.modifiedAt) || undefined}>{formatSessionListTime(item.modifiedAt)}</small>
                           </span>
                           {(() => { const automationOrigin = isAutomationSessionSummary(item); if (!(item.runStatus || item.pinned || item.archived || automationSessionIds.has(item.id) || automationOrigin)) return null; return <div className="session-item-meta">{item.runStatus && <i className={`session-status-dot ${item.runStatus}`} title={sessionRunStatusLabels[item.runStatus]} aria-label={sessionRunStatusLabels[item.runStatus]!} />}{automationOrigin && <span className="session-automation-origin" title="自动化运行会话" aria-label="自动化运行会话"><Zap size={11} /></span>}{automationSessionIds.has(item.id) && <span className="session-automation-indicator" title="有定时任务" aria-label="有定时任务"><Clock size={11} /></span>}{item.pinned && <Pin size={11} className="session-pin-indicator" />}{item.archived && <Archive size={11} className="session-archive-indicator" />}</div>; })()}
                         </button>;
@@ -4377,7 +4415,7 @@ export function App(): ReactNode {
       )}
       <button className="new-session-button" data-control="new-session" type="button" title={`在当前工作区新建话题（${APP_SHORTCUT_LABELS["new-session"]}）`} disabled={!activeWorkspace} onClick={() => void createNewSession()}><MessageSquarePlus size={16} />新建话题</button>
       <div className="sidebar-nav-dock" role="toolbar" aria-label="快捷入口">
-        <button className={`sidebar-nav-dock-item${automationCenterOpen && automationCenterTab !== "calendar" ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={automationCenterOpen && automationCenterTab !== "calendar"} onClick={() => automationCenterOpen && automationCenterTab !== "calendar" ? closeAutomationCenter() : openAutomationCenter()}><Zap size={16} />{automationRunningCount > 0 ? <em className="sidebar-nav-dock-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="sidebar-nav-dock-badge attention">{automationAttentionCount}</em> : null}</button>
+        <button className={`sidebar-nav-dock-item${workbenchInboxOpen ? " active" : ""}`} data-control="automation-open" type="button" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台（派发与定时调度）"} aria-label="任务工作台" aria-pressed={workbenchInboxOpen} onClick={() => workbenchInboxOpen ? closeAutomationCenter() : openAutomationCenter("overview")}><Zap size={16} />{automationRunningCount > 0 ? <em className="sidebar-nav-dock-badge running">{automationRunningCount}</em> : automationAttentionCount > 0 ? <em className="sidebar-nav-dock-badge attention">{automationAttentionCount}</em> : null}</button>
         <button className={`sidebar-nav-dock-item${automationCenterOpen && automationCenterTab === "calendar" ? " active" : ""}`} type="button" title={calendarDueTodayCount > 0 ? `日历与个人待办（今日到期 ${calendarDueTodayCount} 条）` : "日历与个人待办"} aria-label="日历与个人待办" aria-pressed={automationCenterOpen && automationCenterTab === "calendar"} onClick={() => automationCenterOpen && automationCenterTab === "calendar" ? closeAutomationCenter() : openAutomationCenter("calendar")}><CalendarDays size={16} />{calendarDueTodayCount > 0 ? <em className="sidebar-nav-dock-badge attention">{calendarDueTodayCount}</em> : null}</button>
         <button className={`sidebar-nav-dock-item${memoryCenterOpen ? " active" : ""}`} data-control="memory-center-open-nav" type="button" title="记忆中心" aria-label="记忆中心" aria-pressed={memoryCenterOpen} onClick={() => memoryCenterOpen ? closeMemoryCenter() : openMemoryCenter()}><Brain size={16} /></button>
         <button className={`sidebar-nav-dock-item${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" type="button" title="上下文中心（查看系统提示词、工具声明与会话成分）" aria-label="上下文中心" aria-pressed={contextCenterOpen} onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={16} /></button>
@@ -4538,12 +4576,16 @@ export function App(): ReactNode {
   shortcutBlockedRef.current = Boolean(permission) || Boolean(question) || galleryWallOpen || Boolean(galleryDraftOpen) || Boolean(galleryDataApp) || Boolean(galleryEditingApp) || Boolean(galleryRemovingApp) || previewFullscreen || onboardingPresence.rendered || updateInstallPresence.rendered || renamePresence.rendered || deletePresence.rendered || rollbackPresence.rendered || deleteWorkspacePresence.rendered || transcriptPresence.rendered;
   const settingsOpenRef = useRef(false);
   settingsOpenRef.current = settingsOpen;
-  const shortcutActionsRef = useRef({ newSession: (): void => undefined, browser: (): void => undefined, openSettings: (): void => undefined });
+  const shortcutActionsRef = useRef({ newSession: (): void => undefined, today: (): void => undefined, browser: (): void => undefined, openSettings: (): void => undefined });
   shortcutActionsRef.current = {
     newSession: () => {
       if (personalModeActive) { createNewPersonalSession(); return; }
       if (!activeWorkspace) { setMessageActionError("先打开一个工作区，再新建话题"); return; }
       void createNewSession();
+    },
+    today: () => {
+      if (todayCockpitOpen) closeAutomationCenter();
+      else openAutomationCenter({ tab: "today" });
     },
     browser: () => openBrowserTab(),
     openSettings: () => openSettings()
@@ -4568,6 +4610,7 @@ export function App(): ReactNode {
       event.preventDefault();
       setPaletteOpen(false);
       if (command === "new-session") shortcutActionsRef.current.newSession();
+      else if (command === "today") shortcutActionsRef.current.today();
       else if (command === "browser") shortcutActionsRef.current.browser();
     }
     window.addEventListener("keydown", onKeyDown);
@@ -4596,7 +4639,7 @@ export function App(): ReactNode {
     { id: "view.ssh.batch", title: "打开 SSH 批量控制台", group: "打开", keywords: "ssh batch multi host 批量 控制台 巡检", icon: Server, run: () => openSshBatchWorkbench() },
     { id: "view.files", title: "浏览工作区文件", group: "视图", keywords: "files tree 文件树 侧边栏", hint: activeWorkspace ? compactPath(activeWorkspace) : undefined, icon: FolderTree, disabled: !activeWorkspace, run: () => { setSidebarCollapsed(false); setSidebarView("files"); setBrowsingWorkspace(activeWorkspace ?? ""); setTreeRefreshSignal(0); } },
     { id: "view.gallery", title: "打开作品墙", group: "视图", keywords: "gallery 作品 应用", hint: galleryApps.length > 0 ? `${String(galleryApps.length)} 个作品` : undefined, icon: LayoutGrid, run: () => setGalleryWallOpen(true) },
-    { id: "view.today", title: "打开今日驾驶舱", group: "视图", keywords: "today digest cockpit 今日 驾驶舱 早报 总览", hint: automationAttentionCount > 0 || calendarDueTodayCount > 0 ? `${String(automationAttentionCount)} 待拍板 · ${String(calendarDueTodayCount)} 到期` : "每日总览", icon: Sun, run: () => openAutomationCenter({ tab: "today" }) },
+    { id: "view.today", title: "打开今日驾驶舱", group: "视图", keywords: "today digest cockpit 今日 驾驶舱 早报 总览", hint: automationAttentionCount > 0 || calendarDueTodayCount > 0 ? `${String(automationAttentionCount)} 待拍板 · ${String(calendarDueTodayCount)} 到期` : "每日总览", shortcut: APP_SHORTCUT_LABELS.today, icon: Sun, run: () => openAutomationCenter({ tab: "today" }) },
     { id: "view.calendar", title: "打开日历与个人待办", group: "视图", keywords: "calendar todo 日历 待办 排期", hint: calendarDueTodayCount > 0 ? `今日到期 ${String(calendarDueTodayCount)} 条` : "日程与 Todo", icon: CalendarDays, run: () => openAutomationCenter({ tab: "calendar" }) },
     { id: "view.automation", title: "打开任务工作台（派发与定时）", group: "视图", keywords: "automation schedule workbench 定时 任务 工作台 派发", hint: automationRunningCount > 0 ? `${String(automationRunningCount)} 运行中` : enabledAutomationCount > 0 ? `${String(enabledAutomationCount)} 个启用` : "任务工作台", icon: Zap, run: () => openAutomationCenter() },
     { id: "view.memory", title: "打开记忆中心", group: "视图", keywords: "memory 记忆 卡片 索引 长期记忆", hint: "卡片墙 + 模型索引", icon: Brain, run: () => openMemoryCenter() },
@@ -4749,6 +4792,17 @@ export function App(): ReactNode {
               </button>
               <button
                 type="button"
+                className={`rail-icon${todayCockpitOpen ? " active" : ""}`}
+                title={todayEntryTitle}
+                aria-label="今日驾驶舱"
+                aria-pressed={todayCockpitOpen}
+                onClick={() => todayCockpitOpen ? closeAutomationCenter() : openAutomationCenter({ tab: "today" })}
+              >
+                <Sun size={18} />
+                {todayBadgeCount > 0 ? <span className={`rail-running-badge${automationAttentionCount > 0 ? " attention" : ""}`}>{todayBadgeCount}</span> : null}
+              </button>
+              <button
+                type="button"
                 className={`rail-icon${sidebarFlyoutOpen ? " active" : ""}`}
                 data-control="rail-topics"
                 title={personalRunningCount > 0 ? `个人总控会话列表（${personalRunningCount} 个运行中）` : "个人总控会话列表"}
@@ -4770,11 +4824,11 @@ export function App(): ReactNode {
               </button>
               <button
                 type="button"
-                className={`rail-icon${automationCenterOpen ? " active" : ""}`}
+                className={`rail-icon${workbenchInboxOpen ? " active" : ""}`}
                 data-control="automation-open"
                 title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : "任务工作台"}
                 aria-label="任务工作台"
-                onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}
+                onClick={() => workbenchInboxOpen ? closeAutomationCenter() : openAutomationCenter("overview")}
               >
                 <Zap size={18} />
                 {automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : null}
@@ -4844,7 +4898,8 @@ export function App(): ReactNode {
           <button type="button" className="rail-brand" data-control="sidebar-expand" title="展开侧边栏" aria-label="展开侧边栏" onClick={() => { if (sidebarFlyoutOpen) { setSidebarFlyoutOpen(false); } else { setSidebarCollapsed(false); } }}><span className="rail-brand-mark"><BrandMark size={20} /></span><PanelLeftOpen className="rail-brand-expand" size={18} /></button>
           <div className="sidebar-rail-items">
             <button type="button" className="rail-new-session" data-control="new-session" title={`在当前工作区新建话题（${APP_SHORTCUT_LABELS["new-session"]}）`} aria-label="在当前工作区新建话题" disabled={!activeWorkspace} onClick={() => void createNewSession()}><Plus size={18} /></button>
-            <button type="button" className={`rail-icon${automationCenterOpen ? " active" : ""}`} data-control="automation-open" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台"} aria-label="任务工作台" onClick={() => automationCenterOpen ? closeAutomationCenter() : openAutomationCenter()}><Zap size={18} />{automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : automationAttentionCount > 0 ? <span className="rail-running-badge attention">{automationAttentionCount}</span> : null}</button>
+            <button type="button" className={`rail-icon${todayCockpitOpen ? " active" : ""}`} title={todayEntryTitle} aria-label="今日驾驶舱" aria-pressed={todayCockpitOpen} onClick={() => todayCockpitOpen ? closeAutomationCenter() : openAutomationCenter({ tab: "today" })}><Sun size={18} />{todayBadgeCount > 0 ? <span className={`rail-running-badge${automationAttentionCount > 0 ? " attention" : ""}`}>{todayBadgeCount}</span> : null}</button>
+            <button type="button" className={`rail-icon${workbenchInboxOpen ? " active" : ""}`} data-control="automation-open" title={automationRunningCount > 0 ? `任务工作台（${automationRunningCount} 个运行中）` : automationAttentionCount > 0 ? `任务工作台（${automationAttentionCount} 条需关注）` : "任务工作台"} aria-label="任务工作台" onClick={() => workbenchInboxOpen ? closeAutomationCenter() : openAutomationCenter("overview")}><Zap size={18} />{automationRunningCount > 0 ? <span className="rail-running-badge">{automationRunningCount}</span> : automationAttentionCount > 0 ? <span className="rail-running-badge attention">{automationAttentionCount}</span> : null}</button>
             <button type="button" className={`rail-icon${contextCenterOpen ? " active" : ""}`} data-control="context-center-open-nav" title="上下文中心" aria-label="上下文中心" onClick={() => contextCenterOpen ? closeContextCenter() : openContextCenter()}><Layers size={18} /></button>
             <button type="button" className="rail-icon" data-control="ssh-open" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => openSshPanel()}><Server size={18} /></button>
             <button type="button" className="rail-icon" data-control="rail-topics" title={runningSessions.length > 0 ? `话题列表（${runningSessions.length} 个运行中）` : "话题列表"} aria-label={runningSessions.length > 0 ? `话题列表，${runningSessions.length} 个运行中` : "话题列表"} onClick={() => { setSidebarView("topics"); setSidebarTab("topics"); setSidebarFlyoutOpen(true); }}><MessageCircle size={18} />{runningSessions.length > 0 ? <span className="rail-running-badge">{runningSessions.length}</span> : null}</button>
@@ -5414,6 +5469,7 @@ export function App(): ReactNode {
                 onOpenFileDiff={(ws, relativePath) => { closeAutomationCenter(); void openRunFileDiff(ws, relativePath); }}
                 onHandoffTodo={handleHandoffCalendarTodo}
                 onOpenWorkspace={openWorkspaceFromDigest}
+                onTabChange={setAutomationCenterTab}
               />
             </ExitWrap>
           )}

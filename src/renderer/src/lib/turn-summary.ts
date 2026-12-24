@@ -23,6 +23,8 @@ export interface TurnSummary {
   aiText: string;
   /** 该轮涵盖的消息数（用于导航条徽标）。 */
   messageCount: number;
+  /** 该轮发起时间（首条用户消息的 timestamp，毫秒）。 */
+  timestamp?: number;
 }
 
 /**
@@ -108,7 +110,7 @@ function previewOf(message: ChatMessage, maxChars: number): string {
  */
 export function buildTurnSummaries(messages: ChatMessage[], maxPreviewChars = DEFAULT_TURN_PREVIEW_CHARS): TurnSummary[] {
   const turns: TurnSummary[] = [];
-  let current: { key: string; index: number; userText: string; aiText: string; messageCount: number } | undefined;
+  let current: { key: string; index: number; userText: string; aiText: string; messageCount: number; timestamp?: number } | undefined;
 
   for (const message of messages) {
     if (message.role === "user") {
@@ -119,7 +121,8 @@ export function buildTurnSummaries(messages: ChatMessage[], maxPreviewChars = DE
         index: turns.length,
         userText: previewOf(message, maxPreviewChars),
         aiText: "",
-        messageCount: 1
+        messageCount: 1,
+        timestamp: message.timestamp
       };
       continue;
     }

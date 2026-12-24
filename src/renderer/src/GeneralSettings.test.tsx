@@ -380,13 +380,20 @@ describe("保存与取消", () => {
     expect(payload?.settings.shortcuts).toEqual({ paletteHotkey: PALETTE_HOTKEY });
   });
 
-  it("「快捷键」卡列出四个窗口内动作，键位与命令面板徽章同源", () => {
+  it("「快捷键」卡列出全部窗口内动作，键位与命令面板徽章同源", () => {
     render();
     const card = container.querySelector(".general-card[aria-label=\"快捷键\"]") as HTMLElement;
     expect(card).not.toBeNull();
     const keys = [...card.querySelectorAll(".general-shortcut-key")].map((node) => node.textContent);
-    expect(keys).toEqual([APP_SHORTCUT_LABELS.palette, APP_SHORTCUT_LABELS["new-session"], APP_SHORTCUT_LABELS.browser, APP_SHORTCUT_LABELS.settings]);
+    expect(keys).toEqual([
+      APP_SHORTCUT_LABELS.palette,
+      APP_SHORTCUT_LABELS["new-session"],
+      APP_SHORTCUT_LABELS.today,
+      APP_SHORTCUT_LABELS.browser,
+      APP_SHORTCUT_LABELS.settings
+    ]);
     expect(card.textContent).toContain("新建话题");
+    expect(card.textContent).toContain("今日驾驶舱");
     expect(card.textContent).toContain("打开浏览器");
   });
 

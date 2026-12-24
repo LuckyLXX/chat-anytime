@@ -666,6 +666,7 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
       }
     });
 
+    const reportedTabs: string[] = [];
     act(() => {
       root.render(
         <AutomationCenter
@@ -677,6 +678,7 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
           initialTab="today"
           onClose={() => {}}
           onOpenSession={() => {}}
+          onTabChange={(tab) => reportedTabs.push(tab)}
         />
       );
     });
@@ -701,5 +703,6 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
     expect(container.querySelector('[data-control="automation-runs-tab"]')?.getAttribute("aria-selected")).toBe("true");
     expect(container.querySelector('[data-decision-kind="permission"]')).not.toBeNull();
     expect(container.querySelector(".workbench-canvas-pane")?.textContent).toContain("npm test");
+    expect(reportedTabs).toEqual(["today", "calendar", "today", "overview"]);
   });
 });

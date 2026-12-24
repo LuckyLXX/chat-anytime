@@ -92,6 +92,7 @@ import { ModelMenu } from "./components/ModelMenu";
 import { QuestionPanel } from "./components/QuestionPanel";
 import { useFileContextMenu } from "./lib/use-file-context-menu";
 import { compactPath, formatDuration, type Artifact } from "./lib/content";
+import { formatDateDividerLabel, formatFullDateTime, formatMessageClock, shouldShowDateDivider } from "./lib/message-time";
 import { contextUsageCacheLabel, contextUsagePercentLabel, contextUsageTone, contextUsageTooltip, formatTokenCount } from "./lib/context-usage";
 import { speedStatsGroups } from "./lib/speed-stats-format";
 import {
@@ -437,6 +438,7 @@ const CALLBACK_DELIVERABLE_FOLD_LIMIT = 4;
  */
 function TaskCallbackCapsule({
   callback,
+  timestamp,
   onOpenFile,
   onOpenFileDiff,
   onOpenRunReport,
@@ -444,6 +446,7 @@ function TaskCallbackCapsule({
   onOpenAutomationWorkbench
 }: {
   callback: ParsedPersonalTaskCallback;
+  timestamp?: number;
   onOpenFile?(relativePath: string, workspace?: string): void;
   onOpenFileDiff?(workspace: string, relativePath: string): void;
   onOpenRunReport?(run: AutomationRunRecord): void;
@@ -589,6 +592,14 @@ function TaskCallbackCapsule({
           <strong className="task-callback-name">{callback.taskName}</strong>
           <span className={`task-callback-status is-${callback.status}`}>{callback.statusLabel}</span>
           {metaParts.length > 0 && <span className="task-callback-meta">{metaParts.join(" · ")}</span>}
+          {(() => {
+            const clock = formatMessageClock(timestamp);
+            return clock ? (
+              <time className="task-callback-time" title={formatFullDateTime(timestamp)}>
+                {clock}
+              </time>
+            ) : null;
+          })()}
           {hasDetails && (
             <span className="task-callback-chevron" aria-hidden="true">
               {expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
@@ -1658,6 +1669,9 @@ export const MessageView = memo(function MessageView({ message, executions, work
     }
   }
 
+  const timeLabel = formatMessageClock(message.timestamp);
+  const timeFull = formatFullDateTime(message.timestamp);
+
   if (message.role === "extension") {
     const images = message.blocks.filter((block): block is Extract<import("../../shared/protocol").MessageBlock, { type: "image" }> => block.type === "image");
     return (
@@ -1666,6 +1680,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
         <div className="message-body extension-message-callout" data-part="bubble">
           <div className="extension-callout-head">
             <span className="extension-callout-pill">{extensionCalloutTitle(message.extension?.customType, message.extension?.details)}</span>
+            {timeLabel && <time className="message-time extension-callout-time" title={timeFull}>{timeLabel}</time>}
           </div>
           {images.length > 0 && <div className="image-message-list">{images.map((block, index) => <ImageMessageBlock key={`${message.id}-extension-image-${index}`} block={block} />)}</div>}
           {text && <RichContent streaming={false} artifactPrefix={`${message.id}-extension`} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} workspace={workspace}>{text}</RichContent>}
@@ -1683,6 +1698,7 @@ export const MessageView = memo(function MessageView({ message, executions, work
         <article ref={rootRef} className="message message-task-callback" data-role="user" data-task-callback="true" data-status={taskCallback.status} data-turn-key={turnKey} data-revealed={revealed || undefined}>
           <TaskCallbackCapsule
             callback={taskCallback}
+            timestamp={message.timestamp}
             onOpenFile={onOpenFile}
             onOpenFileDiff={onOpenFileDiff}
             onOpenRunReport={onOpenRunReport}
@@ -1943,18 +1959,23 @@ export const MessageView = memo(function MessageView({ message, executions, work
             inlineParts.length > 0 && <p className="user-text">{renderInlineParts(inlineParts)}</p>
           )}
         </div>
-        {!isControlMessage && (
-          <div className="message-actions" data-part="actions">
-            <button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button>
-            <button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button>
-            {onFork && !busy && turnIndex !== undefined && (
-              <ForkMenuButton
-                title="分叉改问"
-                ariaLabel="从此提问前分叉改问"
-                align="right"
-                canSplitFork={canSplitFork}
-                onSelect={(delivery) => onFork(message, turnIndex, delivery)}
-              />
+        {(timeLabel || !isControlMessage) && (
+          <div className="message-foot">
+            {timeLabel && <time className="message-time" title={timeFull}>{timeLabel}</time>}
+            {!isControlMessage && (
+              <div className="message-actions" data-part="actions">
+                <button type="button" data-control="copy" title="复制" aria-label="复制用户消息" onClick={() => onCopy(message)}><Copy size={13} /></button>
+                <button type="button" data-control="edit" title="重新编辑" aria-label="重新编辑用户消息" onClick={() => onEdit(message)}><Pencil size={13} /></button>
+                {onFork && !busy && turnIndex !== undefined && (
+                  <ForkMenuButton
+                    title="分叉改问"
+                    ariaLabel="从此提问前分叉改问"
+                    align="right"
+                    canSplitFork={canSplitFork}
+                    onSelect={(delivery) => onFork(message, turnIndex, delivery)}
+                  />
+                )}
+              </div>
             )}
           </div>
         )}
@@ -1973,20 +1994,25 @@ export const MessageView = memo(function MessageView({ message, executions, work
         </div>
         {changedFiles.length > 0 && <ChangedFilesPanel files={changedFiles} workspace={workspace} onOpenFile={onOpenFile} onOpenDiff={onOpenDiff} onRollback={onRollback} rollbackStates={rollbackStates} rollbackDisabled={busy} />}
       </div>
-      {!isControlMessage && !message.streaming && !busy && (
-        <div className="message-actions" data-part="actions">
-          <button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button>
-          {onFork && turnIndex !== undefined && (
-            <ForkMenuButton
-              title="从此节点分叉"
-              ariaLabel="从此回复后创建新分支"
-              align="left"
-              canSplitFork={canSplitFork}
-              onSelect={(delivery) => onFork(message, turnIndex, delivery)}
-            />
+      {(timeLabel || (!isControlMessage && !message.streaming && !busy)) && (
+        <div className="message-foot">
+          {timeLabel && <time className="message-time" title={timeFull}>{timeLabel}</time>}
+          {!isControlMessage && !message.streaming && !busy && (
+            <div className="message-actions" data-part="actions">
+              <button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button>
+              {onFork && turnIndex !== undefined && (
+                <ForkMenuButton
+                  title="从此节点分叉"
+                  ariaLabel="从此回复后创建新分支"
+                  align="left"
+                  canSplitFork={canSplitFork}
+                  onSelect={(delivery) => onFork(message, turnIndex, delivery)}
+                />
+              )}
+              <button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>
+              {hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}
+            </div>
           )}
-          <button type="button" data-control="copy" title="复制" aria-label="复制 AI 回复" onClick={() => onCopy(message)}><Copy size={13} /></button>
-          {hasShareableContent && <button type="button" data-control="share" title={sharing ? "正在生成图片" : shared ? "已复制图片" : "分享图片"} aria-label={sharing ? "正在生成回复图片" : shared ? "回复图片已复制" : "分享 AI 回复图片"} disabled={sharing} onClick={() => void share()}>{sharing ? <LoaderCircle size={13} className="spinning" /> : shared ? <Check size={13} /> : <Share2 size={13} />}</button>}
         </div>
       )}
       {forkChildren.length > 0 && onOpenForkChild && (
@@ -4160,68 +4186,80 @@ export const ConversationPane = memo(function ConversationPane({
             </div>
           </div>
         ) : <>
-          {displayMessages.map((message, index) => {
-            const timing = showTurnTimingOnLatest && index === currentTurnAssistantIndex && message.role === "assistant" ? data.turnTiming : undefined;
-            const turnActive = isActiveTurnAssistantMessage(displayMessages, index, data.busy, awaitingTurnAnswer);
-            const turnKey = turnStartKeys.has(message.uuid ?? message.id) ? (message.uuid ?? message.id) : undefined;
-            const entryKey = message.uuid ?? message.id;
-            const cacheKey = timelineEntryCacheKey(sessionId, entryKey);
-            const messageTurnIndex = turnIndexForMessages[index];
-            const isLastAssistantOfTurn = message.role === "assistant"
-              && (index === displayMessages.length - 1 || displayMessages[index + 1]?.role === "user");
-            const turnForkChildren = isLastAssistantOfTurn && messageTurnIndex !== undefined
-              ? (forkChildrenMap?.get(messageTurnIndex) ?? EMPTY_FORK_CHILDREN)
-              : EMPTY_FORK_CHILDREN;
-            const entryLive = !windowEnabled || shouldRenderLive({
-              index,
-              total: displayMessages.length,
-              visible: windowVisibleKeys.has(cacheKey),
-              expandAll: windowExpandAll,
-              pinned: windowPinned?.key === entryKey
+          {(() => {
+            const timelineNow = Date.now();
+            return displayMessages.map((message, index) => {
+              const timing = showTurnTimingOnLatest && index === currentTurnAssistantIndex && message.role === "assistant" ? data.turnTiming : undefined;
+              const turnActive = isActiveTurnAssistantMessage(displayMessages, index, data.busy, awaitingTurnAnswer);
+              const turnKey = turnStartKeys.has(message.uuid ?? message.id) ? (message.uuid ?? message.id) : undefined;
+              const entryKey = message.uuid ?? message.id;
+              const cacheKey = timelineEntryCacheKey(sessionId, entryKey);
+              const messageTurnIndex = turnIndexForMessages[index];
+              const isLastAssistantOfTurn = message.role === "assistant"
+                && (index === displayMessages.length - 1 || displayMessages[index + 1]?.role === "user");
+              const turnForkChildren = isLastAssistantOfTurn && messageTurnIndex !== undefined
+                ? (forkChildrenMap?.get(messageTurnIndex) ?? EMPTY_FORK_CHILDREN)
+                : EMPTY_FORK_CHILDREN;
+              const entryLive = !windowEnabled || shouldRenderLive({
+                index,
+                total: displayMessages.length,
+                visible: windowVisibleKeys.has(cacheKey),
+                expandAll: windowExpandAll,
+                pinned: windowPinned?.key === entryKey
+              });
+              const prevTimestamp = index > 0 ? displayMessages[index - 1]?.timestamp : undefined;
+              const showDateDivider = shouldShowDateDivider(prevTimestamp, message.timestamp, timelineNow);
+              const dateDividerLabel = showDateDivider ? formatDateDividerLabel(message.timestamp, timelineNow) : "";
+              return <Fragment key={entryKey}>
+                {showDateDivider && dateDividerLabel && (
+                  <div className="timeline-date-divider" role="separator" aria-label={dateDividerLabel}>
+                    <span>{dateDividerLabel}</span>
+                  </div>
+                )}
+                <TimelineEntry
+                  entryKey={entryKey}
+                  entryTurnKey={turnKey}
+                  live={entryLive}
+                  placeholderHeight={placeholderHeightFor(windowHeightsRef.current.get(cacheKey), estimateMessageHeightCached(message))}
+                  register={registerTimelineEntry}
+                  onEntryRendered={handleEntryRendered}
+                  message={message}
+                  executions={executionsForMessages[index] ?? EMPTY_EXECUTIONS}
+                  workspace={data.workspace}
+                  assistantName={currentAgentName}
+                  assistantAvatar={currentAgentAvatar}
+                  onOpenArtifact={onOpenArtifact}
+                  onOpenFile={onOpenFile}
+                  onOpenDiff={onOpenDiff}
+                  onOpenFileDiff={onOpenFileDiff}
+                  onOpenRunReport={onOpenRunReport}
+                  onOpenDeliverableUrl={onOpenDeliverableUrl}
+                  onOpenPastedText={openPastedTextFromBubble}
+                  onPreviewImage={openImageFromBubble}
+                  onHtmlAction={handleHtmlAction}
+                  onCopy={copyMessage}
+                  onEdit={editMessage}
+                  onRegenerate={regenerateMessage}
+                  onFork={onForkMessage ? handleForkFromMessage : undefined}
+                  canSplitFork={canSplitFork}
+                  turnIndex={messageTurnIndex}
+                  forkChildren={turnForkChildren}
+                  onOpenForkChild={onOpenForkChild}
+                  onShare={shareMessage}
+                  onRollback={onRollback}
+                  rollbackStates={rollbackStates}
+                  showThinking={showThinking}
+                  busy={data.busy}
+                  turnActive={turnActive}
+                  timing={timing}
+                  turnKey={turnKey}
+                  revealed={entryKey === revealedKey}
+                  onOpenTranscript={onOpenTranscript}
+                  onOpenAutomationWorkbench={onOpenAutomationWorkbench}
+                />
+              </Fragment>;
             });
-            return <TimelineEntry
-              key={entryKey}
-              entryKey={entryKey}
-              entryTurnKey={turnKey}
-              live={entryLive}
-              placeholderHeight={placeholderHeightFor(windowHeightsRef.current.get(cacheKey), estimateMessageHeightCached(message))}
-              register={registerTimelineEntry}
-              onEntryRendered={handleEntryRendered}
-              message={message}
-              executions={executionsForMessages[index] ?? EMPTY_EXECUTIONS}
-              workspace={data.workspace}
-              assistantName={currentAgentName}
-              assistantAvatar={currentAgentAvatar}
-              onOpenArtifact={onOpenArtifact}
-              onOpenFile={onOpenFile}
-              onOpenDiff={onOpenDiff}
-              onOpenFileDiff={onOpenFileDiff}
-              onOpenRunReport={onOpenRunReport}
-              onOpenDeliverableUrl={onOpenDeliverableUrl}
-              onOpenPastedText={openPastedTextFromBubble}
-              onPreviewImage={openImageFromBubble}
-              onHtmlAction={handleHtmlAction}
-              onCopy={copyMessage}
-              onEdit={editMessage}
-              onRegenerate={regenerateMessage}
-              onFork={onForkMessage ? handleForkFromMessage : undefined}
-              canSplitFork={canSplitFork}
-              turnIndex={messageTurnIndex}
-              forkChildren={turnForkChildren}
-              onOpenForkChild={onOpenForkChild}
-              onShare={shareMessage}
-              onRollback={onRollback}
-              rollbackStates={rollbackStates}
-              showThinking={showThinking}
-              busy={data.busy}
-              turnActive={turnActive}
-              timing={timing}
-              turnKey={turnKey}
-              revealed={entryKey === revealedKey}
-              onOpenTranscript={onOpenTranscript}
-              onOpenAutomationWorkbench={onOpenAutomationWorkbench}
-            />;
-          })}
+          })()}
           {isGenerating && (assistantBubbleVisible ? <div className="response-progress response-progress-inline"><div className="response-progress-inline-pill"><span className="progress-pulse-dot" aria-hidden="true" /><LoaderCircle size={13} className="spinning" /><span>{workingLabel}</span>{activeTurnTiming && <TimingMeta timing={activeTurnTiming} />}</div></div> : <PendingResponse label={workingLabel} timing={activeTurnTiming} assistantName={currentAgentName} assistantAvatar={currentAgentAvatar} />)}
           {failedSend && (
             // 发送被拒的内联提示：与待回复行同位（时间线尾部、气泡列宽），一眼能看出

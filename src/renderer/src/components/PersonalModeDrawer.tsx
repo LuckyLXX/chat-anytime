@@ -44,6 +44,7 @@ import { classifyPersonalDrawerState, sanitizeArchivedRunError } from "../../../
 import { useDesktopStore } from "../store";
 import { artifactKindForPath } from "../lib/changed-files";
 import { useFileContextMenu } from "../lib/use-file-context-menu";
+import { formatFullDateTime, formatRelativeDateTime } from "../lib/message-time";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
 
@@ -321,6 +322,11 @@ export function PersonalModeDrawer({
           {run.worktreeBranch && <><span>·</span><span><GitBranch size={11} />{run.worktreeBranch}</span></>}
           {run.changedFiles && run.changedFiles.length > 0 && <><span>·</span><span>改动 {run.changedFiles.length} 文件</span></>}
           {run.round && run.round > 1 && <><span>·</span><span>第 {run.round} 轮</span></>}
+          {(() => {
+            const runAt = run.startedAt + Math.max(0, run.durationMs);
+            const timeLabel = formatRelativeDateTime(runAt);
+            return timeLabel ? <><span>·</span><time className="personal-run-time" title={formatFullDateTime(runAt)}>{timeLabel}</time></> : null;
+          })()}
           {mode === "archived" && (run.status === "error" || run.interrupted) && run.reviewState === "approved" && <><span>·</span><span>已忽略</span></>}
         </div>
         {summary ? <p className="personal-run-preview">{summary}</p> : null}

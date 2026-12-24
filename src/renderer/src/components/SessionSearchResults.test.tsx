@@ -50,6 +50,7 @@ describe("SessionSearchResults", () => {
 
     expect(container.textContent).toContain("部署事故");
     expect(container.textContent).toContain("你");
+    expect(container.querySelector(".session-search-hit-time")).not.toBeNull();
     expect(container.querySelectorAll("mark")).toHaveLength(1);
     expect(container.querySelector("mark")?.textContent).toBe("部署");
 

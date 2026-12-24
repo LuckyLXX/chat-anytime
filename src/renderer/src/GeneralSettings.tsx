@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronDown, Computer, FileText, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Plus, RotateCcw, Search, Settings, ShieldCheck, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, Computer, FileText, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Plus, RotateCcw, Search, Settings, ShieldCheck, Sun, Terminal } from "lucide-react";
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AccessMode, CompactionMode, CompactionSettings, DesktopSettings, JevSettings, ModelOption, PastedTextFoldSettings, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import {
@@ -89,6 +89,7 @@ const CAPABILITY_SWITCHES: Array<{
 const WINDOW_SHORTCUT_ROWS: Array<{ command: AppShortcutCommand; title: string; hint: string; icon: typeof Keyboard }> = [
   { command: "palette", title: "命令面板", hint: "打开或关闭命令面板", icon: Search },
   { command: "new-session", title: "新建话题", hint: "在当前工作区新建话题（分屏时替换焦点格）", icon: Plus },
+  { command: "today", title: "今日驾驶舱", hint: "一键进入或退出今日驾驶舱总览", icon: Sun },
   { command: "browser", title: "打开浏览器", hint: "已有浏览器标签就切过去，没有才新建并聚焦地址栏", icon: Globe },
   { command: "settings", title: "打开设置", hint: "再按一次收起设置", icon: Settings }
 ];

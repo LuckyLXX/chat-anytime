@@ -168,6 +168,8 @@ export interface AutomationCenterProps {
   onHandoffTodo?(todo: CalendarTodo): void;
   /** 从「今日」驾驶舱点击活跃工作区卡片时切换/打开工作区与最新会话。 */
   onOpenWorkspace?(workspace: string, latestSession?: SessionSummary): void;
+  /** 内部切换工作台标签时通知宿主同步侧栏高亮与二次点击语义。 */
+  onTabChange?(tab: AutomationCenterTab): void;
 }
 
 type TaskFilter = "all" | "active" | "paused" | "dispatch";
@@ -242,6 +244,14 @@ function normalizeView(tab?: AutomationCenterTab, initialTaskId?: string, hasHig
   if (tab === "runs") return hasHighlight ? "inbox" : "history";
   if (tab === "overview") return "inbox";
   return initialTaskId ? "tasks" : "inbox";
+}
+
+function viewToCenterTab(view: ActiveView): AutomationCenterTab {
+  if (view === "today") return "today";
+  if (view === "calendar") return "calendar";
+  if (view === "tasks") return "tasks";
+  if (view === "history") return "runs";
+  return "overview";
 }
 
 /** 推导运行记录的看板验收态（兼容未写入 reviewState 的历史记录）。 */
@@ -1140,7 +1150,8 @@ export function AutomationCenter({
   onOpenFile,
   onOpenFileDiff,
   onHandoffTodo,
-  onOpenWorkspace
+  onOpenWorkspace,
+  onTabChange
 }: AutomationCenterProps): ReactNode {
   const automation = useDesktopStore((state) => state.automation);
   const runs = useDesktopStore((state) => state.automationRuns);
@@ -1208,6 +1219,13 @@ export function AutomationCenter({
 
   const queuedTaskIds = useMemo(() => new Set<string>(queue.queued.map((item) => item.taskId)), [queue.queued]);
   const hasRunning = activeTaskIds.size > 0;
+
+  const onTabChangeRef = useRef(onTabChange);
+  onTabChangeRef.current = onTabChange;
+
+  useEffect(() => {
+    onTabChangeRef.current?.(viewToCenterTab(view));
+  }, [view]);
 
   useEffect(() => {
     if (initialTab) setView(normalizeView(initialTab, initialTaskId, Boolean(highlight)));

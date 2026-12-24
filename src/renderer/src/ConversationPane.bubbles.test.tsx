@@ -920,4 +920,93 @@ describe("MessageView 气泡、文件附件卡、引用卡与工具目标摘要"
     act(() => removeBtn!.click());
     expect(container.querySelector(".composer-panel-capsule")).toBeNull();
   });
+
+  it("每条消息展示 HH:mm 时刻，跨天消息自动插入日期分隔线且当天会话不冗余插入", () => {
+    const now = new Date();
+    const todayTs = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 16, 18, 5).getTime();
+    const yesterdayTs = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 18, 42, 0).getTime();
+
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: {
+          agentId: "default",
+          agentName: "默认助手",
+          thinkingLevel: "medium",
+          busy: false,
+          status: "",
+          sessionId: "s-time",
+          workspace: "D:/repo",
+          messages: [
+            { id: "u-y", uuid: "u-y", role: "user", timestamp: yesterdayTs, blocks: [{ type: "text", text: "昨天的问题" }] },
+            { id: "a-y", uuid: "a-y", role: "assistant", timestamp: yesterdayTs + 60_000, blocks: [{ type: "text", text: "昨天的回复" }] },
+            { id: "u-t", uuid: "u-t", role: "user", timestamp: todayTs, blocks: [{ type: "text", text: "今天的问题" }] },
+            { id: "a-t", uuid: "a-t", role: "assistant", timestamp: todayTs + 60_000, blocks: [{ type: "text", text: "今天的回复" }] }
+          ],
+          executions: [],
+          queuedMessages: [],
+          backgroundProcesses: [],
+          sessions: [],
+          recentWorkspaces: []
+        }
+      });
+      root.render(
+        <ConversationPane
+          sessionId="s-time"
+          onNewSession={vi.fn()}
+          onOpenArtifact={vi.fn()}
+          onOpenFile={vi.fn()}
+          onOpenDiff={vi.fn()}
+          onOpenPlanDetail={vi.fn()}
+          onOpenMemoryTopic={vi.fn()}
+          onActionError={vi.fn()}
+        />
+      );
+    });
+
+    const times = [...container.querySelectorAll(".message-time")].map((el) => el.textContent);
+    expect(times).toEqual(["18:42", "18:43", "16:18", "16:19"]);
+
+    const dividers = [...container.querySelectorAll(".timeline-date-divider")].map((el) => el.textContent);
+    expect(dividers).toHaveLength(2);
+    expect(dividers[0]).toContain("昨天");
+    expect(dividers[1]).toContain("今天");
+
+    // 仅今天的消息：不插冗余日期分隔线
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: {
+          agentId: "default",
+          agentName: "默认助手",
+          thinkingLevel: "medium",
+          busy: false,
+          status: "",
+          sessionId: "s-time-today",
+          workspace: "D:/repo",
+          messages: [
+            { id: "u-only", uuid: "u-only", role: "user", timestamp: todayTs, blocks: [{ type: "text", text: "今天提问" }] },
+            { id: "a-only", uuid: "a-only", role: "assistant", timestamp: todayTs + 60_000, blocks: [{ type: "text", text: "今天回复" }] }
+          ],
+          executions: [],
+          queuedMessages: [],
+          backgroundProcesses: [],
+          sessions: [],
+          recentWorkspaces: []
+        }
+      });
+      root.render(
+        <ConversationPane
+          sessionId="s-time-today"
+          onNewSession={vi.fn()}
+          onOpenArtifact={vi.fn()}
+          onOpenFile={vi.fn()}
+          onOpenDiff={vi.fn()}
+          onOpenPlanDetail={vi.fn()}
+          onOpenMemoryTopic={vi.fn()}
+          onActionError={vi.fn()}
+        />
+      );
+    });
+    expect(container.querySelectorAll(".timeline-date-divider")).toHaveLength(0);
+    expect([...container.querySelectorAll(".message-time")].map((el) => el.textContent)).toEqual(["16:18", "16:19"]);
+  });
 });
