@@ -223,7 +223,7 @@ export function buildSshTools(deps: SshToolDeps): ToolDefinition[] {
     defineTool({
       name: "ssh_upload",
       label: "SSH 上传文件",
-      description: "SFTP 上传工作区内本地文件到远端目录（流式传输，不覆盖同名）。",
+      description: "SFTP 上传工作区内本地文件到远端目录（流式传输，默认覆盖同名文件）。",
       promptSnippet: "ssh_upload: 上传本地文件",
       parameters: Type.Object({
         localPath: Type.String({ description: "工作区相对路径" }),

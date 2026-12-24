@@ -398,7 +398,7 @@ describe("SshSftpTransferService", () => {
     expect(published.at(-1)).toMatchObject({ direction: "upload", state: "done", transferred: 9 } as never);
   });
 
-  it("increments the remote name instead of overwriting an existing file", async () => {
+  it("overwrites an existing remote file by default", async () => {
     const { service, sftp, dir } = createHarness();
     const localPath = join(dir, "a.txt");
     writeFileSync(localPath, "new");
@@ -406,9 +406,47 @@ describe("SshSftpTransferService", () => {
     sftp.files.set("/root/a.txt", Buffer.from("original"));
 
     const outcome = await service.upload("t1", { localPath, remoteDir: "/root" });
+    expect(outcome.name).toBe("a.txt");
+    expect(outcome.path).toBe("/root/a.txt");
+    expect(sftp.files.get("/root/a.txt")!.toString()).toBe("new");
+    expect(sftp.files.has("/root/a-1.txt")).toBe(false);
+  });
+
+  it("increments the remote name when overwrite is explicitly disabled", async () => {
+    const { service, sftp, dir } = createHarness();
+    const localPath = join(dir, "a.txt");
+    writeFileSync(localPath, "new");
+    sftp.dirs.add("/root");
+    sftp.files.set("/root/a.txt", Buffer.from("original"));
+
+    const outcome = await service.upload("t1", { localPath, remoteDir: "/root", overwrite: false });
     expect(outcome.name).toBe("a-1.txt");
     expect(sftp.files.get("/root/a.txt")!.toString()).toBe("original");
     expect(sftp.files.get("/root/a-1.txt")!.toString()).toBe("new");
+  });
+
+  it("refuses to overwrite an existing remote directory with the same name", async () => {
+    const { service, sftp, dir } = createHarness();
+    const localPath = join(dir, "app");
+    writeFileSync(localPath, "payload");
+    sftp.dirs.add("/root");
+    sftp.dirs.add("/root/app");
+
+    await expect(service.upload("t1", { localPath, remoteDir: "/root" })).rejects.toThrow("远端已存在同名文件夹");
+    expect(sftp.openCalls).toEqual([]);
+  });
+
+  it("does not unlink an existing remote file if overwrite open fails", async () => {
+    const { service, sftp, dir } = createHarness();
+    const localPath = join(dir, "readonly.conf");
+    writeFileSync(localPath, "updated");
+    sftp.dirs.add("/root");
+    sftp.files.set("/root/readonly.conf", Buffer.from("keep-me"));
+    sftp.openError = new Error("Permission denied");
+
+    await expect(service.upload("t1", { localPath, remoteDir: "/root" })).rejects.toThrow("Permission denied");
+    expect(sftp.unlinked).toEqual([]);
+    expect(sftp.files.get("/root/readonly.conf")!.toString()).toBe("keep-me");
   });
 
   // ——— 上传流水线（2026-09-21 修复「上传每次都超时」后补的契约）———

@@ -21,7 +21,8 @@ import type { SshEventData, SshRemoteEntry } from "../shared/protocol.js";
  *   字节数与预期一致就判成功并保留文件（最后一个确认丢失时不该删掉一份好文件）。
  * - **半成品约定**：下载先写 `<name>.part` 再 rename，失败/取消 unlink；上传失败
  *   尽力 unlink 远端半成品（远端清理失败只并入错误文案，不掩盖原始错误）。
- * - **绝不覆盖**：本地同名递增序号（photo.png → photo-1.png），远端同名同样递增。
+ * - **冲突策略**：下载到本地绝不覆盖（本地同名递增序号：photo.png → photo-1.png）；
+ *   上传到远端默认覆盖同名文件（仅当显式传 `overwrite: false` 时递增序号，同名目录直接拒绝）。
  *   远端返回的文件名是不可信输入，一律经 sanitizeDownloadName 清洗 + 只取 basename。
  * - **单连接同时一个传输**：避免服务器 open-handle 压力与进度互相打架。协议层
  *   本身按 reqid 多路复用（SFTP.js:2847+）是并发安全的，这是产品选择而非技术限制。
@@ -323,6 +324,8 @@ export interface SftpUploadRequest {
   localPath: string;
   remoteDir: string;
   remoteName?: string;
+  /** 远端存在同名文件时是否覆盖。默认 true（直接覆盖）；显式传 false 时递增序号改名。 */
+  overwrite?: boolean;
   timeoutMs?: number;
 }
 
@@ -471,7 +474,8 @@ export class SshSftpTransferService {
   }
 
   /**
-   * 上传单个本地文件到远端目录。返回远端最终路径（同名冲突时为递增后的名字）。
+   * 上传单个本地文件到远端目录。默认覆盖远端同名普通文件（同名目标为目录时报错拒绝）；
+   * 显式传入 `overwrite: false` 时同名递增序号改名。返回远端最终路径。
    */
   async upload(transferId: string, request: SftpUploadRequest): Promise<SftpTransferOutcome> {
     this.assertUsable();
@@ -489,8 +493,20 @@ export class SshSftpTransferService {
 
       const name = request.remoteName?.trim() ? safeRemoteName(request.remoteName) : safeRemoteName(basename(request.localPath));
       const dir = request.remoteDir.replace(/\/+$/u, "") || "/";
-      const taken = await this.remoteNames(dir);
-      const finalName = nextAvailableName(name, taken);
+      const overwrite = request.overwrite !== false;
+      let finalName = name;
+      let existedBefore = false;
+      if (overwrite) {
+        const targetPath = remoteJoin(dir, name);
+        const existing = await this.remoteStats(targetPath, true);
+        if (existing?.isDirectory()) {
+          throw new Error(`远端已存在同名文件夹，无法覆盖：${targetPath}`);
+        }
+        existedBefore = existing !== undefined;
+      } else {
+        const taken = await this.remoteNames(dir);
+        finalName = nextAvailableName(name, taken);
+      }
       const remotePath = remoteJoin(dir, finalName);
 
       const result = await this.pipeUpload(transferId, "upload", finalName, {
@@ -498,7 +514,10 @@ export class SshSftpTransferService {
         total: size,
         timeoutMs: request.timeoutMs,
         remotePath,
-        onCleanup: () => this.removeRemote(remotePath)
+        // 覆盖已有文件时，若 open 失败（如只读权限不足）或传输中断，绝不能盲目 unlink 原文件。
+        onCleanup: () => {
+          if (!existedBefore) this.removeRemote(remotePath);
+        }
       });
       this.publishState(transferId, "upload", finalName, result.bytes, size, "done");
       return {

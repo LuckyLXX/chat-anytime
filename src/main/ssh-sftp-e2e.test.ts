@@ -239,4 +239,27 @@ describe("real ssh2 end-to-end upload", () => {
 
     server.stop();
   }, 60_000);
+
+  it("overwrites an existing remote file cleanly even when the new file is shorter", async () => {
+    const server = await startServer();
+    const remotePath = join(server.remoteRoot, "config.yml");
+    writeLocalFile(remotePath, 128 * 1024);
+    const localPath = join(server.tmp, "config.yml");
+    writeLocalFile(localPath, 1024);
+
+    const outcome = await uploadWithRealSftp({
+      port: server.port,
+      localPath,
+      remoteDir: server.remoteRoot,
+      remoteName: "config.yml",
+      timeoutMs: 30_000
+    });
+
+    expect(outcome.name).toBe("config.yml");
+    expect(outcome.bytes).toBe(1024);
+    expect(statSync(remotePath).size).toBe(1024);
+    expect(sha256(remotePath)).toBe(sha256(localPath));
+
+    server.stop();
+  }, 60_000);
 });
