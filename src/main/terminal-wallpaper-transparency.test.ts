@@ -57,9 +57,9 @@ describe("终端 / SSH 的壁纸模式透明度契约", () => {
     expect(innerBlock).toContain('[data-theme-wallpaper="true"] .terminal-xterm .xterm-scrollable-element');
   });
 
-  it("底色只由 .terminal-pane 一层承担，走 --code-surface + --panel-alpha + 60% 下限", () => {
+  it("底色只由 .terminal-pane 一层承担，走 --terminal-bg 回落 --code-surface + --panel-alpha + 60% 下限", () => {
     // 用户拍板：终端底色不低于 60%（命令输出整屏文字，比侧栏更需要底色兜底）。
-    expect(paneBlock).toMatch(/background:\s*color-mix\(in srgb, var\(--code-surface\) max\(var\(--panel-alpha, 100%\), 60%\), transparent\)/u);
+    expect(paneBlock).toMatch(/background:\s*color-mix\(in srgb, var\(--terminal-bg, var\(--code-surface\)\) max\(var\(--panel-alpha, 100%\), 60%\), transparent\)/u);
     // 内部层绝不能再带 alpha：七层嵌套全部上色会层层相乘（0.6^5 → 实测 99%，等于没做）。
     expect(innerBlock).toMatch(/background:\s*transparent\s*!important;/u);
     expect(innerBlock).not.toMatch(/color-mix/u);
@@ -89,7 +89,7 @@ describe("终端 / SSH 的壁纸模式透明度契约", () => {
 
   it("连接中 / 指纹确认 / 密码卡的覆盖层底色跟随终端同一下限", () => {
     const block = blockOf('[data-theme-wallpaper="true"] .terminal-overlay');
-    expect(block).toMatch(/background:\s*color-mix\(in srgb, var\(--code-surface\) max\(var\(--panel-alpha, 100%\), 60%\), transparent\)/u);
+    expect(block).toMatch(/background:\s*color-mix\(in srgb, var\(--terminal-bg, var\(--code-surface\)\) max\(var\(--panel-alpha, 100%\), 60%\), transparent\)/u);
   });
 
   it("不再依赖 xterm 的 allowTransparency（6.0.0 bundle 里无消费点，实测无效）", () => {

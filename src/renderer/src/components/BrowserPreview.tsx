@@ -553,7 +553,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
       )}
         </div>
       )}
-      <form className="browser-preview-toolbar" onSubmit={(event) => void navigate(event)}>
+      <form className="browser-preview-toolbar" data-preview-zone="browser-bar" onSubmit={(event) => void navigate(event)}>
         <button type="button" title="后退" aria-label="后退" disabled={!state.canGoBack} onClick={() => void send({ type: "back" })}><ArrowLeft size={15} /></button>
         <button type="button" title="前进" aria-label="前进" disabled={!state.canGoForward} onClick={() => void send({ type: "forward" })}><ArrowRight size={15} /></button>
         <button type="button" title={state.loading ? "停止加载" : "刷新"} aria-label={state.loading ? "停止加载" : "刷新"} disabled={!state.attached} onClick={() => void send({ type: state.loading ? "stop" : "reload" })}>{state.loading ? <X size={15} /> : <RefreshCw size={15} />}</button>

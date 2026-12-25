@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactPreview, type PreviewTab } from "./ArtifactPreview";
+import { resolvePreviewKind } from "../lib/preview-kind";
 
 vi.mock("./RichContent", () => ({
   CodeBlock: ({ code }: { code: string }) => <pre>{code}</pre>,
@@ -219,5 +220,39 @@ describe("预览标签标准操作：中键与标签操作按钮", () => {
     expect(createBtn).toBeDefined();
     act(() => createBtn!.click());
     expect(onCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it("emits data-preview-zone, data-preview-kind, data-part=preview-tab, and data-tab-active hooks", () => {
+    act(() => root.render(<ArtifactPreview key="empty" tabs={[]} activeTabId="" onSelectTab={onSelectTab} onCloseTab={onCloseTab} onCloseTabs={onCloseTabs} onOpenArtifact={vi.fn()} />));
+    const emptyPane = container.querySelector<HTMLElement>('[data-pane="preview"]');
+    expect(emptyPane?.getAttribute("data-preview-kind")).toBe("empty");
+    expect(container.querySelector('[data-preview-zone="empty"]')).not.toBeNull();
+
+    const mixedTabs: PreviewTab[] = [
+      { id: "m1", target: { type: "plan", title: "设计方案", content: "# Hi" } },
+      { id: "m2", target: { type: "diff", title: "变更", patch: "@@ -1 +1 @@\n-a\n+b" } }
+    ];
+    act(() => root.render(<ArtifactPreview key="filled" tabs={mixedTabs} activeTabId="m1" onSelectTab={onSelectTab} onCloseTab={onCloseTab} onCloseTabs={onCloseTabs} onOpenArtifact={vi.fn()} />));
+    const pane = container.querySelector<HTMLElement>('[data-pane="preview"]');
+    expect(pane?.getAttribute("data-preview-kind")).toBe("markdown");
+    expect(container.querySelector('[data-preview-zone="tabs"]')).not.toBeNull();
+    expect(container.querySelector('[data-preview-zone="actions"]')).not.toBeNull();
+    expect(container.querySelector('[data-preview-zone="body"]')).not.toBeNull();
+
+    const tabNodes = [...container.querySelectorAll<HTMLElement>('[data-part="preview-tab"]')];
+    expect(tabNodes).toHaveLength(2);
+    expect(tabNodes[0]?.hasAttribute("data-tab-active")).toBe(true);
+    expect(tabNodes[0]?.getAttribute("data-preview-kind")).toBe("markdown");
+    expect(tabNodes[1]?.hasAttribute("data-tab-active")).toBe(false);
+    expect(tabNodes[1]?.getAttribute("data-preview-kind")).toBe("diff");
+
+    expect(resolvePreviewKind(undefined)).toBe("empty");
+    expect(resolvePreviewKind({ type: "terminal" })).toBe("terminal");
+    expect(resolvePreviewKind({ type: "ssh-terminal" })).toBe("ssh");
+    expect(resolvePreviewKind({ type: "browser" })).toBe("browser");
+    expect(resolvePreviewKind({ type: "file", file: { kind: "html", content: "<h1>ok</h1>" } })).toBe("artifact");
+    expect(resolvePreviewKind({ type: "file", file: { kind: "html", content: "<h1>ok</h1>", truncated: true } })).toBe("code");
+    expect(resolvePreviewKind({ type: "file", file: { kind: "pdf" } })).toBe("media");
+    expect(resolvePreviewKind({ type: "loading" })).toBe("status");
   });
 });

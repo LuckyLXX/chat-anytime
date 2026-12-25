@@ -432,16 +432,18 @@ export function XtermView({
     // 挂进来反而会在某次 identity 变化时把整台终端重建、丢掉 scrollback。
   }, [focus, highlightPrompt]);
 
-  // Re-read theme tokens when the active theme changes; themes own all colors.
+  // Re-read theme tokens when the active theme or injected custom CSS changes; themes own all colors.
   useEffect(() => {
-    const observer = new MutationObserver(() => {
+    const syncTheme = (): void => {
       const terminal = terminalRef.current;
       if (!terminal) return;
       const theme = readTerminalTheme();
       terminal.options.theme = theme;
       promptPaletteRef.current = readPromptPalette(theme);
-    });
+    };
+    const observer = new MutationObserver(syncTheme);
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme-effective", "data-theme-preset", "data-theme-custom", "data-theme-wallpaper"] });
+    if (document.head) observer.observe(document.head, { childList: true, characterData: true, subtree: true });
     return () => observer.disconnect();
   }, []);
 

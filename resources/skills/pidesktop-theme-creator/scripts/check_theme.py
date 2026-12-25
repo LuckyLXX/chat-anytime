@@ -154,7 +154,14 @@ KNOWN_ROW_KINDS = frozenset({"workspace", "session", "agent"})
 KNOWN_NODE_KINDS = frozenset({"thinking", "tool-call", "text"})
 KNOWN_NODE_STATES = frozenset({"running", "completed", "error", "aborted"})
 KNOWN_COMPOSER_ZONES = frozenset({"queue", "plan", "status-stack", "team", "attachments", "error", "input", "footer", "stats", "popup"})
-KNOWN_PARTS = frozenset({"bubble", "avatar", "actions", "timeline", "code-block"})
+KNOWN_PREVIEW_ZONES = frozenset({"tabs", "actions", "body", "empty", "browser-bar", "review-tray"})
+KNOWN_PREVIEW_KINDS = frozenset({
+    "empty", "markdown", "code", "artifact", "diff", "media",
+    "terminal", "ssh", "browser", "panel-app", "delegation", "status",
+})
+KNOWN_CARD_KINDS = frozenset({"approval", "question", "proposal", "task", "run"})
+KNOWN_CARD_STATES = frozenset({"running", "queued", "attention", "review", "completed", "error", "aborted"})
+KNOWN_PARTS = frozenset({"bubble", "avatar", "actions", "timeline", "code-block", "preview-tab", "preview-divider", "split-divider"})
 KNOWN_SURFACES = frozenset({"context-menu", "toast", "popover"})
 
 # 已退役的钩子（功能下线后旧主题 CSS 里可能还在）：不判「未知」错误，而是提示为无效选择器。
@@ -247,7 +254,8 @@ KNOWN_UI_STATES = frozenset({
     "data-ui-settings-open", "data-ui-workspace-open", "data-ui-chat-empty",
     "data-ui-generating", "data-ui-preview-open", "data-ui-preview-fullscreen",
     "data-ui-permission-pending", "data-ui-question-pending", "data-ui-attachments",
-    "data-ui-split-open", "data-ui-personal-mode", "data-ui-sidebar-collapsed",
+    "data-ui-split-open", "data-ui-personal-mode", "data-ui-personal-drawer-open",
+    "data-ui-sidebar-collapsed",
     # 话题列表多选模式（批量归档 / 恢复 / 删除），2026-09-28 新增。
     "data-ui-session-multiselect",
 })
@@ -257,6 +265,10 @@ VALUE_UI_STATES = {
     # 侧栏视图：源码取值为 topics | files | archived（archived = 已归档话题屏；
     # agents 是侧栏分页 sidebarTab，不是本属性）。
     "data-ui-sidebar-view": frozenset({"topics", "files", "archived"}),
+    "data-ui-preview-kind": frozenset({
+        "empty", "markdown", "code", "artifact", "diff", "media",
+        "terminal", "ssh", "browser", "panel-app", "delegation", "status",
+    }),
     "data-ui-density": frozenset({"compact", "comfortable", "relaxed"}),
     "data-ui-radius": frozenset({"square", "small", "medium", "round"}),
     "data-ui-chat-style": frozenset({"editorial", "bubble"}),
@@ -277,12 +289,16 @@ VALUE_HOOK_ATTRS = {
     "node-kind": KNOWN_NODE_KINDS,
     "node-state": KNOWN_NODE_STATES,
     "composer-zone": KNOWN_COMPOSER_ZONES,
+    "preview-zone": KNOWN_PREVIEW_ZONES,
+    "preview-kind": KNOWN_PREVIEW_KINDS,
+    "card-kind": KNOWN_CARD_KINDS,
+    "card-state": KNOWN_CARD_STATES,
     "layer-kind": KNOWN_LAYER_KINDS,
 }
 # 存在性（布尔）钩子：出现即真，不带值匹配。
-BOOLEAN_HOOK_ATTRS = frozenset({"row-active", "row-expanded"})
+BOOLEAN_HOOK_ATTRS = frozenset({"row-active", "row-expanded", "tab-active"})
 HOOK_ATTR_RE = re.compile(
-    r"\[\s*data-(pane|role|control|part|surface|row-kind|row-active|row-expanded|node-kind|node-state|composer-zone|layer-kind|theme-layer|ui-[a-z-]+)"
+    r"\[\s*data-(pane|role|control|part|surface|row-kind|row-active|row-expanded|tab-active|node-kind|node-state|composer-zone|preview-zone|preview-kind|card-kind|card-state|layer-kind|theme-layer|ui-[a-z-]+)"
     r"(?:\s*([~^|$*]?=)\s*(?:\"([\w-]*)\"|'([\w-]*)'|([\w-]*)))?"
     r"\s*\]"
 )
@@ -582,7 +598,7 @@ def check_pitfalls(css: str) -> list[str]:
         pane_match = re.search(r"\[data-pane=\"([a-z-]+)\"\]", selector)
         if pane_match and re.search(r"(?:^|;)\s*--panel-bg\s*:", declarations):
             pane = pane_match.group(1)
-            # 只有这五面在壁纸模式下读 --panel-bg-* 分解 token。其余区域（含
+            # 只有这六面在壁纸模式下读 --panel-bg-* 分解 token。其余区域（含
             # question-panel / task-panel / memory-panel —— 它们读 --surface）
             # 覆写 --panel-bg 只会波及区域内读该 token 的子控件。
             expected = {
@@ -592,6 +608,7 @@ def check_pitfalls(css: str) -> list[str]:
                 "settings-dialog": "--panel-bg-dialog",
                 "permission-dialog": "--panel-bg-dialog",
                 "preview": "--panel-bg-preview",
+                "personal-drawer": "--panel-bg-drawer",
             }.get(pane)
             if expected and not re.search(rf"{expected}\s*:", declarations):
                 warnings.append(

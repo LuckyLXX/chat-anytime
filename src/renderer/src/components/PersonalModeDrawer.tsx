@@ -286,10 +286,21 @@ export function PersonalModeDrawer({
     const summary = run.handbackReason?.trim()
       || errorSummary
       || (run.preview ? plainTextAutomationPreview(run.preview, 140) : "");
+    const cardState = mode === "failure"
+      ? "error"
+      : mode === "review"
+        ? "review"
+        : run.status === "aborted"
+          ? "aborted"
+          : (run.status === "error" || run.interrupted)
+            ? "error"
+            : "completed";
     return (
       <div
         key={run.id}
         className={`personal-run-card status-${run.status}${mode === "failure" ? " is-attention" : mode === "review" ? " is-review" : ""} is-clickable${isCurrent ? " is-current" : ""}`}
+        data-card-kind="run"
+        data-card-state={cardState}
         role="button"
         tabIndex={0}
         title="点击切换到该任务的实际对话"
@@ -571,7 +582,7 @@ export function PersonalModeDrawer({
               {model.approvals.map((req) => {
                 const dispatch = req.principal.dispatch!;
                 return (
-                  <div key={req.id} className="personal-approval-card">
+                  <div key={req.id} className="personal-approval-card" data-card-kind="approval" data-card-state="attention">
                     <div className="personal-approval-head">
                       <strong>{dispatch.agentName}</strong>
                       <span className="personal-ws-chip"><Folder size={11} />{workspaceBasename(dispatch.workspace)}</span>
@@ -591,7 +602,7 @@ export function PersonalModeDrawer({
               {model.questions.map((item) => {
                 const draftVal = questionDrafts[item.id] ?? "";
                 return (
-                  <div key={item.id} className="personal-question-card">
+                  <div key={item.id} className="personal-question-card" data-card-kind="question" data-card-state="attention">
                     <div className="personal-approval-head">
                       <strong><HelpCircle size={12} /> {item.taskName}</strong>
                       <span className="personal-ws-chip">{item.agentName}</span>
@@ -638,7 +649,7 @@ export function PersonalModeDrawer({
               })}
 
               {model.proposals.map((prop) => (
-                <div key={prop.id} className="personal-proposal-card">
+                <div key={prop.id} className="personal-proposal-card" data-card-kind="proposal" data-card-state="attention">
                   <div className="personal-approval-head">
                     <strong><Sparkles size={12} /> {prop.name}</strong>
                     <span className="personal-ws-chip">观察建议 · {workspaceBasename(prop.workspace)}</span>
@@ -678,6 +689,8 @@ export function PersonalModeDrawer({
                   <div
                     key={`active-${item.taskId}`}
                     className={`personal-task-card is-running is-clickable${isCurrent ? " is-current" : ""}`}
+                    data-card-kind="task"
+                    data-card-state="running"
                     role="button"
                     tabIndex={0}
                     title="点击直接切换到该后台助手的实际对话"
@@ -741,6 +754,8 @@ export function PersonalModeDrawer({
                   <div
                     key={`queued-${item.taskId}`}
                     className={`personal-task-card is-queued${hasSession ? " is-clickable" : ""}${isCurrent ? " is-current" : ""}`}
+                    data-card-kind="task"
+                    data-card-state="queued"
                     role={hasSession ? "button" : undefined}
                     tabIndex={hasSession ? 0 : undefined}
                     title={hasSession ? "点击切换到该排队任务的原会话" : "排队等待启动中，开始运行后点击即可进入实时对话"}

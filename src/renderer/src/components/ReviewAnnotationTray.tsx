@@ -67,7 +67,7 @@ export function ReviewAnnotationTray({
   if (annotations.length === 0) {
     if (!undoMessage) return null;
     return (
-      <div className="review-tray-undo" role="status">
+      <div className="review-tray-undo" data-preview-zone="review-tray" role="status">
         <span className="review-tray-undo-text">{undoMessage}</span>
         <div className="review-tray-undo-actions">
           {onUndo && (
@@ -102,7 +102,7 @@ export function ReviewAnnotationTray({
   };
 
   return (
-    <div className="review-tray">
+    <div className="review-tray" data-preview-zone="review-tray">
       {undoMessage && (
         <div className="review-tray-undo" role="status">
           <span className="review-tray-undo-text">{undoMessage}</span>

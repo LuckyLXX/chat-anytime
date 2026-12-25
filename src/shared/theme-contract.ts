@@ -63,7 +63,16 @@ export const THEME_CONTRACT = {
 
   roles: ["user", "assistant", "extension"] as const,
 
-  parts: ["bubble", "avatar", "actions", "timeline", "code-block"] as const,
+  parts: [
+    "bubble",
+    "avatar",
+    "actions",
+    "timeline",
+    "code-block",
+    "preview-tab",
+    "preview-divider",
+    "split-divider"
+  ] as const,
 
   surfaces: ["context-menu", "toast", "popover"] as const,
 
@@ -241,6 +250,34 @@ export const THEME_CONTRACT = {
     "popup"
   ] as const,
 
+  previewZones: [
+    "tabs",
+    "actions",
+    "body",
+    "empty",
+    "browser-bar",
+    "review-tray"
+  ] as const,
+
+  previewKinds: [
+    "empty",
+    "markdown",
+    "code",
+    "artifact",
+    "diff",
+    "media",
+    "terminal",
+    "ssh",
+    "browser",
+    "panel-app",
+    "delegation",
+    "status"
+  ] as const,
+
+  cardKinds: ["approval", "question", "proposal", "task", "run"] as const,
+
+  cardStates: ["running", "queued", "attention", "review", "completed", "error", "aborted"] as const,
+
   layerKinds: ["layer", "overlay"] as const,
 
   booleanUiStates: [
@@ -255,12 +292,27 @@ export const THEME_CONTRACT = {
     "data-ui-attachments",
     "data-ui-split-open",
     "data-ui-personal-mode",
+    "data-ui-personal-drawer-open",
     "data-ui-sidebar-collapsed",
     "data-ui-session-multiselect"
   ] as const,
 
   valueUiStates: {
     "data-ui-sidebar-view": ["topics", "files", "archived"],
+    "data-ui-preview-kind": [
+      "empty",
+      "markdown",
+      "code",
+      "artifact",
+      "diff",
+      "media",
+      "terminal",
+      "ssh",
+      "browser",
+      "panel-app",
+      "delegation",
+      "status"
+    ],
     "data-ui-density": ["compact", "comfortable", "relaxed"],
     "data-ui-radius": ["square", "small", "medium", "round"],
     "data-ui-chat-style": ["editorial", "bubble"],
@@ -272,11 +324,14 @@ export const THEME_CONTRACT = {
   publicLayoutTokens: [
     "--layout-sidebar-width",
     "--layout-sidebar-collapsed-width",
+    "--layout-drawer-width",
+    "--layout-preview-width",
     "--panel-bg-sidebar",
     "--panel-bg-topbar",
     "--panel-bg-composer",
     "--panel-bg-dialog",
     "--panel-bg-preview",
+    "--panel-bg-drawer",
     "--panel-blur",
     "--panel-blur-strong",
     "--panel-saturate",
@@ -284,6 +339,29 @@ export const THEME_CONTRACT = {
     "--radius-bubble-user",
     "--radius-bubble-ai",
     "--radius-code-block"
+  ] as const,
+
+  terminalTokens: [
+    "--terminal-bg",
+    "--terminal-fg",
+    "--terminal-cursor",
+    "--terminal-selection-bg",
+    "--terminal-ansi-black",
+    "--terminal-ansi-red",
+    "--terminal-ansi-green",
+    "--terminal-ansi-yellow",
+    "--terminal-ansi-blue",
+    "--terminal-ansi-magenta",
+    "--terminal-ansi-cyan",
+    "--terminal-ansi-white",
+    "--terminal-ansi-bright-black",
+    "--terminal-ansi-bright-red",
+    "--terminal-ansi-bright-green",
+    "--terminal-ansi-bright-yellow",
+    "--terminal-ansi-bright-blue",
+    "--terminal-ansi-bright-magenta",
+    "--terminal-ansi-bright-cyan",
+    "--terminal-ansi-bright-white"
   ] as const,
 
   retired: {
@@ -452,6 +530,10 @@ export type ThemeRowKind = (typeof THEME_CONTRACT.rowKinds)[number];
 export type ThemeNodeKind = (typeof THEME_CONTRACT.nodeKinds)[number];
 export type ThemeNodeState = (typeof THEME_CONTRACT.nodeStates)[number];
 export type ThemeComposerZone = (typeof THEME_CONTRACT.composerZones)[number];
+export type ThemePreviewZone = (typeof THEME_CONTRACT.previewZones)[number];
+export type ThemePreviewKind = (typeof THEME_CONTRACT.previewKinds)[number];
+export type ThemeCardKind = (typeof THEME_CONTRACT.cardKinds)[number];
+export type ThemeCardState = (typeof THEME_CONTRACT.cardStates)[number];
 export type ThemeLayerKind = (typeof THEME_CONTRACT.layerKinds)[number];
 export type ThemeBooleanUiState = (typeof THEME_CONTRACT.booleanUiStates)[number];
 export type ThemeValueUiState = keyof typeof THEME_CONTRACT.valueUiStates;

@@ -163,6 +163,7 @@ import type { PaletteAction } from "./lib/command-palette";
 import { APP_SHORTCUT_LABELS, matchAppShortcut } from "./lib/keyboard-shortcuts";
 import { formatFullDateTime, formatSessionListTime } from "./lib/message-time";
 import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFromKey } from "./lib/preview-split";
+import { resolvePreviewKind } from "./lib/preview-kind";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
 import { nextActivePreviewTabId } from "./lib/preview-tabs";
 import { isAutomationSessionSummary, isPersonalSessionSummary, isViewingPersonalMainSession } from "../../shared/session-origin";
@@ -332,6 +333,7 @@ function PreviewDivider({ split, dragging, onStart, onMove, onEnd, onCancel, onK
   return (
     <div
       className={`preview-divider${dragging ? " dragging" : ""}`}
+      data-part="preview-divider"
       role="separator"
       aria-label="调整聊天和预览宽度"
       aria-orientation={stacked ? "horizontal" : "vertical"}
@@ -2614,6 +2616,11 @@ export function App(): ReactNode {
     [activeSessionId, sessionSummaries, permissions.length, questions.length, personalPendingApprovalCount, automationQueue.active.length, automationQueue.queued.length, automationRun?.status, hasTeamRunning]
   );
 
+  const resolvedPreviewTab = activePreviewTab ?? preview?.tabs[0];
+  const activePreviewKind = resolvePreviewKind(resolvedPreviewTab?.target);
+  const hasPreviewTabs = Boolean(preview && preview.tabs.length > 0);
+  const personalDrawerVisible = personalModeActive && personalDrawerOpen && !previewOpened;
+
   // Project UI state onto the document root so custom themes can react to
   // settings/preview/chat state without observing the DOM. Attribute presence
   // means true; these names are part of the stable theme-hook contract.
@@ -2633,6 +2640,7 @@ export function App(): ReactNode {
       ["data-ui-question-pending", Boolean(question)],
       ["data-ui-split-open", paneIds.length > 1],
       ["data-ui-personal-mode", personalModeActive],
+      ["data-ui-personal-drawer-open", personalDrawerVisible],
       // 多选模式（批量归档 / 恢复 / 删除）——主题可据此收起行内图标、改操作条样式。
       ["data-ui-session-multiselect", sessionMultiSelect]
     ];
@@ -2640,6 +2648,7 @@ export function App(): ReactNode {
       // 归档是话题视图的子模式：取值多一个 archived，主题可用
       // html[data-ui-sidebar-view="archived"] 单独定制归档屏。
       ["data-ui-sidebar-view", sidebarView === "topics" && sessionView === "archived" ? "archived" : sidebarView],
+      ["data-ui-preview-kind", previewOpened ? activePreviewKind : undefined],
       ["data-ui-density", settings.appearance.tune?.density],
       ["data-ui-radius", settings.appearance.tune?.radius],
       ["data-ui-chat-style", effectiveChatStyle],
@@ -2666,7 +2675,32 @@ export function App(): ReactNode {
       for (const [name] of states) root.removeAttribute(name);
       for (const [name] of valueStates) root.removeAttribute(name);
     };
-  }, [settingsOpen, activeWorkspace, isChatEmpty, isGenerating, aiPhase, bgActivity, previewOpened, previewFullscreen, permission, question, paneIds.length, sidebarView, settings.appearance.tune, settings.appearance.motion, settings.appearance.themePreset, settings.appearance.customCss, blurEnabled, softwareRendering, personalModeActive, sessionMultiSelect, sessionView]);
+  }, [settingsOpen, activeWorkspace, isChatEmpty, isGenerating, aiPhase, bgActivity, previewOpened, previewFullscreen, activePreviewKind, permission, question, paneIds.length, sidebarView, settings.appearance.tune, settings.appearance.motion, settings.appearance.themePreset, settings.appearance.customCss, blurEnabled, softwareRendering, personalModeActive, personalDrawerVisible, sessionMultiSelect, sessionView]);
+
+  // 公开布局量 --layout-preview-width：独立于上面的 data-ui-* 投影，拖拽分屏时只更新该变量。
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!previewOpened) {
+      root.style.removeProperty("--layout-preview-width");
+      return;
+    }
+    if (previewFullscreen) {
+      root.style.setProperty("--layout-preview-width", "100vw");
+      return;
+    }
+    const sidebarVar = sidebarCollapsed
+      ? "var(--layout-sidebar-collapsed-width, 48px)"
+      : "var(--layout-sidebar-width, 260px)";
+    if (hasPreviewTabs) {
+      const previewRatio = Math.max(0, Math.min(1, (100 - previewSplit) / 100));
+      root.style.setProperty("--layout-preview-width", `calc((100vw - ${sidebarVar}) * ${previewRatio.toFixed(4)} - 7px)`);
+    } else {
+      root.style.setProperty("--layout-preview-width", `max(320px, calc((100vw - ${sidebarVar}) * 0.3))`);
+    }
+    return () => {
+      root.style.removeProperty("--layout-preview-width");
+    };
+  }, [previewOpened, previewFullscreen, hasPreviewTabs, previewSplit, sidebarCollapsed]);
 
   async function openWorkspace(): Promise<void> {
     const path = await window.piDesktop.chooseWorkspace();

@@ -75,6 +75,10 @@ describe("THEME_CONTRACT 自洽性", () => {
       ["parts", THEME_CONTRACT.parts],
       ["surfaces", THEME_CONTRACT.surfaces],
       ["composerZones", THEME_CONTRACT.composerZones],
+      ["previewZones", THEME_CONTRACT.previewZones],
+      ["previewKinds", THEME_CONTRACT.previewKinds],
+      ["cardKinds", THEME_CONTRACT.cardKinds],
+      ["cardStates", THEME_CONTRACT.cardStates],
       ["booleanUiStates", THEME_CONTRACT.booleanUiStates]
     ] as const) {
       expect(new Set(list).size, `${label} 含重复条目`).toBe(list.length);
@@ -98,6 +102,10 @@ describe("THEME_CONTRACT ↔ check_theme.py 双向精确一致", () => {
     expect(sorted(checkerSet(checkerSource, "KNOWN_NODE_KINDS"))).toEqual(sorted(THEME_CONTRACT.nodeKinds));
     expect(sorted(checkerSet(checkerSource, "KNOWN_NODE_STATES"))).toEqual(sorted(THEME_CONTRACT.nodeStates));
     expect(sorted(checkerSet(checkerSource, "KNOWN_COMPOSER_ZONES"))).toEqual(sorted(THEME_CONTRACT.composerZones));
+    expect(sorted(checkerSet(checkerSource, "KNOWN_PREVIEW_ZONES"))).toEqual(sorted(THEME_CONTRACT.previewZones));
+    expect(sorted(checkerSet(checkerSource, "KNOWN_PREVIEW_KINDS"))).toEqual(sorted(THEME_CONTRACT.previewKinds));
+    expect(sorted(checkerSet(checkerSource, "KNOWN_CARD_KINDS"))).toEqual(sorted(THEME_CONTRACT.cardKinds));
+    expect(sorted(checkerSet(checkerSource, "KNOWN_CARD_STATES"))).toEqual(sorted(THEME_CONTRACT.cardStates));
     expect(sorted(checkerSet(checkerSource, "KNOWN_LAYER_KINDS"))).toEqual(sorted(THEME_CONTRACT.layerKinds));
     expect(sorted(checkerSet(checkerSource, "KNOWN_UI_STATES"))).toEqual(sorted(THEME_CONTRACT.booleanUiStates));
   });
@@ -143,8 +151,10 @@ describe("THEME_CONTRACT ↔ 渲染器源码覆盖校验", () => {
     expect(unregistered, `发现未分类的 data-control（请加入 THEME_CONTRACT.controls 或 internalNonContract.controls）：${unregistered.join(", ")}`).toEqual([]);
   });
 
-  it("data-composer-zone / data-part / data-surface 与渲染器源码双向一致", () => {
+  it("data-composer-zone / data-preview-zone / data-card-kind / data-part / data-surface 与渲染器源码双向一致", () => {
     expect(sorted(extractAttr("composer-zone"))).toEqual(sorted(THEME_CONTRACT.composerZones));
+    expect(sorted(extractAttr("preview-zone"))).toEqual(sorted(THEME_CONTRACT.previewZones));
+    expect(sorted(extractAttr("card-kind"))).toEqual(sorted(THEME_CONTRACT.cardKinds));
     expect(sorted(extractAttr("part"))).toEqual(sorted(THEME_CONTRACT.parts));
     expect(sorted(extractAttr("surface"))).toEqual(sorted(THEME_CONTRACT.surfaces));
   });

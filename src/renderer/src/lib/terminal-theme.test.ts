@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   DARK_ANSI_PALETTE,
   LIGHT_ANSI_PALETTE,
+  TERMINAL_ANSI_CSS_VARS,
   TERMINAL_FALLBACK,
   TERMINAL_OPTIONS,
   ansiPaletteFor,
@@ -90,6 +91,26 @@ describe("resolveXtermTheme", () => {
     expect(theme.blue).toBe(DARK_ANSI_PALETTE.blue);
     const light = resolveXtermTheme({ ...TERMINAL_FALLBACK, background: "#ffffff" });
     expect(light.blue).toBe(LIGHT_ANSI_PALETTE.blue);
+  });
+
+  it("applies optional cursor, selection, and partial ANSI overrides while preserving the remaining 16-color fallbacks", () => {
+    const custom = resolveXtermTheme({
+      background: "#101624",
+      foreground: "#e8eef8",
+      accent: "#38bdf8",
+      border: "#1e293b",
+      cursor: "#f43f5e",
+      selectionBackground: "rgba(244, 63, 94, 0.4)",
+      ansi: { red: "#ff5577", brightCyan: "#88ffff", green: "   " }
+    });
+    expect(custom.cursor).toBe("#f43f5e");
+    expect(custom.selectionBackground).toBe("rgba(244, 63, 94, 0.4)");
+    expect(custom.selectionInactiveBackground).toBe("rgba(244, 63, 94, 0.2)");
+    expect(custom.red).toBe("#ff5577");
+    expect(custom.brightCyan).toBe("#88ffff");
+    expect(custom.green).toBe(DARK_ANSI_PALETTE.green);
+    expect(custom.blue).toBe(DARK_ANSI_PALETTE.blue);
+    expect(TERMINAL_ANSI_CSS_VARS).toHaveLength(16);
   });
 });
 

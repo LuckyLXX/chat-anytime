@@ -9,6 +9,7 @@ import { getWidgetRuntimeUrl, useThemeTokens } from "../lib/widget-theme";
 import { galleryAbsolutePath, type GalleryApp } from "../../../shared/gallery";
 import { extractMarkdownHeadings, type MarkdownHeading } from "../lib/content-pipeline";
 import { layoutDeviceFrame, storedPreviewDevice, storedPreviewFit, storePreviewDevice, storePreviewFit, type PreviewDeviceId } from "../lib/preview-device";
+import { resolvePreviewKind } from "../lib/preview-kind";
 import { previewTabCloseCounts, previewTabCloseIds, type PreviewTabCloseOperation } from "../lib/preview-tabs";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -321,8 +322,8 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
   const active = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   if (!active) {
     return (
-      <aside className="content-preview-panel" data-pane="preview" aria-label="预览面板">
-        <div className="preview-empty-state">
+      <aside className="content-preview-panel" data-pane="preview" data-preview-kind="empty" aria-label="预览面板">
+        <div className="preview-empty-state" data-preview-zone="empty">
           <strong>预览面板</strong>
           <em>点击以下项可打开对应的预览标签</em>
           <div className="preview-empty-state-list">
@@ -742,22 +743,29 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
     || target.type === "diff" || target.type === "plan" || target.type === "report";
   const selectionSource = targetMetadata(target).path ?? targetMetadata(target).title;
 
+  const activePreviewKind = resolvePreviewKind(target);
+
   return (
-    <aside className={`content-preview-panel${fullscreen ? " preview-fullscreen" : ""}`} data-pane="preview" aria-label={`${targetMetadata(target).title}预览`}>
-      <div className="preview-tabs" role="tablist" aria-label="预览标签">
+    <aside className={`content-preview-panel${fullscreen ? " preview-fullscreen" : ""}`} data-pane="preview" data-preview-kind={activePreviewKind} aria-label={`${targetMetadata(target).title}预览`}>
+      <div className="preview-tabs" data-preview-zone="tabs" role="tablist" aria-label="预览标签">
         {tabs.map((tab) => {
           const tabMeta = targetMetadata(tab.target);
+          const tabKind = resolvePreviewKind(tab.target);
+          const isActiveTab = tab.id === activeTabId;
           const tabReviewCount = reviewAnnotations ? reviewAnnotations.reduce((acc, item) => acc + (item.tabId === tab.id ? 1 : 0), 0) : 0;
           return (
             <div
-              className={`preview-tab${tab.id === activeTabId ? " active" : ""}`}
+              className={`preview-tab${isActiveTab ? " active" : ""}`}
+              data-part="preview-tab"
+              data-preview-kind={tabKind}
+              {...(isActiveTab ? { "data-tab-active": "" } : {})}
               key={tab.id}
               role="presentation"
               onContextMenu={(event) => openTabContextMenu(event, tab)}
               onAuxClick={(event) => handleTabAuxClick(event, tab)}
               onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
             >
-              <button type="button" className="preview-tab-main" role="tab" aria-selected={tab.id === activeTabId} title={tabMeta.path ?? tabMeta.title} onClick={() => onSelectTab(tab.id)}>
+              <button type="button" className="preview-tab-main" role="tab" aria-selected={isActiveTab} title={tabMeta.path ?? tabMeta.title} onClick={() => onSelectTab(tab.id)}>
                 {tab.target.type === "browser" && tab.target.loading ? <LoaderCircle className="spinning" size={15} /> : targetIcon(tab.target)}
                 <span>{tabMeta.title}</span>
                 {tab.target.type === "panel-app" && pinnedPanelAppIds?.has(tab.target.appId) && (
@@ -809,7 +817,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             onClick={openTabActionsMenu}
           ><ChevronDown size={14} /></button>
         )}
-        <div className="preview-tab-actions">
+        <div className="preview-tab-actions" data-preview-zone="actions">
           {saveStatusVisible && activeEditorState?.saveStatus && activeEditorState.saveStatus !== "idle" && (
             <span
               className={`editor-save-status ${activeEditorState.saveStatus}`}
@@ -910,7 +918,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
           <button className="icon-button" type="button" title="关闭预览" aria-label="关闭预览" onClick={() => onCloseTab(activeTabId)}><X size={16} /></button>
         </div>
       </div>
-      <div className="content-preview-body" ref={selectionRootRef}>
+      <div className="content-preview-body" data-preview-zone="body" ref={selectionRootRef}>
         {showSource && artifact && <div className="preview-scroll preview-code"><CodeBlock language={artifact.language} code={artifact.content} /></div>}
         {showSource && !artifact && target.type === "file" && target.file.content !== undefined && <div className="preview-scroll preview-code"><CodeBlock language={target.file.kind === "markdown" ? "markdown" : target.file.language ?? "text"} code={target.file.content} /></div>}
         {showSource && target.type === "plan" && <div className="preview-scroll preview-code"><CodeBlock language="markdown" code={target.content} /></div>}

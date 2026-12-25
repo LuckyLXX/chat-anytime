@@ -19,9 +19,12 @@ const MIRRORS = [
 ] as const;
 const mirrorBodies = MIRRORS.map((mirror) => (existsSync(join(__dirname, mirror)) ? read(mirror) : undefined));
 
-const EXPECTED_PARTS = ["bubble", "avatar", "actions", "timeline", "code-block"] as const;
+const EXPECTED_PARTS = ["bubble", "avatar", "actions", "timeline", "code-block", "preview-tab", "preview-divider", "split-divider"] as const;
 const EXPECTED_SURFACES = ["context-menu", "toast", "popover"] as const;
 const EXPECTED_TOKENS = [
+  "--panel-bg-drawer",
+  "--layout-drawer-width",
+  "--layout-preview-width",
   "--panel-blur",
   "--panel-blur-strong",
   "--panel-saturate",
@@ -41,11 +44,15 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
   const agentAvatar = read("../renderer/src/components/AgentAvatar.tsx");
   const contextMenu = read("../renderer/src/components/ContextMenu.tsx");
   const artifactPreview = read("../renderer/src/components/ArtifactPreview.tsx");
+  const browserPreview = read("../renderer/src/components/BrowserPreview.tsx");
+  const reviewTray = read("../renderer/src/components/ReviewAnnotationTray.tsx");
+  const personalDrawer = read("../renderer/src/components/PersonalModeDrawer.tsx");
+  const splitLayout = read("../renderer/src/SplitLayout.tsx");
   const modelMenu = read("../renderer/src/components/ModelMenu.tsx");
   const app = read("../renderer/src/App.tsx");
   const styles = read("../renderer/src/styles.css");
 
-  it("渲染端实际输出全部 data-part 与 data-surface 契约取值", () => {
+  it("渲染端实际输出全部 data-part、data-surface 与右侧边栏语义钩子", () => {
     expect(conversationPane).toContain('data-part="bubble"');
     expect(conversationPane).toContain('data-part="avatar"');
     expect(conversationPane).toContain('part="avatar"');
@@ -53,6 +60,17 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
     expect(conversationPane).toContain('data-part="timeline"');
     expect(agentAvatar).toContain("data-part={part}");
     expect(richContent).toContain('data-part="code-block"');
+    expect(artifactPreview).toContain('data-part="preview-tab"');
+    expect(artifactPreview).toContain('data-preview-zone="tabs"');
+    expect(artifactPreview).toContain('data-preview-zone="actions"');
+    expect(artifactPreview).toContain('data-preview-zone="body"');
+    expect(artifactPreview).toContain('data-preview-zone="empty"');
+    expect(browserPreview).toContain('data-preview-zone="browser-bar"');
+    expect(reviewTray).toContain('data-preview-zone="review-tray"');
+    expect(app).toContain('data-part="preview-divider"');
+    expect(splitLayout).toContain('data-part="split-divider"');
+    expect(personalDrawer).toContain('data-card-kind="approval"');
+    expect(personalDrawer).toContain('data-card-kind="run"');
 
     expect(contextMenu).toContain('data-surface="context-menu"');
     expect(app).toContain('data-surface="toast"');
@@ -131,6 +149,10 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
         '[data-role="assistant"] [data-part="bubble"] { border-radius: var(--radius-bubble-ai, 12px); }',
         '[data-role="user"] [data-part="avatar"] { border-radius: 999px; }',
         '[data-part="code-block"] { border-radius: var(--radius-code-block, 12px); }',
+        '[data-pane="preview"] [data-preview-zone="tabs"] { border-bottom: 1px solid var(--border); }',
+        '[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="terminal"] { color: var(--text); }',
+        'html[data-ui-preview-kind="browser"] [data-part="preview-divider"] { opacity: 0.7; }',
+        'html[data-ui-personal-drawer-open] [data-pane="personal-drawer"] [data-card-kind="task"][data-card-state="running"] { border-color: var(--accent); }',
         '[data-surface="context-menu"], [data-surface="popover"], [data-surface="toast"] { backdrop-filter: blur(var(--panel-blur, 16px)); }',
         ""
       ].join("\n"), "utf8");
@@ -144,12 +166,24 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
         ...baseHead,
         '[data-part="not-a-part"] { color: var(--text); }',
         '[data-surface="not-a-surface"] { color: var(--text); }',
+        '[data-preview-zone="bogus"] { color: var(--text); }',
+        '[data-preview-kind="bogus"] { color: var(--text); }',
+        '[data-tab-active="true"] { color: var(--text); }',
+        '[data-card-kind="bogus"] { color: var(--text); }',
+        '[data-card-state="bogus"] { color: var(--text); }',
+        'html[data-ui-preview-kind="bogus"] { color: var(--text); }',
         ""
       ].join("\n"), "utf8");
       const badRes = runPython(checkScript, [badCss]);
       expect(badRes.status).toBe(1);
       expect(badRes.stdout).toContain('未知的 data-part 取值 "not-a-part"');
       expect(badRes.stdout).toContain('未知的 data-surface 取值 "not-a-surface"');
+      expect(badRes.stdout).toContain('未知的 data-preview-zone 取值 "bogus"');
+      expect(badRes.stdout).toContain('未知的 data-preview-kind 取值 "bogus"');
+      expect(badRes.stdout).toContain("[data-tab-active] 为存在性钩子");
+      expect(badRes.stdout).toContain('未知的 data-card-kind 取值 "bogus"');
+      expect(badRes.stdout).toContain('未知的 data-card-state 取值 "bogus"');
+      expect(badRes.stdout).toContain('未知的 [data-ui-preview-kind] 取值 "bogus"');
 
       const clipCss = join(dir, "clip.css");
       writeFileSync(clipCss, [

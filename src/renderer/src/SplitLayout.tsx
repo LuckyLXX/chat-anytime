@@ -225,6 +225,7 @@ function SplitDivider({
     <div
       ref={dividerRef}
       className={`split-divider ${direction}${hidden ? " split-divider-hidden" : ""}`}
+      data-part="split-divider"
       role="separator"
       aria-hidden={hidden || undefined}
       aria-orientation={direction === "row" ? "vertical" : "horizontal"}

@@ -21,10 +21,10 @@ import type { ITheme, ITerminalOptions } from "@xterm/xterm";
  * 纯函数层（parseCssColor / resolveXtermTheme / …）不碰 DOM，可直接单测；只有
  * `readTerminalTheme` / `readPromptPalette` 是读 CSS 变量的接线层。
  *
- * ⚠️ 主题契约：theme-guide 目前只承诺 `--code-surface` / `--code-text` /
- * `--selection-bg` 驱动终端配色，ANSI 色板尚无 token（未定义 token 时用本模块
- * 内置板）。若将来要开放给主题作者定制，需同时更新五处镜像（AGENTS.md /
- * theme-guide.md / SKILL.md / references/variables.md / check_theme.py）。
+ * 主题契约：默认以 `--code-surface` / `--code-text` / `--accent` / `--border`
+ * 驱动终端配色；主题可按需覆盖可选公开变量 `--terminal-bg` / `--terminal-fg` /
+ * `--terminal-cursor` / `--terminal-selection-bg` 及 `--terminal-ansi-*`（16 色），
+ * 未定义项自动回落内置亮/暗校准板，并由 `minimumContrastRatio: 4.5` 兜底可读性。
  */
 
 export interface Rgba {
@@ -40,6 +40,9 @@ export interface TerminalThemeTokens {
   foreground: string;
   accent: string;
   border: string;
+  cursor?: string;
+  selectionBackground?: string;
+  ansi?: Partial<AnsiPalette>;
 }
 
 const HEX_COLOR = /^#([0-9a-f]{3,8})$/i;
@@ -171,19 +174,54 @@ export function ansiPaletteFor(background: string): AnsiPalette {
   return isDarkBackground(background) ? DARK_ANSI_PALETTE : LIGHT_ANSI_PALETTE;
 }
 
+/** 16 个 ANSI 槽位到公开 CSS 变量名的映射。 */
+export const TERMINAL_ANSI_CSS_VARS: ReadonlyArray<readonly [AnsiKey, string]> = [
+  ["black", "--terminal-ansi-black"],
+  ["red", "--terminal-ansi-red"],
+  ["green", "--terminal-ansi-green"],
+  ["yellow", "--terminal-ansi-yellow"],
+  ["blue", "--terminal-ansi-blue"],
+  ["magenta", "--terminal-ansi-magenta"],
+  ["cyan", "--terminal-ansi-cyan"],
+  ["white", "--terminal-ansi-white"],
+  ["brightBlack", "--terminal-ansi-bright-black"],
+  ["brightRed", "--terminal-ansi-bright-red"],
+  ["brightGreen", "--terminal-ansi-bright-green"],
+  ["brightYellow", "--terminal-ansi-bright-yellow"],
+  ["brightBlue", "--terminal-ansi-bright-blue"],
+  ["brightMagenta", "--terminal-ansi-bright-magenta"],
+  ["brightCyan", "--terminal-ansi-bright-cyan"],
+  ["brightWhite", "--terminal-ansi-bright-white"]
+] as const;
+
 /**
  * 组装完整 xterm ITheme。纯函数：同样的 tokens 永远得到同样的主题。
- * 选区/滚动条滑块都从 foreground/accent 派生，主题换肤自动跟随。
+ * 选区/滚动条滑块默认从 foreground/accent 派生；若主题声明了 `--terminal-cursor` /
+ * `--terminal-selection-bg` / `--terminal-ansi-*` 则优先采用，缺省槽位回落内置校准板。
  */
 export function resolveXtermTheme(tokens: TerminalThemeTokens): ITheme {
-  const palette = ansiPaletteFor(tokens.background);
+  const basePalette = ansiPaletteFor(tokens.background);
+  const palette: AnsiPalette = { ...basePalette };
+  if (tokens.ansi) {
+    for (const [key] of TERMINAL_ANSI_CSS_VARS) {
+      const override = tokens.ansi[key]?.trim();
+      if (override) palette[key] = override;
+    }
+  }
+  const cursor = tokens.cursor?.trim() || tokens.accent;
+  const explicitSelection = tokens.selectionBackground?.trim();
+  const parsedSelection = explicitSelection ? parseCssColor(explicitSelection) : undefined;
+  const selectionBackground = explicitSelection || withAlpha(tokens.accent, 0.32);
+  const selectionInactiveBackground = explicitSelection
+    ? (parsedSelection ? withAlpha(explicitSelection, parsedSelection.a * 0.5) : explicitSelection)
+    : withAlpha(tokens.accent, 0.16);
   return {
     background: tokens.background,
     foreground: tokens.foreground,
-    cursor: tokens.accent,
+    cursor,
     cursorAccent: tokens.background,
-    selectionBackground: withAlpha(tokens.accent, 0.32),
-    selectionInactiveBackground: withAlpha(tokens.accent, 0.16),
+    selectionBackground,
+    selectionInactiveBackground,
     scrollbarSliderBackground: withAlpha(tokens.foreground, 0.14),
     scrollbarSliderHoverBackground: withAlpha(tokens.foreground, 0.3),
     scrollbarSliderActiveBackground: withAlpha(tokens.foreground, 0.45),
@@ -249,14 +287,23 @@ function computedColor(value: string): string {
 /** 从文档 CSS 变量读终端主题（XtermView 用）。 */
 export function readTerminalTheme(root: HTMLElement = document.documentElement): ITheme {
   const styles = getComputedStyle(root);
-  const read = (name: string, fallback: string): string => {
-    const raw = styles.getPropertyValue(name).trim() || fallback;
-    return computedColor(raw);
+  const readOptional = (name: string): string | undefined => {
+    const raw = styles.getPropertyValue(name).trim();
+    return raw ? computedColor(raw) : undefined;
   };
+  const read = (name: string, fallback: string): string => readOptional(name) ?? fallback;
+  const ansi: Partial<AnsiPalette> = {};
+  for (const [key, cssVar] of TERMINAL_ANSI_CSS_VARS) {
+    const override = readOptional(cssVar);
+    if (override) ansi[key] = override;
+  }
   return resolveXtermTheme({
-    background: read("--code-surface", TERMINAL_FALLBACK.background),
-    foreground: read("--code-text", TERMINAL_FALLBACK.foreground),
+    background: readOptional("--terminal-bg") ?? read("--code-surface", TERMINAL_FALLBACK.background),
+    foreground: readOptional("--terminal-fg") ?? read("--code-text", TERMINAL_FALLBACK.foreground),
     accent: read("--accent", TERMINAL_FALLBACK.accent),
-    border: read("--border", TERMINAL_FALLBACK.border)
+    border: read("--border", TERMINAL_FALLBACK.border),
+    cursor: readOptional("--terminal-cursor"),
+    selectionBackground: readOptional("--terminal-selection-bg"),
+    ansi
   });
 }

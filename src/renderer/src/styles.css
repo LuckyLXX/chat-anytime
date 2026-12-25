@@ -104,13 +104,16 @@
   --panel-bg-composer: var(--panel-bg);
   --panel-bg-dialog: var(--panel-bg);
   --panel-bg-preview: var(--panel-bg);
+  --panel-bg-drawer: var(--panel-bg-preview);
   /* 面板玻璃材质参数（公开主题 API）：默认值与既有视觉完全一致，主题一行即可切换清玻璃 / 重磨砂 / 纸面无模糊。 */
   --panel-blur: 16px;
   --panel-blur-strong: 20px;
   --panel-saturate: 120%;
-  /* 侧栏列宽（公开主题 API）：主题引用它做立绘/装饰偏移，避免硬编码像素。 */
+  /* 侧栏与右侧边栏布局量（公开主题 API）：主题引用它做立绘/装饰偏移，避免硬编码像素。 */
   --layout-sidebar-width: 260px;
   --layout-sidebar-collapsed-width: 48px;
+  --layout-drawer-width: 332px;
+  --layout-preview-width: 0px;
   --shadow-sm: 0 1px 2px rgb(15 23 42 / 4%), 0 1px 1px rgb(15 23 42 / 3%);
   --shadow-md: 0 4px 16px rgb(15 23 42 / 6%), 0 1px 3px rgb(15 23 42 / 4%);
   --shadow-lg: 0 20px 56px rgb(15 23 42 / 14%), 0 4px 14px rgb(15 23 42 / 6%);
@@ -3192,7 +3195,7 @@ html[data-ui-motion="off"] .resource-split-page .resource-switch input, html[dat
    选择器 specificity 必须压过 .work-area.with-preview* 里的面板宽度/位移，否则全屏
    面板会被按「右侧一列」定位（320px 宽、贴着右缘）。 */
 .work-area .content-preview-panel.preview-fullscreen { position: fixed; z-index: 46; inset: 0; width: auto; transform: none; animation: none; }
-.terminal-pane { position: relative; display: flex; flex-direction: column; height: 100%; background: var(--code-surface); }
+.terminal-pane { position: relative; display: flex; flex-direction: column; height: 100%; background: var(--terminal-bg, var(--code-surface)); }
 .terminal-pane > .terminal-shell { flex: 1 1 auto; min-height: 0; }
 /* SSH 文件分屏与 XtermView 外壳都是竖排 flex 项。
    注意：**不能**给文件面板用 position:absolute + inset:0，那会盖住开关按钮
@@ -3217,7 +3220,7 @@ html[data-ui-motion="off"] .resource-split-page .resource-switch input, html[dat
 .terminal-shell { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
 .terminal-shell > .terminal-xterm { flex: 1 1 auto; height: auto; min-height: 0; }
 /* 远端程序接管鼠标时的提示：只读、不吃指针事件（否则又会挡住拖选）。 */
-.terminal-mouse-hint { position: absolute; z-index: 4; top: 8px; left: 12px; right: 12px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--code-surface) 86%, transparent); color: var(--code-text); font-size: 11px; line-height: 1.45; opacity: .85; pointer-events: none; }
+.terminal-mouse-hint { position: absolute; z-index: 4; top: 8px; left: 12px; right: 12px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--terminal-bg, var(--code-surface)) 86%, transparent); color: var(--terminal-fg, var(--code-text)); font-size: 11px; line-height: 1.45; opacity: .85; pointer-events: none; }
 .terminal-clipboard-notice { position: absolute; z-index: 7; left: 50%; bottom: 12px; transform: translateX(-50%); max-width: min(420px, calc(100% - 24px)); padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 11.5px; box-shadow: var(--shadow-md); pointer-events: none; }
 /* 多行粘贴确认：终端**下方**的一条卡片，不挡输出（用户要在贴之前看一眼上下文）。 */
 .terminal-paste-confirm { position: absolute; z-index: 7; left: 12px; right: 12px; bottom: 12px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: var(--shadow-md); }
@@ -3230,7 +3233,7 @@ html[data-ui-motion="off"] .resource-split-page .resource-switch input, html[dat
 .terminal-status-hint { font-size: 11px; opacity: .8; }
 .terminal-status-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 /* —— SSH：连接中/指纹确认覆盖层 + 主机管理面板 —— */
-.terminal-overlay { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--code-text); background: color-mix(in srgb, var(--code-surface) 78%, transparent); font-size: 13px; }
+.terminal-overlay { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--terminal-fg, var(--code-text)); background: color-mix(in srgb, var(--terminal-bg, var(--code-surface)) 78%, transparent); font-size: 13px; }
 .terminal-overlay-detail { font-size: 12px; opacity: 0.65; font-family: var(--mono-font, monospace); }
 .ssh-fingerprint-card { justify-content: center; gap: 10px; max-width: 52ch; margin: 0 auto; padding: 22px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); text-align: center; }
 .ssh-fingerprint-head { display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 14px; color: var(--warning, #b45309); }
@@ -4551,7 +4554,8 @@ html[data-theme-wallpaper="true"][data-ui-window-hidden] .composer,
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .conversation-stats-line,
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .topbar,
 html[data-theme-wallpaper="true"][data-ui-window-hidden] .sidebar,
-html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel {
+html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel,
+html[data-theme-wallpaper="true"][data-ui-window-hidden] .personal-drawer {
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
@@ -4626,7 +4630,7 @@ html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel 
 }
 /* 唯一的底色层。 */
 [data-theme-wallpaper="true"] .terminal-pane {
-  background: color-mix(in srgb, var(--code-surface) max(var(--panel-alpha, 100%), 60%), transparent);
+  background: color-mix(in srgb, var(--terminal-bg, var(--code-surface)) max(var(--panel-alpha, 100%), 60%), transparent);
 }
 /* 终端内部七层里除 pane 外的六层：全部清透，绝不能再叠 alpha。 */
 [data-theme-wallpaper="true"] .terminal-shell,
@@ -4647,7 +4651,7 @@ html[data-theme-wallpaper="true"][data-ui-window-hidden] .content-preview-panel 
 }
 /* 覆盖层（连接中 / 指纹确认 / 密码卡）底色跟随终端同一下限。 */
 [data-theme-wallpaper="true"] .terminal-overlay {
-  background: color-mix(in srgb, var(--code-surface) max(var(--panel-alpha, 100%), 60%), transparent);
+  background: color-mix(in srgb, var(--terminal-bg, var(--code-surface)) max(var(--panel-alpha, 100%), 60%), transparent);
 }
 [data-theme-wallpaper="true"] .workspace-main,
 [data-theme-wallpaper="true"] .conversation-pane { background: transparent; }
@@ -7530,11 +7534,11 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
 .personal-drawer {
   display: flex;
   flex-direction: column;
-  flex: 0 0 332px;
-  width: 332px;
+  flex: 0 0 var(--layout-drawer-width, 332px);
+  width: var(--layout-drawer-width, 332px);
   min-height: 0;
   border-left: 1px solid var(--border);
-  background: var(--panel-bg-sidebar, var(--surface-muted));
+  background: var(--panel-bg-drawer, var(--surface-muted));
 }
 .personal-drawer-head {
   display: flex;
@@ -9000,9 +9004,9 @@ html:not([data-theme-wallpaper="true"]) .personal-mode-layout.preview-open > .ui
   box-shadow: var(--shadow-sm);
 }
 [data-theme-wallpaper="true"] .personal-drawer {
-  background: color-mix(in srgb, var(--panel-bg-sidebar) var(--panel-alpha, 100%), transparent);
-  backdrop-filter: blur(16px) saturate(120%);
-  -webkit-backdrop-filter: blur(16px) saturate(120%);
+  background: color-mix(in srgb, var(--panel-bg-drawer) var(--panel-alpha, 100%), transparent);
+  backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
+  -webkit-backdrop-filter: blur(var(--panel-blur, 16px)) saturate(var(--panel-saturate, 120%));
 }
 .personal-drawer-head {
   height: 44px;
