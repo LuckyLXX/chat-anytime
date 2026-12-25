@@ -114,6 +114,7 @@
 | 设置（侧栏底部）                            | `settings`                                       |
 | 打开工作区（顶栏 + 空态主按钮）             | `workspace-open`                                 |
 | 预览面板开关（顶栏）                        | `preview-toggle`                                 |
+| 预览空态新建入口（浏览器 / 文件 / 终端 / SSH） | `preview-add-browser` / `preview-add-file` / `preview-add-terminal` / `preview-add-ssh` |
 | 预览大纲开关（预览工具条）                  | `preview-outline-toggle`                         |
 | 电脑控制开关（顶栏，aria-pressed 标记开启态） | `computer-toggle`                              |
 | 作品下拉开关（顶栏，aria-expanded + 数量角标） | `gallery-toggle`                                 |

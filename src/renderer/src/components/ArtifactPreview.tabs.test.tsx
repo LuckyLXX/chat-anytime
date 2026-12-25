@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArtifactPreview, type PreviewTab } from "./ArtifactPreview";
+import { BrowserPreview } from "./BrowserPreview";
+import { DockedPanelView } from "./DockedPanelView";
 import { resolvePreviewKind } from "../lib/preview-kind";
 
 vi.mock("./RichContent", () => ({
@@ -227,6 +229,9 @@ describe("预览标签标准操作：中键与标签操作按钮", () => {
     const emptyPane = container.querySelector<HTMLElement>('[data-pane="preview"]');
     expect(emptyPane?.getAttribute("data-preview-kind")).toBe("empty");
     expect(container.querySelector('[data-preview-zone="empty"]')).not.toBeNull();
+    for (const control of ["preview-add-browser", "preview-add-file", "preview-add-terminal", "preview-add-ssh"]) {
+      expect(container.querySelector(`[data-control="${control}"]`)).not.toBeNull();
+    }
 
     const mixedTabs: PreviewTab[] = [
       { id: "m1", target: { type: "plan", title: "设计方案", content: "# Hi" } },
@@ -254,5 +259,143 @@ describe("预览标签标准操作：中键与标签操作按钮", () => {
     expect(resolvePreviewKind({ type: "file", file: { kind: "html", content: "<h1>ok</h1>", truncated: true } })).toBe("code");
     expect(resolvePreviewKind({ type: "file", file: { kind: "pdf" } })).toBe("media");
     expect(resolvePreviewKind({ type: "loading" })).toBe("status");
+  });
+});
+
+describe("native preview views under sidebar collapse/expand transition", () => {
+  const emptyBrowserState = {
+    attached: true,
+    url: "https://chatgpt.com/c/demo",
+    title: "ChatGPT",
+    loading: false,
+    canGoBack: false,
+    canGoForward: false
+  };
+
+  function rectAt(left: number, top = 74, width = 700, height = 800): DOMRect {
+    return {
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      x: left,
+      y: top,
+      toJSON: () => ({})
+    } as DOMRect;
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("BrowserPreview settles bounds to final left after fixed-width slide-in and rapid suspend/resume", () => {
+    vi.useFakeTimers();
+    const commands: Array<Record<string, unknown>> = [];
+    const host = globalThis as unknown as {
+      ResizeObserver?: unknown;
+      window: Window & { piDesktop?: unknown };
+    };
+    const prevRo = host.ResizeObserver;
+    const prevDesktop = host.window.piDesktop;
+    host.ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    host.window.piDesktop = {
+      browserPreview: vi.fn((cmd: Record<string, unknown>) => {
+        commands.push(cmd);
+        return Promise.resolve(emptyBrowserState);
+      }),
+      onBrowserPreviewState: vi.fn(() => () => {}),
+      onBrowserElementPicked: vi.fn(() => () => {}),
+      onBrowserTextSelected: vi.fn(() => () => {})
+    };
+
+    try {
+      let currentLeft = 1280; // 刚展开时处于 translateX 过渡中途（只露出一小条）
+      const origRect = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("browser-preview-viewport")) return rectAt(currentLeft);
+        return origRect.call(this);
+      });
+
+      act(() => root.render(<BrowserPreview tabId="tab-1" suspended={false} />));
+      const boundsAfterMount = commands.filter((c) => c.type === "bounds");
+      expect((boundsAfterMount.at(-1)?.bounds as { x: number })?.x).toBe(1280);
+
+      // 面板以固定宽度滑到位，ResizeObserver 不会触发；祖先 transitionend + 追帧应把 x 落到 640
+      currentLeft = 960;
+      act(() => { vi.advanceTimersByTime(60); });
+      currentLeft = 640;
+      act(() => {
+        container.dispatchEvent(new Event("transitionend", { bubbles: true }));
+        vi.advanceTimersByTime(220);
+      });
+      const boundsAfterOpen = commands.filter((c) => c.type === "bounds");
+      expect((boundsAfterOpen.at(-1)?.bounds as { x: number })?.x).toBe(640);
+
+      // 快速重复折叠→展开（退场 180ms 内再次点击，组件未卸载，仅 suspended: true → false）
+      currentLeft = 1040;
+      act(() => root.render(<BrowserPreview tabId="tab-1" suspended={true} />));
+      act(() => root.render(<BrowserPreview tabId="tab-1" suspended={false} />));
+      currentLeft = 640;
+      act(() => {
+        container.dispatchEvent(new Event("transitionend", { bubbles: true }));
+        vi.advanceTimersByTime(260);
+      });
+      const boundsAfterRapidToggle = commands.filter((c) => c.type === "bounds");
+      expect((boundsAfterRapidToggle.at(-1)?.bounds as { x: number })?.x).toBe(640);
+    } finally {
+      host.ResizeObserver = prevRo;
+      host.window.piDesktop = prevDesktop;
+    }
+  });
+
+  it("DockedPanelView settles bounds to final left after fixed-width slide-in", () => {
+    vi.useFakeTimers();
+    const calls: Array<Record<string, unknown>> = [];
+    const host = globalThis as unknown as {
+      ResizeObserver?: unknown;
+      window: Window & { piDesktop?: unknown };
+    };
+    const prevRo = host.ResizeObserver;
+    const prevDesktop = host.window.piDesktop;
+    host.ResizeObserver = class {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    host.window.piDesktop = {
+      galleryDockLayout: vi.fn((payload: Record<string, unknown>) => {
+        calls.push(payload);
+        return Promise.resolve();
+      })
+    };
+
+    try {
+      let currentLeft = 1200;
+      const origRect = HTMLElement.prototype.getBoundingClientRect;
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (this.classList.contains("docked-panel-view")) return rectAt(currentLeft);
+        return origRect.call(this);
+      });
+
+      act(() => root.render(<DockedPanelView appId="app-1" title="测试面板" suspended={false} />));
+      expect((calls.at(-1)?.bounds as { x: number })?.x).toBe(1200);
+
+      currentLeft = 640;
+      act(() => {
+        container.dispatchEvent(new Event("transitionend", { bubbles: true }));
+        vi.advanceTimersByTime(260);
+      });
+      expect((calls.at(-1)?.bounds as { x: number })?.x).toBe(640);
+    } finally {
+      host.ResizeObserver = prevRo;
+      host.window.piDesktop = prevDesktop;
+    }
   });
 });

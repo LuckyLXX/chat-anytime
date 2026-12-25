@@ -96,7 +96,7 @@ KNOWN_PANES = frozenset({
 })
 KNOWN_ROLES = frozenset({"user", "assistant", "extension"})
 KNOWN_CONTROLS = frozenset({
-    "new-session", "settings", "workspace-open", "preview-toggle", "task-panel-toggle", "memory-toggle",
+    "new-session", "settings", "workspace-open", "preview-toggle", "preview-add-browser", "preview-add-file", "preview-add-terminal", "preview-add-ssh", "task-panel-toggle", "memory-toggle",
     "memory-layer-filter", "memory-center-open", "memory-center-open-nav", "memory-center-close",
     "memory-center-refresh", "memory-center-save", "memory-center-archive", "memory-center-delete",
     "context-center-open", "context-center-open-nav", "context-center-close", "context-center-refresh",

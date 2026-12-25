@@ -327,19 +327,19 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
           <strong>预览面板</strong>
           <em>点击以下项可打开对应的预览标签</em>
           <div className="preview-empty-state-list">
-            <button type="button" className="preview-empty-state-item" title="新建浏览器预览" aria-label="新建浏览器预览" onClick={() => onAddBrowser?.()}>
+            <button type="button" className="preview-empty-state-item" data-control="preview-add-browser" title="新建浏览器预览" aria-label="新建浏览器预览" onClick={() => onAddBrowser?.()}>
               <span className="preview-empty-state-item-icon"><Globe2 size={17} /></span>
               <span className="preview-empty-state-item-name">浏览器</span>
             </button>
-            <button type="button" className="preview-empty-state-item" title="新建文件预览" aria-label="新建文件预览" onClick={() => onAddFile?.()}>
+            <button type="button" className="preview-empty-state-item" data-control="preview-add-file" title="新建文件预览" aria-label="新建文件预览" onClick={() => onAddFile?.()}>
               <span className="preview-empty-state-item-icon"><File size={17} /></span>
               <span className="preview-empty-state-item-name">文件</span>
             </button>
-            <button type="button" className="preview-empty-state-item" title="新建终端" aria-label="新建终端" onClick={() => onAddTerminal?.()}>
+            <button type="button" className="preview-empty-state-item" data-control="preview-add-terminal" title="新建终端" aria-label="新建终端" onClick={() => onAddTerminal?.()}>
               <span className="preview-empty-state-item-icon"><Terminal size={17} /></span>
               <span className="preview-empty-state-item-name">终端</span>
             </button>
-            <button type="button" className="preview-empty-state-item" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => onAddSsh?.()}>
+            <button type="button" className="preview-empty-state-item" data-control="preview-add-ssh" title="SSH 远程终端" aria-label="SSH 远程终端" onClick={() => onAddSsh?.()}>
               <span className="preview-empty-state-item-icon"><Server size={17} /></span>
               <span className="preview-empty-state-item-name">SSH</span>
             </button>

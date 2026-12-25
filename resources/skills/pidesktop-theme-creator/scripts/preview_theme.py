@@ -319,9 +319,10 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
           <strong>预览面板</strong>
           <em>点击以下项可打开对应的预览标签</em>
           <div class="preview-empty-state-list">
-            <button type="button" class="preview-empty-state-item"><span class="preview-empty-state-item-icon">🌐</span><span class="preview-empty-state-item-name">浏览器</span></button>
-            <button type="button" class="preview-empty-state-item"><span class="preview-empty-state-item-icon">📄</span><span class="preview-empty-state-item-name">文件</span></button>
-            <button type="button" class="preview-empty-state-item"><span class="preview-empty-state-item-icon">⌘</span><span class="preview-empty-state-item-name">终端</span></button>
+            <button type="button" class="preview-empty-state-item" data-control="preview-add-browser"><span class="preview-empty-state-item-icon">🌐</span><span class="preview-empty-state-item-name">浏览器</span></button>
+            <button type="button" class="preview-empty-state-item" data-control="preview-add-file"><span class="preview-empty-state-item-icon">📄</span><span className="preview-empty-state-item-name">文件</span></button>
+            <button type="button" class="preview-empty-state-item" data-control="preview-add-terminal"><span class="preview-empty-state-item-icon">⌘</span><span class="preview-empty-state-item-name">终端</span></button>
+            <button type="button" class="preview-empty-state-item" data-control="preview-add-ssh"><span class="preview-empty-state-item-icon">🖥</span><span class="preview-empty-state-item-name">SSH</span></button>
           </div>
         </div>
         <div id="review-tray-sample" class="review-tray" data-preview-zone="review-tray" style="padding:8px 12px; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; font-size:12px;">
