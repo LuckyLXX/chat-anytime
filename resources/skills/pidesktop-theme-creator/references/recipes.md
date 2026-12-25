@@ -254,8 +254,8 @@ FLIP_TOP_BOTTOM / ROTATE_180)` 生成 `*-tl/-bl/-br.webp`），或改用
 [data-control="new-session"] > svg,
 [data-control="settings"] > svg,
 [data-control="workspace-open"] > svg,
-[data-part="sidebar-dock"] [data-control] > svg,
-[data-part="mode-switch"] [data-control] > svg,
+[data-part="sidebar-dock"] button > svg,
+[data-part="mode-switch"] button > svg,
 [data-part="git-branch"] > svg {
   display: none;
 }

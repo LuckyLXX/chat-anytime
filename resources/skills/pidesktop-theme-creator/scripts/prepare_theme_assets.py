@@ -474,7 +474,8 @@ def cmd_upscale(args: argparse.Namespace) -> int:
 
     # 抽样左中 65% 阅读带中位亮度，辅助定 --pi-layer-reading-veil 透明度
     band = img.crop((0, 0, max(1, int(img.width * 0.65)), img.height)).convert("L")
-    luma_values = list(band.resize((min(200, band.width), min(120, band.height))).getdata())
+    sampled = band.resize((min(200, band.width), min(120, band.height)))
+    luma_values = list(sampled.get_flattened_data()) if hasattr(sampled, "get_flattened_data") else list(sampled.getdata())
     median_luma = statistics.median(luma_values) if luma_values else 128
     veil_hint = "0.24~0.38（偏暗阅读带，轻纱即可）" if median_luma < 90 else "0.42~0.58（中等亮度，建议叠阅读护眼层）" if median_luma < 170 else "0.55~0.72（高亮天空/纸面，深色模式下需压暗或浅色模式用浅雾纱）"
 
