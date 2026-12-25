@@ -214,7 +214,7 @@ export function CommandPalette({ open, actions, onClose, sessionSearch, agents, 
 
   return (
     <div className="command-palette-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-      <div className="command-palette" role="dialog" aria-modal="true" aria-label="命令面板" ref={panelRef}>
+      <div className="command-palette" data-pane="command-palette" role="dialog" aria-modal="true" aria-label="命令面板" ref={panelRef}>
         <div className="command-palette-input-row">
           <Search size={15} />
           <input

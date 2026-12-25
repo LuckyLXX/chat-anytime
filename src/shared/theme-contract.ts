@@ -58,7 +58,9 @@ export const THEME_CONTRACT = {
     "usage-settings",
     "personal-drawer",
     "personal-worker-banner",
-    "personal-settings"
+    "personal-settings",
+    "command-palette",
+    "image-lightbox"
   ] as const,
 
   roles: ["user", "assistant", "extension"] as const,
@@ -71,7 +73,9 @@ export const THEME_CONTRACT = {
     "code-block",
     "preview-tab",
     "preview-divider",
-    "split-divider"
+    "split-divider",
+    "split-pane-header",
+    "brand-mark"
   ] as const,
 
   surfaces: ["context-menu", "toast", "popover"] as const,
@@ -338,7 +342,23 @@ export const THEME_CONTRACT = {
     "--radius-composer",
     "--radius-bubble-user",
     "--radius-bubble-ai",
-    "--radius-code-block"
+    "--radius-code-block",
+    "--motion-ease",
+    "--motion-fast",
+    "--motion-normal",
+    "--hover-lift",
+    "--diff-add-bg",
+    "--diff-remove-bg",
+    "--diff-hunk-bg",
+    "--diff-gutter-bg",
+    "--brand-mark-image",
+    "--brand-mark-svg-opacity",
+    "--preview-empty-art",
+    "--preview-empty-art-max-width",
+    "--preview-empty-art-max-height",
+    "--landing-art",
+    "--landing-art-max-width",
+    "--landing-art-max-height"
   ] as const,
 
   terminalTokens: [

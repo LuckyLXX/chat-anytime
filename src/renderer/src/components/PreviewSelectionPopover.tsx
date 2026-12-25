@@ -122,7 +122,7 @@ export function PreviewSelectionPopover({ rootRef, source, enabled, onSubmit, on
   };
   const maxWidth = Math.max(80, Math.min(300, (rootRef.current?.getBoundingClientRect().width ?? 316) - 16));
   return createPortal(
-    <div className="preview-selection-popover" ref={popupRef} style={{ left: position.left, top: position.top, maxWidth }} onPointerDown={(event) => event.stopPropagation()}>
+    <div className="preview-selection-popover" data-surface="popover" ref={popupRef} style={{ left: position.left, top: position.top, maxWidth }} onPointerDown={(event) => event.stopPropagation()}>
       {!editing ? (
         onAddToBasket ? (
           <div className="preview-selection-actions">

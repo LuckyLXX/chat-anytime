@@ -165,6 +165,33 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
   .mock-floating-preview {{
     position: fixed; right: 24px; top: 68px; z-index: 60; width: 196px;
   }}
+  .mock-preview-hidden {{ display: none !important; }}
+  .mock-work-with-preview {{
+    display: grid !important;
+    grid-template-columns: minmax(0, 52%) 7px minmax(0, 1fr) !important;
+  }}
+  .mock-work-with-preview > .content-preview-panel {{
+    position: relative !important; width: auto !important; transform: none !important; animation: none !important;
+  }}
+  .mock-work-with-drawer {{
+    display: flex !important;
+  }}
+  .mock-work-with-drawer > .conversation-pane {{ flex: 1 1 0; }}
+  .mock-terminal-sample {{
+    margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-code-block, 10px);
+    overflow: hidden; font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
+  }}
+  .mock-terminal-sample .terminal-pane {{ height: auto; padding: 10px 12px; color: var(--terminal-fg, var(--code-text)); }}
+  .mock-ansi-green {{ color: var(--terminal-ansi-green, #9ece6a); }}
+  .mock-ansi-cyan {{ color: var(--terminal-ansi-cyan, #7dcfff); }}
+  .mock-ansi-yellow {{ color: var(--terminal-ansi-yellow, #e0af68); }}
+  .mock-ansi-red {{ color: var(--terminal-ansi-red, #f7768e); }}
+  .mock-ansi-blue {{ color: var(--terminal-ansi-blue, #7aa2f7); }}
+  .mock-ansi-magenta {{ color: var(--terminal-ansi-magenta, #bb9af7); }}
+  .mock-terminal-cursor {{
+    display: inline-block; width: 2px; height: 13px; vertical-align: -2px;
+    background: var(--terminal-cursor, var(--accent));
+  }}
 </style>
 </head>
 <body>
@@ -172,7 +199,16 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
 {bg_layers}
   <aside class="sidebar" data-pane="sidebar" style="display:flex; flex-direction:column;">
     <div style="padding: 16px 14px 10px; display:flex; align-items:center; justify-content:space-between;">
-      <strong style="font-size:15px; color:var(--text);">CA</strong>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <span class="brand-mark-host" data-part="brand-mark" style="width:24px; height:24px; border-radius:22.5%;">
+          <svg width="24" height="24" viewBox="0 0 64 64" role="img" aria-label="ChatAnyTime">
+            <defs><linearGradient id="preview-brand-grad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2F80F7"/><stop offset="1" stop-color="#2BD48F"/></linearGradient></defs>
+            <rect x="0" y="0" width="64" height="64" rx="14.4" fill="url(#preview-brand-grad)"/>
+            <g fill="none" stroke="#ffffff" stroke-width="46" stroke-linecap="round" stroke-linejoin="round" transform="scale(0.125)"><path d="M234.5 178.2 A95 95 0 1 0 234.5 333.8"/><path d="M285 354 L355 158 L425 354"/><path d="M302 298 L408 298"/></g>
+          </svg>
+        </span>
+        <strong style="font-size:15px; color:var(--text);">CA</strong>
+      </div>
       <span style="font-size:11px; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent-text); border:1px solid var(--accent-border);">{theme_name}</span>
     </div>
     <div style="padding: 4px 12px 12px;">
@@ -202,7 +238,7 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
       </div>
     </header>
 
-    <div class="work-area" data-pane="work-area">
+    <div id="work-area-root" class="work-area" data-pane="work-area">
       <section class="conversation-pane" data-pane="conversation" data-pane-active style="--composer-space: 132px;">
         <div class="timeline" data-pane="timeline" style="padding: 26px 44px 150px; display:flex; flex-direction:column; gap:18px; max-width:780px;">
           <article class="message message-user" data-role="user" style="display:flex; justify-content:flex-end;">
@@ -248,6 +284,72 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
           </div>
         </div>
       </section>
+
+      <div id="preview-divider-sample" class="preview-divider mock-preview-hidden" data-part="preview-divider" role="separator"></div>
+      <aside id="preview-panel-sample" class="content-preview-panel mock-preview-hidden" data-pane="preview" data-preview-kind="markdown" aria-label="右侧预览样本">
+        <div class="preview-tabs" data-preview-zone="tabs" role="tablist">
+          <div class="preview-tab active" data-part="preview-tab" data-preview-kind="markdown" data-tab-active><button type="button" class="preview-tab-main" role="tab" aria-selected="true"><span>architecture.md</span></button><button type="button" class="preview-tab-close">×</button></div>
+          <div class="preview-tab" data-part="preview-tab" data-preview-kind="diff"><button type="button" class="preview-tab-main" role="tab" aria-selected="false"><span>theme.diff</span><span class="preview-tab-review-badge">2</span></button><button type="button" class="preview-tab-close">×</button></div>
+          <div class="preview-tab" data-part="preview-tab" data-preview-kind="terminal"><button type="button" class="preview-tab-main" role="tab" aria-selected="false"><span>终端</span></button><button type="button" class="preview-tab-close">×</button></div>
+          <div class="preview-tab" data-part="preview-tab" data-preview-kind="browser"><button type="button" class="preview-tab-main" role="tab" aria-selected="false"><span>localhost:5173</span></button><button type="button" class="preview-tab-close">×</button></div>
+          <div class="preview-tab-actions" data-preview-zone="actions">
+            <button class="icon-button" data-control="preview-outline-toggle" type="button" aria-pressed="false" title="大纲">≡</button>
+            <button class="icon-button" type="button" title="全屏">⛶</button>
+            <button class="icon-button" type="button" title="关闭">×</button>
+          </div>
+        </div>
+        <div id="preview-body-filled" class="content-preview-body" data-preview-zone="body" style="padding:14px 18px; overflow:auto;">
+          <div style="font-size:15px; font-weight:700; color:var(--text); margin-bottom:8px;">右侧预览面板 · 主题检验</div>
+          <p style="margin:0 0 10px; font-size:13px; line-height:1.65; color:var(--text-muted);">同时检视右侧标签页、分割条、Diff 增删色板、嵌入式终端 ANSI 配色与底部审阅批注条。</p>
+          <div class="diff-view" style="border:1px solid var(--border); border-radius:8px;">
+            <span class="diff-hunk">@@ -12,4 +12,5 @@ :root[data-theme-effective="dark"]</span>
+            <span class="diff-remove">-  --panel-bg-preview: rgb(15 23 42 / 90%);</span>
+            <span class="diff-add">+  --panel-bg-preview: rgb(12 20 34 / 92%);</span>
+            <span class="diff-add">+  --panel-bg-drawer: rgb(14 23 38 / 92%);</span>
+          </div>
+          <div class="mock-terminal-sample">
+            <div class="terminal-pane" data-pane="terminal">
+              <div><span class="mock-ansi-green">dev@pidesktop</span>:<span class="mock-ansi-blue">~/workspace</span>$ <span class="mock-ansi-cyan">npm test</span></div>
+              <div><span class="mock-ansi-green">✓</span> <span class="mock-ansi-magenta">theme-contract-sync</span> <span class="mock-ansi-yellow">245ms</span></div>
+              <div><span class="mock-ansi-red">!</span> warning: sample ansi palette preview <span class="mock-terminal-cursor"></span></div>
+            </div>
+          </div>
+        </div>
+        <div id="preview-body-empty" class="preview-empty-state mock-preview-hidden" data-preview-zone="empty">
+          <strong>预览面板</strong>
+          <em>点击以下项可打开对应的预览标签</em>
+          <div class="preview-empty-state-list">
+            <button type="button" class="preview-empty-state-item"><span class="preview-empty-state-item-icon">🌐</span><span class="preview-empty-state-item-name">浏览器</span></button>
+            <button type="button" class="preview-empty-state-item"><span class="preview-empty-state-item-icon">📄</span><span class="preview-empty-state-item-name">文件</span></button>
+            <button type="button" class="preview-empty-state-item"><span class="preview-empty-state-item-icon">⌘</span><span class="preview-empty-state-item-name">终端</span></button>
+          </div>
+        </div>
+        <div id="review-tray-sample" class="review-tray" data-preview-zone="review-tray" style="padding:8px 12px; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; font-size:12px;">
+          <span style="color:var(--text);">批注篮 · <strong>2 条</strong>（Diff 1 · 选区 1）</span>
+          <button type="button" class="primary-button" style="height:26px; padding:0 10px; font-size:11px;">一键发送</button>
+        </div>
+      </aside>
+
+      <aside id="personal-drawer-sample" class="personal-drawer mock-preview-hidden" data-pane="personal-drawer" aria-label="任务流抽屉样本">
+        <header class="personal-drawer-head">
+          <div class="personal-drawer-title"><strong>后台任务流</strong><span class="personal-badge warning">1 需处理</span><span class="personal-badge running">1 运行中</span></div>
+        </header>
+        <div class="personal-drawer-body" style="padding:10px 12px; display:flex; flex-direction:column; gap:10px; overflow:auto;">
+          <div class="personal-approval-card" data-card-kind="approval" data-card-state="attention" style="padding:10px 12px; border:1px solid var(--warning-border, var(--border)); background:var(--surface);">
+            <div class="personal-approval-head"><strong>前端工程师</strong><span class="personal-ws-chip">PiDesktop</span></div>
+            <div class="personal-approval-sub" style="margin:6px 0; font-size:12px; color:var(--text-muted);">请求执行命令：npm run build</div>
+            <div class="personal-approval-actions" style="display:flex; gap:6px;"><button type="button" class="secondary-button compact-button">允许一次</button><button type="button" class="primary-button compact-button">本次允许</button></div>
+          </div>
+          <div class="personal-task-card is-running is-clickable" data-card-kind="task" data-card-state="running" style="padding:10px 12px; border:1px solid var(--accent-border); background:var(--surface);">
+            <div class="personal-task-head"><span class="personal-task-name">巡检主题同步契约</span><span class="personal-open-hint">运行中</span></div>
+            <div class="personal-task-meta"><span>主题设计师 · PiDesktop · 18s</span></div>
+          </div>
+          <div class="personal-run-card status-ok is-clickable" data-card-kind="run" data-card-state="completed" style="padding:10px 12px; border:1px solid var(--border); background:var(--surface);">
+            <div class="personal-task-head"><span class="personal-task-name">生成新主题视觉方案</span><span class="personal-run-duration">42s</span></div>
+            <div class="personal-task-meta"><span>视觉顾问 · 已完成交付</span></div>
+          </div>
+        </div>
+      </aside>
     </div>
   </div>
 
@@ -255,6 +357,17 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
     <button class="context-menu-item" type="button"><span class="context-menu-label">复制消息</span><span class="context-menu-hint">Ctrl+C</span></button>
     <button class="context-menu-item" type="button"><span class="context-menu-label">分屏到右侧</span></button>
     <button class="context-menu-item danger" type="button"><span class="context-menu-label">删除会话</span></button>
+  </div>
+  <div id="palette-sample" class="command-palette-backdrop" style="display:none;">
+    <div class="command-palette" data-pane="command-palette" role="dialog" aria-label="命令面板">
+      <div class="command-palette-input-row"><input value="预览" readonly /></div>
+      <div class="command-palette-list">
+        <div class="command-palette-group-title">工作区</div>
+        <button class="command-palette-item active" type="button"><span class="command-palette-item-icon">▤</span><span class="command-palette-item-title">切换右侧预览面板</span><kbd class="command-palette-item-shortcut">Ctrl+Shift+P</kbd></button>
+        <button class="command-palette-item" type="button"><span class="command-palette-item-icon">⌘</span><span class="command-palette-item-title">打开嵌入式终端</span><kbd class="command-palette-item-shortcut">Ctrl+`</kbd></button>
+        <button class="command-palette-item" type="button"><span class="command-palette-item-icon">✦</span><span class="command-palette-item-title">打开主题商店</span></button>
+      </div>
+    </div>
   </div>
 {fg_layers}
 </div>
@@ -277,6 +390,36 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
   if (params.get("floating") === "1") {{
     document.getElementById("floating-sample").style.display = "block";
   }}
+  const previewMode = params.get("preview");
+  if (previewMode === "filled" || previewMode === "empty") {{
+    const kind = previewMode === "empty" ? "empty" : "markdown";
+    document.documentElement.setAttribute("data-ui-preview-open", "");
+    document.documentElement.setAttribute("data-ui-preview-kind", kind);
+    document.documentElement.style.setProperty("--layout-preview-width", "calc((100vw - var(--layout-sidebar-width, 260px)) * 0.48 - 7px)");
+    document.getElementById("work-area-root").classList.add("mock-work-with-preview");
+    document.getElementById("preview-divider-sample").classList.remove("mock-preview-hidden");
+    const panel = document.getElementById("preview-panel-sample");
+    panel.classList.remove("mock-preview-hidden");
+    panel.setAttribute("data-preview-kind", kind);
+    if (previewMode === "empty") {{
+      panel.querySelector('[data-preview-zone="tabs"]').classList.add("mock-preview-hidden");
+      document.getElementById("preview-body-filled").classList.add("mock-preview-hidden");
+      document.getElementById("review-tray-sample").classList.add("mock-preview-hidden");
+      document.getElementById("preview-body-empty").classList.remove("mock-preview-hidden");
+    }}
+    document.getElementById("mode-badge").textContent += previewMode === "empty" ? " · preview-empty" : " · preview";
+  }}
+  if (params.get("drawer") === "1") {{
+    document.documentElement.setAttribute("data-ui-personal-mode", "");
+    document.documentElement.setAttribute("data-ui-personal-drawer-open", "");
+    document.getElementById("work-area-root").classList.add("mock-work-with-drawer");
+    document.getElementById("personal-drawer-sample").classList.remove("mock-preview-hidden");
+    document.getElementById("mode-badge").textContent += " · drawer";
+  }}
+  if (params.get("palette") === "1") {{
+    document.getElementById("palette-sample").style.display = "grid";
+    document.getElementById("mode-badge").textContent += " · palette";
+  }}
 </script>
 </body>
 </html>
@@ -285,19 +428,25 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
 
 def parse_mode_spec(spec: str) -> tuple[str, str]:
     key = spec.strip().lower()
-    if key == "dark":
-        return ("dark", "mode=dark")
-    if key == "light":
-        return ("light", "mode=light")
-    if key == "editorial-dark":
-        return ("editorial-dark", "mode=dark&style=editorial")
-    if key == "editorial-light":
-        return ("editorial-light", "mode=light&style=editorial")
-    if key == "generating":
-        return ("generating", "mode=dark&generating=1")
-    if key == "floating":
-        return ("floating", "mode=dark&floating=1")
-    raise ValueError(f"不支持的预览档位：{spec}（可选：dark, light, editorial-dark, editorial-light, generating, floating）")
+    mapping = {
+        "dark": "mode=dark",
+        "light": "mode=light",
+        "editorial-dark": "mode=dark&style=editorial",
+        "editorial-light": "mode=light&style=editorial",
+        "generating": "mode=dark&generating=1",
+        "floating": "mode=dark&floating=1",
+        "preview-dark": "mode=dark&preview=filled",
+        "preview-light": "mode=light&preview=filled",
+        "preview-empty-dark": "mode=dark&preview=empty",
+        "preview-empty-light": "mode=light&preview=empty",
+        "drawer-dark": "mode=dark&drawer=1",
+        "drawer-light": "mode=light&drawer=1",
+        "palette-dark": "mode=dark&palette=1",
+        "palette-light": "mode=light&palette=1",
+    }
+    if key in mapping:
+        return (key, mapping[key])
+    raise ValueError(f"不支持的预览档位：{spec}（可选：{', '.join(mapping.keys())}）")
 
 
 def main(argv: list[str] | None = None) -> int:

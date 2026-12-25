@@ -4012,6 +4012,7 @@ export const ConversationPane = memo(function ConversationPane({
       {compact && !maximized && (
         <header
           className="split-pane-header"
+          data-part="split-pane-header"
           title="双击快速专注放大此格"
           onDoubleClick={(event) => {
             if ((event.target as Element).closest("button")) return;

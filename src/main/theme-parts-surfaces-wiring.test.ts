@@ -19,7 +19,18 @@ const MIRRORS = [
 ] as const;
 const mirrorBodies = MIRRORS.map((mirror) => (existsSync(join(__dirname, mirror)) ? read(mirror) : undefined));
 
-const EXPECTED_PARTS = ["bubble", "avatar", "actions", "timeline", "code-block", "preview-tab", "preview-divider", "split-divider"] as const;
+const EXPECTED_PARTS = [
+  "bubble",
+  "avatar",
+  "actions",
+  "timeline",
+  "code-block",
+  "preview-tab",
+  "preview-divider",
+  "split-divider",
+  "split-pane-header",
+  "brand-mark"
+] as const;
 const EXPECTED_SURFACES = ["context-menu", "toast", "popover"] as const;
 const EXPECTED_TOKENS = [
   "--panel-bg-drawer",
@@ -31,7 +42,19 @@ const EXPECTED_TOKENS = [
   "--radius-composer",
   "--radius-bubble-user",
   "--radius-bubble-ai",
-  "--radius-code-block"
+  "--radius-code-block",
+  "--motion-ease",
+  "--motion-fast",
+  "--motion-normal",
+  "--hover-lift",
+  "--diff-add-bg",
+  "--diff-remove-bg",
+  "--diff-hunk-bg",
+  "--diff-gutter-bg",
+  "--brand-mark-image",
+  "--brand-mark-svg-opacity",
+  "--preview-empty-art",
+  "--landing-art"
 ] as const;
 
 function containsToken(body: string, token: string): boolean {
@@ -48,6 +71,10 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
   const reviewTray = read("../renderer/src/components/ReviewAnnotationTray.tsx");
   const personalDrawer = read("../renderer/src/components/PersonalModeDrawer.tsx");
   const splitLayout = read("../renderer/src/SplitLayout.tsx");
+  const commandPalette = read("../renderer/src/components/CommandPalette.tsx");
+  const imageLightbox = read("../renderer/src/components/ImageLightbox.tsx");
+  const previewSelection = read("../renderer/src/components/PreviewSelectionPopover.tsx");
+  const brandMark = read("../renderer/src/components/BrandMark.tsx");
   const modelMenu = read("../renderer/src/components/ModelMenu.tsx");
   const app = read("../renderer/src/App.tsx");
   const styles = read("../renderer/src/styles.css");
@@ -58,7 +85,9 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
     expect(conversationPane).toContain('part="avatar"');
     expect(conversationPane).toContain('data-part="actions"');
     expect(conversationPane).toContain('data-part="timeline"');
+    expect(conversationPane).toContain('data-part="split-pane-header"');
     expect(agentAvatar).toContain("data-part={part}");
+    expect(brandMark).toContain('data-part="brand-mark"');
     expect(richContent).toContain('data-part="code-block"');
     expect(artifactPreview).toContain('data-part="preview-tab"');
     expect(artifactPreview).toContain('data-preview-zone="tabs"');
@@ -71,10 +100,13 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
     expect(splitLayout).toContain('data-part="split-divider"');
     expect(personalDrawer).toContain('data-card-kind="approval"');
     expect(personalDrawer).toContain('data-card-kind="run"');
+    expect(commandPalette).toContain('data-pane="command-palette"');
+    expect(imageLightbox).toContain('data-pane="image-lightbox"');
 
     expect(contextMenu).toContain('data-surface="context-menu"');
     expect(app).toContain('data-surface="toast"');
     expect(artifactPreview).toContain('data-surface="popover"');
+    expect(previewSelection).toContain('data-surface="popover"');
     expect(modelMenu).toContain('data-surface="popover"');
     expect(conversationPane).toContain('data-surface="popover"');
   });
@@ -153,6 +185,8 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
         '[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="terminal"] { color: var(--text); }',
         'html[data-ui-preview-kind="browser"] [data-part="preview-divider"] { opacity: 0.7; }',
         'html[data-ui-personal-drawer-open] [data-pane="personal-drawer"] [data-card-kind="task"][data-card-state="running"] { border-color: var(--accent); }',
+        '[data-pane="command-palette"], [data-pane="image-lightbox"] { border-color: var(--border-strong); }',
+        '[data-part="split-pane-header"], [data-part="brand-mark"] { border-radius: 6px; }',
         '[data-surface="context-menu"], [data-surface="popover"], [data-surface="toast"] { backdrop-filter: blur(var(--panel-blur, 16px)); }',
         ""
       ].join("\n"), "utf8");
@@ -213,6 +247,10 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
       expect(html).toContain('data-theme-layer="reading-veil"');
       expect(html).toContain('data-theme-layer="lantern"');
       expect(html).toContain('data-part="bubble"');
+      expect(html).toContain('data-part="brand-mark"');
+      expect(html).toContain('data-preview-zone="tabs"');
+      expect(html).toContain('data-pane="personal-drawer"');
+      expect(html).toContain('data-pane="command-palette"');
       expect(html).toContain('data-surface="context-menu"');
       expect(html).toContain("wallpaper-dark.webp");
     } finally {

@@ -91,6 +91,8 @@ KNOWN_PANES = frozenset({
     "personal-drawer",
     "personal-worker-banner",
     "personal-settings",
+    "command-palette",
+    "image-lightbox",
 })
 KNOWN_ROLES = frozenset({"user", "assistant", "extension"})
 KNOWN_CONTROLS = frozenset({
@@ -161,7 +163,10 @@ KNOWN_PREVIEW_KINDS = frozenset({
 })
 KNOWN_CARD_KINDS = frozenset({"approval", "question", "proposal", "task", "run"})
 KNOWN_CARD_STATES = frozenset({"running", "queued", "attention", "review", "completed", "error", "aborted"})
-KNOWN_PARTS = frozenset({"bubble", "avatar", "actions", "timeline", "code-block", "preview-tab", "preview-divider", "split-divider"})
+KNOWN_PARTS = frozenset({
+    "bubble", "avatar", "actions", "timeline", "code-block",
+    "preview-tab", "preview-divider", "split-divider", "split-pane-header", "brand-mark",
+})
 KNOWN_SURFACES = frozenset({"context-menu", "toast", "popover"})
 
 # 已退役的钩子（功能下线后旧主题 CSS 里可能还在）：不判「未知」错误，而是提示为无效选择器。
@@ -607,6 +612,8 @@ def check_pitfalls(css: str) -> list[str]:
                 "composer": "--panel-bg-composer",
                 "settings-dialog": "--panel-bg-dialog",
                 "permission-dialog": "--panel-bg-dialog",
+                "command-palette": "--panel-bg-dialog",
+                "image-lightbox": "--panel-bg-dialog",
                 "preview": "--panel-bg-preview",
                 "personal-drawer": "--panel-bg-drawer",
             }.get(pane)

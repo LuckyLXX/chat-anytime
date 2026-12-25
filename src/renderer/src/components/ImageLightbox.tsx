@@ -42,7 +42,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage | undef
   return createPortal(
     <ExitWrap exiting={presence.exiting}>
       <div className="modal-backdrop image-lightbox" role="presentation" onMouseDown={onClose}>
-        <div className="image-lightbox-content" role="dialog" aria-modal="true" aria-label={current.alt ? `图片预览：${current.alt}` : "图片预览"} onMouseDown={(event) => event.stopPropagation()}>
+        <div className="image-lightbox-content" data-pane="image-lightbox" role="dialog" aria-modal="true" aria-label={current.alt ? `图片预览：${current.alt}` : "图片预览"} onMouseDown={(event) => event.stopPropagation()}>
           <button className="icon-button modal-close" type="button" title="关闭图片" aria-label="关闭图片" onClick={onClose}><X size={17} /></button>
           <img src={current.src} alt={current.alt ?? ""} title={current.title} />
         </div>
