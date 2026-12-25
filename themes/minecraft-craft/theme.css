@@ -1,0 +1,677 @@
+/* Theme Name: 方块世界 · Minecraft Craft */
+/*
+ * 方块世界（Minecraft Craft）
+ * 精致体素光影 × 物品栏立体斜角（Bevel）× 昼夜双生态主题：
+ *   · 暗色（深板岩星夜）：黑曜石深板岩底 × 附魔钻石青 × 火把琥珀金 × 紫水晶
+ *   · 亮色（阳光平原）：晴空云白石板底 × 草方块翡翠绿 × 橡木暖棕 × 溪水蓝
+ *
+ * 全面发挥第一、二阶段新主题契约：
+ *   1. 右侧预览面板：data-preview-zone（tabs/actions/body/empty/browser-bar/review-tray）、
+ *      data-part="preview-tab"[data-tab-active] 物品栏卡耳 + data-preview-kind 矿物宝石色带、
+ *      data-part="preview-divider" / "split-divider" 石砖导轨
+ *   2. Personal 任务流抽屉：--panel-bg-drawer、--layout-drawer-width、data-card-kind / data-card-state 村民委托板
+ *   3. 嵌入式终端独立配色与 MC 矿物 ANSI 16 色板（暗色黑曜石命令方块 / 亮色成书与羽毛笔羊皮纸）
+ *   4. 局部资产槽位：--brand-mark-image（草方块 / 钻石矿）、--preview-empty-art（合成台）、--landing-art（迷你浮岛）
+ *   5. 高频弹层无缝融入：command-palette（/ 指令框）、image-lightbox、split-pane-header、popover
+ *   6. Diff 独立行底色与行号栏、--motion-* 与 --hover-lift 方块硬朗手感
+ */
+
+/* ============================================================
+ * 一、暗色模式（深板岩星夜 · Midnight Deepslate）
+ * ============================================================ */
+:root[data-theme-effective="dark"] {
+  /* 壁纸 */
+  --chat-bg-image: url("wallpaper-dark.webp");
+  --chat-bg-opacity: 0.44;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: right center;
+
+  /* 表面与六面分面底色 */
+  --surface: #131822;
+  --surface-muted: #0e131b;
+  --surface-raised: #1b2230;
+  --surface-conversation: #111620;
+  --surface-sidebar: #0f141d;
+  --surface-sidebar-tabs: #171e2b;
+  --surface-sidebar-hover: #1e2736;
+  --surface-sidebar-active: #1b2c31;
+  --surface-sidebar-badge: #1d2636;
+  --surface-input: #151c28;
+  --surface-footer: #0f141d;
+  --surface-detail: #10151f;
+  --surface-button-hover: #212b3c;
+  --preview-surface: #131822;
+  --blockquote-surface: #161f2d;
+
+  --panel-bg: rgba(19, 24, 34, 0.88);
+  --panel-bg-sidebar: rgba(14, 19, 28, 0.88);
+  --panel-bg-topbar: rgba(16, 21, 31, 0.86);
+  --panel-bg-composer: rgba(20, 27, 39, 0.92);
+  --panel-bg-dialog: rgba(18, 23, 33, 0.95);
+  --panel-bg-preview: rgba(16, 22, 32, 0.91);
+  --panel-bg-drawer: rgba(17, 23, 34, 0.91);
+
+  /* 体素硬朗材质、微方块圆角与交互节奏 */
+  --panel-blur: 10px;
+  --panel-blur-strong: 16px;
+  --panel-saturate: 118%;
+  --layout-drawer-width: 344px;
+  --radius-composer: 4px;
+  --radius-bubble-user: 4px;
+  --radius-bubble-ai: 4px;
+  --radius-code-block: 4px;
+  --motion-ease: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --motion-fast: 110ms;
+  --motion-normal: 150ms;
+  --hover-lift: -1px;
+
+  /* 局部声明式资产槽位 */
+  --brand-mark-image: url("assets/brand-diamond-ore.svg");
+  --brand-mark-svg-opacity: 0;
+  --preview-empty-art: url("assets/preview-crafting-table-dark.svg");
+  --preview-empty-art-max-width: 210px;
+  --preview-empty-art-max-height: 150px;
+  --landing-art: url("assets/landing-blocks-dark.svg");
+  --landing-art-max-width: 260px;
+  --landing-art-max-height: 112px;
+
+  /* 文本 */
+  --text: #edf2f7;
+  --text-muted: #98a6bc;
+  --text-sidebar-active: #7cf0e2;
+  --text-on-accent: #091c1b;
+  --on-accent: #091c1b;
+  --text-on-user-bubble: #eef4fa;
+  --avatar-user-text: #091d0e;
+  --avatar-assistant-text: #66e6d7;
+  --link: #70c8ff;
+
+  /* 边框（深板岩砖缝） */
+  --border: rgba(132, 152, 184, 0.24);
+  --border-strong: rgba(132, 152, 184, 0.42);
+  --border-message: rgba(92, 114, 146, 0.32);
+  --border-assistant: rgba(56, 214, 196, 0.24);
+  --blockquote-border: #f0b354;
+  --user-bubble-border: rgba(98, 220, 130, 0.34);
+  --accent-border: rgba(56, 214, 196, 0.48);
+
+  /* 强调与焦点（附魔钻石青） */
+  --accent: #38d6c4;
+  --accent-hover: #5be5d5;
+  --accent-soft: #12282a;
+  --accent-text: #65e8d9;
+  --focus-ring: rgba(56, 214, 196, 0.34);
+  --selection-bg: rgba(56, 214, 196, 0.28);
+  --selection-text: #ecfffd;
+
+  /* 状态（绿宝石 / 火把金 / 红石） */
+  --success: #62dc82;
+  --success-soft: #11291a;
+  --success-border: rgba(98, 220, 130, 0.42);
+  --completed-border: #4fc970;
+  --warning: #f3c169;
+  --warning-soft: #2b2111;
+  --danger: #f58686;
+  --danger-soft: #2e1518;
+  --danger-border: rgba(245, 134, 134, 0.44);
+  --danger-text: #fba6a6;
+
+  /* 气泡与头像 */
+  --blue: #70c8ff;
+  --user-bubble: #1b2535;
+  --ai-bubble: #151c29;
+  --avatar-user: #49b85b;
+  --avatar-assistant: #1e2d40;
+  --tool-bubble-bg: #172132;
+  --tool-bubble-border: rgba(243, 193, 105, 0.28);
+
+  /* 代码与矿物语法高亮 */
+  --code-surface: #0b0f17;
+  --code-text: #e7eef6;
+  --inline-code-surface: #182334;
+  --inline-code-text: #68e6d8;
+  --syntax-keyword: #63e2d3;
+  --syntax-string: #7ae08c;
+  --syntax-number: #f3c169;
+  --syntax-comment: #8a9bb5;
+  --syntax-title: #7ec7ff;
+  --syntax-meta: #cfa2ff;
+
+  /* Diff 文字与独立行底色 */
+  --diff-add-text: #7ee89a;
+  --diff-remove-text: #fba6a6;
+  --diff-hunk-text: #72ece0;
+  --diff-meta-text: #f3c778;
+  --diff-add-bg: rgba(24, 78, 42, 0.46);
+  --diff-remove-bg: rgba(98, 28, 34, 0.48);
+  --diff-hunk-bg: rgba(20, 62, 66, 0.54);
+  --diff-gutter-bg: rgba(10, 14, 22, 0.62);
+
+  /* 嵌入式终端：黑曜石命令方块 + MC 矿物 ANSI 16 色 */
+  --terminal-bg: #0a0e16;
+  --terminal-fg: #e6eef7;
+  --terminal-cursor: #f3c169;
+  --terminal-selection-bg: rgba(56, 214, 196, 0.3);
+  --terminal-ansi-black: #4f5c73;
+  --terminal-ansi-red: #f27c7c;
+  --terminal-ansi-green: #62dc82;
+  --terminal-ansi-yellow: #f3c169;
+  --terminal-ansi-blue: #70b8ff;
+  --terminal-ansi-magenta: #cc9aff;
+  --terminal-ansi-cyan: #4fe2d2;
+  --terminal-ansi-white: #dce5f0;
+  --terminal-ansi-bright-black: #7e8da6;
+  --terminal-ansi-bright-red: #ffa1a1;
+  --terminal-ansi-bright-green: #8ff0a8;
+  --terminal-ansi-bright-yellow: #fae096;
+  --terminal-ansi-bright-blue: #9ed2ff;
+  --terminal-ansi-bright-magenta: #e0beff;
+  --terminal-ansi-bright-cyan: #89f5e8;
+  --terminal-ansi-bright-white: #ffffff;
+
+  /* 交互、阴影与滚动条 */
+  --user-action-border: rgba(132, 152, 184, 0.34);
+  --user-action-surface: rgba(56, 214, 196, 0.1);
+  --overlay: rgba(5, 8, 14, 0.68);
+  --shadow-sm: 0 2px 0 rgba(4, 7, 13, 0.56);
+  --shadow-md: 0 6px 20px rgba(3, 6, 12, 0.52), 0 2px 0 rgba(4, 7, 13, 0.65);
+  --shadow-lg: 0 18px 48px rgba(2, 4, 10, 0.7), 0 3px 0 rgba(4, 7, 13, 0.72);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(132, 152, 184, 0.28);
+  --scrollbar-thumb-hover: rgba(56, 214, 196, 0.5);
+
+  /* 方块斜角高光 / 暗边私有量 */
+  --mc-bevel-hi: rgba(255, 255, 255, 0.08);
+  --mc-bevel-lo: rgba(0, 0, 0, 0.42);
+  --mc-tab-bg: rgba(21, 28, 40, 0.76);
+  --mc-tab-active-bg: rgba(28, 38, 54, 0.96);
+  --mc-card-bg: rgba(20, 27, 40, 0.84);
+  --mc-amethyst: #c594ff;
+  --mc-emerald: #62dc82;
+  --mc-torch: #f3c169;
+}
+
+/* ============================================================
+ * 二、亮色模式（阳光平原 · Daylight Overworld）
+ * ============================================================ */
+:root[data-theme-effective="light"] {
+  /* 壁纸 */
+  --chat-bg-image: url("wallpaper-light.webp");
+  --chat-bg-opacity: 0.42;
+  --chat-bg-size: cover;
+  --chat-bg-repeat: no-repeat;
+  --chat-bg-position: right center;
+
+  /* 表面与六面分面底色 */
+  --surface: #f6f8f3;
+  --surface-muted: #ecf0e6;
+  --surface-raised: #f0f4ea;
+  --surface-conversation: #f6f8f3;
+  --surface-sidebar: #eef3e8;
+  --surface-sidebar-tabs: #e2e9da;
+  --surface-sidebar-hover: #e3ebdb;
+  --surface-sidebar-active: #dcecd3;
+  --surface-sidebar-badge: #dde6d5;
+  --surface-input: #fbfcf9;
+  --surface-footer: #ecf0e6;
+  --surface-detail: #e7ede0;
+  --surface-button-hover: #e2eadb;
+  --preview-surface: #f8faf5;
+  --blockquote-surface: #edf3e6;
+
+  --panel-bg: rgba(246, 248, 243, 0.9);
+  --panel-bg-sidebar: rgba(238, 243, 232, 0.88);
+  --panel-bg-topbar: rgba(246, 248, 243, 0.88);
+  --panel-bg-composer: rgba(251, 252, 249, 0.94);
+  --panel-bg-dialog: rgba(248, 250, 245, 0.96);
+  --panel-bg-preview: rgba(247, 249, 244, 0.92);
+  --panel-bg-drawer: rgba(242, 246, 237, 0.92);
+
+  /* 体素清透石板材质 */
+  --panel-blur: 6px;
+  --panel-blur-strong: 12px;
+  --panel-saturate: 108%;
+  --layout-drawer-width: 344px;
+  --radius-composer: 4px;
+  --radius-bubble-user: 4px;
+  --radius-bubble-ai: 4px;
+  --radius-code-block: 4px;
+  --motion-ease: cubic-bezier(0.2, 0.9, 0.3, 1);
+  --motion-fast: 110ms;
+  --motion-normal: 150ms;
+  --hover-lift: -1px;
+
+  /* 局部声明式资产槽位 */
+  --brand-mark-image: url("assets/brand-grass-block.svg");
+  --brand-mark-svg-opacity: 0;
+  --preview-empty-art: url("assets/preview-crafting-table-light.svg");
+  --preview-empty-art-max-width: 210px;
+  --preview-empty-art-max-height: 150px;
+  --landing-art: url("assets/landing-blocks-light.svg");
+  --landing-art-max-width: 260px;
+  --landing-art-max-height: 112px;
+
+  /* 文本 */
+  --text: #1c241b;
+  --text-muted: #4f5c4e;
+  --text-sidebar-active: #204816;
+  --text-on-accent: #f8fcf6;
+  --on-accent: #f8fcf6;
+  --text-on-user-bubble: #1b2419;
+  --avatar-user-text: #fffaf2;
+  --avatar-assistant-text: #f8fcf6;
+  --link: #1c5f8a;
+
+  /* 边框（橡木与浅圆石边） */
+  --border: rgba(88, 108, 78, 0.24);
+  --border-strong: rgba(88, 108, 78, 0.42);
+  --border-message: rgba(88, 108, 78, 0.26);
+  --border-assistant: rgba(56, 118, 40, 0.24);
+  --blockquote-border: #8b5a2b;
+  --user-bubble-border: rgba(56, 118, 40, 0.32);
+  --accent-border: #9bc488;
+
+  /* 强调与焦点（草方块翡翠绿） */
+  --accent: #387628;
+  --accent-hover: #2c5e1f;
+  --accent-soft: #e1f0d9;
+  --accent-text: #27581b;
+  --focus-ring: rgba(56, 118, 40, 0.26);
+  --selection-bg: rgba(56, 118, 40, 0.2);
+  --selection-text: #142f0d;
+
+  /* 状态 */
+  --success: #256c2a;
+  --success-soft: #dff1df;
+  --success-border: #8dc792;
+  --completed-border: #388e3c;
+  --warning: #8c520a;
+  --warning-soft: #f7ead1;
+  --danger: #a82a2a;
+  --danger-soft: #f8e4e4;
+  --danger-border: #e5a3a3;
+  --danger-text: #942222;
+
+  /* 气泡与头像 */
+  --blue: #1c5f8a;
+  --user-bubble: #e7efe0;
+  --ai-bubble: #fbfcf9;
+  --avatar-user: #8b5a2b;
+  --avatar-assistant: #387628;
+  --tool-bubble-bg: #eef3e8;
+  --tool-bubble-border: rgba(139, 90, 43, 0.28);
+
+  /* 代码与语法高亮（正文晴朗草地 + 深黑曜石代码块） */
+  --code-surface: #191e27;
+  --code-text: #edf2f8;
+  --inline-code-surface: #e4ecdc;
+  --inline-code-text: #27581b;
+  --syntax-keyword: #63e2d3;
+  --syntax-string: #7de28f;
+  --syntax-number: #f5c670;
+  --syntax-comment: #95a5be;
+  --syntax-title: #82caff;
+  --syntax-meta: #d5abff;
+
+  /* Diff 文字与独立行底色 */
+  --diff-add-text: #1f5e24;
+  --diff-remove-text: #942222;
+  --diff-hunk-text: #27581b;
+  --diff-meta-text: #1b567d;
+  --diff-add-bg: #dcf0dd;
+  --diff-remove-bg: #f8e1e1;
+  --diff-hunk-bg: #e3f0da;
+  --diff-gutter-bg: #e7ede0;
+
+  /* 亮色嵌入式终端：成书与羽毛笔暖砂岩纸底 + WCAG AA 深色矿物 ANSI 16 色 */
+  --terminal-bg: #f1ecdf;
+  --terminal-fg: #221f18;
+  --terminal-cursor: #387628;
+  --terminal-selection-bg: rgba(56, 118, 40, 0.22);
+  --terminal-ansi-black: #2e332c;
+  --terminal-ansi-red: #9f2424;
+  --terminal-ansi-green: #226425;
+  --terminal-ansi-yellow: #854e08;
+  --terminal-ansi-blue: #195682;
+  --terminal-ansi-magenta: #6e2f8a;
+  --terminal-ansi-cyan: #146368;
+  --terminal-ansi-white: #c8c4b6;
+  --terminal-ansi-bright-black: #575e54;
+  --terminal-ansi-bright-red: #b72e2e;
+  --terminal-ansi-bright-green: #2a782e;
+  --terminal-ansi-bright-yellow: #985b0b;
+  --terminal-ansi-bright-blue: #20689c;
+  --terminal-ansi-bright-magenta: #833aa3;
+  --terminal-ansi-bright-cyan: #19787e;
+  --terminal-ansi-bright-white: #ffffff;
+
+  /* 交互、阴影与滚动条 */
+  --user-action-border: rgba(88, 108, 78, 0.28);
+  --user-action-surface: rgba(56, 118, 40, 0.08);
+  --overlay: rgba(24, 32, 22, 0.34);
+  --shadow-sm: 0 2px 0 rgba(48, 62, 42, 0.14);
+  --shadow-md: 0 6px 18px rgba(38, 52, 34, 0.12), 0 2px 0 rgba(48, 62, 42, 0.16);
+  --shadow-lg: 0 18px 44px rgba(30, 42, 26, 0.18), 0 3px 0 rgba(48, 62, 42, 0.2);
+  --scrollbar-track: transparent;
+  --scrollbar-thumb: rgba(88, 108, 78, 0.28);
+  --scrollbar-thumb-hover: rgba(56, 118, 40, 0.5);
+
+  /* 方块斜角高光 / 暗边私有量 */
+  --mc-bevel-hi: rgba(255, 255, 255, 0.72);
+  --mc-bevel-lo: rgba(62, 78, 54, 0.22);
+  --mc-tab-bg: rgba(226, 234, 218, 0.8);
+  --mc-tab-active-bg: rgba(249, 251, 246, 0.96);
+  --mc-card-bg: rgba(251, 252, 248, 0.9);
+  --mc-amethyst: #7b3ba1;
+  --mc-emerald: #256c2a;
+  --mc-torch: #b86f12;
+}
+
+/* ============================================================
+ * 三、外壳、侧栏、顶栏与品牌方块徽标
+ * ============================================================ */
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
+  border-right: 2px solid var(--border-strong);
+  box-shadow: inset -1px 0 0 var(--mc-bevel-hi);
+}
+
+[data-pane="topbar"] {
+  border-bottom: 2px solid var(--border);
+  box-shadow: inset 0 -1px 0 var(--mc-bevel-lo);
+}
+
+[data-part="brand-mark"] {
+  border-radius: 4px !important;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+}
+
+[data-pane="sidebar"] [data-control="new-session"] {
+  border-radius: 4px;
+  border: 2px solid var(--accent-border);
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+}
+
+[data-pane="sidebar"] [data-row-kind="session"],
+[data-pane="sidebar"] [data-row-kind="workspace"],
+[data-pane="sidebar"] [data-row-kind="agent"] {
+  border-radius: 4px;
+}
+
+[data-pane="sidebar"] [data-row-kind="session"][data-row-active] {
+  border: 1px solid var(--accent-border);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--mc-bevel-hi);
+}
+
+/* ============================================================
+ * 四、对话气泡、代码块与物品栏风格输入岛
+ * ============================================================ */
+[data-role="user"] [data-part="bubble"] {
+  border: 2px solid var(--user-bubble-border);
+  border-radius: var(--radius-bubble-user);
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+}
+
+[data-role="assistant"] [data-part="bubble"] {
+  border: 2px solid var(--border-assistant);
+  border-radius: var(--radius-bubble-ai);
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+}
+
+/* 助手气泡顶部像素草地/钻石微饰条 */
+[data-role="assistant"] [data-part="bubble"]::before {
+  content: "";
+  position: absolute;
+  top: -2px;
+  left: 10px;
+  width: 28px;
+  height: 3px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+[data-part="avatar"] {
+  border-radius: 4px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo);
+}
+
+[data-part="code-block"] {
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-code-block);
+  box-shadow: var(--shadow-sm);
+}
+
+:root[data-theme-effective="light"] [data-part="code-block"] {
+  color: var(--code-text);
+}
+
+:root[data-theme-effective="light"] [data-part="code-block"] > div > span {
+  color: #cbd5e1;
+}
+
+[data-pane="composer"] {
+  border: 2px solid var(--border-strong);
+  border-radius: var(--radius-composer);
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-md);
+}
+
+[data-pane="composer"]:focus-within {
+  border-color: var(--accent);
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md), 0 0 0 2px var(--focus-ring);
+}
+
+[data-pane="composer"] [data-control="send"],
+[data-pane="composer"] [data-control="stop"] {
+  border-radius: 4px;
+  border: 2px solid var(--accent-border);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.28), inset -1px -1px 0 rgba(0, 0, 0, 0.24), var(--shadow-sm);
+}
+
+[data-pane="composer"] [data-control="send"]:hover:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+/* ============================================================
+ * 五、右侧预览面板全量定制（物品栏标签卡耳 × 矿物色带 × 合成台空态）
+ * ============================================================ */
+[data-pane="preview"] {
+  border-left: 2px solid var(--border-strong);
+}
+
+[data-pane="preview"] [data-preview-zone="tabs"] {
+  border-bottom: 2px solid var(--border-strong);
+  padding-top: 2px;
+}
+
+[data-pane="preview"] [data-part="preview-tab"] {
+  position: relative;
+  background: var(--mc-tab-bg);
+  border: 2px solid transparent;
+  border-bottom: 0;
+  border-radius: 4px 4px 0 0;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi);
+}
+
+[data-pane="preview"] [data-part="preview-tab"][data-tab-active] {
+  background: var(--mc-tab-active-bg);
+  border-color: var(--border-strong);
+  box-shadow: inset 0 3px 0 var(--accent), inset 1px 0 0 var(--mc-bevel-hi);
+}
+
+/* 按标签内容类型点亮不同 Minecraft 矿物宝石色带 */
+[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="markdown"] {
+  box-shadow: inset 0 3px 0 var(--mc-emerald), inset 1px 0 0 var(--mc-bevel-hi);
+}
+
+[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="diff"] {
+  box-shadow: inset 0 3px 0 var(--mc-torch), inset 1px 0 0 var(--mc-bevel-hi);
+}
+
+[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="terminal"],
+[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="ssh"] {
+  box-shadow: inset 0 3px 0 var(--mc-amethyst), inset 1px 0 0 var(--mc-bevel-hi);
+}
+
+[data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="browser"] {
+  box-shadow: inset 0 3px 0 var(--link), inset 1px 0 0 var(--mc-bevel-hi);
+}
+
+[data-pane="preview"] [data-preview-zone="actions"] {
+  border-left: 1px solid var(--border);
+  background: transparent;
+}
+
+[data-pane="preview"] [data-preview-zone="browser-bar"] {
+  border-bottom: 2px solid var(--border);
+}
+
+[data-pane="preview"] [data-preview-zone="review-tray"] {
+  border-top: 2px solid var(--accent-border);
+  background: var(--mc-card-bg);
+  box-shadow: inset 0 1px 0 var(--mc-bevel-hi);
+}
+
+[data-pane="preview"] [data-preview-zone="empty"] {
+  gap: 12px;
+}
+
+[data-pane="preview"] [data-preview-zone="empty"] button {
+  border: 2px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--mc-card-bg);
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+}
+
+[data-pane="preview"] [data-preview-zone="empty"] button:hover {
+  border-color: var(--accent);
+  transform: translateY(var(--hover-lift));
+}
+
+/* 可拖分割条（右侧预览分割条 + 分屏分割条）：深板岩/圆石导轨 */
+[data-part="preview-divider"],
+[data-part="split-divider"] {
+  background: transparent;
+}
+
+[data-part="preview-divider"]::before,
+[data-part="split-divider"]::before {
+  width: 2px;
+  background: var(--border-strong);
+}
+
+/* 嵌入式终端顶边附魔蓝条 */
+[data-pane="terminal"] {
+  border-top: 2px solid var(--accent-border);
+}
+
+/* ============================================================
+ * 六、Personal 右侧任务流抽屉（村民任务委托板 × 进度成就卡）
+ * ============================================================ */
+[data-pane="personal-drawer"] {
+  border-left: 2px solid var(--border-strong);
+}
+
+[data-pane="personal-drawer"] > header {
+  border-bottom: 2px solid var(--border-strong);
+}
+
+[data-pane="personal-drawer"] [data-card-kind="approval"],
+[data-pane="personal-drawer"] [data-card-kind="question"],
+[data-pane="personal-drawer"] [data-card-kind="proposal"],
+[data-pane="personal-drawer"] [data-card-kind="task"],
+[data-pane="personal-drawer"] [data-card-kind="run"] {
+  background: var(--mc-card-bg);
+  border: 2px solid var(--border);
+  border-radius: 4px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+}
+
+[data-pane="personal-drawer"] [data-card-kind="approval"][data-card-state="attention"],
+[data-pane="personal-drawer"] [data-card-kind="question"][data-card-state="attention"],
+[data-pane="personal-drawer"] [data-card-kind="proposal"][data-card-state="attention"] {
+  border-color: var(--warning);
+  box-shadow: inset 4px 0 0 var(--warning), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+}
+
+[data-pane="personal-drawer"] [data-card-kind="task"][data-card-state="running"] {
+  border-color: var(--accent-border);
+  box-shadow: inset 4px 0 0 var(--accent), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+}
+
+[data-pane="personal-drawer"] [data-card-kind="run"][data-card-state="completed"] {
+  box-shadow: inset 4px 0 0 var(--success), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+}
+
+[data-pane="personal-drawer"] [data-card-kind="run"][data-card-state="error"] {
+  border-color: var(--danger-border);
+  box-shadow: inset 4px 0 0 var(--danger), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+}
+
+/* ============================================================
+ * 七、命令面板（/ 指令框）、图片灯箱、分屏头与浮层统一
+ * ============================================================ */
+[data-pane="command-palette"] {
+  border: 2px solid var(--accent-border);
+  border-radius: 6px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-lg);
+}
+
+[data-pane="image-lightbox"] {
+  border: 2px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-lg);
+}
+
+[data-part="split-pane-header"] {
+  border-bottom: 2px solid var(--border);
+}
+
+[data-pane="settings-dialog"],
+[data-pane="permission-dialog"],
+[data-pane="theme-store"] {
+  border: 2px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-lg);
+}
+
+[data-surface="context-menu"],
+[data-surface="popover"] {
+  border: 2px solid var(--border-strong);
+  border-radius: 4px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md);
+}
+
+[data-surface="toast"] {
+  border: 2px solid var(--accent-border);
+  border-radius: 4px;
+  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md);
+}
+
+/* ============================================================
+ * 八、AI 运行状态与附魔脉冲（遵守 data-ui-motion="off"）
+ * ============================================================ */
+@keyframes mc-enchant-pulse {
+  0%, 100% {
+    box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md), 0 0 0 1px var(--accent-border);
+  }
+  50% {
+    box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md), 0 0 0 3px var(--focus-ring);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-ui-motion="off"])[data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
+    animation: mc-enchant-pulse 2s ease-in-out infinite;
+  }
+
+  :root:not([data-ui-motion="off"])[data-ui-ai-phase="settled-ok"] [data-pane="topbar"] {
+    box-shadow: inset 0 -3px 0 var(--success);
+  }
+
+  :root:not([data-ui-motion="off"])[data-ui-bg-activity="attention"] [data-pane="sidebar"] {
+    box-shadow: inset 3px 0 0 var(--warning);
+  }
+}

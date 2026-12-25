@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 112" width="260" height="112" shape-rendering="crispEdges">
+  <!-- 暗色着陆页：迷你星夜方块浮岛（深板岩 + 草方块 + 灵魂灯笼 + 钻石块） -->
+  <rect x="28" y="92" width="204" height="4" fill="#38d6c4" fill-opacity="0.22"/>
+  <!-- 左方块：深板岩 -->
+  <polygon points="78,56 106,70 78,84 50,70" fill="#465266"/>
+  <polygon points="50,70 78,84 78,102 50,88" fill="#323b4c"/>
+  <polygon points="106,70 78,84 78,102 106,88" fill="#242b38"/>
+  <!-- 中方块：发光钻石块 -->
+  <polygon points="130,36 162,52 130,68 98,52" fill="#5ce8d8"/>
+  <polygon points="98,52 130,68 130,96 98,80" fill="#33bfb1"/>
+  <polygon points="162,52 130,68 130,96 162,80" fill="#209489"/>
+  <rect x="122" y="46" width="10" height="6" fill="#c6fff8"/>
+  <!-- 右方块：火把与草块 -->
+  <polygon points="182,56 210,70 182,84 154,70" fill="#5aa146"/>
+  <polygon points="154,70 182,84 182,102 154,88" fill="#7c5232"/>
+  <polygon points="210,70 182,84 182,102 210,88" fill="#5e3d24"/>
+  <!-- 暖金火把 -->
+  <rect x="179" y="42" width="6" height="22" fill="#8c5c30"/>
+  <rect x="178" y="34" width="8" height="8" fill="#f0b354"/>
+  <rect x="180" y="36" width="4" height="4" fill="#fff5cc"/>
+  <!-- 像素星点 -->
+  <rect x="44" y="28" width="4" height="4" fill="#f0b354"/>
+  <rect x="210" y="24" width="4" height="4" fill="#38d6c4"/>
+  <rect x="128" y="14" width="4" height="4" fill="#a78bfa"/>
+</svg>
