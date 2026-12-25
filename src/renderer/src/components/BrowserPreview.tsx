@@ -9,6 +9,7 @@ import {
 } from "../../../shared/browser-viewport";
 import type { BrowserElementPick, BrowserTextSelection, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState } from "../../../shared/protocol";
 import { saveBrowserAddress, storedBrowserAddress } from "../lib/browser-address";
+import { createAncestorTransitionTracker, type AncestorTransitionTracker } from "../lib/ancestor-transition-tracker";
 import {
   clearSiteBrowserViewport,
   resolveBrowserViewportForUrl,
@@ -57,6 +58,9 @@ interface ViewportRect {
 
 export function BrowserPreview({ suspended = false, tabId = "default", focusAddress, onPickSend, onTextSelection, onStateChange, onSendToBackground, onForceClose }: { suspended?: boolean; tabId?: string; /** 一次性聚焦地址栏的令牌（「打开浏览器」命令/快捷键新建标签时传入）；同一令牌只消费一次。 */ focusAddress?: number; onPickSend?: (pick: BrowserElementPick, note: string) => void; onTextSelection?: (selection: BrowserTextSelection) => Promise<void>; onStateChange?: (state: BrowserPreviewState) => void; onSendToBackground?: (tabId: string) => void; onForceClose?: (tabId: string) => void }): ReactNode {
   const viewportRef = useRef<HTMLDivElement>(null);
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+  const trackerRef = useRef<AncestorTransitionTracker | undefined>(undefined);
   const addressInputRef = useRef<HTMLInputElement>(null);
   const handledFocusTokenRef = useRef<number | undefined>(undefined);
   const addressFocusedRef = useRef(false);
@@ -383,20 +387,48 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     };
     const measure = (): void => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => commit(viewport.getBoundingClientRect()));
+      frame = requestAnimationFrame(() => {
+        if (!cancelled && !suspendedRef.current) commit(viewport.getBoundingClientRect());
+      });
     };
+    const tracker = createAncestorTransitionTracker({
+      element: viewport,
+      onMeasure: (rect) => { if (!cancelled) commit(rect); },
+      isPaused: () => cancelled || suspendedRef.current
+    });
+    trackerRef.current = tracker;
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
     window.addEventListener("resize", measure);
     measureNow();
     return () => {
       cancelled = true;
+      trackerRef.current = undefined;
+      tracker.dispose();
       cancelAnimationFrame(frame);
       window.clearTimeout(retryTimer);
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
   }, [tabId]);
+
+  // 挂载或从挂起恢复可见时（含右侧预览面板折叠/展开动画中途反复点击、拖拽结束、
+  // 弹层关闭）：同步重测一次并追完仍在进行的祖先 CSS 过渡，确保 bounds 在
+  // visible:true 前落地，且不会停在 translateX/Y 过渡中途。
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    if (suspended) {
+      trackerRef.current?.stop();
+      return;
+    }
+    const bounds = viewport.getBoundingClientRect();
+    if (bounds.width > 0 && bounds.height > 0) {
+      setViewportReady(true);
+      setViewportRect((prev) => prev && prev.left === bounds.left && prev.top === bounds.top && prev.width === bounds.width && prev.height === bounds.height ? prev : { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height });
+    }
+    trackerRef.current?.track();
+  }, [suspended, tabId]);
 
   // 原生 WebContentsView 位于所有 DOM 之上。下拉菜单打开时不再把页面完全隐藏，
   // 而是从页面顶部让出一段菜单空间，页面仍保持可渲染，browser_screenshot 不会因

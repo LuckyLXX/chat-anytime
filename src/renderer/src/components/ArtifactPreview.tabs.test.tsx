@@ -291,12 +291,12 @@ describe("native preview views under sidebar collapse/expand transition", () => 
     vi.restoreAllMocks();
   });
 
-  it("BrowserPreview settles bounds to final left after fixed-width slide-in and rapid suspend/resume", () => {
+  it("BrowserPreview settles bounds to final left after fixed-width slide-in and rapid suspend/resume", async () => {
     vi.useFakeTimers();
     const commands: Array<Record<string, unknown>> = [];
     const host = globalThis as unknown as {
       ResizeObserver?: unknown;
-      window: Window & { piDesktop?: unknown };
+      window: { piDesktop?: unknown };
     };
     const prevRo = host.ResizeObserver;
     const prevDesktop = host.window.piDesktop;
@@ -323,15 +323,15 @@ describe("native preview views under sidebar collapse/expand transition", () => 
         return origRect.call(this);
       });
 
-      act(() => root.render(<BrowserPreview tabId="tab-1" suspended={false} />));
+      await act(async () => { root.render(<BrowserPreview tabId="tab-1" suspended={false} />); });
       const boundsAfterMount = commands.filter((c) => c.type === "bounds");
       expect((boundsAfterMount.at(-1)?.bounds as { x: number })?.x).toBe(1280);
 
       // 面板以固定宽度滑到位，ResizeObserver 不会触发；祖先 transitionend + 追帧应把 x 落到 640
       currentLeft = 960;
-      act(() => { vi.advanceTimersByTime(60); });
+      await act(async () => { vi.advanceTimersByTime(60); });
       currentLeft = 640;
-      act(() => {
+      await act(async () => {
         container.dispatchEvent(new Event("transitionend", { bubbles: true }));
         vi.advanceTimersByTime(220);
       });
@@ -340,27 +340,29 @@ describe("native preview views under sidebar collapse/expand transition", () => 
 
       // 快速重复折叠→展开（退场 180ms 内再次点击，组件未卸载，仅 suspended: true → false）
       currentLeft = 1040;
-      act(() => root.render(<BrowserPreview tabId="tab-1" suspended={true} />));
-      act(() => root.render(<BrowserPreview tabId="tab-1" suspended={false} />));
+      await act(async () => { root.render(<BrowserPreview tabId="tab-1" suspended={true} />); });
+      await act(async () => { root.render(<BrowserPreview tabId="tab-1" suspended={false} />); });
       currentLeft = 640;
-      act(() => {
+      await act(async () => {
         container.dispatchEvent(new Event("transitionend", { bubbles: true }));
         vi.advanceTimersByTime(260);
       });
       const boundsAfterRapidToggle = commands.filter((c) => c.type === "bounds");
       expect((boundsAfterRapidToggle.at(-1)?.bounds as { x: number })?.x).toBe(640);
+
+      await act(async () => { root.render(null); });
     } finally {
       host.ResizeObserver = prevRo;
       host.window.piDesktop = prevDesktop;
     }
   });
 
-  it("DockedPanelView settles bounds to final left after fixed-width slide-in", () => {
+  it("DockedPanelView settles bounds to final left after fixed-width slide-in", async () => {
     vi.useFakeTimers();
     const calls: Array<Record<string, unknown>> = [];
     const host = globalThis as unknown as {
       ResizeObserver?: unknown;
-      window: Window & { piDesktop?: unknown };
+      window: { piDesktop?: unknown };
     };
     const prevRo = host.ResizeObserver;
     const prevDesktop = host.window.piDesktop;
@@ -384,15 +386,17 @@ describe("native preview views under sidebar collapse/expand transition", () => 
         return origRect.call(this);
       });
 
-      act(() => root.render(<DockedPanelView appId="app-1" title="测试面板" suspended={false} />));
+      await act(async () => { root.render(<DockedPanelView appId="app-1" title="测试面板" suspended={false} />); });
       expect((calls.at(-1)?.bounds as { x: number })?.x).toBe(1200);
 
       currentLeft = 640;
-      act(() => {
+      await act(async () => {
         container.dispatchEvent(new Event("transitionend", { bubbles: true }));
         vi.advanceTimersByTime(260);
       });
       expect((calls.at(-1)?.bounds as { x: number })?.x).toBe(640);
+
+      await act(async () => { root.render(null); });
     } finally {
       host.ResizeObserver = prevRo;
       host.window.piDesktop = prevDesktop;

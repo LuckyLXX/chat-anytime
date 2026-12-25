@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { createAncestorTransitionTracker } from "../lib/ancestor-transition-tracker";
 
 interface DockedPanelViewProps {
   appId: string;
@@ -22,7 +23,7 @@ export function DockedPanelView({ appId, title, suspended = false }: DockedPanel
     if (!node) return;
 
     let lastKey = "";
-    const syncLayout = (): void => {
+    const syncLayout = (measured?: DOMRect): void => {
       if (suspended) {
         if (lastKey !== "hidden") {
           lastKey = "hidden";
@@ -30,7 +31,7 @@ export function DockedPanelView({ appId, title, suspended = false }: DockedPanel
         }
         return;
       }
-      const rect = node.getBoundingClientRect();
+      const rect = measured ?? node.getBoundingClientRect();
       const x = Math.round(rect.left);
       const y = Math.round(rect.top);
       const width = Math.round(rect.width);
@@ -45,17 +46,25 @@ export function DockedPanelView({ appId, title, suspended = false }: DockedPanel
           : { id: appId, visible: false }
       );
     };
+    const handleLayoutEvent = (): void => syncLayout();
 
+    const tracker = createAncestorTransitionTracker({
+      element: node,
+      onMeasure: syncLayout,
+      isPaused: () => suspended
+    });
     syncLayout();
-    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncLayout) : undefined;
+    if (!suspended) tracker.track();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(handleLayoutEvent) : undefined;
     observer?.observe(node);
-    window.addEventListener("resize", syncLayout);
-    window.addEventListener("scroll", syncLayout, true);
+    window.addEventListener("resize", handleLayoutEvent);
+    window.addEventListener("scroll", handleLayoutEvent, true);
 
     return () => {
+      tracker.dispose();
       observer?.disconnect();
-      window.removeEventListener("resize", syncLayout);
-      window.removeEventListener("scroll", syncLayout, true);
+      window.removeEventListener("resize", handleLayoutEvent);
+      window.removeEventListener("scroll", handleLayoutEvent, true);
       void window.piDesktop.galleryDockLayout({ id: appId, visible: false });
     };
   }, [appId, suspended]);
