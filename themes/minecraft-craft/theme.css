@@ -1,444 +1,516 @@
-/* Theme Name: 方块世界 · Minecraft Craft */
+/* Theme Name: 我的世界 · Minecraft Pixel Craft */
 /*
- * 方块世界（Minecraft Craft）
- * 精致体素光影 × 物品栏立体斜角（Bevel）× 昼夜双生态主题：
- *   · 暗色（深板岩星夜）：黑曜石深板岩底 × 附魔钻石青 × 火把琥珀金 × 紫水晶
- *   · 亮色（阳光平原）：晴空云白石板底 × 草方块翡翠绿 × 橡木暖棕 × 溪水蓝
- *
- * 全面发挥第一、二阶段新主题契约：
- *   1. 右侧预览面板：data-preview-zone（tabs/actions/body/empty/browser-bar/review-tray）、
- *      data-part="preview-tab"[data-tab-active] 物品栏卡耳 + data-preview-kind 矿物宝石色带、
- *      data-part="preview-divider" / "split-divider" 石砖导轨
- *   2. Personal 任务流抽屉：--panel-bg-drawer、--layout-drawer-width、data-card-kind / data-card-state 村民委托板
- *   3. 嵌入式终端独立配色与 MC 矿物 ANSI 16 色板（暗色黑曜石命令方块 / 亮色成书与羽毛笔羊皮纸）
- *   4. 局部资产槽位：--brand-mark-image（草方块 / 钻石矿）、--preview-empty-art（合成台）、--landing-art（迷你浮岛）
- *   5. 高频弹层无缝融入：command-palette（/ 指令框）、image-lightbox、split-pane-header、popover
- *   6. Diff 独立行底色与行号栏、--motion-* 与 --hover-lift 方块硬朗手感
+ * 我的世界 · 纯正像素风（Minecraft Pixel Craft）
+ * 彻底回归原版 Minecraft 16-bit 像素美学：
+ *   · 0px 锐利直角 + 0px 零模糊哑光 + 像素 3D 浮雕双边（Bevel）+ 2px 纯黑像素外框
+ *   · 像素石砖平铺微纹理（image-rendering: pixelated）+ 顶部经验条（XP Bar）分段像素线
+ *   · 经典 Minecraft 主菜单石头按钮（悬停亮框、按压下沉 2px 机械手感）
+ *   · 暗色（深板岩像素星夜）：深板岩砖 × 附魔钻石青 × 经验绿 × 火把金 + 16-bit 苦力怕像素夜壁纸
+ *   · 亮色（晴空草方块平原）：浅圆石 GUI 面板 × 草方块绿 × 橡木棕 + 16-bit 蓝天白云像素壁纸
+ *   · Nano Banana 生成的纯正像素合成台+钻石镐+附魔书（右侧空态槽）与浮空草方块岛（着陆页槽）
+ *   · 32×32 真点阵像素草方块 / 钻石矿品牌图标（--brand-mark-image）
+ *   · 右侧预览面板 = 创造模式物品栏标签卡耳 + 矿物色块 + 附魔台批注底栏
+ *   · Personal 任务流抽屉 = 原版进度/成就（Advancements）面板
+ *   · 嵌入式终端 = Minecraft §0–§f 经典 16 色指令台
  */
 
 /* ============================================================
- * 一、暗色模式（深板岩星夜 · Midnight Deepslate）
+ * 一、暗色模式（深板岩像素星夜 · Pixel Deepslate Night）
  * ============================================================ */
 :root[data-theme-effective="dark"] {
-  /* 壁纸 */
+  /* 16-bit 像素夜空壁纸 */
   --chat-bg-image: url("wallpaper-dark.webp");
-  --chat-bg-opacity: 0.44;
+  --chat-bg-opacity: 0.56;
   --chat-bg-size: cover;
   --chat-bg-repeat: no-repeat;
   --chat-bg-position: right center;
 
-  /* 表面与六面分面底色 */
-  --surface: #131822;
-  --surface-muted: #0e131b;
-  --surface-raised: #1b2230;
-  --surface-conversation: #111620;
-  --surface-sidebar: #0f141d;
-  --surface-sidebar-tabs: #171e2b;
-  --surface-sidebar-hover: #1e2736;
-  --surface-sidebar-active: #1b2c31;
-  --surface-sidebar-badge: #1d2636;
-  --surface-input: #151c28;
-  --surface-footer: #0f141d;
-  --surface-detail: #10151f;
-  --surface-button-hover: #212b3c;
-  --preview-surface: #131822;
-  --blockquote-surface: #161f2d;
+  /* 表面与六面分面底色（深板岩/石砖 GUI 不透明哑光像素板） */
+  --surface: #1b1f2a;
+  --surface-muted: #141821;
+  --surface-raised: #242a38;
+  --surface-conversation: #161a24;
+  --surface-sidebar: #161a24;
+  --surface-sidebar-tabs: #10131b;
+  --surface-sidebar-hover: #252c3b;
+  --surface-sidebar-active: #1f3536;
+  --surface-sidebar-badge: #272f40;
+  --surface-input: #10141c;
+  --surface-footer: #141821;
+  --surface-detail: #131720;
+  --surface-button-hover: #2b3346;
+  --preview-surface: #181c26;
+  --blockquote-surface: #1f2533;
 
-  --panel-bg: rgba(19, 24, 34, 0.88);
-  --panel-bg-sidebar: rgba(14, 19, 28, 0.88);
-  --panel-bg-topbar: rgba(16, 21, 31, 0.86);
-  --panel-bg-composer: rgba(20, 27, 39, 0.92);
-  --panel-bg-dialog: rgba(18, 23, 33, 0.95);
-  --panel-bg-preview: rgba(16, 22, 32, 0.91);
-  --panel-bg-drawer: rgba(17, 23, 34, 0.91);
+  --panel-bg: rgba(24, 28, 39, 0.92);
+  --panel-bg-sidebar: rgba(20, 24, 34, 0.92);
+  --panel-bg-topbar: rgba(21, 25, 36, 0.93);
+  --panel-bg-composer: rgba(20, 24, 34, 0.95);
+  --panel-bg-dialog: rgba(25, 30, 42, 0.97);
+  --panel-bg-preview: rgba(22, 26, 37, 0.94);
+  --panel-bg-drawer: rgba(22, 27, 38, 0.94);
 
-  /* 体素硬朗材质、微方块圆角与交互节奏 */
-  --panel-blur: 10px;
-  --panel-blur-strong: 16px;
-  --panel-saturate: 118%;
+  /* 纯血像素风：全零圆角、零模糊、短促像素响应 */
+  --panel-blur: 0px;
+  --panel-blur-strong: 0px;
+  --panel-saturate: 100%;
+  --ui-control-radius: 0px;
+  --ui-container-radius: 0px;
   --layout-drawer-width: 344px;
-  --radius-composer: 4px;
-  --radius-bubble-user: 4px;
-  --radius-bubble-ai: 4px;
-  --radius-code-block: 4px;
-  --motion-ease: cubic-bezier(0.2, 0.9, 0.3, 1);
-  --motion-fast: 110ms;
-  --motion-normal: 150ms;
-  --hover-lift: -1px;
+  --radius-composer: 0px;
+  --radius-bubble-user: 0px;
+  --radius-bubble-ai: 0px;
+  --radius-code-block: 0px;
+  --motion-ease: steps(4, end);
+  --motion-fast: 80ms;
+  --motion-normal: 110ms;
+  --hover-lift: 0px;
 
-  /* 局部声明式资产槽位 */
-  --brand-mark-image: url("assets/brand-diamond-ore.svg");
+  /* 局部像素资产槽位（Nano Banana 像素精灵 + 真像素方块图标） */
+  --brand-mark-image: url("assets/brand-diamond-ore.png");
   --brand-mark-svg-opacity: 0;
-  --preview-empty-art: url("assets/preview-crafting-table-dark.svg");
+  --preview-empty-art: url("assets/preview-workbench.png");
   --preview-empty-art-max-width: 210px;
-  --preview-empty-art-max-height: 150px;
-  --landing-art: url("assets/landing-blocks-dark.svg");
-  --landing-art-max-width: 260px;
-  --landing-art-max-height: 112px;
+  --preview-empty-art-max-height: 220px;
+  --landing-art: url("assets/landing-island.png");
+  --landing-art-max-width: 240px;
+  --landing-art-max-height: 200px;
 
   /* 文本 */
-  --text: #edf2f7;
-  --text-muted: #98a6bc;
-  --text-sidebar-active: #7cf0e2;
-  --text-on-accent: #091c1b;
-  --on-accent: #091c1b;
-  --text-on-user-bubble: #eef4fa;
-  --avatar-user-text: #091d0e;
-  --avatar-assistant-text: #66e6d7;
-  --link: #70c8ff;
+  --text: #f0f4f8;
+  --text-muted: #a3b1c6;
+  --text-sidebar-active: #72f5e6;
+  --text-on-accent: #071b19;
+  --on-accent: #071b19;
+  --text-on-user-bubble: #f2f7fa;
+  --avatar-user-text: #0b200a;
+  --avatar-assistant-text: #72f5e6;
+  --link: #70cfff;
 
-  /* 边框（深板岩砖缝） */
-  --border: rgba(132, 152, 184, 0.24);
-  --border-strong: rgba(132, 152, 184, 0.42);
-  --border-message: rgba(92, 114, 146, 0.32);
-  --border-assistant: rgba(56, 214, 196, 0.24);
-  --blockquote-border: #f0b354;
-  --user-bubble-border: rgba(98, 220, 130, 0.34);
-  --accent-border: rgba(56, 214, 196, 0.48);
+  /* 边框 */
+  --border: #333c4f;
+  --border-strong: #090b10;
+  --border-message: #343e52;
+  --border-assistant: #2f4e52;
+  --blockquote-border: #ffbe3d;
+  --user-bubble-border: #48a842;
+  --accent-border: #47e3d0;
 
   /* 强调与焦点（附魔钻石青） */
-  --accent: #38d6c4;
-  --accent-hover: #5be5d5;
-  --accent-soft: #12282a;
-  --accent-text: #65e8d9;
-  --focus-ring: rgba(56, 214, 196, 0.34);
-  --selection-bg: rgba(56, 214, 196, 0.28);
-  --selection-text: #ecfffd;
+  --accent: #47e3d0;
+  --accent-hover: #70f2e3;
+  --accent-soft: #132c2f;
+  --accent-text: #74f2e3;
+  --focus-ring: rgba(71, 227, 208, 0.44);
+  --selection-bg: rgba(71, 227, 208, 0.3);
+  --selection-text: #ffffff;
 
-  /* 状态（绿宝石 / 火把金 / 红石） */
-  --success: #62dc82;
-  --success-soft: #11291a;
-  --success-border: rgba(98, 220, 130, 0.42);
-  --completed-border: #4fc970;
-  --warning: #f3c169;
-  --warning-soft: #2b2111;
-  --danger: #f58686;
-  --danger-soft: #2e1518;
-  --danger-border: rgba(245, 134, 134, 0.44);
-  --danger-text: #fba6a6;
+  /* 状态（MC 经验绿 / 金锭黄 / 红石红） */
+  --success: #64e362;
+  --success-soft: #132b16;
+  --success-border: #48a842;
+  --completed-border: #64e362;
+  --warning: #ffca52;
+  --warning-soft: #2e2410;
+  --danger: #ff7a7a;
+  --danger-soft: #331619;
+  --danger-border: #c94646;
+  --danger-text: #ffa1a1;
 
   /* 气泡与头像 */
-  --blue: #70c8ff;
-  --user-bubble: #1b2535;
-  --ai-bubble: #151c29;
-  --avatar-user: #49b85b;
-  --avatar-assistant: #1e2d40;
-  --tool-bubble-bg: #172132;
-  --tool-bubble-border: rgba(243, 193, 105, 0.28);
+  --blue: #70cfff;
+  --user-bubble: #202c28;
+  --ai-bubble: #1b2130;
+  --avatar-user: #62c94b;
+  --avatar-assistant: #222c42;
+  --tool-bubble-bg: #182030;
+  --tool-bubble-border: #4c5973;
 
-  /* 代码与矿物语法高亮 */
-  --code-surface: #0b0f17;
-  --code-text: #e7eef6;
-  --inline-code-surface: #182334;
-  --inline-code-text: #68e6d8;
-  --syntax-keyword: #63e2d3;
-  --syntax-string: #7ae08c;
-  --syntax-number: #f3c169;
-  --syntax-comment: #8a9bb5;
-  --syntax-title: #7ec7ff;
-  --syntax-meta: #cfa2ff;
+  /* 代码与语法高亮（MC 矿物色系） */
+  --code-surface: #0b0e14;
+  --code-text: #eef3f9;
+  --inline-code-surface: #172330;
+  --inline-code-text: #74f2e3;
+  --syntax-keyword: #64f0e0;
+  --syntax-string: #72eb70;
+  --syntax-number: #ffd15c;
+  --syntax-comment: #8b9cb5;
+  --syntax-title: #7acdff;
+  --syntax-meta: #e09eff;
 
-  /* Diff 文字与独立行底色 */
-  --diff-add-text: #7ee89a;
-  --diff-remove-text: #fba6a6;
-  --diff-hunk-text: #72ece0;
-  --diff-meta-text: #f3c778;
-  --diff-add-bg: rgba(24, 78, 42, 0.46);
-  --diff-remove-bg: rgba(98, 28, 34, 0.48);
-  --diff-hunk-bg: rgba(20, 62, 66, 0.54);
-  --diff-gutter-bg: rgba(10, 14, 22, 0.62);
+  /* Diff 独立行底色与行号栏 */
+  --diff-add-text: #7df27b;
+  --diff-remove-text: #ffa1a1;
+  --diff-hunk-text: #74f2e3;
+  --diff-meta-text: #ffd15c;
+  --diff-add-bg: #14321a;
+  --diff-remove-bg: #3b181c;
+  --diff-hunk-bg: #143238;
+  --diff-gutter-bg: #10141c;
 
-  /* 嵌入式终端：黑曜石命令方块 + MC 矿物 ANSI 16 色 */
-  --terminal-bg: #0a0e16;
-  --terminal-fg: #e6eef7;
-  --terminal-cursor: #f3c169;
-  --terminal-selection-bg: rgba(56, 214, 196, 0.3);
-  --terminal-ansi-black: #4f5c73;
-  --terminal-ansi-red: #f27c7c;
-  --terminal-ansi-green: #62dc82;
-  --terminal-ansi-yellow: #f3c169;
-  --terminal-ansi-blue: #70b8ff;
-  --terminal-ansi-magenta: #cc9aff;
-  --terminal-ansi-cyan: #4fe2d2;
-  --terminal-ansi-white: #dce5f0;
-  --terminal-ansi-bright-black: #7e8da6;
-  --terminal-ansi-bright-red: #ffa1a1;
-  --terminal-ansi-bright-green: #8ff0a8;
-  --terminal-ansi-bright-yellow: #fae096;
-  --terminal-ansi-bright-blue: #9ed2ff;
-  --terminal-ansi-bright-magenta: #e0beff;
-  --terminal-ansi-bright-cyan: #89f5e8;
+  /* 嵌入式终端：经典 Minecraft §0–§f 指令控制台 16 色板 */
+  --terminal-bg: #0a0c12;
+  --terminal-fg: #f0f4f8;
+  --terminal-cursor: #72eb70;
+  --terminal-selection-bg: rgba(71, 227, 208, 0.34);
+  --terminal-ansi-black: #555e70;
+  --terminal-ansi-red: #ff6b6b;
+  --terminal-ansi-green: #64e864;
+  --terminal-ansi-yellow: #ffdb58;
+  --terminal-ansi-blue: #6cb4ff;
+  --terminal-ansi-magenta: #e08aff;
+  --terminal-ansi-cyan: #58f0e6;
+  --terminal-ansi-white: #e2e8f0;
+  --terminal-ansi-bright-black: #828ea6;
+  --terminal-ansi-bright-red: #ff9494;
+  --terminal-ansi-bright-green: #8cff8c;
+  --terminal-ansi-bright-yellow: #fff08a;
+  --terminal-ansi-bright-blue: #99ccff;
+  --terminal-ansi-bright-magenta: #efb5ff;
+  --terminal-ansi-bright-cyan: #94fff7;
   --terminal-ansi-bright-white: #ffffff;
 
-  /* 交互、阴影与滚动条 */
-  --user-action-border: rgba(132, 152, 184, 0.34);
-  --user-action-surface: rgba(56, 214, 196, 0.1);
-  --overlay: rgba(5, 8, 14, 0.68);
-  --shadow-sm: 0 2px 0 rgba(4, 7, 13, 0.56);
-  --shadow-md: 0 6px 20px rgba(3, 6, 12, 0.52), 0 2px 0 rgba(4, 7, 13, 0.65);
-  --shadow-lg: 0 18px 48px rgba(2, 4, 10, 0.7), 0 3px 0 rgba(4, 7, 13, 0.72);
-  --scrollbar-track: transparent;
-  --scrollbar-thumb: rgba(132, 152, 184, 0.28);
-  --scrollbar-thumb-hover: rgba(56, 214, 196, 0.5);
+  /* 交互、硬像素阴影与滚动条 */
+  --user-action-border: #3d485e;
+  --user-action-surface: #232a3a;
+  --overlay: rgba(5, 7, 12, 0.72);
+  --shadow-sm: 2px 2px 0 #07090d;
+  --shadow-md: 4px 4px 0 #07090d;
+  --shadow-lg: 6px 6px 0 #07090d;
+  --scrollbar-track: #10141c;
+  --scrollbar-thumb: #3c465c;
+  --scrollbar-thumb-hover: #47e3d0;
 
-  /* 方块斜角高光 / 暗边私有量 */
-  --mc-bevel-hi: rgba(255, 255, 255, 0.08);
-  --mc-bevel-lo: rgba(0, 0, 0, 0.42);
-  --mc-tab-bg: rgba(21, 28, 40, 0.76);
-  --mc-tab-active-bg: rgba(28, 38, 54, 0.96);
-  --mc-card-bg: rgba(20, 27, 40, 0.84);
-  --mc-amethyst: #c594ff;
-  --mc-emerald: #62dc82;
-  --mc-torch: #f3c169;
+  /* Minecraft 像素 GUI 私有变量 */
+  --mc-tile: url("assets/stone-tile-dark.png");
+  --mc-outline: #07090d;
+  --mc-hi: rgba(255, 255, 255, 0.14);
+  --mc-lo: rgba(0, 0, 0, 0.56);
+  --mc-drop: rgba(4, 6, 10, 0.75);
+  --mc-slot-bg: #10141d;
+  --mc-btn-bg: #323a4c;
+  --mc-btn-hover: #3f4b63;
+  --mc-tab-bg: #151924;
+  --mc-tab-active-bg: #222938;
+  --mc-xp: #74e84c;
+  --mc-emerald: #64e362;
+  --mc-gold: #ffca52;
+  --mc-amethyst: #d48cff;
+  --mc-lapis: #70cfff;
 }
 
 /* ============================================================
- * 二、亮色模式（阳光平原 · Daylight Overworld）
+ * 二、亮色模式（晴空草方块平原 · Pixel Overworld Daylight）
  * ============================================================ */
 :root[data-theme-effective="light"] {
-  /* 壁纸 */
+  /* 16-bit 像素晴空平原壁纸 */
   --chat-bg-image: url("wallpaper-light.webp");
-  --chat-bg-opacity: 0.42;
+  --chat-bg-opacity: 0.52;
   --chat-bg-size: cover;
   --chat-bg-repeat: no-repeat;
   --chat-bg-position: right center;
 
-  /* 表面与六面分面底色 */
-  --surface: #f6f8f3;
-  --surface-muted: #ecf0e6;
-  --surface-raised: #f0f4ea;
-  --surface-conversation: #f6f8f3;
-  --surface-sidebar: #eef3e8;
-  --surface-sidebar-tabs: #e2e9da;
-  --surface-sidebar-hover: #e3ebdb;
-  --surface-sidebar-active: #dcecd3;
-  --surface-sidebar-badge: #dde6d5;
-  --surface-input: #fbfcf9;
-  --surface-footer: #ecf0e6;
-  --surface-detail: #e7ede0;
-  --surface-button-hover: #e2eadb;
-  --preview-surface: #f8faf5;
-  --blockquote-surface: #edf3e6;
+  /* 表面与六面分面底色（经典原版 Minecraft 浅石板 / 羊毛白 GUI 面板） */
+  --surface: #ecefe8;
+  --surface-muted: #dfe4da;
+  --surface-raised: #e4e9de;
+  --surface-conversation: #edf1e9;
+  --surface-sidebar: #e3e8dd;
+  --surface-sidebar-tabs: #cfd6c7;
+  --surface-sidebar-hover: #d5decb;
+  --surface-sidebar-active: #cde3bf;
+  --surface-sidebar-badge: #d0d9c8;
+  --surface-input: #f7f9f4;
+  --surface-footer: #dfe4da;
+  --surface-detail: #d8dfd2;
+  --surface-button-hover: #d3dccb;
+  --preview-surface: #eff2eb;
+  --blockquote-surface: #e3ebdc;
 
-  --panel-bg: rgba(246, 248, 243, 0.9);
-  --panel-bg-sidebar: rgba(238, 243, 232, 0.88);
-  --panel-bg-topbar: rgba(246, 248, 243, 0.88);
-  --panel-bg-composer: rgba(251, 252, 249, 0.94);
-  --panel-bg-dialog: rgba(248, 250, 245, 0.96);
-  --panel-bg-preview: rgba(247, 249, 244, 0.92);
-  --panel-bg-drawer: rgba(242, 246, 237, 0.92);
+  --panel-bg: rgba(235, 239, 230, 0.93);
+  --panel-bg-sidebar: rgba(226, 232, 220, 0.93);
+  --panel-bg-topbar: rgba(235, 240, 231, 0.94);
+  --panel-bg-composer: rgba(242, 246, 238, 0.96);
+  --panel-bg-dialog: rgba(238, 242, 234, 0.97);
+  --panel-bg-preview: rgba(236, 240, 232, 0.95);
+  --panel-bg-drawer: rgba(232, 237, 227, 0.95);
 
-  /* 体素清透石板材质 */
-  --panel-blur: 6px;
-  --panel-blur-strong: 12px;
-  --panel-saturate: 108%;
+  /* 纯血像素风：全零圆角、零模糊 */
+  --panel-blur: 0px;
+  --panel-blur-strong: 0px;
+  --panel-saturate: 100%;
+  --ui-control-radius: 0px;
+  --ui-container-radius: 0px;
   --layout-drawer-width: 344px;
-  --radius-composer: 4px;
-  --radius-bubble-user: 4px;
-  --radius-bubble-ai: 4px;
-  --radius-code-block: 4px;
-  --motion-ease: cubic-bezier(0.2, 0.9, 0.3, 1);
-  --motion-fast: 110ms;
-  --motion-normal: 150ms;
-  --hover-lift: -1px;
+  --radius-composer: 0px;
+  --radius-bubble-user: 0px;
+  --radius-bubble-ai: 0px;
+  --radius-code-block: 0px;
+  --motion-ease: steps(4, end);
+  --motion-fast: 80ms;
+  --motion-normal: 110ms;
+  --hover-lift: 0px;
 
-  /* 局部声明式资产槽位 */
-  --brand-mark-image: url("assets/brand-grass-block.svg");
+  /* 局部像素资产槽位 */
+  --brand-mark-image: url("assets/brand-grass-block.png");
   --brand-mark-svg-opacity: 0;
-  --preview-empty-art: url("assets/preview-crafting-table-light.svg");
+  --preview-empty-art: url("assets/preview-workbench.png");
   --preview-empty-art-max-width: 210px;
-  --preview-empty-art-max-height: 150px;
-  --landing-art: url("assets/landing-blocks-light.svg");
-  --landing-art-max-width: 260px;
-  --landing-art-max-height: 112px;
+  --preview-empty-art-max-height: 220px;
+  --landing-art: url("assets/landing-island.png");
+  --landing-art-max-width: 240px;
+  --landing-art-max-height: 200px;
 
   /* 文本 */
-  --text: #1c241b;
-  --text-muted: #4f5c4e;
-  --text-sidebar-active: #204816;
-  --text-on-accent: #f8fcf6;
-  --on-accent: #f8fcf6;
-  --text-on-user-bubble: #1b2419;
-  --avatar-user-text: #fffaf2;
-  --avatar-assistant-text: #f8fcf6;
-  --link: #1c5f8a;
+  --text: #1b2218;
+  --text-muted: #495645;
+  --text-sidebar-active: #1a4712;
+  --text-on-accent: #f8fff6;
+  --on-accent: #f8fff6;
+  --text-on-user-bubble: #192216;
+  --avatar-user-text: #fff9ef;
+  --avatar-assistant-text: #f8fff6;
+  --link: #145a8a;
 
-  /* 边框（橡木与浅圆石边） */
-  --border: rgba(88, 108, 78, 0.24);
-  --border-strong: rgba(88, 108, 78, 0.42);
-  --border-message: rgba(88, 108, 78, 0.26);
-  --border-assistant: rgba(56, 118, 40, 0.24);
-  --blockquote-border: #8b5a2b;
-  --user-bubble-border: rgba(56, 118, 40, 0.32);
-  --accent-border: #9bc488;
+  /* 边框（硬朗深灰/黑像素框） */
+  --border: #9aa694;
+  --border-strong: #2d352a;
+  --border-message: #8c9985;
+  --border-assistant: #5c7d4c;
+  --blockquote-border: #8a5628;
+  --user-bubble-border: #3d7d28;
+  --accent-border: #2c631c;
 
-  /* 强调与焦点（草方块翡翠绿） */
-  --accent: #387628;
-  --accent-hover: #2c5e1f;
-  --accent-soft: #e1f0d9;
-  --accent-text: #27581b;
-  --focus-ring: rgba(56, 118, 40, 0.26);
-  --selection-bg: rgba(56, 118, 40, 0.2);
-  --selection-text: #142f0d;
+  /* 强调与焦点（原版草方块翡翠绿） */
+  --accent: #367824;
+  --accent-hover: #295e1a;
+  --accent-soft: #d4e8c8;
+  --accent-text: #225415;
+  --focus-ring: rgba(54, 120, 36, 0.34);
+  --selection-bg: rgba(54, 120, 36, 0.24);
+  --selection-text: #102a09;
 
   /* 状态 */
-  --success: #256c2a;
-  --success-soft: #dff1df;
-  --success-border: #8dc792;
-  --completed-border: #388e3c;
-  --warning: #8c520a;
-  --warning-soft: #f7ead1;
-  --danger: #a82a2a;
-  --danger-soft: #f8e4e4;
-  --danger-border: #e5a3a3;
-  --danger-text: #942222;
+  --success: #226925;
+  --success-soft: #d6ebd4;
+  --success-border: #4d944f;
+  --completed-border: #2c7d2f;
+  --warning: #874e08;
+  --warning-soft: #f5e6c8;
+  --danger: #a32424;
+  --danger-soft: #f5dddd;
+  --danger-border: #c95b5b;
+  --danger-text: #8c1c1c;
 
   /* 气泡与头像 */
-  --blue: #1c5f8a;
-  --user-bubble: #e7efe0;
-  --ai-bubble: #fbfcf9;
-  --avatar-user: #8b5a2b;
-  --avatar-assistant: #387628;
-  --tool-bubble-bg: #eef3e8;
-  --tool-bubble-border: rgba(139, 90, 43, 0.28);
+  --blue: #145a8a;
+  --user-bubble: #dce8d4;
+  --ai-bubble: #f6f8f2;
+  --avatar-user: #875529;
+  --avatar-assistant: #367824;
+  --tool-bubble-bg: #e2e8dc;
+  --tool-bubble-border: #7f8c79;
 
-  /* 代码与语法高亮（正文晴朗草地 + 深黑曜石代码块） */
-  --code-surface: #191e27;
-  --code-text: #edf2f8;
-  --inline-code-surface: #e4ecdc;
-  --inline-code-text: #27581b;
-  --syntax-keyword: #63e2d3;
-  --syntax-string: #7de28f;
-  --syntax-number: #f5c670;
-  --syntax-comment: #95a5be;
-  --syntax-title: #82caff;
-  --syntax-meta: #d5abff;
+  /* 代码与语法高亮 */
+  --code-surface: #171b24;
+  --code-text: #eef3f9;
+  --inline-code-surface: #d7e2cf;
+  --inline-code-text: #225415;
+  --syntax-keyword: #64f0e0;
+  --syntax-string: #72eb70;
+  --syntax-number: #ffd15c;
+  --syntax-comment: #94a5be;
+  --syntax-title: #82ceff;
+  --syntax-meta: #e09eff;
 
-  /* Diff 文字与独立行底色 */
-  --diff-add-text: #1f5e24;
-  --diff-remove-text: #942222;
-  --diff-hunk-text: #27581b;
-  --diff-meta-text: #1b567d;
-  --diff-add-bg: #dcf0dd;
-  --diff-remove-bg: #f8e1e1;
-  --diff-hunk-bg: #e3f0da;
-  --diff-gutter-bg: #e7ede0;
+  /* Diff 独立行底色与行号栏 */
+  --diff-add-text: #1c5920;
+  --diff-remove-text: #8c1c1c;
+  --diff-hunk-text: #225415;
+  --diff-meta-text: #14527d;
+  --diff-add-bg: #d4ebd4;
+  --diff-remove-bg: #f5d8d8;
+  --diff-hunk-bg: #d7e8cc;
+  --diff-gutter-bg: #d7ded1;
 
-  /* 亮色嵌入式终端：成书与羽毛笔暖砂岩纸底 + WCAG AA 深色矿物 ANSI 16 色 */
-  --terminal-bg: #f1ecdf;
-  --terminal-fg: #221f18;
-  --terminal-cursor: #387628;
-  --terminal-selection-bg: rgba(56, 118, 40, 0.22);
-  --terminal-ansi-black: #2e332c;
-  --terminal-ansi-red: #9f2424;
-  --terminal-ansi-green: #226425;
-  --terminal-ansi-yellow: #854e08;
-  --terminal-ansi-blue: #195682;
-  --terminal-ansi-magenta: #6e2f8a;
-  --terminal-ansi-cyan: #146368;
-  --terminal-ansi-white: #c8c4b6;
-  --terminal-ansi-bright-black: #575e54;
-  --terminal-ansi-bright-red: #b72e2e;
-  --terminal-ansi-bright-green: #2a782e;
-  --terminal-ansi-bright-yellow: #985b0b;
-  --terminal-ansi-bright-blue: #20689c;
-  --terminal-ansi-bright-magenta: #833aa3;
-  --terminal-ansi-bright-cyan: #19787e;
+  /* 亮色嵌入式终端：原版「成书与羽毛笔」暖羊皮纸指令本 */
+  --terminal-bg: #f2ebd8;
+  --terminal-fg: #211d15;
+  --terminal-cursor: #367824;
+  --terminal-selection-bg: rgba(54, 120, 36, 0.26);
+  --terminal-ansi-black: #2b3028;
+  --terminal-ansi-red: #9c2020;
+  --terminal-ansi-green: #1e6222;
+  --terminal-ansi-yellow: #824b06;
+  --terminal-ansi-blue: #145282;
+  --terminal-ansi-magenta: #6e2a8a;
+  --terminal-ansi-cyan: #126166;
+  --terminal-ansi-white: #c4beae;
+  --terminal-ansi-bright-black: #535c4f;
+  --terminal-ansi-bright-red: #b52a2a;
+  --terminal-ansi-bright-green: #26782b;
+  --terminal-ansi-bright-yellow: #965908;
+  --terminal-ansi-bright-blue: #1c659c;
+  --terminal-ansi-bright-magenta: #8538a3;
+  --terminal-ansi-bright-cyan: #17787e;
   --terminal-ansi-bright-white: #ffffff;
 
-  /* 交互、阴影与滚动条 */
-  --user-action-border: rgba(88, 108, 78, 0.28);
-  --user-action-surface: rgba(56, 118, 40, 0.08);
-  --overlay: rgba(24, 32, 22, 0.34);
-  --shadow-sm: 0 2px 0 rgba(48, 62, 42, 0.14);
-  --shadow-md: 0 6px 18px rgba(38, 52, 34, 0.12), 0 2px 0 rgba(48, 62, 42, 0.16);
-  --shadow-lg: 0 18px 44px rgba(30, 42, 26, 0.18), 0 3px 0 rgba(48, 62, 42, 0.2);
-  --scrollbar-track: transparent;
-  --scrollbar-thumb: rgba(88, 108, 78, 0.28);
-  --scrollbar-thumb-hover: rgba(56, 118, 40, 0.5);
+  /* 交互、硬像素阴影与滚动条 */
+  --user-action-border: #7f8c79;
+  --user-action-surface: #dce3d5;
+  --overlay: rgba(20, 28, 18, 0.44);
+  --shadow-sm: 2px 2px 0 rgba(35, 44, 32, 0.34);
+  --shadow-md: 4px 4px 0 rgba(35, 44, 32, 0.36);
+  --shadow-lg: 6px 6px 0 rgba(25, 33, 22, 0.42);
+  --scrollbar-track: #d4dccd;
+  --scrollbar-thumb: #8d9a86;
+  --scrollbar-thumb-hover: #367824;
 
-  /* 方块斜角高光 / 暗边私有量 */
-  --mc-bevel-hi: rgba(255, 255, 255, 0.72);
-  --mc-bevel-lo: rgba(62, 78, 54, 0.22);
-  --mc-tab-bg: rgba(226, 234, 218, 0.8);
-  --mc-tab-active-bg: rgba(249, 251, 246, 0.96);
-  --mc-card-bg: rgba(251, 252, 248, 0.9);
-  --mc-amethyst: #7b3ba1;
-  --mc-emerald: #256c2a;
-  --mc-torch: #b86f12;
+  /* Minecraft 像素 GUI 私有变量 */
+  --mc-tile: url("assets/stone-tile-light.png");
+  --mc-outline: #262e23;
+  --mc-hi: rgba(255, 255, 255, 0.85);
+  --mc-lo: rgba(54, 66, 48, 0.34);
+  --mc-drop: rgba(30, 38, 26, 0.34);
+  --mc-slot-bg: #d7dfd0;
+  --mc-btn-bg: #d0d8c8;
+  --mc-btn-hover: #c5d6b8;
+  --mc-tab-bg: #d5ddd0;
+  --mc-tab-active-bg: #eef2ea;
+  --mc-xp: #439c2b;
+  --mc-emerald: #2a7d2e;
+  --mc-gold: #c27b10;
+  --mc-amethyst: #7d36a3;
+  --mc-lapis: #196599;
 }
 
 /* ============================================================
- * 三、外壳、侧栏、顶栏与品牌方块徽标
+ * 三、像素渲染锐化 & 全局硬像素石砖质感
  * ============================================================ */
-html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
-  border-right: 2px solid var(--border-strong);
-  box-shadow: inset -1px 0 0 var(--mc-bevel-hi);
+[data-part="brand-mark"],
+[data-preview-zone="empty"],
+[data-pane="landing"] {
+  image-rendering: pixelated;
 }
 
+html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
+  background-image: var(--mc-tile);
+  background-size: 64px 64px;
+  image-rendering: pixelated;
+  border-right: 2px solid var(--mc-outline);
+  box-shadow: inset -2px 0 0 var(--mc-lo), inset 2px 0 0 var(--mc-hi);
+}
+
+/* 顶栏：底部经典 Minecraft 经验条（XP Bar）分段像素刻度 */
 [data-pane="topbar"] {
-  border-bottom: 2px solid var(--border);
-  box-shadow: inset 0 -1px 0 var(--mc-bevel-lo);
+  position: relative;
+  border-bottom: 2px solid var(--mc-outline);
+  box-shadow: inset 0 2px 0 var(--mc-hi), inset 0 -2px 0 var(--mc-lo);
+}
+
+[data-pane="topbar"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -2px;
+  height: 4px;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--mc-xp) 0 12px,
+    var(--mc-outline) 12px 14px
+  );
+  opacity: 0.72;
 }
 
 [data-part="brand-mark"] {
-  border-radius: 4px !important;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+  border-radius: 0 !important;
+  box-shadow: 0 0 0 2px var(--mc-outline), 2px 2px 0 var(--mc-drop);
 }
 
+/* 经典 Minecraft 主菜单石头按钮（新建对话 + 侧栏设置） */
 [data-pane="sidebar"] [data-control="new-session"] {
-  border-radius: 4px;
-  border: 2px solid var(--accent-border);
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  background: var(--accent);
+  color: var(--text-on-accent);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.34), inset -2px -3px 0 rgba(0, 0, 0, 0.32), 2px 2px 0 var(--mc-drop);
+  letter-spacing: 0.03em;
 }
 
+[data-pane="sidebar"] [data-control="new-session"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+[data-pane="sidebar"] [data-control="new-session"]:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.32);
+}
+
+[data-pane="sidebar"] [data-control="settings"] {
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  background: var(--mc-btn-bg);
+  color: var(--text);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo);
+}
+
+[data-pane="sidebar"] [data-control="settings"]:hover {
+  background: var(--mc-btn-hover);
+}
+
+/* 侧栏会话行：背包列表槽位 */
 [data-pane="sidebar"] [data-row-kind="session"],
 [data-pane="sidebar"] [data-row-kind="workspace"],
 [data-pane="sidebar"] [data-row-kind="agent"] {
-  border-radius: 4px;
+  border-radius: 0;
 }
 
 [data-pane="sidebar"] [data-row-kind="session"][data-row-active] {
-  border: 1px solid var(--accent-border);
-  box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--mc-bevel-hi);
+  border: 2px solid var(--mc-outline);
+  box-shadow: inset 4px 0 0 var(--accent), inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo);
 }
 
 /* ============================================================
- * 四、对话气泡、代码块与物品栏风格输入岛
+ * 四、对话气泡（像素告示牌/GUI框）、代码块与凹槽输入岛
  * ============================================================ */
 [data-role="user"] [data-part="bubble"] {
-  border: 2px solid var(--user-bubble-border);
-  border-radius: var(--radius-bubble-user);
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+  border: 2px solid var(--mc-outline);
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
 }
 
 [data-role="assistant"] [data-part="bubble"] {
-  border: 2px solid var(--border-assistant);
-  border-radius: var(--radius-bubble-ai);
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+  border: 2px solid var(--mc-outline);
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 4px 4px 0 var(--mc-drop);
 }
 
-/* 助手气泡顶部像素草地/钻石微饰条 */
+/* 助手气泡顶部像素宝石块点缀 */
 [data-role="assistant"] [data-part="bubble"]::before {
   content: "";
   position: absolute;
   top: -2px;
-  left: 10px;
+  left: -2px;
   width: 28px;
-  height: 3px;
+  height: 4px;
   background: var(--accent);
+  box-shadow: 28px 0 0 var(--mc-xp);
   pointer-events: none;
 }
 
 [data-part="avatar"] {
-  border-radius: 4px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.25), inset -2px -2px 0 rgba(0, 0, 0, 0.35), 2px 2px 0 var(--mc-drop);
 }
 
+/* 代码块：凹陷黑曜石槽 */
 [data-part="code-block"] {
-  border: 2px solid var(--border-strong);
-  border-radius: var(--radius-code-block);
-  box-shadow: var(--shadow-sm);
+  border: 2px solid var(--mc-outline);
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.55), inset -2px -2px 0 rgba(255, 255, 255, 0.08);
 }
 
 :root[data-theme-effective="light"] [data-part="code-block"] {
@@ -449,24 +521,24 @@ html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
   color: #cbd5e1;
 }
 
+/* 输入岛：经典 Minecraft 物品栏 + 铁砧输入暗槽 */
 [data-pane="composer"] {
-  border: 2px solid var(--border-strong);
-  border-radius: var(--radius-composer);
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-md);
+  border: 2px solid var(--mc-outline);
+  border-radius: 0;
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -3px 0 var(--mc-lo), 5px 5px 0 var(--mc-drop);
 }
 
 [data-pane="composer"]:focus-within {
-  border-color: var(--accent);
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md), 0 0 0 2px var(--focus-ring);
+  box-shadow: inset 2px 2px 0 var(--accent), inset -2px -2px 0 var(--accent), 5px 5px 0 var(--mc-drop);
 }
 
 [data-pane="composer"] [data-control="send"],
 [data-pane="composer"] [data-control="stop"] {
-  border-radius: 4px;
-  border: 2px solid var(--accent-border);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
   background: var(--accent);
   color: var(--text-on-accent);
-  box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.28), inset -1px -1px 0 rgba(0, 0, 0, 0.24), var(--shadow-sm);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.35), inset -2px -3px 0 rgba(0, 0, 0, 0.32), 2px 2px 0 var(--mc-drop);
 }
 
 [data-pane="composer"] [data-control="send"]:hover:not(:disabled),
@@ -474,108 +546,142 @@ html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
   background: var(--accent-hover);
 }
 
+[data-pane="composer"] [data-control="send"]:active:not(:disabled),
+[data-pane="composer"] [data-control="stop"]:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.32);
+}
+
 /* ============================================================
- * 五、右侧预览面板全量定制（物品栏标签卡耳 × 矿物色带 × 合成台空态）
+ * 五、右侧预览面板 = 创造模式背包 GUI × 像素合成台空态
  * ============================================================ */
 [data-pane="preview"] {
-  border-left: 2px solid var(--border-strong);
+  background-image: var(--mc-tile);
+  background-size: 64px 64px;
+  border-left: 2px solid var(--mc-outline);
+  box-shadow: inset 2px 0 0 var(--mc-hi);
 }
 
 [data-pane="preview"] [data-preview-zone="tabs"] {
-  border-bottom: 2px solid var(--border-strong);
-  padding-top: 2px;
+  border-bottom: 2px solid var(--mc-outline);
+  padding-top: 3px;
+  gap: 2px;
 }
 
+/* 未选中标签：凹陷暗石卡槽 */
 [data-pane="preview"] [data-part="preview-tab"] {
   position: relative;
+  border-radius: 0;
   background: var(--mc-tab-bg);
-  border: 2px solid transparent;
+  border: 2px solid var(--mc-outline);
   border-bottom: 0;
-  border-radius: 4px 4px 0 0;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi);
+  box-shadow: inset 2px 2px 0 var(--mc-lo);
 }
 
+/* 激活标签：凸起创造模式物品栏标签 + 顶部 4px 像素矿物条 */
 [data-pane="preview"] [data-part="preview-tab"][data-tab-active] {
   background: var(--mc-tab-active-bg);
-  border-color: var(--border-strong);
-  box-shadow: inset 0 3px 0 var(--accent), inset 1px 0 0 var(--mc-bevel-hi);
+  box-shadow: inset 0 4px 0 var(--accent), inset 2px 0 0 var(--mc-hi), inset -2px 0 0 var(--mc-lo);
 }
 
-/* 按标签内容类型点亮不同 Minecraft 矿物宝石色带 */
 [data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="markdown"] {
-  box-shadow: inset 0 3px 0 var(--mc-emerald), inset 1px 0 0 var(--mc-bevel-hi);
+  box-shadow: inset 0 4px 0 var(--mc-emerald), inset 2px 0 0 var(--mc-hi), inset -2px 0 0 var(--mc-lo);
 }
 
 [data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="diff"] {
-  box-shadow: inset 0 3px 0 var(--mc-torch), inset 1px 0 0 var(--mc-bevel-hi);
+  box-shadow: inset 0 4px 0 var(--mc-gold), inset 2px 0 0 var(--mc-hi), inset -2px 0 0 var(--mc-lo);
 }
 
 [data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="terminal"],
 [data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="ssh"] {
-  box-shadow: inset 0 3px 0 var(--mc-amethyst), inset 1px 0 0 var(--mc-bevel-hi);
+  box-shadow: inset 0 4px 0 var(--mc-amethyst), inset 2px 0 0 var(--mc-hi), inset -2px 0 0 var(--mc-lo);
 }
 
 [data-pane="preview"] [data-part="preview-tab"][data-tab-active][data-preview-kind="browser"] {
-  box-shadow: inset 0 3px 0 var(--link), inset 1px 0 0 var(--mc-bevel-hi);
+  box-shadow: inset 0 4px 0 var(--mc-lapis), inset 2px 0 0 var(--mc-hi), inset -2px 0 0 var(--mc-lo);
 }
 
 [data-pane="preview"] [data-preview-zone="actions"] {
-  border-left: 1px solid var(--border);
+  border-left: 2px solid var(--mc-outline);
   background: transparent;
 }
 
 [data-pane="preview"] [data-preview-zone="browser-bar"] {
-  border-bottom: 2px solid var(--border);
+  border-bottom: 2px solid var(--mc-outline);
 }
 
+/* 底部审阅批注托盘：像素附魔台底栏 */
 [data-pane="preview"] [data-preview-zone="review-tray"] {
-  border-top: 2px solid var(--accent-border);
-  background: var(--mc-card-bg);
-  box-shadow: inset 0 1px 0 var(--mc-bevel-hi);
+  border-top: 2px solid var(--mc-outline);
+  background: var(--mc-tab-active-bg);
+  box-shadow: inset 0 2px 0 var(--mc-hi), inset 0 -2px 0 var(--mc-lo);
 }
 
+[data-pane="preview"] [data-preview-zone="review-tray"] button {
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 rgba(255, 255, 255, 0.28), inset -2px -2px 0 rgba(0, 0, 0, 0.28);
+}
+
+/* 空态按钮：像素主菜单石板按钮 */
 [data-pane="preview"] [data-preview-zone="empty"] {
   gap: 12px;
 }
 
 [data-pane="preview"] [data-preview-zone="empty"] button {
-  border: 2px solid var(--border-strong);
-  border-radius: 4px;
-  background: var(--mc-card-bg);
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  background: var(--mc-btn-bg);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -3px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
 }
 
 [data-pane="preview"] [data-preview-zone="empty"] button:hover {
-  border-color: var(--accent);
-  transform: translateY(var(--hover-lift));
+  background: var(--mc-btn-hover);
+  box-shadow: inset 2px 2px 0 var(--accent), inset -2px -2px 0 var(--accent), 3px 3px 0 var(--mc-drop);
 }
 
-/* 可拖分割条（右侧预览分割条 + 分屏分割条）：深板岩/圆石导轨 */
+[data-pane="preview"] [data-preview-zone="empty"] button:active {
+  transform: translate(2px, 2px);
+  box-shadow: inset 2px 2px 0 var(--mc-lo);
+}
+
+/* 右侧分割条 & 分屏分割条：硬派基岩像素导轨 */
 [data-part="preview-divider"],
 [data-part="split-divider"] {
-  background: transparent;
+  background: var(--mc-outline);
 }
 
 [data-part="preview-divider"]::before,
 [data-part="split-divider"]::before {
-  width: 2px;
-  background: var(--border-strong);
+  width: 3px;
+  left: 2px;
+  background: var(--border);
 }
 
-/* 嵌入式终端顶边附魔蓝条 */
+[data-part="preview-divider"]:hover::before,
+[data-part="split-divider"]:hover::before {
+  background: var(--mc-xp);
+}
+
+/* 嵌入式终端：凹陷像素命令方块框 */
 [data-pane="terminal"] {
-  border-top: 2px solid var(--accent-border);
+  border: 2px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 rgba(0, 0, 0, 0.55);
 }
 
 /* ============================================================
- * 六、Personal 右侧任务流抽屉（村民任务委托板 × 进度成就卡）
+ * 六、Personal 右侧任务流抽屉 = 原版进度/成就（Advancements）面板
  * ============================================================ */
 [data-pane="personal-drawer"] {
-  border-left: 2px solid var(--border-strong);
+  background-image: var(--mc-tile);
+  background-size: 64px 64px;
+  border-left: 2px solid var(--mc-outline);
+  box-shadow: inset 2px 0 0 var(--mc-hi);
 }
 
 [data-pane="personal-drawer"] > header {
-  border-bottom: 2px solid var(--border-strong);
+  border-bottom: 2px solid var(--mc-outline);
+  box-shadow: inset 0 -2px 0 var(--mc-lo);
 }
 
 [data-pane="personal-drawer"] [data-card-kind="approval"],
@@ -583,95 +689,101 @@ html:not([data-ui-sidebar-collapsed]) [data-pane="sidebar"] {
 [data-pane="personal-drawer"] [data-card-kind="proposal"],
 [data-pane="personal-drawer"] [data-card-kind="task"],
 [data-pane="personal-drawer"] [data-card-kind="run"] {
-  background: var(--mc-card-bg);
-  border: 2px solid var(--border);
-  border-radius: 4px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-sm);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  background: var(--mc-tab-active-bg);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
 }
 
 [data-pane="personal-drawer"] [data-card-kind="approval"][data-card-state="attention"],
 [data-pane="personal-drawer"] [data-card-kind="question"][data-card-state="attention"],
 [data-pane="personal-drawer"] [data-card-kind="proposal"][data-card-state="attention"] {
-  border-color: var(--warning);
-  box-shadow: inset 4px 0 0 var(--warning), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+  box-shadow: inset 6px 0 0 var(--mc-gold), inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
 }
 
 [data-pane="personal-drawer"] [data-card-kind="task"][data-card-state="running"] {
-  border-color: var(--accent-border);
-  box-shadow: inset 4px 0 0 var(--accent), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+  box-shadow: inset 6px 0 0 var(--accent), inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
 }
 
 [data-pane="personal-drawer"] [data-card-kind="run"][data-card-state="completed"] {
-  box-shadow: inset 4px 0 0 var(--success), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+  box-shadow: inset 6px 0 0 var(--mc-emerald), inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
 }
 
 [data-pane="personal-drawer"] [data-card-kind="run"][data-card-state="error"] {
-  border-color: var(--danger-border);
-  box-shadow: inset 4px 0 0 var(--danger), inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-sm);
+  box-shadow: inset 6px 0 0 var(--danger), inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 3px 3px 0 var(--mc-drop);
+}
+
+[data-pane="personal-drawer"] button {
+  border-radius: 0;
 }
 
 /* ============================================================
- * 七、命令面板（/ 指令框）、图片灯箱、分屏头与浮层统一
+ * 七、命令面板（/ 指令弹窗）、图片灯箱、分屏头与浮层全像素统一
  * ============================================================ */
 [data-pane="command-palette"] {
-  border: 2px solid var(--accent-border);
-  border-radius: 6px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), inset -1px -1px 0 var(--mc-bevel-lo), var(--shadow-lg);
+  border-radius: 0;
+  border: 3px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 6px 6px 0 var(--mc-drop);
+}
+
+[data-pane="command-palette"] button {
+  border-radius: 0;
 }
 
 [data-pane="image-lightbox"] {
-  border: 2px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-lg);
+  border-radius: 0;
+  border: 3px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 6px 6px 0 var(--mc-drop);
 }
 
 [data-part="split-pane-header"] {
-  border-bottom: 2px solid var(--border);
+  border-bottom: 2px solid var(--mc-outline);
+  box-shadow: inset 0 2px 0 var(--mc-hi);
 }
 
 [data-pane="settings-dialog"],
 [data-pane="permission-dialog"],
 [data-pane="theme-store"] {
-  border: 2px solid var(--border-strong);
-  border-radius: 6px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-lg);
+  border-radius: 0;
+  border: 3px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 6px 6px 0 var(--mc-drop);
 }
 
 [data-surface="context-menu"],
 [data-surface="popover"] {
-  border: 2px solid var(--border-strong);
-  border-radius: 4px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  box-shadow: inset 2px 2px 0 var(--mc-hi), inset -2px -2px 0 var(--mc-lo), 4px 4px 0 var(--mc-drop);
 }
 
 [data-surface="toast"] {
-  border: 2px solid var(--accent-border);
-  border-radius: 4px;
-  box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md);
+  border-radius: 0;
+  border: 2px solid var(--mc-outline);
+  box-shadow: inset 4px 0 0 var(--mc-gold), inset 2px 2px 0 var(--mc-hi), 4px 4px 0 var(--mc-drop);
 }
 
 /* ============================================================
- * 八、AI 运行状态与附魔脉冲（遵守 data-ui-motion="off"）
+ * 八、像素附魔脉冲与状态氛围（遵守 data-ui-motion="off"）
  * ============================================================ */
-@keyframes mc-enchant-pulse {
+@keyframes mc-pixel-pulse {
   0%, 100% {
-    box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md), 0 0 0 1px var(--accent-border);
+    box-shadow: inset 2px 2px 0 var(--accent), inset -2px -2px 0 var(--accent), 5px 5px 0 var(--mc-drop);
   }
   50% {
-    box-shadow: inset 1px 1px 0 var(--mc-bevel-hi), var(--shadow-md), 0 0 0 3px var(--focus-ring);
+    box-shadow: inset 2px 2px 0 var(--mc-xp), inset -2px -2px 0 var(--mc-xp), 5px 5px 0 var(--mc-drop);
   }
 }
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-ui-motion="off"])[data-ui-generating] [data-pane="conversation"][data-pane-active] [data-pane="composer"] {
-    animation: mc-enchant-pulse 2s ease-in-out infinite;
+    animation: mc-pixel-pulse 1.6s steps(2, end) infinite;
   }
 
   :root:not([data-ui-motion="off"])[data-ui-ai-phase="settled-ok"] [data-pane="topbar"] {
-    box-shadow: inset 0 -3px 0 var(--success);
+    box-shadow: inset 0 -4px 0 var(--mc-xp);
   }
 
   :root:not([data-ui-motion="off"])[data-ui-bg-activity="attention"] [data-pane="sidebar"] {
-    box-shadow: inset 3px 0 0 var(--warning);
+    box-shadow: inset 4px 0 0 var(--mc-gold);
   }
 }

@@ -1,29 +1,21 @@
-# 方块世界 · Minecraft Craft
+# 我的世界 · Minecraft Pixel Craft
 
-一套以 **我的世界（Minecraft）体素光影 × 物品栏立体斜角（Bevel）× 昼夜双生态** 为灵感的 PiDesktop 双模式主题，同时完整展示第一、二阶段新增的主题扩展契约能力：
+一套原汁原味的 **16-bit 像素艺术 × Minecraft 原版 GUI 方块浮雕 × 昼夜双生态** 主题，全面展示第一、二阶段新增主题自定义能力：
 
-- **暗色模式 · 深板岩星夜（Midnight Deepslate）**：黑曜石与深板岩底色 × 附魔钻石青 × 火把琥珀金 × 紫水晶，右侧 2K BSL 风格星夜石砖小屋与方形明月壁纸；
-- **亮色模式 · 阳光平原（Daylight Overworld）**：晴空云白石板底色 × 草方块翡翠绿 × 橡木暖棕 × 溪水蓝，右侧 2K Complementary 风格阳光草地小屋壁纸。
+- **纯血像素 GUI**：全界面 `0px` 锋利直角、`--panel-blur: 0px` 零模糊哑光、2px 纯黑像素外框 + 经典双层像素浮雕（Bevel）+ 像素石砖平铺微纹理（`image-rendering: pixelated`）+ 顶栏经验条（XP Bar）分段像素刻度 + 主菜单石头按钮下沉按压手感；
+- **Nano Banana 像素精灵资产**：
+  - `--preview-empty-art`：右侧预览面板空态展示像素合成台 + 钻石镐 + 附魔书 + 经验球（透明 PNG）；
+  - `--landing-art`：着陆页展示像素浮空草方块小岛（含橡木树、火把、宝箱、虞美人与底层钻石矿）；
+  - `--brand-mark-image`：真 32×32 点阵等距草方块（亮色）与深板岩钻石矿（暗色）替换左上角品牌图标；
+- **16-bit 像素画昼夜双壁纸（2720×1536）**：
+  - 暗色（深板岩像素星夜）：午夜像素星空 + 悬崖像素原石橡木小屋、像素火把、灵魂灯笼、钻石矿、苦力怕与方形明月；
+  - 亮色（晴空草方块平原）：像素蓝天白云 + 草方块山丘、像素橡树、虞美人花、溪水与方形太阳；
+- **右侧预览面板、任务流抽屉与终端深度定制**：
+  - 创造模式背包风格标签卡耳（`data-part="preview-tab"` + `data-preview-kind` 矿物色块：绿宝石 / 金锭 / 紫水晶 / 青金石）与基岩导轨分割条；
+  - Personal 任务流抽屉化身原版进度/成就面板（`data-card-kind` / `data-card-state`）；
+  - 嵌入式终端内置 Minecraft `§0`–`§f` 经典 16 色指令台配色（暗色黑曜石终端 / 亮色成书与羽毛笔暖纸终端）；
+  - 命令面板（`/` 指令框）、图片灯箱、分屏头与浮层全套 0px 硬像素统一。
 
-## 本主题用到的一、二阶段新特性
+## 导入方式
 
-1. **右侧预览面板精雕**：
-   - 使用 `data-preview-zone`（`tabs` / `actions` / `body` / `empty` / `browser-bar` / `review-tray`）与 `data-part="preview-tab"` + `data-tab-active` 打造物品栏卡耳标签；
-   - 按 `data-preview-kind` 为 Markdown（绿宝石）、Diff（火把金）、终端/SSH（紫水晶命令块）、浏览器（溪水蓝）自动点亮不同矿物宝石顶条；
-   - 使用 `data-part="preview-divider"` / `split-divider` 定制石砖分割导轨。
-2. **Personal 模式右侧任务流抽屉**：
-   - 使用 `--panel-bg-drawer` 独立分面底色与 `--layout-drawer-width: 344px`；
-   - 使用 `data-card-kind` / `data-card-state` 打造村民任务板风格，按需处理（火把黄）、运行中（钻石青）、已完成（绿宝石）、失败（红石红）区分左竖轨。
-3. **嵌入式终端专属配色与 MC 矿物 ANSI 16 色板**：
-   - 暗色是黑曜石命令方块终端，亮色是成书与羽毛笔暖砂岩终端（`--terminal-bg` 独立于代码块 `--code-surface`），搭配完整 16 色 `--terminal-ansi-*` 与独立 `--terminal-cursor`。
-4. **局部资产槽位（零定位魔术）**：
-   - `--brand-mark-image`：亮色替换为 3D 体素草方块，暗色替换为发光深板岩钻石矿；
-   - `--preview-empty-art`：右侧空态直接渲染等距立体合成台插画；
-   - `--landing-art`：着陆页渲染体素浮岛场景。
-5. **高频弹层与 Diff 质感**：
-   - 命令面板 `[data-pane="command-palette"]`（`/` 指令栏质感）、图片灯箱 `[data-pane="image-lightbox"]`、分屏头 `[data-part="split-pane-header"]`、划词浮层 `[data-surface="popover"]` 全统一像素斜角立体框；
-   - 独立定制 `--diff-add-bg` / `--diff-remove-bg` / `--diff-hunk-bg` / `--diff-gutter-bg` 与 `--motion-*` / `--hover-lift`。
-
-## 使用方式
-
-打开 **设置 → 外观 → 主题商店 → 导入主题目录**，选择 `themes/minecraft-craft` 即可一键导入并切换明暗双模式体验。
+在客户端中打开 **设置 → 外观 → 主题商店 → 导入主题目录**，选择 `themes/minecraft-craft` 即可一键应用。
