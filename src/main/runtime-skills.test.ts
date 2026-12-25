@@ -58,6 +58,7 @@ describe("bundled skill assets (repo contract)", () => {
     for (const asset of [
       "scripts/check_theme.py",
       "scripts/preview_theme.py",
+      "scripts/prepare_theme_assets.py",
       "references/variables.md",
       "references/recipes.md",
       "references/style-archetypes.md",

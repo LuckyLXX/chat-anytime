@@ -2,7 +2,7 @@
 
 换配色只是换肤的起点；真正让人「一眼认出、爱不释手」的个性化主题，需要把**材质模糊度、框子轮廓、按钮手感、头像框、浮层菜单、壁纸构图**作为一整套视觉语言统一设计。
 
-本手册提供 6 套可直接套用或混搭的**完整造型原型**，全部基于 CA 公开契约钩子（`data-pane` / `data-role` / `data-part` / `data-surface` / `data-control` / `--panel-blur` / `--radius-*`），零裸类名、跨版本安全。
+本手册提供 7 套可直接套用或混搭的**完整造型原型**，全部基于 CA 公开契约钩子（`data-pane` / `data-role` / `data-part` / `data-surface` / `data-control` / `--panel-blur` / `--radius-*` / `--message-overflow`），零裸类名、跨版本安全。
 
 ---
 
@@ -13,6 +13,10 @@
 | 整窗材质（清玻璃 / 重磨砂 / 哑光纸面） | `--panel-blur`、`--panel-blur-strong`、`--panel-saturate` | 一行决定玻璃虚化程度；设 `0px` 即哑光纸面/像素风 |
 | 消息框子（助手 / 用户 / 扩展） | `[data-role="assistant"] [data-part="bubble"]`、`[data-role="user"] [data-part="bubble"]` | 支持 `::before`/`::after` 角花与独立 `--radius-bubble-*` |
 | 头像框（圆形徽章 / 相框 / 光环） | `[data-role="assistant"] [data-part="avatar"]`、`[data-role="user"] [data-part="avatar"]` | 独立改圆角、双边线、阴影与装饰边框 |
+| 交付产物卡与会话来源横幅 | `[data-part="reply-files"]`、`[data-part="session-banner"]` | 让回复内产物面板、自动化/分支横幅与气泡画框质感统一 |
+| 右侧预览空态展示舞台 + 独立卡片壳 | `[data-pane="preview"][data-preview-kind="empty"]`、`--preview-empty-art`、`[data-part="preview-empty-card"]` | 右侧透出大壁纸 + 坐姿角色/主视觉 + 独立画框卡片承载 4 入口 |
+| 主屏导航坞、Tab、分支与图标替换 | `[data-part="sidebar-dock"]`、`[data-part="sidebar-tabs"]`、`[data-part="mode-switch"]`、`[data-part="git-branch"]`、`[data-control="..."]` | 零裸类名整套替换为像素/插画/拟物图标包 |
+| 气泡外扩画框防裁切 | `--message-overflow: visible` | 允许草皮藤蔓、四角灯笼、探出铭牌自然越出 `.message` 边界 |
 | 代码块与思维链盒子 | `[data-part="code-block"]`、`[data-part="timeline"]` | 保持沉浸阅读时代码依然清晰成块 |
 | 右键菜单 / 下拉浮层 / Toast | `[data-surface="context-menu"]`、`[data-surface="popover"]`、`[data-surface="toast"]` | 消除浮层「跳戏感」，让整窗风格闭环 |
 | 输入卡异形外壳（不裁切下拉菜单） | `[data-pane="composer"]::before`（本体保持 `overflow: visible`） | 切角 / 邮票边 / 发光框同时保留斜杠与模型下拉 |
@@ -20,7 +24,7 @@
 
 ---
 
-## 二、6 套个性化造型原型
+## 二、7 套个性化造型原型
 
 ### 1. 二次元沉浸琉璃（Anime Immersive Glass）
 
@@ -191,6 +195,21 @@
 适合：西洋古堡、中式青花、魔法学院、巴洛克华丽风。
 
 - 利用 `[data-part="bubble"]` 自带 `position: relative` 的特性，直接用 `::before` / `::after` 挂**纯 CSS 轻量内联 SVG（非 base64）**角花或星芒，零额外切图且自动跟随尺寸！
+
+### 7. 重切图拟物 / 游戏 HUD 全覆写（Skeuomorphic Illustrated / Game HUD Skin）
+
+适合：像素沙盒（如 Minecraft）、JRPG 羊皮纸酒馆、蒸汽朋克控制台、二次元全套插画皮肤——**整窗像游戏主界面而非普通办公软件**。
+
+- **核心构图公式（五层一体）**：
+  1. **全屏场景壁纸**：高分风景画（像素风用 `prepare_theme_assets.py upscale --pixel` 整数倍放大；插画风用 LANCZOS + 轻 USM），右侧留出城堡/角色/建筑作为展示窗口。
+  2. **透明右预览展示舞台**：`[data-pane="preview"][data-preview-kind="empty"]` 清透去底，用 `--preview-empty-art` 放坐姿角色/主道具，用 `[data-part="preview-empty-card"]` 独立包住标题与 4 枚入口按钮做成木盒/草皮台/金属匣；打开真实预览标签后自动切回高可读内容板。
+  3. **九宫格异形画框**：用 `prepare_theme_assets.py cutout --interior-hole` + `slice9` 给 `[data-role="assistant"] [data-part="bubble"]` 与 `[data-pane="composer"]::before` 打造立体实体画框（如草皮藤蔓+羊皮纸、圆石/黄铜边框），并开启 `--message-overflow: visible` 防止角灯/徽章被裁切。
+  4. **贴边宠物与 HUD 覆层**：`[data-control="new-session"]::after` 在侧栏按钮顶边放趴边宠物；`--pi-overlay-hud-*` 在视口角落挂血条/热键栏/罗盘等非交互氛围 HUD（可联动 `[data-ui-ai-phase]` 切换状态贴图）。
+  5. **成套自定义像素/插画图标**：用 `prepare_theme_assets.py slice-grid` 切出同画风小图标，统一替换 `today-open`、`sidebar-tab-*`、`sidebar-dock` 五格、`new-session`、`settings`、`workspace-open`、`git-branch`、`mode-engineering/personal` 与 `preview-add-*` 四格的原版 `<svg>`（详见 `references/recipes.md`）。
+
+- **已知平台边界（创作前先避开，不白费工）**：
+  - Windows 右上角 `- □ ×` 走系统原生 `titleBarOverlay`，仅同步底色与符号色，不能用 CSS 改成像素方块按钮；
+  - `--pi-overlay-*` 为 `pointer-events: none` 纯装饰层，游戏热键栏/血条等元素仅作视觉氛围，不可点击。
 
 ---
 

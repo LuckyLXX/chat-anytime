@@ -1309,7 +1309,7 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
   }, [workspace]);
 
   return (
-    <details className="reply-files-panel" open>
+    <details className="reply-files-panel" data-part="reply-files" open>
       <summary>
         <span><PackageOpen size={14} /><strong>交付产物</strong><em>{files.length}</em></span>
         <ChevronDown size={14} className="reply-files-chevron" aria-hidden="true" />
@@ -4047,7 +4047,7 @@ export const ConversationPane = memo(function ConversationPane({
         </header>
       )}
       {automationOrigin && !hideAutomationOriginBanner && (
-        <div className="automation-origin-banner" role="region" aria-label="自动化任务来源">
+        <div className="automation-origin-banner" data-part="session-banner" role="region" aria-label="自动化任务来源">
           <span className="automation-origin-badge"><Zap size={13} /></span>
           <div className="automation-origin-copy">
             <strong title={automationOrigin.taskName}>{automationOrigin.taskName}</strong>
@@ -4116,7 +4116,7 @@ export const ConversationPane = memo(function ConversationPane({
         </div>
       )}
       {!compact && forkOrigin && !automationOrigin && (
-        <div className="fork-origin-banner" role="region" aria-label="分支来源">
+        <div className="fork-origin-banner" data-part="session-banner" role="region" aria-label="分支来源">
           <span className="fork-origin-copy">
             <GitBranch size={12} aria-hidden="true" />
             <span className="fork-origin-label">分支自</span>

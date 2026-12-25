@@ -12,10 +12,11 @@ export interface WorkspaceModeSwitchProps {
  */
 export function WorkspaceModeSwitch({ personalMode, onChange }: WorkspaceModeSwitchProps): ReactNode {
   return (
-    <div className="topbar-mode-switch" role="group" aria-label="切换工作模式">
+    <div className="topbar-mode-switch" data-part="mode-switch" role="group" aria-label="切换工作模式">
       <button
         type="button"
         className={`topbar-mode-segment${!personalMode ? " active" : ""}`}
+        data-control="mode-engineering"
         aria-pressed={!personalMode}
         title="工程工作台模式：多工作区、多助手与完整研发工具"
         onClick={() => { if (personalMode) onChange(false); }}
@@ -26,6 +27,7 @@ export function WorkspaceModeSwitch({ personalMode, onChange }: WorkspaceModeSwi
       <button
         type="button"
         className={`topbar-mode-segment${personalMode ? " active" : ""}`}
+        data-control="mode-personal"
         aria-pressed={personalMode}
         title="Personal 总控模式：单一入口统筹各工作区与后台任务"
         onClick={() => { if (!personalMode) onChange(true); }}

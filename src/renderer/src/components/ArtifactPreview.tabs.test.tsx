@@ -229,8 +229,9 @@ describe("预览标签标准操作：中键与标签操作按钮", () => {
     const emptyPane = container.querySelector<HTMLElement>('[data-pane="preview"]');
     expect(emptyPane?.getAttribute("data-preview-kind")).toBe("empty");
     expect(container.querySelector('[data-preview-zone="empty"]')).not.toBeNull();
+    expect(container.querySelector('[data-preview-zone="empty"] [data-part="preview-empty-card"]')).not.toBeNull();
     for (const control of ["preview-add-browser", "preview-add-file", "preview-add-terminal", "preview-add-ssh"]) {
-      expect(container.querySelector(`[data-control="${control}"]`)).not.toBeNull();
+      expect(container.querySelector(`[data-part="preview-empty-card"] [data-control="${control}"]`)).not.toBeNull();
     }
 
     const mixedTabs: PreviewTab[] = [

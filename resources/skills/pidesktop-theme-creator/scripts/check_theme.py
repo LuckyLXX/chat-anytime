@@ -66,6 +66,10 @@ URL_RE = re.compile(r"url\(\s*(['\"]?)([^'\")]+)\1\s*\)", re.IGNORECASE)
 STRUCTURAL_TYPE_RE = re.compile(r"theme\s+type\s*[:=]\s*structural", re.IGNORECASE)
 LAYER_NAME_RE = re.compile(r"^--pi-(?:layer|overlay|video)-([a-z0-9][a-z0-9-]*)$")
 VIDEO_ASSET_EXTS = {".webm", ".mp4", ".m4v", ".ogv"}
+MAX_CSS_BYTES = 512 * 1024
+MAX_ASSET_FILE_BYTES = 8 * 1024 * 1024
+MAX_VIDEO_FILE_BYTES = 32 * 1024 * 1024
+MAX_SCOPE_ASSET_BYTES = 64 * 1024 * 1024
 
 # Stable theme-hook contract mirrored from the PiDesktop renderer (see the
 # repository's AGENTS.md theme bullet and docs/theme-guide.md).
@@ -96,7 +100,7 @@ KNOWN_PANES = frozenset({
 })
 KNOWN_ROLES = frozenset({"user", "assistant", "extension"})
 KNOWN_CONTROLS = frozenset({
-    "new-session", "settings", "workspace-open", "preview-toggle", "preview-add-browser", "preview-add-file", "preview-add-terminal", "preview-add-ssh", "task-panel-toggle", "memory-toggle",
+    "new-session", "today-open", "calendar-open", "sidebar-tab-agents", "sidebar-tab-topics", "mode-engineering", "mode-personal", "settings", "workspace-open", "preview-toggle", "preview-add-browser", "preview-add-file", "preview-add-terminal", "preview-add-ssh", "task-panel-toggle", "memory-toggle",
     "memory-layer-filter", "memory-center-open", "memory-center-open-nav", "memory-center-close",
     "memory-center-refresh", "memory-center-save", "memory-center-archive", "memory-center-delete",
     "context-center-open", "context-center-open-nav", "context-center-close", "context-center-refresh",
@@ -164,8 +168,9 @@ KNOWN_PREVIEW_KINDS = frozenset({
 KNOWN_CARD_KINDS = frozenset({"approval", "question", "proposal", "task", "run"})
 KNOWN_CARD_STATES = frozenset({"running", "queued", "attention", "review", "completed", "error", "aborted"})
 KNOWN_PARTS = frozenset({
-    "bubble", "avatar", "actions", "timeline", "code-block",
-    "preview-tab", "preview-divider", "split-divider", "split-pane-header", "brand-mark",
+    "bubble", "avatar", "actions", "timeline", "code-block", "reply-files", "session-banner",
+    "preview-tab", "preview-divider", "preview-empty-card", "split-divider", "split-pane-header",
+    "brand-mark", "sidebar-tabs", "sidebar-search", "sidebar-dock", "mode-switch", "git-branch",
 })
 KNOWN_SURFACES = frozenset({"context-menu", "toast", "popover"})
 
@@ -633,6 +638,33 @@ def check_pitfalls(css: str) -> list[str]:
             "动画卫生：检测到 @keyframes 但未适配 [data-ui-motion=\"off\"]；"
             "应用的「界面动效」关闭开关只停内置类名动画，主题动画建议加上 :not([data-ui-motion=\"off\"])"
         )
+    # 重切图气泡画框/外挂角饰溢出提醒：.message 默认 overflow: var(--message-overflow, hidden)
+    has_bubble_overhang = False
+    for match in RULE_RE.finditer(stripped):
+        sel = match.group(1)
+        decls = match.group(2)
+        if '[data-part="bubble"]' not in sel:
+            continue
+        if re.search(r"border-image-outset\s*:", decls, re.IGNORECASE):
+            has_bubble_overhang = True
+            break
+        if "::" in sel:
+            if re.search(r"(?:^|;)\s*inset\s*:\s*-\d+", decls, re.IGNORECASE):
+                has_bubble_overhang = True
+                break
+            for edge_match in re.finditer(r"(?:^|;)\s*(?:top|right|bottom|left)\s*:\s*-(\d+(?:\.\d+)?)px", decls, re.IGNORECASE):
+                if float(edge_match.group(1)) >= 14.0:
+                    has_bubble_overhang = True
+                    break
+            if has_bubble_overhang:
+                break
+    if has_bubble_overhang and "--message-overflow" not in stripped and not re.search(
+        r"\[data-role=[^\]]+\][^{]*\{[^}]*overflow\s*:\s*visible", stripped, re.IGNORECASE | re.DOTALL
+    ):
+        warnings.append(
+            "气泡外扩装饰提醒：检测到 [data-part=\"bubble\"] 使用外扩画框或大负偏移伪元素，但未声明 --message-overflow: visible；"
+            "默认 .message 为 overflow: hidden，外挂灯笼/藤蔓/铭牌可能被裁切"
+        )
     return warnings
 
 
@@ -726,14 +758,36 @@ def check_border_image(css: str, css_path: Path, allow_missing: bool) -> list[st
 
 def check_assets(css: str, css_path: Path, allow_missing: bool) -> list[str]:
     errors: list[str] = []
+    css_bytes = len(css.encode("utf-8"))
+    if css_bytes > MAX_CSS_BYTES:
+        errors.append(f"主题 CSS 超过 {MAX_CSS_BYTES // 1024} KB 上限（当前 {css_bytes // 1024} KB）")
+    seen_files: dict[Path, str] = {}
     for match in URL_RE.finditer(strip_comments(css)):
         reference = match.group(2).strip()
         if not reference or reference.lower() in ("none",) or re.match(r"(?:data:|https?:|file:|blob:|#|var\()", reference, re.IGNORECASE):
             continue
         if "base64" in reference.lower():
             errors.append("壁纸/图片 URL 内嵌了 base64 数据；请在 CSS 中保留相对路径并单独导入图片文件")
-        elif not allow_missing and not (css_path.parent / reference).is_file():
-            errors.append(f"相对路径资产不存在：{reference}")
+            continue
+        asset_path = css_path.parent / reference
+        if not asset_path.is_file():
+            if not allow_missing:
+                errors.append(f"相对路径资产不存在：{reference}")
+            continue
+        seen_files.setdefault(asset_path.resolve(), reference)
+    total_bytes = 0
+    for resolved_path, reference in seen_files.items():
+        size = resolved_path.stat().st_size
+        cap = MAX_VIDEO_FILE_BYTES if resolved_path.suffix.lower() in VIDEO_ASSET_EXTS else MAX_ASSET_FILE_BYTES
+        if size > cap:
+            errors.append(
+                f"资产 {reference} 超过单文件 {cap // (1024 * 1024)} MB 上限（当前 {size / (1024 * 1024):.2f} MB）"
+            )
+        total_bytes += size
+    if total_bytes > MAX_SCOPE_ASSET_BYTES:
+        errors.append(
+            f"主题资产合计超过 {MAX_SCOPE_ASSET_BYTES // (1024 * 1024)} MB 上限（当前 {total_bytes / (1024 * 1024):.2f} MB）"
+        )
     return errors
 
 

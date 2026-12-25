@@ -211,27 +211,54 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
       </div>
       <span style="font-size:11px; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent-text); border:1px solid var(--accent-border);">{theme_name}</span>
     </div>
-    <div style="padding: 4px 12px 12px;">
-      <button class="new-session-button" data-control="new-session" type="button" style="width:100%; height:36px; background:var(--accent-soft); color:var(--accent-text); font-weight:600;">+ 新建对话</button>
+    <div style="padding: 4px 12px 6px; display:flex; flex-direction:column; gap:8px;">
+      <button type="button" class="sidebar-today-entry" data-control="today-open" aria-label="今日驾驶舱">
+        <svg class="sidebar-today-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <span class="sidebar-today-label">今日驾驶舱</span>
+        <em class="sidebar-today-badge">2</em>
+      </button>
+      <div class="sidebar-tabs" data-part="sidebar-tabs" role="tablist" aria-label="侧栏视图">
+        <button type="button" role="tab" data-control="sidebar-tab-agents" aria-selected="false"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2"/></svg>助手<span>7</span></button>
+        <button type="button" role="tab" data-control="sidebar-tab-topics" aria-selected="true" class="active"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>工作区<span>8</span></button>
+      </div>
+      <label class="sidebar-search" data-part="sidebar-search">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input value="" readonly placeholder="搜索工作区或话题" aria-label="搜索工作区或话题" />
+      </label>
     </div>
     <div class="session-list" style="padding: 4px 10px; display:flex; flex-direction:column; gap:5px; flex:1;">
-      <div data-row-kind="workspace" data-row-expanded style="padding:6px 8px; font-size:11px; font-weight:600; color:var(--text-muted);">CA</div>
+      <div class="session-workspace-heading" data-row-kind="workspace" data-row-active data-row-expanded style="padding:6px 8px; font-size:11px; font-weight:600; color:var(--text-muted); display:flex; align-items:center; gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><span>PiDesktop</span></div>
       <button class="mock-session-item" data-row-kind="session" data-row-active type="button">主题视觉验收 · 样本对话</button>
       <button class="mock-session-item" data-row-kind="session" type="button">渲染管线与流式分块优化</button>
       <button class="mock-session-item" data-row-kind="session" type="button" style="color:var(--text-muted);">自动化任务与定时巡检</button>
     </div>
+    <div style="padding: 4px 12px 8px; display:flex; flex-direction:column; gap:8px;">
+      <button class="new-session-button" data-control="new-session" type="button"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>新建话题</button>
+      <div class="sidebar-nav-dock" data-part="sidebar-dock" role="toolbar" aria-label="快捷入口">
+        <button class="sidebar-nav-dock-item" data-control="automation-open" type="button" title="任务工作台"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg></button>
+        <button class="sidebar-nav-dock-item" data-control="calendar-open" type="button" title="日历与待办"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></button>
+        <button class="sidebar-nav-dock-item" data-control="memory-center-open-nav" type="button" title="记忆中心"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/></svg></button>
+        <button class="sidebar-nav-dock-item" data-control="context-center-open-nav" type="button" title="上下文中心"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 2 10 5-10 5L2 7l10-5Z"/><path d="m2 17 10 5 10-5"/></svg></button>
+        <button class="sidebar-nav-dock-item" data-control="ssh-open" type="button" title="SSH 远程终端"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/></svg></button>
+      </div>
+    </div>
     <div class="sidebar-footer" style="padding:10px 12px; border-top:1px solid var(--border); display:flex; gap:8px;">
-      <button data-control="settings" type="button" style="flex:1; height:32px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-muted); font-size:12px;">外观与设置</button>
+      <button data-control="settings" type="button" style="flex:1; height:32px; border:1px solid var(--border); border-radius:8px; background:transparent; color:var(--text-muted); font-size:12px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/></svg>外观与设置</button>
     </div>
   </aside>
 
   <div class="workspace-main" data-pane="workspace">
     <header class="topbar" data-pane="topbar" style="display:flex; align-items:center; justify-content:space-between; padding:0 22px; height:48px;">
-      <div style="display:flex; align-items:center; gap:10px;">
-        <span style="font-size:14px; font-weight:650; color:var(--text);">{theme_name}</span>
+      <div class="topbar-left" style="display:flex; align-items:center; gap:10px;">
+        <button type="button" class="workspace-title-trigger" data-control="workspace-open" style="height:30px; padding:0 9px; display:inline-flex; align-items:center; gap:6px;"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg><strong style="font-size:13px;">{theme_name}</strong></button>
+        <span class="git-branch-badge" data-part="git-branch"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/></svg><span>main</span></span>
         <span id="mode-badge" style="font-size:11px; color:var(--text-muted);">dark</span>
       </div>
-      <div style="display:flex; gap:8px; align-items:center;">
+      <div class="runtime-controls" style="display:flex; gap:8px; align-items:center;">
+        <div class="topbar-mode-switch" data-part="mode-switch" role="group" aria-label="切换工作模式">
+          <button type="button" class="topbar-mode-segment active" data-control="mode-engineering" aria-pressed="true"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg><span>工程</span></button>
+          <button type="button" class="topbar-mode-segment" data-control="mode-personal" aria-pressed="false"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><circle cx="12" cy="5" r="2"/><path d="M12 7v4"/></svg><span>总控</span></button>
+        </div>
         <span style="font-size:11px; padding:3px 10px; border-radius:999px; background:var(--success-soft); color:var(--success); border:1px solid var(--success-border);">正常</span>
         <span style="font-size:11px; padding:3px 10px; border-radius:999px; background:var(--warning-soft); color:var(--warning);">提示</span>
         <span style="font-size:11px; padding:3px 10px; border-radius:999px; background:var(--danger-soft); color:var(--danger-text); border:1px solid var(--danger-border);">告警</span>
@@ -240,6 +267,16 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
 
     <div id="work-area-root" class="work-area" data-pane="work-area">
       <section class="conversation-pane" data-pane="conversation" data-pane-active style="--composer-space: 132px;">
+        <div class="automation-origin-banner" data-part="session-banner" role="region" aria-label="自动化任务来源">
+          <span class="automation-origin-badge">⚡</span>
+          <div class="automation-origin-copy">
+            <strong>记忆整理 · 每周巡检</strong>
+            <span class="automation-origin-status ok">成功 · 20m</span>
+          </div>
+          <div class="automation-origin-actions">
+            <button type="button" class="automation-origin-btn primary">工作台</button>
+          </div>
+        </div>
         <div class="timeline" data-pane="timeline" style="padding: 26px 44px 150px; display:flex; flex-direction:column; gap:18px; max-width:780px;">
           <article class="message message-user" data-role="user" style="display:flex; justify-content:flex-end;">
             <div class="message-body message-bubble" data-part="bubble">检查一下正文、气泡、引用、代码和浮层的整体配色与层次感。</div>
@@ -262,6 +299,12 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
 }}</code></pre>
                 </div>
               </div>
+              <details class="reply-files-panel" data-part="reply-files" open>
+                <summary><span><strong>交付产物</strong><em>1</em></span></summary>
+                <div class="reply-files-grid" data-single="true">
+                  <div class="reply-file-row reply-file-card" style="padding:8px 10px; font-size:12px;">docs/theme-guide.md</div>
+                </div>
+              </details>
               <div class="message-actions" data-part="actions" style="margin-top:8px;">
                 <button type="button" data-control="copy" style="width:auto; font-size:11px; padding:2px 8px; white-space:nowrap;">复制</button>
                 <button type="button" data-control="regenerate" style="width:auto; font-size:11px; padding:2px 8px; white-space:nowrap;">重试</button>
@@ -316,13 +359,15 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
           </div>
         </div>
         <div id="preview-body-empty" class="preview-empty-state mock-preview-hidden" data-preview-zone="empty">
-          <strong>预览面板</strong>
-          <em>点击以下项可打开对应的预览标签</em>
-          <div class="preview-empty-state-list">
-            <button type="button" class="preview-empty-state-item" data-control="preview-add-browser"><span class="preview-empty-state-item-icon">🌐</span><span class="preview-empty-state-item-name">浏览器</span></button>
-            <button type="button" class="preview-empty-state-item" data-control="preview-add-file"><span class="preview-empty-state-item-icon">📄</span><span className="preview-empty-state-item-name">文件</span></button>
-            <button type="button" class="preview-empty-state-item" data-control="preview-add-terminal"><span class="preview-empty-state-item-icon">⌘</span><span class="preview-empty-state-item-name">终端</span></button>
-            <button type="button" class="preview-empty-state-item" data-control="preview-add-ssh"><span class="preview-empty-state-item-icon">🖥</span><span class="preview-empty-state-item-name">SSH</span></button>
+          <div class="preview-empty-card" data-part="preview-empty-card">
+            <strong>预览面板</strong>
+            <em>点击以下项可打开对应的预览标签</em>
+            <div class="preview-empty-state-list">
+              <button type="button" class="preview-empty-state-item" data-control="preview-add-browser"><span class="preview-empty-state-item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/></svg></span><span class="preview-empty-state-item-name">浏览器</span></button>
+              <button type="button" class="preview-empty-state-item" data-control="preview-add-file"><span class="preview-empty-state-item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg></span><span class="preview-empty-state-item-name">文件</span></button>
+              <button type="button" class="preview-empty-state-item" data-control="preview-add-terminal"><span class="preview-empty-state-item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg></span><span class="preview-empty-state-item-name">终端</span></button>
+              <button type="button" class="preview-empty-state-item" data-control="preview-add-ssh"><span class="preview-empty-state-item-icon"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="2"/><rect x="2" y="14" width="20" height="6" rx="2"/></svg></span><span class="preview-empty-state-item-name">SSH</span></button>
+            </div>
           </div>
         </div>
         <div id="review-tray-sample" class="review-tray" data-preview-zone="review-tray" style="padding:8px 12px; border-top:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; font-size:12px;">

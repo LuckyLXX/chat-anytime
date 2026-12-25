@@ -25,11 +25,19 @@ const EXPECTED_PARTS = [
   "actions",
   "timeline",
   "code-block",
+  "reply-files",
+  "session-banner",
   "preview-tab",
   "preview-divider",
+  "preview-empty-card",
   "split-divider",
   "split-pane-header",
-  "brand-mark"
+  "brand-mark",
+  "sidebar-tabs",
+  "sidebar-search",
+  "sidebar-dock",
+  "mode-switch",
+  "git-branch"
 ] as const;
 const EXPECTED_SURFACES = ["context-menu", "toast", "popover"] as const;
 const EXPECTED_TOKENS = [
@@ -47,6 +55,7 @@ const EXPECTED_TOKENS = [
   "--motion-fast",
   "--motion-normal",
   "--hover-lift",
+  "--message-overflow",
   "--diff-add-bg",
   "--diff-remove-bg",
   "--diff-hunk-bg",
@@ -75,6 +84,7 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
   const imageLightbox = read("../renderer/src/components/ImageLightbox.tsx");
   const previewSelection = read("../renderer/src/components/PreviewSelectionPopover.tsx");
   const brandMark = read("../renderer/src/components/BrandMark.tsx");
+  const modeSwitch = read("../renderer/src/components/WorkspaceModeSwitch.tsx");
   const modelMenu = read("../renderer/src/components/ModelMenu.tsx");
   const app = read("../renderer/src/App.tsx");
   const styles = read("../renderer/src/styles.css");
@@ -85,11 +95,17 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
     expect(conversationPane).toContain('part="avatar"');
     expect(conversationPane).toContain('data-part="actions"');
     expect(conversationPane).toContain('data-part="timeline"');
+    expect(conversationPane).toContain('data-part="reply-files"');
+    expect(conversationPane).toContain('data-part="session-banner"');
     expect(conversationPane).toContain('data-part="split-pane-header"');
     expect(agentAvatar).toContain("data-part={part}");
     expect(brandMark).toContain('data-part="brand-mark"');
+    expect(modeSwitch).toContain('data-part="mode-switch"');
+    expect(modeSwitch).toContain('data-control="mode-engineering"');
+    expect(modeSwitch).toContain('data-control="mode-personal"');
     expect(richContent).toContain('data-part="code-block"');
     expect(artifactPreview).toContain('data-part="preview-tab"');
+    expect(artifactPreview).toContain('data-part="preview-empty-card"');
     expect(artifactPreview).toContain('data-preview-zone="tabs"');
     expect(artifactPreview).toContain('data-preview-zone="actions"');
     expect(artifactPreview).toContain('data-preview-zone="body"');
@@ -97,6 +113,14 @@ describe("主题部件与浮层钩子：组件源码与样式基底", () => {
     expect(browserPreview).toContain('data-preview-zone="browser-bar"');
     expect(reviewTray).toContain('data-preview-zone="review-tray"');
     expect(app).toContain('data-part="preview-divider"');
+    expect(app).toContain('data-part="sidebar-tabs"');
+    expect(app).toContain('data-part="sidebar-search"');
+    expect(app).toContain('data-part="sidebar-dock"');
+    expect(app).toContain('data-part="git-branch"');
+    expect(app).toContain('data-control="today-open"');
+    expect(app).toContain('data-control="calendar-open"');
+    expect(app).toContain('data-control="sidebar-tab-agents"');
+    expect(app).toContain('data-control="sidebar-tab-topics"');
     expect(splitLayout).toContain('data-part="split-divider"');
     expect(personalDrawer).toContain('data-card-kind="approval"');
     expect(personalDrawer).toContain('data-card-kind="run"');
@@ -155,6 +179,7 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
   const hasPython = !probe.error && probe.status === 0;
   const checkScript = join(__dirname, "../../resources/skills/pidesktop-theme-creator/scripts/check_theme.py");
   const previewScript = join(__dirname, "../../resources/skills/pidesktop-theme-creator/scripts/preview_theme.py");
+  const assetScript = join(__dirname, "../../resources/skills/pidesktop-theme-creator/scripts/prepare_theme_assets.py");
 
   const baseHead = [
     "/* Theme Name: parts-and-surfaces probe */",
@@ -187,6 +212,8 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
         'html[data-ui-personal-drawer-open] [data-pane="personal-drawer"] [data-card-kind="task"][data-card-state="running"] { border-color: var(--accent); }',
         '[data-pane="command-palette"], [data-pane="image-lightbox"] { border-color: var(--border-strong); }',
         '[data-part="split-pane-header"], [data-part="brand-mark"] { border-radius: 6px; }',
+        '[data-part="preview-empty-card"], [data-part="sidebar-dock"], [data-part="sidebar-tabs"], [data-part="sidebar-search"], [data-part="mode-switch"], [data-part="git-branch"], [data-part="session-banner"], [data-part="reply-files"] { border-radius: 0; }',
+        '[data-control="today-open"], [data-control="calendar-open"], [data-control="sidebar-tab-agents"], [data-control="sidebar-tab-topics"], [data-control="mode-engineering"], [data-control="mode-personal"] { cursor: pointer; }',
         '[data-surface="context-menu"], [data-surface="popover"], [data-surface="toast"] { backdrop-filter: blur(var(--panel-blur, 16px)); }',
         ""
       ].join("\n"), "utf8");
@@ -223,12 +250,14 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
       writeFileSync(clipCss, [
         ...baseHead,
         '[data-pane="composer"] { clip-path: polygon(10px 0, 100% 0, 100% 100%, 0 100%); }',
+        '[data-role="assistant"] [data-part="bubble"]::after { content: ""; position: absolute; top: -18px; right: 12px; width: 32px; height: 32px; }',
         ""
       ].join("\n"), "utf8");
       const clipRes = runPython(checkScript, [clipCss]);
       expect(clipRes.status).toBe(0);
       expect(clipRes.stdout).toContain("[警告]");
       expect(clipRes.stdout).toContain("clip-path");
+      expect(clipRes.stdout).toContain("--message-overflow: visible");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -248,6 +277,13 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
       expect(html).toContain('data-theme-layer="lantern"');
       expect(html).toContain('data-part="bubble"');
       expect(html).toContain('data-part="brand-mark"');
+      expect(html).toContain('data-part="preview-empty-card"');
+      expect(html).toContain('data-part="sidebar-dock"');
+      expect(html).toContain('data-part="mode-switch"');
+      expect(html).toContain('data-part="session-banner"');
+      expect(html).toContain('data-part="reply-files"');
+      expect(html).toContain('data-control="today-open"');
+      expect(html).toContain('data-control="calendar-open"');
       expect(html).toContain('data-preview-zone="tabs"');
       expect(html).toContain('data-pane="personal-drawer"');
       expect(html).toContain('data-pane="command-palette"');
@@ -255,6 +291,80 @@ describe("check_theme.py 与 preview_theme.py 行为校验", () => {
       expect(html).toContain("wallpaper-dark.webp");
     } finally {
       rmSync(outDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prepare_theme_assets.py 可完成去背挖空、九宫格测算、图标切表与镜像派生", () => {
+    if (!hasPython) return;
+    const dir = mkdtempSync(join(tmpdir(), "pidesktop-theme-assets-tool-"));
+    try {
+      // 单进程导入 prepare_theme_assets 并依次走 CLI main()，避免 Windows 上多次拉起 python 超过 1s 预算
+      const driver = [
+        "import io, json, sys, contextlib, importlib.util",
+        "try:",
+        "    from PIL import Image, ImageDraw",
+        "except ImportError:",
+        "    print('SKIP_NO_PILLOW')",
+        "    raise SystemExit(0)",
+        `d = r"${dir}"`,
+        `spec = importlib.util.spec_from_file_location('prep', r"${assetScript}")`,
+        "mod = importlib.util.module_from_spec(spec)",
+        "spec.loader.exec_module(mod)",
+        "frame = Image.new('RGB', (120, 100), (0, 255, 0))",
+        "draw = ImageDraw.Draw(frame)",
+        "draw.rectangle((10, 10, 109, 89), fill=(120, 72, 34))",
+        "draw.rectangle((30, 28, 89, 71), fill=(0, 255, 0))",
+        "frame.save(d + '/raw-frame.png')",
+        "sheet = Image.new('RGB', (128, 64), (128, 128, 128))",
+        "sd = ImageDraw.Draw(sheet)",
+        "sd.rectangle((14, 14, 50, 50), fill=(40, 160, 240))",
+        "sd.rectangle((78, 14, 114, 50), fill=(240, 180, 40))",
+        "sheet.save(d + '/icons-sheet.png')",
+        "corner = Image.new('RGBA', (32, 32), (0, 0, 0, 0))",
+        "ImageDraw.Draw(corner).rectangle((0, 0, 12, 12), fill=(255, 200, 80, 255))",
+        "corner.save(d + '/corner.png')",
+        "def run_cmd(argv):",
+        "    buf = io.StringIO()",
+        "    with contextlib.redirect_stdout(buf):",
+        "        rc = mod.main(argv)",
+        "    assert rc == 0, f'{argv} -> {rc}: {buf.getvalue()}'",
+        "    return buf.getvalue()",
+        "run_cmd(['cutout', d + '/raw-frame.png', d + '/frame.png', '--bg', 'auto', '--interior-hole', '--trim', '--pixel'])",
+        "s9 = json.loads(run_cmd(['slice9', d + '/frame.png', '--pixel', '--json']))",
+        "grid_out = run_cmd(['slice-grid', d + '/icons-sheet.png', '--cols', '2', '--rows', '1', '--out-dir', d + '/icons', '--names', 'browser,file', '--controls', 'preview-add-browser,preview-add-file', '--size', '32', '--pixel'])",
+        "run_cmd(['mirror', d + '/corner.png', '--out-dir', d + '/corners', '--dark'])",
+        "print(json.dumps({'slice9': s9, 'gridOut': grid_out}, ensure_ascii=False))"
+      ].join("\n");
+      const res = spawnSync("python", ["-c", driver], {
+        encoding: "utf8",
+        env: { ...process.env, PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }
+      });
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      if (res.stdout.trim() === "SKIP_NO_PILLOW") return;
+
+      const parsed = JSON.parse(res.stdout) as {
+        slice9: {
+          width: number; height: number;
+          slice: { top: number; right: number; bottom: number; left: number };
+          css: string;
+        };
+        gridOut: string;
+      };
+      expect(existsSync(join(dir, "frame.png"))).toBe(true);
+      expect(parsed.slice9.width).toBe(100);
+      expect(parsed.slice9.height).toBe(80);
+      expect(parsed.slice9.slice.left + parsed.slice9.slice.right).toBeLessThanOrEqual(parsed.slice9.width);
+      expect(parsed.slice9.slice.top + parsed.slice9.slice.bottom).toBeLessThanOrEqual(parsed.slice9.height);
+      expect(parsed.slice9.css).toContain("--message-overflow: visible");
+      expect(parsed.slice9.css).toContain("border-image-slice:");
+      expect(existsSync(join(dir, "icons", "browser.png"))).toBe(true);
+      expect(existsSync(join(dir, "icons", "file.png"))).toBe(true);
+      expect(parsed.gridOut).toContain('[data-control="preview-add-browser"]');
+      for (const name of ["corner-tl.png", "corner-tr.png", "corner-bl.png", "corner-br.png", "corner-tl-dark.png"]) {
+        expect(existsSync(join(dir, "corners", name)), `缺少 ${name}`).toBe(true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

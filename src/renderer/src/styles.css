@@ -146,6 +146,8 @@
   --motion-fast: 140ms;
   --motion-normal: 180ms;
   --hover-lift: -1px;
+  /* 消息外层裁剪模式（公开主题 API）：默认 hidden 防止宽内容撑破，重切图画框/外挂角饰主题可覆写为 visible */
+  --message-overflow: hidden;
   letter-spacing: 0;
 }
 
@@ -371,7 +373,7 @@ html[data-ui-blur="off"] *::after {
 .workspace-button small { color: var(--text-muted); font-size: 10px; text-transform: uppercase; }
 .workspace-button strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-action-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; margin-top: 9px; }
-.new-session-button { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; height: 36px; border: 0; border-radius: 6px; color: var(--on-accent); background: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
+.new-session-button { position: relative; display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; height: 36px; border: 0; border-radius: 6px; color: var(--on-accent); background: var(--accent); font-size: 12px; font-weight: 600; cursor: pointer; }
 .new-session-button:hover { background: var(--accent-hover); }
 .new-session-button:disabled { opacity: .45; cursor: default; }
 .automation-nav-button { display: flex; align-items: center; justify-content: center; gap: 7px; width: 100%; height: 32px; margin-top: 8px; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); background: var(--surface); font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -611,7 +613,7 @@ html[data-theme-effective="dark"] .file-type-video, html[data-theme-effective="d
 .work-area.with-preview-empty .content-preview-panel { width: max(320px, 30%); }
 .preview-panel-shell { position: relative; }
 .preview-panel-toggle { border: 1px solid var(--border); }
-.preview-empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 100%; padding: 28px 20px; background: var(--surface-muted); }
+.preview-empty-state { position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; width: 100%; min-height: 100%; padding: 28px 20px; background: var(--surface-muted); }
 .preview-empty-state::before { content: ""; display: block; width: var(--preview-empty-art-max-width, 220px); height: var(--preview-empty-art-max-height, 160px); max-width: 100%; background-image: var(--preview-empty-art, none); background-position: center; background-size: contain; background-repeat: no-repeat; pointer-events: none; }
 .empty-conversation.landing-empty::before { content: ""; display: block; width: var(--landing-art-max-width, 260px); height: var(--landing-art-max-height, 180px); max-width: 100%; background-image: var(--landing-art, none); background-position: center; background-size: contain; background-repeat: no-repeat; pointer-events: none; }
 @container style(--preview-empty-art: none) {
@@ -620,16 +622,18 @@ html[data-theme-effective="dark"] .file-type-video, html[data-theme-effective="d
 @container style(--landing-art: none) {
   .empty-conversation.landing-empty::before { display: none; }
 }
-.preview-empty-state > strong { color: var(--text); font-size: 13px; }
-.preview-empty-state > em { color: var(--text-muted); font-size: 10px; font-style: normal; }
+.preview-empty-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(360px, 88%); max-width: 100%; }
+.preview-empty-state > strong, .preview-empty-card > strong { color: var(--text); font-size: 13px; }
+.preview-empty-state > em, .preview-empty-card > em { color: var(--text-muted); font-size: 10px; font-style: normal; }
 .preview-empty-state-list { display: grid; gap: 6px; width: min(360px, 88%); }
+.preview-empty-card > .preview-empty-state-list { width: 100%; }
 /* 第三列是不放内容的 22px 占位：右列与图标列等宽，标签才能相对卡片真正居中
    （只有两列时图标占左列、右侧无物平衡，标签会偏右）。 */
 .preview-empty-state-item { display: grid; grid-template-columns: 22px minmax(0, 1fr) 22px; gap: 10px; align-items: center; min-height: 38px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); cursor: pointer; }
 .preview-empty-state-item:hover { background: var(--surface-button-hover); border-color: var(--accent); }
 .preview-empty-state-item.disabled { opacity: .45; cursor: default; }
 .preview-empty-state-item.disabled:hover { background: var(--surface); border-color: var(--border); }
-.preview-empty-state-item-icon { display: grid; place-items: center; color: var(--accent-text); }
+.preview-empty-state-item-icon { position: relative; display: grid; place-items: center; width: 22px; height: 22px; color: var(--accent-text); }
 .preview-empty-state-item-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; }
 .preview-tab-add-shell { position: relative; display: flex; align-items: center; flex: 0 0 auto; }
 .preview-tab-add { display: grid; place-items: center; width: 28px; height: 28px; margin: 4px 3px; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
@@ -725,7 +729,7 @@ html[data-theme-effective="dark"] .file-type-video, html[data-theme-effective="d
 .timeline > .message[data-tombstone="true"] { content-visibility: visible; contain-intrinsic-size: none; }
 /* 缩略导航存在时，消息居中时两侧留出更宽的边距，让左侧缩略列不与气泡重叠。 */
 .timeline.has-turn-minimap > .message { width: min(962px, calc(100% - 116px)); }
-.message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; width: min(962px, calc(100% - 48px)); max-width: 100%; min-width: 0; margin: 0 auto; padding: 20px 0; overflow: hidden; }
+.message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; width: min(962px, calc(100% - 48px)); max-width: 100%; min-width: 0; margin: 0 auto; padding: 20px 0; overflow: var(--message-overflow, hidden); }
 .message + .message { border-top: 1px solid var(--border-message); }
 /* 消息入场：新消息淡入上移（状态反馈）。流式更新时 React 复用 DOM 节点，
    动画只在挂载时播一次，不会逐 chunk 重播。 */

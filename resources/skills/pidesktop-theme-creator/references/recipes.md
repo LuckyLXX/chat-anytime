@@ -244,6 +244,130 @@ FLIP_TOP_BOTTOM / ROTATE_180)` 生成 `*-tl/-bl/-br.webp`），或改用
 注意 `:last-child` 等 DOM 位置选择器不受 `order` 影响；重排后子项间的默认
 边距需要手动补齐。
 
+### 全界面成套图标替换（纯 CSS 替换内置 `<svg>`）
+
+主屏高频控件与容器均已提供公开 `data-control` / `data-part` / `data-row-kind` 钩子，无需改 DOM 即可把原版线框 `<svg>` 整套替换成彩色像素 / 插画 / 拟物图标（推荐先用 `scripts/prepare_theme_assets.py slice-grid` 切表并自动产出 CSS）：
+
+```css
+/* 1. 普通 flex/grid 控件：隐藏直接子 <svg>，用 ::before 贴独立透明图标 */
+[data-control="today-open"] > svg,
+[data-control="new-session"] > svg,
+[data-control="settings"] > svg,
+[data-control="workspace-open"] > svg,
+[data-part="sidebar-dock"] [data-control] > svg,
+[data-part="mode-switch"] [data-control] > svg,
+[data-part="git-branch"] > svg {
+  display: none;
+}
+
+[data-control="today-open"]::before {
+  content: ""; display: inline-block; width: 16px; height: 16px; flex: 0 0 auto;
+  background: url("assets/icons/sun.png") center / contain no-repeat;
+  image-rendering: pixelated; /* 插画风可去掉此行 */
+}
+
+/* 2. 右侧预览空态 4 个按钮：图标包在首个 <span> 槽内 */
+[data-control="preview-add-browser"] > span:first-child > svg,
+[data-control="preview-add-file"] > span:first-child > svg,
+[data-control="preview-add-terminal"] > span:first-child > svg,
+[data-control="preview-add-ssh"] > span:first-child > svg {
+  display: none;
+}
+[data-control="preview-add-browser"] > span:first-child::before {
+  content: ""; display: block; width: 18px; height: 18px;
+  background: url("assets/icons/browser.png") center / contain no-repeat;
+}
+
+/* 3. 侧栏工作区分组文件夹图标：按 [data-row-expanded] 区分折叠/展开双态 */
+[data-pane="sidebar"] [data-row-kind="workspace"] > button:first-child > svg:first-child { display: none; }
+[data-pane="sidebar"] [data-row-kind="workspace"] > button:first-child::before {
+  content: ""; display: inline-block; width: 15px; height: 15px; flex: 0 0 auto;
+  background: url("assets/icons/folder-closed.png") center / contain no-repeat;
+}
+[data-pane="sidebar"] [data-row-kind="workspace"][data-row-expanded] > button:first-child::before {
+  background-image: url("assets/icons/folder-open.png");
+}
+```
+
+> 技巧：`[data-control="new-session"]` 自带 `position: relative;`——`::before` 用于替换按钮内图标时，`::after` 仍可同时用来在按钮顶边挂趴边宠物/吉祥物，二者互不冲突。
+
+### 右侧预览空态「透明展示舞台 + 独立画框卡片 + HUD 覆层」
+
+当右侧壁纸（如城堡、星海、庭院）本身是主视觉时，不要用整块不透明面板把右半屏挡死——让空态面板清透，把角色放在 `--preview-empty-art` 坐于卡片顶缘，把标题与 4 按钮收进 `[data-part="preview-empty-card"]` 独立画框，再用 `--pi-overlay-hud` 在右下角挂状态栏（打开真实标签后自动隐藏，绝不挡文档/浏览器）：
+
+```css
+/* 空态舞台全透明，透出右半壁纸 */
+:root[data-theme-wallpaper="true"] [data-pane="preview"][data-preview-kind="empty"],
+:root[data-theme-wallpaper="true"] [data-pane="preview"][data-preview-kind="empty"] [data-preview-zone="empty"] {
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-left-color: transparent;
+  justify-content: flex-end;
+  padding-bottom: 84px;
+}
+
+/* 坐姿角色/道具浮于卡片正上方，紧贴卡片顶缘 */
+:root {
+  --preview-empty-art: url("assets/mascot-sit.webp");
+  --preview-empty-art-max-width: 220px;
+  --preview-empty-art-max-height: 200px;
+}
+[data-preview-zone="empty"]::before {
+  margin-bottom: -18px; /* 让角色自然「坐」到卡片顶边上 */
+  position: relative;
+  z-index: 2;
+}
+
+/* 独立画框卡片（草皮木盒 / 羊皮纸盒 / 玻璃舱） */
+[data-part="preview-empty-card"] {
+  padding: 24px 18px 18px;
+  background: url("assets/wood-tile.png") repeat;
+  border: 2px solid #1b120b;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
+}
+
+/* 右下角 HUD 装饰层：仅在空态预览可见，打开代码/浏览器时退场 */
+:root { --pi-overlay-hud-hotbar: none; }
+:root[data-ui-preview-open][data-ui-preview-kind="empty"] {
+  --pi-overlay-hud-hotbar: url("assets/hud-hotbar.png") right 18px bottom 14px / 256px auto no-repeat;
+}
+```
+
+### 重切图气泡画框与交付产物卡联动
+
+给助手消息气泡套厚九宫格画框（草皮+藤蔓+木柱+灯笼）或探出角饰时，务必同时打开 `--message-overflow: visible` 并为短消息设置 `min-height`，再统一 `[data-part="reply-files"]` 交付产物卡与 `[data-part="session-banner"]` 顶部横幅质感：
+
+```css
+:root { --message-overflow: visible; }
+[data-role="assistant"] { padding: 24px 12px; }
+[data-role="assistant"] [data-part="bubble"] {
+  min-height: 96px; /* 防止单行短回复挤压厚九宫格四边 */
+  padding: 28px 26px 24px;
+  border: 0;
+  border-radius: 0;
+  background: #f3e6cc;
+  color: #24190e;
+}
+[data-role="assistant"] [data-part="bubble"]::before {
+  content: ""; position: absolute; inset: -10px; z-index: 1; pointer-events: none;
+  border-style: solid; border-width: 34px 28px 28px 28px;
+  border-image-source: url("assets/bubble-frame.webp");
+  border-image-slice: 68 56 56 56;
+  border-image-width: 34px 28px 28px 28px;
+  border-image-repeat: round;
+}
+[data-role="assistant"] [data-part="bubble"]::after {
+  content: ""; position: absolute; top: -18px; right: 16px; width: 42px; height: 42px; z-index: 2; pointer-events: none;
+  background: url("assets/badge-plaque.png") center / contain no-repeat;
+}
+[data-part="reply-files"] {
+  border: 2px solid #7d5a34;
+  border-radius: 0;
+  background: rgb(235 218 184 / 88%);
+}
+```
+
 ## 折叠侧栏
 
 折叠态下 `[data-pane="sidebar"]` 命中的是 48px 窄条（`data-ui-sidebar-collapsed`

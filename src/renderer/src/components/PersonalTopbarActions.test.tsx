@@ -98,6 +98,9 @@ describe("总控顶栏渲染", () => {
 
   it("WorkspaceModeSwitch 渲染工程/总控直切胶囊并标示当前态", () => {
     const engMarkup = renderToStaticMarkup(<WorkspaceModeSwitch personalMode={false} onChange={() => {}} />);
+    expect(engMarkup).toContain('data-part="mode-switch"');
+    expect(engMarkup).toContain('data-control="mode-engineering"');
+    expect(engMarkup).toContain('data-control="mode-personal"');
     expect(engMarkup).toContain("工程");
     expect(engMarkup).toContain("总控");
     expect(engMarkup).toContain('aria-pressed="true"');
