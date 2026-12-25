@@ -181,7 +181,7 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
     margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-code-block, 10px);
     overflow: hidden; font-family: var(--font-mono); font-size: 12px; line-height: 1.55;
   }}
-  .mock-terminal-sample .terminal-pane {{ height: auto; padding: 10px 12px; color: var(--terminal-fg, var(--code-text)); }}
+  .mock-terminal-box {{ height: auto; padding: 10px 12px; background: var(--terminal-bg, var(--code-surface)); color: var(--terminal-fg, var(--code-text)); }}
   .mock-ansi-green {{ color: var(--terminal-ansi-green, #9ece6a); }}
   .mock-ansi-cyan {{ color: var(--terminal-ansi-cyan, #7dcfff); }}
   .mock-ansi-yellow {{ color: var(--terminal-ansi-yellow, #e0af68); }}
@@ -308,7 +308,7 @@ def build_preview_html(css_path: Path, app_styles: Path | None) -> str:
             <span class="diff-add">+  --panel-bg-drawer: rgb(14 23 38 / 92%);</span>
           </div>
           <div class="mock-terminal-sample">
-            <div class="terminal-pane" data-pane="terminal">
+            <div class="mock-terminal-box" data-pane="terminal">
               <div><span class="mock-ansi-green">dev@pidesktop</span>:<span class="mock-ansi-blue">~/workspace</span>$ <span class="mock-ansi-cyan">npm test</span></div>
               <div><span class="mock-ansi-green">✓</span> <span class="mock-ansi-magenta">theme-contract-sync</span> <span class="mock-ansi-yellow">245ms</span></div>
               <div><span class="mock-ansi-red">!</span> warning: sample ansi palette preview <span class="mock-terminal-cursor"></span></div>
