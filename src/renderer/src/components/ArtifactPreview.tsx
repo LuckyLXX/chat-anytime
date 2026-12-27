@@ -206,7 +206,7 @@ function targetIcon(target: PreviewTarget): ReactNode {
   return <FileCode2 size={15} />;
 }
 
-function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorState, outlineOpen, onEditorChange, onEditorContentChange, onEditorSaved, onEditorStatusChange, onEditorSaveError, onResolveConflict }: { file: WorkspaceFilePreview; tabId: string; onOpenArtifact(artifact: Artifact): void; workspace?: string; editorState?: PreviewEditorState; outlineOpen: boolean; onEditorChange?(patch: Partial<PreviewEditorState>): void; onEditorContentChange?(tabId: string, content: string): void; onEditorSaved?(tabId: string, content: string): void; onEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onEditorSaveError?(message: string): void; onResolveConflict?(choice: "keep-local" | "load-remote"): void }): ReactNode {
+function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorState, outlineOpen, onEditorChange, onEditorContentChange, onEditorSaved, onEditorStatusChange, onEditorSaveError, onResolveConflict, onAskAi }: { file: WorkspaceFilePreview; tabId: string; onOpenArtifact(artifact: Artifact): void; workspace?: string; editorState?: PreviewEditorState; outlineOpen: boolean; onEditorChange?(patch: Partial<PreviewEditorState>): void; onEditorContentChange?(tabId: string, content: string): void; onEditorSaved?(tabId: string, content: string): void; onEditorStatusChange?(tabId: string, status: EditorSaveStatus): void; onEditorSaveError?(message: string): void; onResolveConflict?(choice: "keep-local" | "load-remote"): void; onAskAi?(prompt: string): void }): ReactNode {
   if (file.kind === "image" && file.data && file.mimeType) {
     return <div className="preview-image"><img src={`data:${file.mimeType};base64,${file.data}`} alt={file.name} /></div>;
   }
@@ -298,6 +298,7 @@ function FilePreviewContent({ file, tabId, onOpenArtifact, workspace, editorStat
           onStatusChange={onEditorStatusChange}
           onSaveError={onEditorSaveError}
           onResolveConflict={onResolveConflict}
+          onAskAi={onAskAi}
         />
       </Suspense>
     );
@@ -976,7 +977,7 @@ export function ArtifactPreview({ tabs, activeTabId, browserSuspended, fullscree
             />
           </Suspense>
         )}
-        {!showSource && !artifact && target.type === "file" && <FilePreviewContent file={target.file} tabId={activeTabId} onOpenArtifact={onOpenArtifact} workspace={target.workspace ?? workspace} editorState={activeEditorState} outlineOpen={outlineOpen} onEditorChange={onActiveEditorChange} onEditorContentChange={onActiveEditorContentChange} onEditorSaved={onActiveEditorSaved} onEditorStatusChange={onActiveEditorStatusChange} onEditorSaveError={onActiveEditorSaveError} onResolveConflict={onActiveEditorResolveConflict} />}
+        {!showSource && !artifact && target.type === "file" && <FilePreviewContent file={target.file} tabId={activeTabId} onOpenArtifact={onOpenArtifact} workspace={target.workspace ?? workspace} editorState={activeEditorState} outlineOpen={outlineOpen} onEditorChange={onActiveEditorChange} onEditorContentChange={onActiveEditorContentChange} onEditorSaved={onActiveEditorSaved} onEditorStatusChange={onActiveEditorStatusChange} onEditorSaveError={onActiveEditorSaveError} onResolveConflict={onActiveEditorResolveConflict} onAskAi={onWidgetAction ?? onSendSshBatchToChat} />}
         {target.type === "diff" && (
           <div className="preview-scroll preview-diff">
             <Suspense fallback={<PreviewPaneFallback label="正在载入差异…" />}>

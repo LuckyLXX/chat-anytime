@@ -3,6 +3,7 @@ import { realpath, stat } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { DRAWIO_PROTOCOL_HOST, PREVIEW_FILE_SCHEME } from "../shared/protocol.js";
+import { DRAWIO_BRIDGE_POST_CONFIG_JS } from "./drawio-bridge-script.js";
 
 const DRAWIO_MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -105,6 +106,20 @@ export async function serveDrawioAsset(request: Request, drawioDir: string | und
   }
   try {
     const rootReal = await realpath(resolve(drawioDir));
+    // js/PostConfig.js 由主进程动态注入 PiDesktop 桥接脚本，免去重打 draw.war 即可支持
+    // 原地切明暗、原地 ReplaceDiagram 撤销栈、智能 fit、变更高亮与选区回传。
+    if (relativePath === "js/PostConfig.js") {
+      const body = Buffer.from(DRAWIO_BRIDGE_POST_CONFIG_JS, "utf8");
+      const headers = {
+        "Content-Type": "application/javascript; charset=utf-8",
+        "Content-Length": String(body.length),
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*"
+      };
+      return method === "HEAD"
+        ? new Response(null, { status: 200, headers })
+        : new Response(body, { status: 200, headers });
+    }
     const candidate = resolve(rootReal, ...relativePath.split("/"));
     if (!isWithinRoot(rootReal, candidate)) {
       return new Response("draw.io 资源路径越界", { status: 403 });

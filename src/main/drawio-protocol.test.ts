@@ -76,4 +76,20 @@ describe("drawio-protocol", () => {
     const badMethod = await serveDrawioAsset(new Request("pidesktop-file://drawio/index.html", { method: "POST" }), dir);
     expect(badMethod.status).toBe(405);
   });
+
+  it("dynamically serves syntactically valid PiDesktop bridge script as js/PostConfig.js", async () => {
+    const dir = await makeDrawioFixture();
+    const res = await serveDrawioAsset(new Request("pidesktop-file://drawio/js/PostConfig.js"), dir);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("application/javascript");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const script = await res.text();
+    expect(script).toContain("__piDrawioBridgeInstalled");
+    expect(script).toContain("pi:replaceDiagram");
+    expect(() => new Function(script)).not.toThrow();
+
+    const head = await serveDrawioAsset(new Request("pidesktop-file://drawio/js/PostConfig.js", { method: "HEAD" }), dir);
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+  });
 });

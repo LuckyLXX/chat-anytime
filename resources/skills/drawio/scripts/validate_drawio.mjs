@@ -8,9 +8,10 @@
  * 校验项：
  *   1. 基本 XML 结构：<mxfile> / <diagram> / <mxGraphModel> / <root> 与标签配对平衡
  *   2. 根单元完整性：必须存在 id="0" 与 id="1"（parent="0"）
- *   3. ID 唯一性：每个 <mxCell> 必须有唯一 id
+ *   3. ID 唯一性：每个 <mxCell>（或外层 <object>/<UserObject>）在页内必须有唯一 id
  *   4. 引用完整性：vertex/edge 的 parent、edge 的 source/target 均指向已存在的 cell
- *   5. 几何合法性：vertex 必须有正的 width / height；检测同 parent 下严重重叠的节点
+ *   5. 几何与布局质量：正宽高、文本截断风险、容器溢出、泳道标题遮挡、节点重叠、单页超大尺寸
+ *   6. 布线与双主题质量：角点连接、同对节点并行连线重叠、复杂图缺失端口、暗色反色冲突配色
  */
 
 import { readFileSync } from "node:fs";
@@ -101,7 +102,31 @@ function estimateLineWidth(line, fontSize) {
   return width;
 }
 
-/** 校验单个 <mxGraphModel> 片段，返回 { errors, warnings, stats }。 */
+function isCornerCoord(xRaw, yRaw) {
+  if (xRaw === undefined || yRaw === undefined) return false;
+  const x = Number(xRaw);
+  const y = Number(yRaw);
+  return (x === 0 || x === 1) && (y === 0 || y === 1);
+}
+
+function normalizeHex(raw) {
+  if (!raw || typeof raw !== "string") return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (/^#[0-9a-f]{3}$/u.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+  }
+  if (/^#[0-9a-f]{6}$/u.test(trimmed)) return trimmed;
+  return undefined;
+}
+
+function hexLuminance(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** 校验单个 <mxGraphModel> 片段，返回 { ok, errors, warnings, stats }。 */
 export function validateDrawioXml(xml) {
   const errors = [];
   const warnings = [];
@@ -137,19 +162,24 @@ export function validateDrawioXml(xml) {
     const pageLabel = rootMatches.length > 1 ? `[第 ${pageIndex + 1} 页] ` : "";
     const rootBody = rootMatch[1] ?? "";
 
-    // 提取 <mxCell .../> 或 <mxCell ...>...</mxCell>（同时支持包在 <object>/<UserObject> 里的 mxCell）
-    const cellRe = /<mxCell\b([^>]*?)(?:\/>|>([\s\S]*?)<\/mxCell>)/gu;
+    // 同时支持裸 <mxCell .../> 与外层 <object>/<UserObject id="..." label="..."> 包裹的 <mxCell>。
+    const entryRe = /(?:<(object|UserObject)\b([^>]*?)>\s*)?<mxCell\b([^>]*?)(?:\/>|>([\s\S]*?)<\/mxCell>)(?:\s*<\/(?:object|UserObject)>)?/gu;
     const cells = new Map();
     const cellList = [];
     let m;
-    while ((m = cellRe.exec(rootBody)) !== null) {
-      const attrs = parseAttributes(m[1] ?? "");
-      const inner = m[2] ?? "";
+    while ((m = entryRe.exec(rootBody)) !== null) {
+      const wrapperAttrs = m[2] ? parseAttributes(m[2]) : undefined;
+      const cellAttrs = parseAttributes(m[3] ?? "");
+      const attrs = Object.assign(Object.create(null), cellAttrs);
+      if (wrapperAttrs) {
+        if (!attrs.id && wrapperAttrs.id) attrs.id = wrapperAttrs.id;
+        if (attrs.value === undefined && wrapperAttrs.label !== undefined) attrs.value = wrapperAttrs.label;
+      }
+      const inner = m[4] ?? "";
       const geoMatch = /<mxGeometry\b([^>]*?)(?:\/>|>)/u.exec(inner);
       const geo = geoMatch ? parseAttributes(geoMatch[1] ?? "") : undefined;
       const id = attrs.id;
       if (!id) {
-        // 如果包在 <UserObject id="..."> / <object id="..."> 中，id 可能在外层，这里按缺失提示
         warnings.push(`${pageLabel}发现缺少 id 属性的 <mxCell>（若非 <object> 包装请补充唯一 id）`);
         continue;
       }
@@ -171,6 +201,10 @@ export function validateDrawioXml(xml) {
 
     const verticesByParent = new Map();
     const vertexBoxesById = new Map();
+    const edgePortBuckets = new Map();
+    let pageEdges = 0;
+    let pageEdgesWithoutPorts = 0;
+    const darkHostileIds = [];
 
     for (const cell of cellList) {
       const { id, attrs, geo } = cell;
@@ -184,9 +218,20 @@ export function validateDrawioXml(xml) {
 
       const isVertex = attrs.vertex === "1";
       const isEdge = attrs.edge === "1";
+      const styleMap = parseStyleMap(attrs.style ?? "");
 
       if (isVertex) {
         totalVertices++;
+        // 检测暗色画布下会被反色算法破坏的硬编码写法（白底泳道 / 纯黑大横幅）
+        const swimFill = normalizeHex(styleMap.swimlaneFillColor);
+        const fillHex = normalizeHex(styleMap.fillColor);
+        const fontHex = normalizeHex(styleMap.fontColor);
+        if (swimFill === "#ffffff") {
+          darkHostileIds.push(`${id}(swimlaneFillColor=#ffffff)`);
+        } else if (fillHex && fontHex && hexLuminance(fillHex) < 0.08 && hexLuminance(fontHex) > 0.85) {
+          darkHostileIds.push(`${id}(深底${fillHex}+白字)`);
+        }
+
         if (!geo) {
           errors.push(`${pageLabel}节点 id="${id}" 缺少 <mxGeometry>`);
         } else {
@@ -197,8 +242,6 @@ export function validateDrawioXml(xml) {
           if (!Number.isFinite(width) || width <= 0 || !Number.isFinite(height) || height <= 0) {
             errors.push(`${pageLabel}节点 id="${id}" 的 width/height 必须为正数（当前 width=${geo.width}, height=${geo.height}）`);
           } else if (Number.isFinite(x) && Number.isFinite(y)) {
-            const style = attrs.style ?? "";
-            const styleMap = parseStyleMap(style);
             const isSwimlane = styleMap.swimlane === "1" || styleMap.shape === "swimlane";
             const isContainer = isSwimlane || styleMap.group === "1" || styleMap.container === "1";
             const startSize = isSwimlane ? (Number.isFinite(Number(styleMap.startSize)) ? Number(styleMap.startSize) : 23) : 0;
@@ -209,7 +252,6 @@ export function validateDrawioXml(xml) {
             list.push(box);
             verticesByParent.set(attrs.parent, list);
 
-            // 估算普通节点的文字截断风险（容器/泳道标题区不按整框估算）
             const lines = extractVisibleTextLines(attrs.value ?? "");
             if (!isContainer && lines.length > 0 && styleMap.text !== "1") {
               const fontSize = Number.isFinite(Number(styleMap.fontSize)) && Number(styleMap.fontSize) > 0 ? Number(styleMap.fontSize) : 12;
@@ -233,6 +275,7 @@ export function validateDrawioXml(xml) {
 
       if (isEdge) {
         totalEdges++;
+        pageEdges++;
         if (attrs.source && !cells.has(attrs.source)) {
           errors.push(`${pageLabel}连线 id="${id}" 的 source="${attrs.source}" 不存在`);
         }
@@ -242,6 +285,64 @@ export function validateDrawioXml(xml) {
         if (!attrs.source && !attrs.target && !geo) {
           warnings.push(`${pageLabel}连线 id="${id}" 既未指定 source/target 也无几何点`);
         }
+        const hasExit = styleMap.exitX !== undefined && styleMap.exitY !== undefined;
+        const hasEntry = styleMap.entryX !== undefined && styleMap.entryY !== undefined;
+        if (!hasExit || !hasEntry) {
+          pageEdgesWithoutPorts++;
+        }
+        if (isCornerCoord(styleMap.exitX, styleMap.exitY) || isCornerCoord(styleMap.entryX, styleMap.entryY)) {
+          warnings.push(
+            `${pageLabel}连线 "${id}" 使用了节点角点连接（exit=${styleMap.exitX ?? "*"},${styleMap.exitY ?? "*"} / entry=${styleMap.entryX ?? "*"},${styleMap.entryY ?? "*"}），建议改用边中点或偏置点`
+          );
+        }
+        if (attrs.source && attrs.target) {
+          const portSig = `${attrs.source}->${attrs.target}|${styleMap.exitX ?? ""},${styleMap.exitY ?? ""},${styleMap.entryX ?? ""},${styleMap.entryY ?? ""}`;
+          const list = edgePortBuckets.get(portSig) ?? [];
+          list.push(id);
+          edgePortBuckets.set(portSig, list);
+        }
+      }
+    }
+
+    // 复杂图连线缺少显式端口提示（简单小图不误报）
+    if (pageEdges >= 6 && pageEdgesWithoutPorts / pageEdges > 0.7) {
+      warnings.push(
+        `${pageLabel}有 ${pageEdgesWithoutPorts}/${pageEdges} 条连线未显式指定 exitX/exitY/entryX/entryY，复杂图中容易绕线穿框，建议为主要连线补齐显式端口`
+      );
+    }
+
+    // 同对节点多条并行连线共用同一端口
+    for (const ids of edgePortBuckets.values()) {
+      if (ids.length >= 2) {
+        warnings.push(
+          `${pageLabel}多条并行连线 (${ids.join(", ")}) 共用相同起止端口，容易重叠，建议用 exitY=0.3/0.7 等错开`
+        );
+      }
+    }
+
+    // 暗色反色冲突汇总提示
+    if (darkHostileIds.length > 0) {
+      warnings.push(
+        `${pageLabel}存在暗色画布反色冲突样式：${darkHostileIds.slice(0, 4).join("、")}${darkHostileIds.length > 4 ? ` 等 ${darkHostileIds.length} 处` : ""}，建议省略 swimlaneFillColor / 改用原生柔和色板或 light-dark()`
+      );
+    }
+
+    // 检查单页总尺寸是否超出合理视口范围
+    const topBoxes = verticesByParent.get("1") ?? [];
+    if (topBoxes.length > 0) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const b of topBoxes) {
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.width);
+        maxY = Math.max(maxY, b.y + b.height);
+      }
+      const spanW = maxX - minX;
+      const spanH = maxY - minY;
+      if (spanW > 1600 || spanH > 1400) {
+        warnings.push(
+          `${pageLabel}单页画布内容过大（约 ${Math.round(spanW)}×${Math.round(spanH)}px），在侧边栏中缩放后文字难以辨认，建议收紧布局（目标 ≤ 1000×720）或拆分为多个 <diagram> 页签`
+        );
       }
     }
 

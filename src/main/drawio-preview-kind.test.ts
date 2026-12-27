@@ -143,4 +143,24 @@ describe("validate_drawio.mjs", () => {
     expect(failRun.status).toBe(1);
     expect(failRun.stderr).toContain("[ERR]");
   });
+
+  it("warns on corner ports, parallel edges sharing ports, oversized page, and dark-mode hostile styles", () => {
+    const messy = `<mxfile><diagram id="p1"><mxGraphModel><root>
+      <mxCell id="0"/>
+      <mxCell id="1" parent="0"/>
+      <mxCell id="banner" value="深色大横幅" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#0f172a;fontColor=#ffffff;" vertex="1" parent="1"><mxGeometry x="20" y="20" width="1800" height="50" as="geometry"/></mxCell>
+      <mxCell id="lane" value="泳道" style="swimlane;startSize=30;swimlaneFillColor=#ffffff;whiteSpace=wrap;html=1;" vertex="1" parent="1"><mxGeometry x="20" y="100" width="300" height="200" as="geometry"/></mxCell>
+      <object id="obj-a" label="节点A" owner="Ops"><mxCell style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="lane"><mxGeometry x="20" y="50" width="100" height="44" as="geometry"/></mxCell></object>
+      <mxCell id="b" value="节点B" style="rounded=1;whiteSpace=wrap;html=1;" vertex="1" parent="lane"><mxGeometry x="170" y="50" width="100" height="44" as="geometry"/></mxCell>
+      <mxCell id="e1" style="edgeStyle=orthogonalEdgeStyle;exitX=1;exitY=1;entryX=0;entryY=0.5;" edge="1" parent="1" source="obj-a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell>
+      <mxCell id="e2" style="edgeStyle=orthogonalEdgeStyle;exitX=1;exitY=1;entryX=0;entryY=0.5;" edge="1" parent="1" source="obj-a" target="b"><mxGeometry relative="1" as="geometry"/></mxCell>
+    </root></mxGraphModel></diagram></mxfile>`;
+    const res = validateDrawioXml(messy);
+    expect(res.ok).toBe(true);
+    expect(res.warnings.some((w: string) => w.includes("角点连接"))).toBe(true);
+    expect(res.warnings.some((w: string) => w.includes("共用相同起止端口"))).toBe(true);
+    expect(res.warnings.some((w: string) => w.includes("单页画布内容过大"))).toBe(true);
+    expect(res.warnings.some((w: string) => w.includes("暗色画布反色冲突"))).toBe(true);
+    expect(res.warnings.some((w: string) => w.includes("缺少 id"))).toBe(false);
+  });
 });
