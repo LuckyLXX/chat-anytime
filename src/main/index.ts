@@ -2138,6 +2138,10 @@ function createWindow(): void {
     chooseSavePath: (defaultPath) => chooseDownloadSavePath(nextWindow, defaultPath)
   }, (selection) => {
     if (!nextWindow.isDestroyed()) nextWindow.webContents.send("browser-preview:selection", selection);
+  }, (tabId, action) => {
+    if (action === "resume") browserAutomationController?.resumeTab(tabId);
+    else if (action === "takeover") browserAutomationController?.takeOverTab(tabId);
+    else if (action === "cancel") browserAutomationController?.cancelTab(tabId);
   });
   mainWindow = nextWindow;
   // 主窗口可见性：隐藏到托盘/最小化时让 renderer 暂停高频动画与 backdrop-filter。

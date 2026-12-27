@@ -24,12 +24,42 @@ const hoisted = vi.hoisted(() => {
 
   class FakeBrowserWindow {
     destroyed = false;
+    visible = false;
+    minimized = false;
+    title = "";
+    contentBounds = { x: 0, y: 0, width: 1280, height: 844 };
+    private readonly winListeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    webContents = new FakeWebContents();
     contentView = { addChildView: bgAddChildView, removeChildView: bgRemoveChildView };
     setIgnoreMouseEvents = vi.fn();
-    showInactive = vi.fn();
-    destroy = vi.fn(() => { this.destroyed = true; });
+    showInactive = vi.fn(() => { this.visible = true; });
+    show = vi.fn(() => { this.visible = true; });
+    focus = vi.fn();
+    restore = vi.fn(() => { this.minimized = false; });
+    isMinimized = (): boolean => this.minimized;
+    isVisible = (): boolean => this.visible;
+    getContentBounds = () => this.contentBounds;
+    setTitle = vi.fn((next: string) => { this.title = next; });
+    loadURL = vi.fn(async () => undefined);
+    on = vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+      const list = this.winListeners.get(event) ?? [];
+      list.push(listener);
+      this.winListeners.set(event, list);
+    });
+    emit(event: string, ...args: unknown[]): void {
+      for (const listener of this.winListeners.get(event) ?? []) listener(...args);
+    }
+    destroy = vi.fn(() => {
+      if (this.destroyed) return;
+      this.emit("close");
+      this.destroyed = true;
+      this.emit("closed");
+    });
     isDestroyed = (): boolean => this.destroyed;
     constructor(public readonly options: Record<string, unknown>) {
+      if (typeof options.width === "number" && typeof options.height === "number") {
+        this.contentBounds = { x: 0, y: 0, width: options.width, height: options.height };
+      }
       bgHosts.push(this);
     }
   }
@@ -100,15 +130,37 @@ vi.mock("electron", () => ({
 }));
 
 const { BrowserPreviewController } = await import("./browser-preview.js");
+const {
+  buildPopoutChromeHtml,
+  computePopoutWindowSize,
+  parsePopoutActionUrl,
+  POPOUT_ACTION_ORIGIN,
+  POPOUT_BANNER_HEIGHT,
+  POPOUT_TOOLBAR_HEIGHT,
+  popoutHeaderHeight
+} = await import("./browser-popout-shell.js");
 
 const RECT = { x: 100, y: 60, width: 480, height: 720 };
 
-function makeController(onTextSelection?: (selection: import("../shared/protocol.js").BrowserTextSelection) => void): InstanceType<typeof BrowserPreviewController> {
+function makeController(
+  onTextSelection?: (selection: import("../shared/protocol.js").BrowserTextSelection) => void,
+  onPopoutAutomationAction?: (tabId: string, action: "resume" | "takeover" | "cancel") => void
+): InstanceType<typeof BrowserPreviewController> {
   const window = {
     isDestroyed: () => false,
     contentView: { addChildView: hoisted.addChildView, removeChildView: hoisted.removeChildView }
   };
-  return new BrowserPreviewController(window as never, vi.fn(), undefined, undefined, undefined, undefined, undefined, onTextSelection);
+  return new BrowserPreviewController(
+    window as never,
+    vi.fn(),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    onTextSelection,
+    onPopoutAutomationAction
+  );
 }
 
 /** 模拟一次真实导航（休眠要求标签有可恢复地址）。 */
@@ -522,5 +574,133 @@ describe("browser viewport & emulation controller", () => {
       viewSize: expect.objectContaining({ width: 1280 })
     }));
     controller.dispose();
+  });
+
+  it("AI 自动化标签默认采用 1280 桌面画布，普通标签在未手动定制时经 ensureAutomationDesktop 自动升级且不覆盖用户定制", async () => {
+    const controller = makeController();
+    // 1. pi-browser-* 自动新建即默认 1280 桌面，且高度封顶 960（不拉爆 100vh）
+    await controller.handle({ type: "bounds", tabId: "pi-browser-1", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "pi-browser-1", visible: true });
+    expect(controller.snapshot("pi-browser-1").viewport).toMatchObject({
+      config: { preset: "desktop-compact", fit: true, manualZoom: 1 },
+      viewportWidth: 1280,
+      viewportHeight: 960,
+      frameHeight: 360
+    });
+
+    // 2. 普通标签默认 responsive；AI 接管后自动升级为 1280 桌面
+    await controller.handle({ type: "bounds", tabId: "default", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "default", visible: true });
+    expect(controller.snapshot("default").viewport?.config.preset).toBe("responsive");
+    expect(controller.ensureAutomationDesktop("default")).toBe(true);
+    expect(controller.snapshot("default").viewport?.config.preset).toBe("desktop-compact");
+
+    // 3. 用户手动切过手机模式的标签，AI 接管时绝不覆盖用户定制
+    await controller.handle({ type: "bounds", tabId: "user-mob", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "user-mob", visible: true });
+    await controller.handle({ type: "viewport", tabId: "user-mob", config: { preset: "phone", fit: true } });
+    expect(controller.ensureAutomationDesktop("user-mob")).toBe(false);
+    expect(controller.snapshot("user-mob").viewport?.config.preset).toBe("phone");
+    controller.dispose();
+  });
+
+  it("SPA 异步宽内容首测无溢出时经延迟复测检出并自动缩放", async () => {
+    vi.useFakeTimers();
+    try {
+      const controller = makeController();
+      await controller.handle({ type: "bounds", tabId: "t-spa", bounds: RECT });
+      await controller.handle({ type: "visible", tabId: "t-spa", visible: true });
+      await controller.handle({ type: "navigate", tabId: "t-spa", url: "https://spa.example.com/" });
+      const wc = hoisted.views[0]!.webContents;
+      // 首次 250ms 时表格尚未加载完 → 无溢出；1200ms 延迟复测时宽表格撑开到 1200px
+      wc.executeJavaScript
+        .mockResolvedValueOnce([480, 480])
+        .mockResolvedValueOnce([480, 1200]);
+      wc.emit("did-stop-loading");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(controller.snapshot("t-spa").viewport?.scale).toBe(1);
+      await vi.advanceTimersByTimeAsync(1300);
+      expect(controller.snapshot("t-spa").viewport?.overflowDetected).toBe(true);
+      expect(controller.snapshot("t-spa").viewport?.scale).toBeCloseTo(480 / 1200);
+      controller.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("独立 1280×800 弹窗（2B）：零刷新迁入原生 1:1 窗口、顶栏动作路由、收回或关闭无损归位原宿主", async () => {
+    const actions: Array<{ tabId: string; action: string }> = [];
+    const controller = makeController(undefined, (tabId, action) => actions.push({ tabId, action }));
+
+    // 1. 后台总控任务标签弹出独立窗口：原生 1:1，inputScale=1，不污染主窗口；关闭后自动回后台宿主
+    controller.ensureTab("bg-handoff", { background: true });
+    controller.setHandoff("bg-handoff", { mode: "delegated", reason: "请扫码登录", startedAt: Date.now() });
+    const bgView = hoisted.views[0]!;
+    expect(controller.openPopout("bg-handoff", { reason: "handoff" })).toBe(true);
+    expect(controller.isTabPoppedOut("bg-handoff")).toBe(true);
+    expect(controller.isTabRendered("bg-handoff")).toBe(true);
+    expect(controller.inputScaleFor("bg-handoff")).toBe(1);
+    expect(controller.snapshot("bg-handoff").poppedOut).toBe(true);
+    // 顶部带 handoff 横幅（86px），网页视图紧贴其下占据 1280×800
+    const popWin = hoisted.bgHosts[hoisted.bgHosts.length - 1]!;
+    expect(bgView.bounds).toEqual({
+      x: 0,
+      y: POPOUT_TOOLBAR_HEIGHT + POPOUT_BANNER_HEIGHT,
+      width: 1280,
+      height: 800
+    });
+    // 弹窗顶栏点击「已完成，交回 AI」经 will-navigate 路由到自动化控制器，并拦截真实跳转
+    const navEvent = { preventDefault: vi.fn() };
+    popWin.webContents.emit("will-navigate", navEvent, `${POPOUT_ACTION_ORIGIN}/resume?n=1`);
+    expect(navEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(actions).toEqual([{ tabId: "bg-handoff", action: "resume" }]);
+    // handoff 结束自动收回弹窗：零刷新回到后台 1280×800 宿主，view 未销毁
+    expect(controller.closePopout("bg-handoff", { onlyIfReason: "handoff" })).toBe(true);
+    expect(controller.isTabPoppedOut("bg-handoff")).toBe(false);
+    expect(controller.isTabBackgroundHosted("bg-handoff")).toBe(true);
+    expect(bgView.webContents.isDestroyed()).toBe(false);
+    expect(controller.snapshot("bg-handoff").poppedOut).toBe(false);
+
+    // 2. 前台标签通过命令手动弹出：暂停窄栏缩放；用户点系统 X 关闭时自动归位主窗口并恢复缩放
+    await controller.handle({ type: "bounds", tabId: "pi-browser-fg", bounds: RECT });
+    await controller.handle({ type: "visible", tabId: "pi-browser-fg", visible: true });
+    await controller.handle({ type: "navigate", tabId: "pi-browser-fg", url: "https://oa.example.com/" });
+    const fgView = hoisted.views[1]!;
+    expect(controller.inputScaleFor("pi-browser-fg")).toBeCloseTo(480 / 1280);
+
+    await controller.handle({ type: "popout", tabId: "pi-browser-fg", open: true });
+    expect(controller.isTabPoppedOut("pi-browser-fg")).toBe(true);
+    expect(controller.inputScaleFor("pi-browser-fg")).toBe(1);
+    // onlyIfReason="handoff" 不会误关用户主动弹出的窗口
+    expect(controller.closePopout("pi-browser-fg", { onlyIfReason: "handoff" })).toBe(false);
+    expect(controller.isTabPoppedOut("pi-browser-fg")).toBe(true);
+
+    // 模拟用户直接关闭独立弹窗（点系统 X）：view 先摘离再归位主窗口，不销毁网页
+    const fgPopWin = hoisted.bgHosts[hoisted.bgHosts.length - 1]!;
+    fgPopWin.destroy();
+    expect(controller.isTabPoppedOut("pi-browser-fg")).toBe(false);
+    expect(fgView.webContents.isDestroyed()).toBe(false);
+    expect(controller.snapshot("pi-browser-fg").poppedOut).toBe(false);
+    expect(controller.inputScaleFor("pi-browser-fg")).toBeCloseTo(480 / 1280);
+    controller.dispose();
+  });
+
+  it("popout-shell 纯函数正确计算高度、屏幕收敛尺寸与 hash 动作解析", () => {
+    expect(popoutHeaderHeight({})).toBe(POPOUT_TOOLBAR_HEIGHT);
+    expect(popoutHeaderHeight({ automating: "点击中" })).toBe(POPOUT_TOOLBAR_HEIGHT + POPOUT_BANNER_HEIGHT);
+    expect(popoutHeaderHeight({ handoff: { mode: "delegated", reason: "扫码", startedAt: 1 } }))
+      .toBe(POPOUT_TOOLBAR_HEIGHT + POPOUT_BANNER_HEIGHT);
+
+    expect(computePopoutWindowSize({ width: 1920, height: 1080 }, 86)).toEqual({ width: 1280, height: 886 });
+    expect(computePopoutWindowSize({ width: 1100, height: 700 }, 86)).toEqual({ width: 1052, height: 636 });
+
+    expect(parsePopoutActionUrl(`${POPOUT_ACTION_ORIGIN}/resume?n=1`)).toEqual({ kind: "resume" });
+    expect(parsePopoutActionUrl(`${POPOUT_ACTION_ORIGIN}/dock?n=2`)).toEqual({ kind: "dock" });
+    expect(parsePopoutActionUrl(`${POPOUT_ACTION_ORIGIN}/navigate?url=${encodeURIComponent("https://a.com/p")}&n=3`))
+      .toEqual({ kind: "navigate", url: "https://a.com/p" });
+    expect(parsePopoutActionUrl(`${POPOUT_ACTION_ORIGIN}/evil?n=4`)).toBeUndefined();
+    expect(parsePopoutActionUrl("https://evil.example.com/resume")).toBeUndefined();
+    expect(buildPopoutChromeHtml()).toContain("__updatePopout");
+    expect(buildPopoutChromeHtml()).toContain("Content-Security-Policy");
   });
 });

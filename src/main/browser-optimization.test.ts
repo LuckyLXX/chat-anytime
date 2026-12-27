@@ -17,6 +17,7 @@ import {
   downloadStartGraceMs,
   elementSignature,
   formatSnapshotLine,
+  formatSnapshotViewport,
   stableSignatureOf
 } from "./browser-automation.js";
 import type { BrowserPreviewController } from "./browser-preview.js";
@@ -912,6 +913,187 @@ describe("tab reuse and human handoff/takeover lifecycle", () => {
     expect(res.ok).toBe(true);
     if (res.ok) {
       expect(res.notices?.some((n) => n.kind === "takeover" && n.url === "https://example.com/after-takeover")).toBe(true);
+    }
+  });
+
+  it("uses independent pop-out window for handoff without forcing main-panel reveal, and auto-closes on resume", async () => {
+    const h = createHandoffHarness(controllers);
+    const popoutCalls: Array<{ op: "open" | "close"; tabId: string; opts?: unknown }> = [];
+    const previewAny = (h.controller as unknown as { preview: Record<string, unknown> }).preview;
+    previewAny.openPopout = (tabId: string, opts?: unknown) => {
+      popoutCalls.push({ op: "open", tabId, opts });
+      return true;
+    };
+    previewAny.closePopout = (tabId: string, opts?: unknown) => {
+      popoutCalls.push({ op: "close", tabId, opts });
+      return true;
+    };
+
+    h.addTab("pi-browser-bg", "https://sso.example.com/qr", { title: "QR Login", background: true });
+    h.reveals.length = 0;
+
+    const handoffPromise = h.controller.handle("bg-master", { op: "handoff", reason: "总控后台需要扫码" }, { background: true });
+    await vi.waitFor(() => {
+      expect(popoutCalls.some((c) => c.op === "open" && (c.opts as { reason?: string })?.reason === "handoff")).toBe(true);
+    });
+    // 独立弹窗成功打开后，不得强行把主窗口/总控预览面板顶出来
+    expect(h.reveals).toHaveLength(0);
+    const poppedTabId = popoutCalls[0]!.tabId;
+    expect(poppedTabId).toBeTruthy();
+
+    h.controller.resumeTab(poppedTabId);
+    const result = await handoffPromise;
+    expect(result.ok).toBe(true);
+    expect(popoutCalls).toContainEqual({ op: "close", tabId: poppedTabId, opts: { onlyIfReason: "handoff" } });
+    expect(h.tabs.get("pi-browser-bg")!.state.url).toBe("https://sso.example.com/qr");
+  });
+});
+
+describe("anti-scroll snapshot metrics, horizontal scroll, sticky-header nudge, and scaled screenshot clarity", () => {
+  const controllers: BrowserAutomationController[] = [];
+  afterEach(() => {
+    for (const c of controllers) c.dispose();
+    controllers.length = 0;
+  });
+
+  it("reports viewport/scroll metrics and offscreen directions in snapshot without polluting elementSignature", () => {
+    const { result } = evalInDom<{
+      viewport?: { width: number; height: number; scrollY: number; scrollHeight: number; viewH: number; scrollX: number; scrollWidth: number; viewW: number };
+      items: Array<import("./browser-automation.js").SnapshotElement>;
+    }>(
+      `<button id="top-btn">顶部按钮</button><button id="far-btn">底部按钮</button>`,
+      buildSnapshotScript(50, 1000),
+      (win) => {
+        const far = win.document.getElementById("far-btn") as unknown as { getBoundingClientRect: () => unknown };
+        far.getBoundingClientRect = () => ({ left: 20, top: 1400, right: 140, bottom: 1432, width: 120, height: 32, x: 20, y: 1400 });
+        Object.defineProperty(win.document.documentElement, "scrollHeight", { value: 2400, configurable: true });
+        Object.defineProperty(win.document.documentElement, "scrollWidth", { value: 1800, configurable: true });
+      }
+    );
+    expect(result.viewport).toMatchObject({ width: 1280, height: 800, scrollHeight: 2400, scrollWidth: 1800 });
+    const vpLine = formatSnapshotViewport(result.viewport);
+    expect(vpLine).toContain("【视口】1280×800");
+    expect(vpLine).toContain("纵向 0–800/2400px (33%)");
+    expect(vpLine).toContain("横向 0–1280/1800px (溢出 +520px)");
+
+    const topItem = result.items.find((i) => i.id === "top-btn")!;
+    const farItem = result.items.find((i) => i.id === "far-btn")!;
+    expect(topItem.offscreen).toBeNull();
+    expect(farItem.offscreen).toBe("below");
+    expect(formatSnapshotLine(farItem, 1)).toContain("[视口下]");
+    // offscreen 不参与 elementSignature：滚进视口后签名不变
+    expect(elementSignature({ ...farItem, offscreen: null })).toBe(elementSignature(farItem));
+  });
+
+  it("scrolls horizontal SPA containers on left/right with progress reporting", () => {
+    const { result } = evalInDom<{ ok: boolean; description: string }>(
+      `<div id="wide-table" style="overflow-x:auto;height:300px;width:600px"><table><tr><td>wide</td></tr></table></div>`,
+      buildScrollScript("right", 400),
+      (win) => {
+        (win as unknown as { scrollBy: () => void }).scrollBy = () => undefined;
+        const wrap = win.document.getElementById("wide-table") as unknown as {
+          scrollWidth: number;
+          clientWidth: number;
+          scrollLeft: number;
+          scrollBy: (x: number, y: number) => void;
+          getBoundingClientRect: () => unknown;
+        };
+        Object.defineProperty(wrap, "scrollWidth", { value: 1600, configurable: true });
+        Object.defineProperty(wrap, "clientWidth", { value: 600, configurable: true });
+        wrap.getBoundingClientRect = () => ({ left: 0, top: 0, right: 600, bottom: 300, width: 600, height: 300, x: 0, y: 0 });
+        wrap.scrollLeft = 0;
+        wrap.scrollBy = (x: number) => { wrap.scrollLeft += x; };
+      }
+    );
+    expect(result.ok).toBe(true);
+    expect(result.description).toContain("容器横向滚动（div#wide-table）");
+    expect(result.description).toContain("0 → 400 / 1600px");
+    expect(result.description).toContain("63%");
+  });
+
+  it("nudges past a fixed top header covering the target element instead of failing immediately", () => {
+    const { win } = evalInDom(
+      `<header id="sticky-nav" style="position:fixed;top:0;left:0;width:1280px;height:64px">导航</header><button id="target-btn">保存</button>`,
+      buildSnapshotScript(50, 1000)
+    );
+    let scrollY = 300;
+    let scrolledDelta = 0;
+    Object.defineProperty(win, "scrollY", { get: () => scrollY, configurable: true });
+    (win as unknown as { scrollBy: (x: number, y: number) => void }).scrollBy = (_x, y) => {
+      scrolledDelta += y;
+      scrollY = Math.max(0, scrollY + y);
+    };
+    const header = win.document.getElementById("sticky-nav") as unknown as { getBoundingClientRect: () => unknown };
+    const btn = win.document.getElementById("target-btn") as unknown as {
+      getBoundingClientRect: () => unknown;
+      scrollIntoView: () => void;
+    };
+    btn.scrollIntoView = () => undefined;
+    header.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1280, bottom: 64, width: 1280, height: 64, x: 0, y: 0 });
+    btn.getBoundingClientRect = () => {
+      // 滚走后按钮下移离开 64px 顶栏遮挡区
+      const top = scrolledDelta < 0 ? 110 : 30;
+      return { left: 20, top, right: 140, bottom: top + 32, width: 120, height: 32, x: 20, y: top };
+    };
+    (win.document as unknown as { elementFromPoint: (x: number, y: number) => unknown }).elementFromPoint = (_x, y) => (
+      y <= 64 ? win.document.getElementById("sticky-nav") : win.document.getElementById("target-btn")
+    );
+
+    const runLocate = new Function("window", "document", "innerWidth", "innerHeight", "getComputedStyle", `return (${buildLocateScript({ kind: "query", selector: "#target-btn" })});`);
+    const located = runLocate(win, win.document, 1280, 800, win.getComputedStyle.bind(win)) as { ok: boolean; y?: number };
+    expect(located.ok).toBe(true);
+    expect(scrolledDelta).toBeLessThan(0);
+    expect(located.y).toBeGreaterThan(64);
+  });
+
+  it("compensates screenshot clarity via logical CSS viewport clip when narrow sidebar scales emulation below 0.95", async () => {
+    const cdpCalls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const fakeContents = {
+      isDestroyed: () => false,
+      getURL: () => "https://oa.example.com/",
+      getTitle: () => "OA",
+      debugger: {
+        isAttached: () => true,
+        attach: () => undefined,
+        on: () => undefined,
+        sendCommand: async (method: string, params?: Record<string, unknown>) => {
+          cdpCalls.push({ method, params });
+          if (method === "Runtime.evaluate") {
+            return { result: { value: { x: 0, y: 120, width: 1280, height: 960 } } };
+          }
+          if (method === "Page.captureScreenshot") {
+            return { data: Buffer.from("fake-png").toString("base64") };
+          }
+          return {};
+        }
+      }
+    };
+    const preview = {
+      tabIds: () => ["pi-browser-scaled"],
+      foregroundTab: () => "pi-browser-scaled",
+      ensureTab: () => undefined,
+      ensurePageReady: async () => undefined,
+      webContentsFor: () => fakeContents as unknown as WebContents,
+      snapshot: () => ({ attached: true, url: "https://oa.example.com/", title: "OA", loading: false, canGoBack: false, canGoForward: false }),
+      isTabRendered: () => true,
+      isWindowRenderable: () => true,
+      inputScaleFor: () => 0.4,
+      setAutomating: () => undefined,
+      handle: async () => ({ attached: true, url: "https://oa.example.com/", title: "OA", loading: false, canGoBack: false, canGoForward: false })
+    } as unknown as BrowserPreviewController;
+
+    const controller = new BrowserAutomationController(preview);
+    controllers.push(controller);
+    const res = await controller.handle("s-shot", { op: "screenshot" });
+    expect(res.ok).toBe(true);
+    const shotCall = cdpCalls.find((c) => c.method === "Page.captureScreenshot");
+    expect(shotCall?.params).toMatchObject({
+      captureBeyondViewport: true,
+      clip: { x: 0, y: 120, width: 1280, height: 960, scale: 1 }
+    });
+    if (res.ok && res.data.kind === "screenshot") {
+      expect(res.data.width).toBe(1280);
+      expect(res.data.height).toBe(960);
     }
   });
 });

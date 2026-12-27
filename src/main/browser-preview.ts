@@ -1,10 +1,17 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { BrowserWindow, shell, WebContentsView, type Rectangle, type Session } from "electron";
+import { BrowserWindow, screen, shell, WebContentsView, type Rectangle, type Session } from "electron";
 import type { BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserHandoffState, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
 import { MAX_TAB_DOWNLOADS, sanitizeDownloadName } from "./browser-downloads.js";
 import { moveDownloadedFile, uniqueDownloadName } from "./browser-manual-download.js";
 import { NAVIGATE_BUDGET_MS, resolveNavigateOutcome, withNavigationBudget } from "./browser-navigate.js";
+import {
+  buildPopoutChromeHtml,
+  computePopoutWindowSize,
+  parsePopoutActionUrl,
+  POPOUT_MIN_SIZE,
+  popoutHeaderHeight
+} from "./browser-popout-shell.js";
 import { isSeedPhase } from "./browser-preview-seed.js";
 import { parseBrowserTextSelection, parseElementPickMessage } from "./browser-preview-pick.js";
 import { normalizeBrowserUrl } from "./browser-preview-url.js";
@@ -168,8 +175,14 @@ interface BrowserTabView {
   visible: boolean;
   /** 归属后台自动化模式：渲染端隐藏/卸载时无缝迁回隐藏宿主继续跑与出帧。 */
   background?: boolean;
-  /** native 视图当前挂载在主窗口还是隐藏后台宿主中。 */
-  hostedIn: "main" | "background";
+  /** native 视图当前挂载在主窗口、隐藏后台宿主还是独立 1280×800 弹窗中。 */
+  hostedIn: "main" | "background" | "popout";
+  /** 独立 1280×800 浏览器弹窗实例（仅 hostedIn === "popout" 时存在）。 */
+  popoutWindow?: BrowserWindow;
+  /** 弹窗关闭/收回时应归位到主窗口侧边栏还是后台离屏宿主。 */
+  popoutReturnTo?: "main" | "background";
+  /** 弹窗打开缘由：handoff=AI 请求扫码/人工接管自动弹出（交回后自动收回）；manual=用户主动弹出。 */
+  popoutReason?: "handoff" | "manual";
   state: BrowserPreviewState;
   /**
    * 只装过「建标签时预置的空白文档」，尚未发生任何真实导航。为 true 时文档类事件
@@ -248,7 +261,9 @@ export class BrowserPreviewController {
     /** 人工下载的配置与对话框钩子；缺省时人工策略退化回 cancel（只报告、不落盘）。 */
     private readonly manualDownloads?: ManualDownloadHooks,
     /** 页面选区提交（主进程补上可信的 tabId 后转发）。 */
-    private readonly onTextSelection?: (selection: BrowserTextSelection) => void
+    private readonly onTextSelection?: (selection: BrowserTextSelection) => void,
+    /** 独立弹窗顶栏发起的自动化接管控制（交回 AI / 接管 / 取消）。 */
+    private readonly onPopoutAutomationAction?: (tabId: string, action: "resume" | "takeover" | "cancel") => void
   ) {}
 
   snapshot(tabId: string): BrowserPreviewState {
@@ -266,7 +281,7 @@ export class BrowserPreviewController {
    */
   foregroundTabIds(): string[] {
     return [...this.tabs.entries()]
-      .filter(([, wrapper]) => wrapper.hostedIn !== "background")
+      .filter(([, wrapper]) => wrapper.hostedIn !== "background" && !(wrapper.hostedIn === "popout" && wrapper.background))
       .map(([tabId]) => tabId);
   }
 
@@ -274,6 +289,20 @@ export class BrowserPreviewController {
   isTabBackgroundHosted(tabId: string): boolean {
     const tab = this.tabs.get(tabId);
     return Boolean(tab && tab.hostedIn === "background" && tab.view && !tab.view.webContents.isDestroyed());
+  }
+
+  /** 标签页是否已零刷新弹出到可见的独立 1280×800 窗口中（原生 1:1 渲染，可直接 CDP 出帧）。 */
+  isTabPoppedOut(tabId: string): boolean {
+    const tab = this.tabs.get(tabId);
+    return Boolean(
+      tab
+      && tab.hostedIn === "popout"
+      && tab.view
+      && !tab.view.webContents.isDestroyed()
+      && tab.popoutWindow
+      && !tab.popoutWindow.isDestroyed()
+      && !tab.popoutWindow.isMinimized?.()
+    );
   }
 
   /** 标签页是否归属后台自动化模式（无论当前在后台宿主还是被用户临时拉到前台围观）。 */
@@ -289,11 +318,23 @@ export class BrowserPreviewController {
 
   /**
    * 供浏览器自动化（CDP Input.dispatchMouseEvent）换算鼠标坐标：
-   * 后台宿主原生 1280×800 恒为 1；前台开启设备仿真缩放时返回仿真 scale。
+   * 后台宿主与独立弹窗均原生 1:1 恒为 1；前台开启设备仿真缩放时返回仿真 scale。
    */
   inputScaleFor(tabId: string): number {
-    if (this.isTabBackgroundHosted(tabId)) return 1;
+    if (this.isTabBackgroundHosted(tabId) || this.isTabPoppedOut(tabId)) return 1;
     return this.viewport.inputScaleFor(tabId);
+  }
+
+  /**
+   * AI 自动化接管前台标签时自动升级为 1280 标准桌面画布（用户未显式定制该标签时生效），
+   * 避免窄侧边栏把 PC 站压成 480px 移动端折叠布局。
+   */
+  ensureAutomationDesktop(tabId: string): boolean {
+    const wrapper = this.tabs.get(tabId);
+    if (!wrapper || wrapper.hostedIn !== "main") return false;
+    if (!this.viewport.ensureAutomationDesktop(tabId)) return false;
+    this.layoutTab(tabId);
+    return true;
   }
 
   /**
@@ -327,7 +368,7 @@ export class BrowserPreviewController {
    * backgroundThrottling:false 与关闭原生遮挡检测）可直接并行 CDP 出帧。
    */
   isTabRendered(tabId: string): boolean {
-    if (this.isTabBackgroundHosted(tabId)) return true;
+    if (this.isTabBackgroundHosted(tabId) || this.isTabPoppedOut(tabId)) return true;
     const tab = this.tabs.get(tabId);
     return Boolean(tab && tab.visible && tab.bounds);
   }
@@ -424,6 +465,10 @@ export class BrowserPreviewController {
           wrapper.bounds = pending;
         }
         wrapper.visible = command.visible;
+        if (wrapper.hostedIn === "popout") {
+          // 已弹出独立窗口时，主窗口侧边栏的折叠/切标签只记录期望可见态，不把页面从独立窗硬拽回来。
+          break;
+        }
         if (command.visible) {
           this.lastActivatedTabId = tabId;
           // 用户切回这个标签 = 重新激活：休眠的在这里复活（唯一的「该标签要显示」信号，
@@ -509,17 +554,22 @@ export class BrowserPreviewController {
         const existing = this.tabs.get(tabId);
         if (!existing) break;
         const uaApplied = this.layoutTab(tabId) || (
-          !existing.bounds && existing.hostedIn !== "background"
+          !existing.bounds && existing.hostedIn === "main"
             ? this.viewport.syncUserAgentFor(tabId, existing.view?.webContents)
             : false
         );
-        if ((uaChanged || uaApplied) && command.reloadOnUaChange !== false && this.hasNavigated(existing) && existing.hostedIn !== "background") {
+        if ((uaChanged || uaApplied) && command.reloadOnUaChange !== false && this.hasNavigated(existing) && existing.hostedIn === "main") {
           this.viewport.resetMeasurement(tabId);
           this.viewport.invalidateEmulation(tabId);
           this.tryCommand(tabId, (contents) => contents.reload());
-        } else if (presetOrFitChanged) {
+        } else if (presetOrFitChanged && existing.hostedIn === "main") {
           this.scheduleOverflowMeasure(tabId, 200);
         }
+        break;
+      }
+      case "popout": {
+        if (command.open) this.openPopout(tabId, { reason: "manual" });
+        else this.closePopout(tabId);
         break;
       }
       case "download-prefs": {
@@ -570,6 +620,7 @@ export class BrowserPreviewController {
   hideAllViews(): void {
     for (const [tabId, wrapper] of this.tabs) {
       wrapper.visible = false;
+      if (wrapper.hostedIn === "popout") continue;
       if (wrapper.background && wrapper.view) {
         if (wrapper.hostedIn === "main") this.mountViewInBackground(tabId, wrapper);
       } else {
@@ -630,8 +681,228 @@ export class BrowserPreviewController {
       if (this.backgroundHost && !this.backgroundHost.isDestroyed()) {
         try { this.backgroundHost.contentView.removeChildView(view); } catch { /* already detached */ }
       }
+    } else if (wrapper.hostedIn === "popout") {
+      if (wrapper.popoutWindow && !wrapper.popoutWindow.isDestroyed()) {
+        try { wrapper.popoutWindow.contentView.removeChildView(view); } catch { /* already detached */ }
+      }
     } else if (!this.window.isDestroyed()) {
       try { this.window.contentView.removeChildView(view); } catch { /* already detached */ }
+    }
+  }
+
+  /**
+   * 零刷新将标签页弹出到独立 1280×800 浏览器窗口（2B 方案）：
+   * - 无论工作区模式还是总控模式，扫码/验证码/人工接管都不遮盖主窗口；
+   * - 已弹出时仅恢复并聚焦现有窗口；
+   * - 关闭或交回 AI 时无损迁回原宿主（主窗口侧边栏或后台离屏宿主）。
+   */
+  openPopout(tabId: string, options?: { reason?: "handoff" | "manual" }): boolean {
+    const wrapper = this.tabs.get(tabId);
+    if (!wrapper) return false;
+    this.reviveTabIfHibernated(tabId, { navigate: true });
+    const view = wrapper.view;
+    if (!view || view.webContents.isDestroyed()) return false;
+
+    const reason = options?.reason ?? "manual";
+    if (wrapper.hostedIn === "popout" && wrapper.popoutWindow && !wrapper.popoutWindow.isDestroyed()) {
+      const win = wrapper.popoutWindow;
+      if (win.isMinimized?.()) win.restore?.();
+      win.show?.();
+      win.focus?.();
+      this.layoutPopoutView(tabId, wrapper);
+      this.syncPopoutWindow(tabId, wrapper);
+      return true;
+    }
+
+    const returnTo: "main" | "background" = wrapper.hostedIn === "background" || wrapper.background ? "background" : "main";
+    const headerHeight = popoutHeaderHeight(wrapper.state);
+    const workArea = (() => {
+      try { return screen?.getPrimaryDisplay?.()?.workArea; } catch { return undefined; }
+    })();
+    const size = computePopoutWindowSize(workArea, headerHeight);
+
+    const win = new BrowserWindow({
+      width: size.width,
+      height: size.height,
+      minWidth: POPOUT_MIN_SIZE.width,
+      minHeight: POPOUT_MIN_SIZE.height,
+      useContentSize: true,
+      title: wrapper.state.title ? `${wrapper.state.title} — PiDesktop 浏览器` : "PiDesktop 浏览器",
+      autoHideMenuBar: true,
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true
+      }
+    });
+
+    // 暂停窄侧边栏的缩放仿真并还原桌面 UA，使独立窗口以 1:1 原生 1280×800 清晰渲染。
+    this.viewport.suspendForBackground(tabId, view.webContents);
+    this.detachView(wrapper);
+    wrapper.hostedIn = "popout";
+    wrapper.popoutWindow = win;
+    wrapper.popoutReturnTo = returnTo;
+    wrapper.popoutReason = reason;
+    win.contentView.addChildView(view);
+    view.setVisible(true);
+
+    const chromeContents = win.webContents;
+    chromeContents?.setWindowOpenHandler?.(() => ({ action: "deny" }));
+    chromeContents?.on?.("did-finish-load", () => {
+      if (this.tabs.get(tabId)?.popoutWindow === win) {
+        this.syncPopoutWindow(tabId, wrapper);
+      }
+    });
+    chromeContents?.on?.("will-navigate", (event: { preventDefault?: () => void }, url: string) => {
+      event?.preventDefault?.();
+      if (this.tabs.get(tabId)?.popoutWindow === win) {
+        this.handlePopoutChromeAction(tabId, url);
+      }
+    });
+    win.on?.("resize", () => {
+      if (this.tabs.get(tabId)?.popoutWindow === win) {
+        this.layoutPopoutView(tabId, wrapper);
+      }
+    });
+    // 关闭前先摘离 WebContentsView 并归位原宿主，确保关闭弹窗绝不销毁页面与登录态。
+    win.on?.("close", () => {
+      this.handlePopoutWindowClosing(tabId, win);
+    });
+    win.on?.("closed", () => {
+      this.handlePopoutWindowClosing(tabId, win);
+    });
+
+    void win.loadURL?.(`data:text/html;charset=utf-8,${encodeURIComponent(buildPopoutChromeHtml())}`)?.catch?.(() => undefined);
+    this.layoutPopoutView(tabId, wrapper);
+    win.show?.();
+    win.focus?.();
+    this.updateState(tabId, {
+      poppedOut: true,
+      ...(wrapper.background ? { backgroundOwned: true, background: false } : {})
+    });
+    return true;
+  }
+
+  /**
+   * 关闭独立弹窗并零刷新将页面迁回原宿主（主窗口侧边栏或后台离屏宿主）。
+   * 传 `onlyIfReason: "handoff"` 时只收回因接管自动弹出的窗口，不打扰用户主动弹出的窗口。
+   */
+  closePopout(tabId: string, options?: { onlyIfReason?: "handoff" | "manual" }): boolean {
+    const wrapper = this.tabs.get(tabId);
+    if (!wrapper || wrapper.hostedIn !== "popout") return false;
+    if (options?.onlyIfReason && wrapper.popoutReason !== options.onlyIfReason) return false;
+    const win = wrapper.popoutWindow;
+    this.dockPopoutTab(tabId, wrapper, win);
+    if (win && !win.isDestroyed()) {
+      try { win.destroy(); } catch { /* already destroyed */ }
+    }
+    return true;
+  }
+
+  private handlePopoutWindowClosing(tabId: string, win: BrowserWindow): void {
+    const wrapper = this.tabs.get(tabId);
+    if (!wrapper || wrapper.popoutWindow !== win) return;
+    this.dockPopoutTab(tabId, wrapper, win);
+  }
+
+  private dockPopoutTab(tabId: string, wrapper: BrowserTabView, win: BrowserWindow | undefined): void {
+    const returnTo = wrapper.popoutReturnTo ?? (wrapper.background ? "background" : "main");
+    if (win && !win.isDestroyed() && wrapper.view) {
+      try { win.contentView.removeChildView(wrapper.view); } catch { /* already detached */ }
+    }
+    wrapper.popoutWindow = undefined;
+    wrapper.popoutReturnTo = undefined;
+    wrapper.popoutReason = undefined;
+    // 先复位托管位点，再按归位目标挂载（避免 mountViewInMain/Background 再次从已关闭弹窗 detach）。
+    wrapper.hostedIn = "main";
+    if (!wrapper.view || wrapper.view.webContents.isDestroyed()) {
+      this.updateState(tabId, { poppedOut: false });
+      return;
+    }
+    if (returnTo === "background" && wrapper.background) {
+      this.mountViewInBackground(tabId, wrapper);
+      this.updateState(tabId, { poppedOut: false });
+      return;
+    }
+    if (!this.window.isDestroyed()) {
+      this.window.contentView.addChildView(wrapper.view);
+      this.viewport.invalidateEmulation(tabId);
+    }
+    this.updateState(tabId, { poppedOut: false });
+    this.layoutTab(tabId);
+  }
+
+  private layoutPopoutView(tabId: string, wrapper: BrowserTabView): void {
+    const win = wrapper.popoutWindow;
+    const view = wrapper.view;
+    if (!win || win.isDestroyed() || !view || view.webContents.isDestroyed()) return;
+    const headerHeight = popoutHeaderHeight(wrapper.state);
+    const contentBounds = typeof win.getContentBounds === "function"
+      ? win.getContentBounds()
+      : { width: 1280, height: 800 + headerHeight };
+    const width = Math.max(1, Math.round(contentBounds.width || 1280));
+    const height = Math.max(1, Math.round((contentBounds.height || (800 + headerHeight)) - headerHeight));
+    view.setBounds({ x: 0, y: headerHeight, width, height });
+    view.setVisible(true);
+    if (typeof win.setTitle === "function") {
+      const title = wrapper.state.title ? `${wrapper.state.title} — PiDesktop 浏览器` : "PiDesktop 浏览器";
+      win.setTitle(title);
+    }
+  }
+
+  private syncPopoutWindow(tabId: string, wrapper: BrowserTabView): void {
+    const win = wrapper.popoutWindow;
+    if (!win || win.isDestroyed()) return;
+    const contents = win.webContents;
+    if (!contents || contents.isDestroyed?.()) return;
+    const payload = {
+      url: wrapper.state.url,
+      title: wrapper.state.title,
+      loading: wrapper.state.loading,
+      canGoBack: wrapper.state.canGoBack,
+      canGoForward: wrapper.state.canGoForward,
+      automating: wrapper.state.automating,
+      handoff: wrapper.state.handoff,
+      returnTo: wrapper.popoutReturnTo ?? (wrapper.background ? "background" : "main")
+    };
+    contents.executeJavaScript?.(`window.__updatePopout?.(${JSON.stringify(payload)});`, false)?.catch?.(() => undefined);
+    this.layoutPopoutView(tabId, wrapper);
+  }
+
+  private handlePopoutChromeAction(tabId: string, url: string): void {
+    const action = parsePopoutActionUrl(url);
+    if (!action) return;
+    switch (action.kind) {
+      case "dock":
+        this.closePopout(tabId);
+        break;
+      case "resume":
+      case "takeover":
+      case "cancel":
+        this.onPopoutAutomationAction?.(tabId, action.kind);
+        break;
+      case "back":
+        this.tryCommand(tabId, (contents) => { if (contents.navigationHistory.canGoBack()) contents.navigationHistory.goBack(); });
+        break;
+      case "forward":
+        this.tryCommand(tabId, (contents) => { if (contents.navigationHistory.canGoForward()) contents.navigationHistory.goForward(); });
+        break;
+      case "reload":
+        this.tryCommand(tabId, (contents) => contents.reload());
+        break;
+      case "stop":
+        this.tryCommand(tabId, (contents) => contents.stop());
+        break;
+      case "open-external": {
+        const currentUrl = this.tabs.get(tabId)?.state.url;
+        if (currentUrl) void shell.openExternal(normalizeBrowserUrl(currentUrl)).catch(() => undefined);
+        break;
+      }
+      case "navigate":
+        void this.navigateTab(tabId, action.url).catch(() => undefined);
+        break;
     }
   }
 
@@ -681,7 +952,10 @@ export class BrowserPreviewController {
     const wrapper = this.tabs.get(tabId);
     if (!wrapper || !wrapper.background) return;
     wrapper.background = false;
-    if (wrapper.hostedIn === "background" && wrapper.view) {
+    if (wrapper.hostedIn === "popout") {
+      wrapper.popoutReturnTo = "main";
+      this.syncPopoutWindow(tabId, wrapper);
+    } else if (wrapper.hostedIn === "background" && wrapper.view) {
       this.detachView(wrapper);
       wrapper.hostedIn = "main";
     }
@@ -782,7 +1056,7 @@ export class BrowserPreviewController {
       if (!contents.isDestroyed()) contents.send("browser-preview:selection-automation", Boolean(this.tabs.get(tabId)?.state.automating));
       // Electron 43 跨文档导航后会重置渲染器侧设备仿真，在 dom-ready 时重套保证不丢。
       const current = this.tabs.get(tabId);
-      if (current && current.hostedIn !== "background" && !this.isSeedPhase(tabId)) {
+      if (current && current.hostedIn === "main" && !this.isSeedPhase(tabId)) {
         this.viewport.invalidateEmulation(tabId);
         this.layoutTab(tabId);
       }
@@ -1144,7 +1418,7 @@ export class BrowserPreviewController {
     // 新页面内容未知：先清掉旧溢出量测并同步 UA，等 did-stop-loading 后按需重测。
     this.viewport.resetMeasurement(tabId);
     this.viewport.invalidateEmulation(tabId);
-    if (wrapper.hostedIn !== "background") {
+    if (wrapper.hostedIn === "main") {
       this.viewport.syncUserAgentFor(tabId, wrapper.view?.webContents);
     }
     this.updateState(tabId, { attached: true, url, title: "", loading: true, error: undefined, contentWidth: undefined, contentHeight: undefined });
@@ -1187,13 +1461,13 @@ export class BrowserPreviewController {
   /** 调度防抖的真实水平溢出探测（仅在前台桌面/自适应适应窗口模式下触发）。 */
   private scheduleOverflowMeasure(tabId: string, delayMs: number): void {
     const wrapper = this.tabs.get(tabId);
-    if (!wrapper || wrapper.hostedIn === "background" || !this.hasNavigated(wrapper)) return;
+    if (!wrapper || wrapper.hostedIn !== "main" || !this.hasNavigated(wrapper)) return;
     this.viewport.scheduleOverflowMeasure(
       tabId,
       delayMs,
       () => {
         const current = this.tabs.get(tabId);
-        if (!current || current.hostedIn === "background" || !this.hasNavigated(current)) return undefined;
+        if (!current || current.hostedIn !== "main" || !this.hasNavigated(current)) return undefined;
         return current.view?.webContents;
       },
       () => {
@@ -1231,11 +1505,22 @@ export class BrowserPreviewController {
       }
     }
     // 休眠标签没有视图（webContents 早已关闭），只清记录。
+    const popoutWin = tab.popoutWindow;
+    tab.popoutWindow = undefined;
+    tab.popoutReturnTo = undefined;
+    tab.popoutReason = undefined;
     const view = tab.view;
     if (view) {
       view.setVisible(false);
-      this.detachView(tab);
+      if (popoutWin && !popoutWin.isDestroyed()) {
+        try { popoutWin.contentView.removeChildView(view); } catch { /* already detached */ }
+      } else {
+        this.detachView(tab);
+      }
       if (!view.webContents.isDestroyed()) view.webContents.close();
+    }
+    if (popoutWin && !popoutWin.isDestroyed()) {
+      try { popoutWin.destroy(); } catch { /* already destroyed */ }
     }
     this.releaseBackgroundHostIfIdle();
     this.publish(emptyBrowserState(), tabId);
@@ -1255,6 +1540,7 @@ export class BrowserPreviewController {
     const wrapper = this.tabs.get(tabId);
     if (!wrapper || wrapper.hibernated || !wrapper.view) return false;
     if (wrapper.hostedIn === "background") return false;
+    if (wrapper.hostedIn === "popout") return false;
     if (wrapper.visible && wrapper.bounds) return false;
     const url = wrapper.state.url;
     if (!url || url === "about:blank") return false;
@@ -1346,6 +1632,10 @@ export class BrowserPreviewController {
       wrapper.view.setVisible(true);
       return false;
     }
+    if (wrapper.hostedIn === "popout") {
+      this.layoutPopoutView(tabId, wrapper);
+      return false;
+    }
     let uaApplied = false;
     if (wrapper.bounds) {
       const applied = this.viewport.applyForeground(tabId, wrapper.view, wrapper.bounds, wrapper.state.viewport);
@@ -1376,6 +1666,9 @@ export class BrowserPreviewController {
     const wrapper = this.tabs.get(tabId);
     if (!wrapper) return;
     wrapper.state = { ...wrapper.state, ...update };
+    if (wrapper.hostedIn === "popout") {
+      this.syncPopoutWindow(tabId, wrapper);
+    }
     this.publish(wrapper.state, tabId);
   }
 

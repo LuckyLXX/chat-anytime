@@ -194,6 +194,19 @@ describe("browser tool cluster", () => {
     const click = tools.find((tool) => tool.name === "browser_click")!;
     await expect(execute(click, { ref: "@e3" })).rejects.toThrow(/browser_snapshot/);
   });
+
+  it("forwards horizontal scroll directions (left/right) cleanly", async () => {
+    const { tools, calls } = toolsWith({
+      scroll: okResult({ kind: "scroll", description: "容器横向滚动（div#grid）：0 → 400 / 1600px（63%）" })
+    });
+    const scroll = tools.find((tool) => tool.name === "browser_scroll")!;
+    await execute(scroll, { direction: "right", amount: 400 });
+    await execute(scroll, { direction: "left", amount: 250 });
+    expect(calls).toEqual([
+      { op: "scroll", direction: "right", amount: 400, ref: undefined },
+      { op: "scroll", direction: "left", amount: 250, ref: undefined }
+    ]);
+  });
 });
 
 describe("busy-tab retry", () => {

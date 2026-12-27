@@ -1502,6 +1502,8 @@ export interface BrowserPreviewState {
   backgroundOwned?: boolean;
   /** 该标签页当前是否正托管在隐藏后台宿主中（false/缺省表示在主窗口前台或未挂载）。 */
   background?: boolean;
+  /** 该标签页当前是否已零刷新弹出到独立 1280×800 浏览器窗口中。 */
+  poppedOut?: boolean;
   /** 页面实测内容尺寸（旧字段保留向后兼容；浏览器视口真值统一由 viewport 承载）。 */
   contentWidth?: number;
   contentHeight?: number;
@@ -1576,6 +1578,8 @@ export type BrowserPreviewCommand =
   | { type: "zoom"; tabId?: string; factor: number }
   /** 浏览器视口与设备仿真配置（主进程单一真值源，按标签页隔离）。 */
   | { type: "viewport"; tabId?: string; config: Partial<BrowserViewportConfig>; reloadOnUaChange?: boolean }
+  /** 独立 1280×800 浏览器弹窗开关（open=true 零刷新弹出或聚焦，open=false 收回原宿主）。 */
+  | { type: "popout"; tabId?: string; open: boolean }
   /** 手动元素选择模式：开启后用户点击页面元素会被捕获并推送给渲染端。 */
   | { type: "pick-mode"; tabId?: string; enabled: boolean }
   /** 页面就地选区输入的发送结果；只回已存在的标签页。 */
@@ -1675,7 +1679,7 @@ export type BrowserAutomationRequest =
   | { op: "click"; ref?: string; selector?: string; text?: string }
   | { op: "type"; ref?: string; selector?: string; label?: string; text: string; mode: "fill" | "append"; submit?: boolean }
   | { op: "press"; key: string }
-  | { op: "scroll"; direction: "up" | "down"; amount: number; ref?: string }
+  | { op: "scroll"; direction: "up" | "down" | "left" | "right"; amount: number; ref?: string }
   | { op: "eval"; expression: string; mode: "read" | "write"; workspace?: string }
   | { op: "select"; ref?: string; selector?: string; label?: string; values: string[] }
   | { op: "upload"; ref?: string; selector?: string; files: string[] }

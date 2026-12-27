@@ -1,4 +1,5 @@
 import {
+  AI_DEFAULT_BROWSER_VIEWPORT,
   browserOriginKey,
   browserViewportConfigsEqual,
   DEFAULT_BROWSER_VIEWPORT,
@@ -143,13 +144,22 @@ export function clearSiteBrowserViewport(url: string | undefined, storage?: Stor
   writeSiteMap(map, storage);
 }
 
-/** 解析某 URL 应采用的视口配置（优先站点记忆，否则回落全局默认）。 */
+/**
+ * 解析某 URL 应采用的视口配置：
+ * 1) 优先命中该域名的用户专属记忆；
+ * 2) 否则若是 AI 自动化标签页，回落「标准桌面 1280 · 适应窗口」（避免窄栏把 PC 站压进移动断点）；
+ * 3) 否则回落用户全局默认视口。
+ */
 export function resolveBrowserViewportForUrl(
   url: string | undefined,
-  storage?: StorageLike
+  storage?: StorageLike,
+  options?: { automation?: boolean }
 ): { config: BrowserViewportConfig; origin?: string; siteMatched: boolean } {
   const origin = browserOriginKey(url);
   const site = origin ? readSiteMap(storage)[origin]?.config : undefined;
   if (site) return { config: site, origin, siteMatched: true };
+  if (options?.automation) {
+    return { config: { ...AI_DEFAULT_BROWSER_VIEWPORT }, origin, siteMatched: false };
+  }
   return { config: storedDefaultBrowserViewport(storage), origin, siteMatched: false };
 }

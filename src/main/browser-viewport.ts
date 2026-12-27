@@ -1,9 +1,11 @@
 import type { Rectangle, WebContents, WebContentsView } from "electron";
 import {
+  AI_DEFAULT_BROWSER_VIEWPORT,
   browserViewportConfigsEqual,
   browserViewportPreset,
   computeBrowserViewportPlan,
   DEFAULT_BROWSER_VIEWPORT,
+  isAutomationTabId,
   MOBILE_USER_AGENT,
   normalizeBrowserViewportConfig,
   shouldUseMobileUa,
@@ -27,8 +29,13 @@ import {
  * - 向浏览器自动化暴露 `inputScaleFor(tabId)`，保证 CDP 点击与仿真缩放精准对齐。
  */
 
+/** SPA 异步内容（表格/看板）常晚于 did-stop-loading 才撑开：首测无溢出时补一次延迟探测。 */
+const OVERFLOW_FOLLOWUP_DELAY_MS = 1200;
+
 interface TabViewportRuntime {
   config: BrowserViewportConfig;
+  /** 用户是否已显式改过该标签页视口（true 时 AI 接管不覆盖用户偏好）。 */
+  userCustomized: boolean;
   /** 仅记录真实超过当前视口的水平溢出宽度（CSS px）；导航/切模式/刷新一律清空。 */
   measuredOverflowWidth?: number;
   emulationActive: boolean;
@@ -37,6 +44,7 @@ interface TabViewportRuntime {
   defaultUa?: string;
   lastPlan?: BrowserViewportPlan;
   measureTimer?: ReturnType<typeof setTimeout>;
+  followupTimer?: ReturnType<typeof setTimeout>;
 }
 
 /** 序列化仿真参数，用于幂等去重，避免重复调 enableDeviceEmulation 引发页面闪烁。 */
@@ -59,6 +67,7 @@ function viewportStatesEqual(a: BrowserViewportState | undefined, b: BrowserView
     && a.viewportWidth === b.viewportWidth
     && a.viewportHeight === b.viewportHeight
     && a.frameWidth === b.frameWidth
+    && a.frameHeight === b.frameHeight
     && a.offsetX === b.offsetX
     && a.letterboxed === b.letterboxed
     && a.useMobileUa === b.useMobileUa
@@ -72,12 +81,44 @@ function toViewportState(config: BrowserViewportConfig, plan: BrowserViewportPla
     viewportWidth: plan.viewportWidth,
     viewportHeight: plan.viewportHeight,
     frameWidth: plan.frameWidth,
+    frameHeight: plan.frameHeight,
     offsetX: plan.offsetX,
     letterboxed: plan.letterboxed,
     useMobileUa: plan.useMobileUa,
     overflowDetected: plan.overflowDetected
   };
 }
+
+/**
+ * 页面侧真实水平溢出探测脚本：
+ * 1) 读 documentElement / body 的 scrollWidth；
+ * 2) 扫描前 150 个可见的大尺寸主内容/表格容器，捕捉 `body { overflow: hidden }` +
+ *    内部 `overflow-x: auto|scroll|hidden` 导致的真实水平裁切或溢出；
+ * 3) 只返回 `[clientWidth, maxEffectiveWidth]`，由主进程做防自锁判据。
+ */
+const OVERFLOW_MEASURE_SCRIPT = `(() => {
+  const d = document.documentElement;
+  const b = document.body;
+  const cw = Math.max(d ? d.clientWidth : 0, window.innerWidth || 0);
+  let sw = Math.max(d ? d.scrollWidth : 0, b ? b.scrollWidth : 0);
+  if (cw > 0) {
+    const nodes = document.querySelectorAll('main,section,article,table,div,[role="main"],[role="grid"],[role="region"]');
+    const limit = Math.min(nodes.length, 150);
+    for (let i = 0; i < limit; i++) {
+      const el = nodes[i];
+      if (!el || el.scrollWidth <= el.clientWidth + 4) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < Math.min(220, cw * 0.4) || rect.height < 100) continue;
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
+      if (el.tagName !== 'TABLE' && !/(?:auto|scroll|overlay|hidden)/.test(style.overflowX)) continue;
+      // 计算该容器要完整展开不截断所需的整页逻辑宽度（当前视口宽 + 该容器溢出的差值）。
+      const needed = Math.ceil(cw + (el.scrollWidth - el.clientWidth));
+      if (needed > sw) sw = needed;
+    }
+  }
+  return [cw, sw];
+})()`;
 
 export class BrowserViewportManager {
   private readonly runtimes = new Map<string, TabViewportRuntime>();
@@ -86,7 +127,8 @@ export class BrowserViewportManager {
     let runtime = this.runtimes.get(tabId);
     if (!runtime) {
       runtime = {
-        config: { ...DEFAULT_BROWSER_VIEWPORT },
+        config: isAutomationTabId(tabId) ? { ...AI_DEFAULT_BROWSER_VIEWPORT } : { ...DEFAULT_BROWSER_VIEWPORT },
+        userCustomized: false,
         emulationActive: false,
         appliedMobileUa: false
       };
@@ -96,13 +138,15 @@ export class BrowserViewportManager {
   }
 
   configFor(tabId: string): BrowserViewportConfig {
-    return this.runtimes.get(tabId)?.config ?? DEFAULT_BROWSER_VIEWPORT;
+    return this.runtimes.get(tabId)?.config
+      ?? (isAutomationTabId(tabId) ? AI_DEFAULT_BROWSER_VIEWPORT : DEFAULT_BROWSER_VIEWPORT);
   }
 
   /** 更新单标签视口配置；返回本次是否改变了移动 UA 意图与模式。 */
   setConfig(
     tabId: string,
-    patch: Partial<BrowserViewportConfig>
+    patch: Partial<BrowserViewportConfig>,
+    options?: { markCustomized?: boolean }
   ): { config: BrowserViewportConfig; changed: boolean; uaChanged: boolean; presetOrFitChanged: boolean } {
     const runtime = this.ensure(tabId);
     const prev = runtime.config;
@@ -111,11 +155,27 @@ export class BrowserViewportManager {
     const uaChanged = shouldUseMobileUa(prev) !== shouldUseMobileUa(next);
     const presetOrFitChanged = prev.preset !== next.preset || prev.fit !== next.fit;
     runtime.config = next;
+    if (options?.markCustomized !== false && changed) {
+      runtime.userCustomized = true;
+    }
     // 切换设备或缩放模式时必须清掉旧溢出量测，杜绝历史宽度锁死新模式。
     if (presetOrFitChanged) {
       runtime.measuredOverflowWidth = undefined;
     }
     return { config: next, changed, uaChanged, presetOrFitChanged };
+  }
+
+  /**
+   * AI 自动化接管前台标签时自动切换到标准 1280 桌面画布（仅当用户尚未手动定制该标签视口，
+   * 且当前仍处于默认 responsive 时生效），避免 AI 被窄侧边栏压进移动端断点。
+   */
+  ensureAutomationDesktop(tabId: string): boolean {
+    const runtime = this.ensure(tabId);
+    if (runtime.userCustomized) return false;
+    if (!browserViewportConfigsEqual(runtime.config, DEFAULT_BROWSER_VIEWPORT)) return false;
+    runtime.config = { ...AI_DEFAULT_BROWSER_VIEWPORT };
+    runtime.measuredOverflowWidth = undefined;
+    return true;
   }
 
   /**
@@ -143,11 +203,19 @@ export class BrowserViewportManager {
   resetMeasurement(tabId: string): void {
     const runtime = this.runtimes.get(tabId);
     if (!runtime) return;
+    this.clearMeasureTimers(runtime);
+    runtime.measuredOverflowWidth = undefined;
+  }
+
+  private clearMeasureTimers(runtime: TabViewportRuntime): void {
     if (runtime.measureTimer !== undefined) {
       clearTimeout(runtime.measureTimer);
       runtime.measureTimer = undefined;
     }
-    runtime.measuredOverflowWidth = undefined;
+    if (runtime.followupTimer !== undefined) {
+      clearTimeout(runtime.followupTimer);
+      runtime.followupTimer = undefined;
+    }
   }
 
   /** 导航后强制失效仿真去重键（Electron 43 导航可能重置渲染端设备仿真，需要重套）。 */
@@ -165,10 +233,7 @@ export class BrowserViewportManager {
   suspendForBackground(tabId: string, contents: WebContents | undefined): void {
     const runtime = this.runtimes.get(tabId);
     if (!runtime) return;
-    if (runtime.measureTimer !== undefined) {
-      clearTimeout(runtime.measureTimer);
-      runtime.measureTimer = undefined;
-    }
+    this.clearMeasureTimers(runtime);
     if (contents && !contents.isDestroyed()) {
       if (runtime.emulationActive) {
         contents.disableDeviceEmulation?.();
@@ -249,27 +314,34 @@ export class BrowserViewportManager {
   }
 
   /**
-   * 调度一次防抖的真实水平溢出探测（只在桌面/自适应的「适应窗口」模式下运行）。
-   * 探测结果只有确实发生水平溢出时才回调 `onOverflowChanged`，从而重跑 `applyForeground`。
+   * 调度防抖的真实水平溢出探测（只在桌面/自适应的「适应窗口」模式下运行）。
+   * 首次探测若未发现溢出，还会补一次延迟复测以兜住 SPA 异步渲染的宽表格/看板。
    */
   scheduleOverflowMeasure(
     tabId: string,
     delayMs: number,
     resolveContents: () => WebContents | undefined,
-    onOverflowChanged: () => void
+    onOverflowChanged: () => void,
+    options?: { followup?: boolean }
   ): void {
     const runtime = this.runtimes.get(tabId);
     if (!runtime) return;
-    if (runtime.measureTimer !== undefined) {
-      clearTimeout(runtime.measureTimer);
-      runtime.measureTimer = undefined;
-    }
+    this.clearMeasureTimers(runtime);
     const preset = browserViewportPreset(runtime.config.preset);
     if (!runtime.config.fit || preset.mobile) return;
 
+    const allowFollowup = options?.followup !== false;
     runtime.measureTimer = setTimeout(() => {
       runtime.measureTimer = undefined;
-      void this.measureOverflow(tabId, resolveContents, onOverflowChanged);
+      void this.measureOverflow(tabId, resolveContents, onOverflowChanged).then((detected) => {
+        if (detected || !allowFollowup) return;
+        const current = this.runtimes.get(tabId);
+        if (!current) return;
+        current.followupTimer = setTimeout(() => {
+          current.followupTimer = undefined;
+          void this.measureOverflow(tabId, resolveContents, onOverflowChanged);
+        }, OVERFLOW_FOLLOWUP_DELAY_MS);
+      });
     }, delayMs);
   }
 
@@ -277,32 +349,31 @@ export class BrowserViewportManager {
     tabId: string,
     resolveContents: () => WebContents | undefined,
     onOverflowChanged: () => void
-  ): Promise<void> {
+  ): Promise<boolean> {
     const runtime = this.runtimes.get(tabId);
     const contents = resolveContents();
-    if (!runtime || !contents || contents.isDestroyed()) return;
+    if (!runtime || !contents || contents.isDestroyed()) return false;
     const preset = browserViewportPreset(runtime.config.preset);
-    if (!runtime.config.fit || preset.mobile) return;
+    if (!runtime.config.fit || preset.mobile) return false;
 
     try {
-      const result = await contents.executeJavaScript(
-        "(() => { const d = document.documentElement; const b = document.body; const cw = Math.max(d ? d.clientWidth : 0, window.innerWidth || 0); const sw = Math.max(d ? d.scrollWidth : 0, b ? b.scrollWidth : 0); return [cw, sw]; })()",
-        false
-      );
-      if (!Array.isArray(result) || result.length < 2) return;
+      const result = await contents.executeJavaScript(OVERFLOW_MEASURE_SCRIPT, false);
+      if (!Array.isArray(result) || result.length < 2) return false;
       const clientWidth = Number(result[0]);
       const scrollWidth = Number(result[1]);
-      if (!Number.isFinite(clientWidth) || !Number.isFinite(scrollWidth) || clientWidth <= 0 || scrollWidth <= 0) return;
+      if (!Number.isFinite(clientWidth) || !Number.isFinite(scrollWidth) || clientWidth <= 0 || scrollWidth <= 0) return false;
       // 关键防自锁判据：只认「真实大于当前 CSS 视口宽」的水平溢出；
       // 若页面已经完整适配当前视口（scrollWidth <= clientWidth + 2），绝不把 clientWidth
       // 写回 measuredOverflowWidth，避免 zoom/emulation 撑出的视口宽反过来锁死自己。
-      if (scrollWidth <= clientWidth + 2) return;
+      if (scrollWidth <= clientWidth + 2) return false;
       const nextOverflow = Math.ceil(scrollWidth);
-      if (runtime.measuredOverflowWidth !== undefined && Math.abs(runtime.measuredOverflowWidth - nextOverflow) < 2) return;
+      if (runtime.measuredOverflowWidth !== undefined && Math.abs(runtime.measuredOverflowWidth - nextOverflow) < 2) return true;
       runtime.measuredOverflowWidth = nextOverflow;
       onOverflowChanged();
+      return true;
     } catch {
       // 渲染进程销毁或文档未就绪时静默忽略。
+      return false;
     }
   }
 
@@ -318,7 +389,7 @@ export class BrowserViewportManager {
 
   disposeTab(tabId: string): void {
     const runtime = this.runtimes.get(tabId);
-    if (runtime?.measureTimer !== undefined) clearTimeout(runtime.measureTimer);
+    if (runtime) this.clearMeasureTimers(runtime);
     this.runtimes.delete(tabId);
   }
 

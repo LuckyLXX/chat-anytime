@@ -1,9 +1,10 @@
-import { AlertCircle, ArrowLeft, ArrowRight, Crosshair, Download, ExternalLink, Globe2, Hand, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { AlertCircle, AppWindow, ArrowLeft, ArrowRight, Crosshair, Download, ExternalLink, Globe2, Hand, Info, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
   browserOriginKey,
   browserViewportConfigsEqual,
   computeBrowserViewportPlan,
+  isAutomationTabId,
   normalizeBrowserViewportConfig,
   type BrowserViewportConfig
 } from "../../../shared/browser-viewport";
@@ -64,12 +65,14 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   const addressInputRef = useRef<HTMLInputElement>(null);
   const handledFocusTokenRef = useRef<number | undefined>(undefined);
   const addressFocusedRef = useRef(false);
+  const automationTab = isAutomationTabId(tabId);
   const initialAddress = storedBrowserAddress(tabId);
-  const initialResolved = resolveBrowserViewportForUrl(initialAddress);
+  const initialResolved = resolveBrowserViewportForUrl(initialAddress, undefined, { automation: automationTab });
   const initialViewport = initialResolved.siteMatched
     ? initialResolved.config
     : (tabViewportMemory.get(tabId) ?? initialResolved.config);
   const lastOriginRef = useRef<string | undefined>(initialResolved.origin);
+  const syncedFromMainRef = useRef<BrowserViewportConfig | undefined>(undefined);
   const [address, setAddress] = useState(() => initialAddress);
   const [state, setState] = useState<BrowserPreviewState>(emptyState);
   const [localError, setLocalError] = useState<string>();
@@ -110,7 +113,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   // 的记忆地址）。若目标域名命中站点视口记忆，先下发 viewport 再 navigate，
   // 首次请求即携带正确的 Mobile/Desktop UA，无需加载后再二次刷新。
   async function navigateTo(url: string): Promise<void> {
-    const resolved = resolveBrowserViewportForUrl(url);
+    const resolved = resolveBrowserViewportForUrl(url, undefined, { automation: automationTab });
     if (resolved.origin && resolved.siteMatched) {
       lastOriginRef.current = resolved.origin;
       tabViewportMemory.set(tabId, resolved.config);
@@ -216,7 +219,17 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   useEffect(() => window.piDesktop.onBrowserPreviewState(tabId, (next) => {
     setState(next);
     if (next.url && !addressFocusedRef.current) setAddress(next.url);
-      onStateChange?.(next);
+    // 主进程在 AI 接管普通标签时会自动升级为 1280 桌面画布：同步回本地状态，避免菜单显示错位。
+    if (next.viewport?.config && next.automating) {
+      const pushed = next.viewport.config;
+      setViewportConfig((prev) => {
+        if (browserViewportConfigsEqual(prev, pushed)) return prev;
+        syncedFromMainRef.current = pushed;
+        tabViewportMemory.set(tabId, pushed);
+        return pushed;
+      });
+    }
+    onStateChange?.(next);
   }), [tabId]);
 
   // 手动元素选择结果（页面 preload 的就地输入卡确认后 → main 转发，note 已随行）：
@@ -246,9 +259,10 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   // controller pushes the new tab's snapshot.
   useEffect(() => {
     const saved = storedBrowserAddress(tabId);
-    const resolved = resolveBrowserViewportForUrl(saved);
+    const resolved = resolveBrowserViewportForUrl(saved, undefined, { automation: isAutomationTabId(tabId) });
     const restored = resolved.siteMatched ? resolved.config : (tabViewportMemory.get(tabId) ?? resolved.config);
     lastOriginRef.current = resolved.origin;
+    syncedFromMainRef.current = undefined;
     setState(emptyState);
     setLocalError(undefined);
     setAddress(saved);
@@ -267,7 +281,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     if (!nextOrigin || nextOrigin === lastOriginRef.current) return;
     const prevOrigin = lastOriginRef.current;
     lastOriginRef.current = nextOrigin;
-    const resolved = resolveBrowserViewportForUrl(state.url);
+    const resolved = resolveBrowserViewportForUrl(state.url, undefined, { automation: automationTab });
     if (resolved.siteMatched) {
       tabViewportMemory.set(tabId, resolved.config);
       setViewportConfig((prev) => (browserViewportConfigsEqual(prev, resolved.config) ? prev : resolved.config));
@@ -285,7 +299,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
     } else {
       setSiteMatched(false);
     }
-  }, [state.url, tabId, viewportConfig]);
+  }, [state.url, tabId, viewportConfig, automationTab]);
 
   // 作品「运行」的一次性导航：主进程通过 tab-meta 下达 initialUrl，本组件负责
   // 消费一次。这里**主动读回**（而不是从 state 推送上读）以免与上面的 tabId 重置
@@ -450,6 +464,10 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
 
   // 视口配置变化 → 下发给主进程（单一真值源，由主进程落地 enableDeviceEmulation + UA）。
   useLayoutEffect(() => {
+    if (syncedFromMainRef.current && browserViewportConfigsEqual(syncedFromMainRef.current, viewportConfig)) {
+      syncedFromMainRef.current = undefined;
+      return;
+    }
     void send({ type: "viewport", config: viewportConfig });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewportConfig, tabId]);
@@ -476,6 +494,7 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
           viewportWidth: fallbackPlan.viewportWidth,
           viewportHeight: fallbackPlan.viewportHeight,
           frameWidth: fallbackPlan.frameWidth,
+          frameHeight: fallbackPlan.frameHeight,
           offsetX: fallbackPlan.offsetX,
           letterboxed: fallbackPlan.letterboxed,
           useMobileUa: fallbackPlan.useMobileUa,
@@ -488,7 +507,15 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   const pending = pendingDownloads[0];
   const notice = state.downloadNotice && state.downloadNotice.at !== hiddenNoticeAt ? state.downloadNotice : undefined;
   const secondsLeft = pending ? Math.max(0, Math.ceil((pending.deadlineAt - Date.now()) / 1000)) : 0;
-  const showDeviceFrame = Boolean(activeViewport?.letterboxed && availableRect);
+  const showDeviceFrame = Boolean(!state.poppedOut && activeViewport?.letterboxed && availableRect);
+  const showVerticalCanvasFoot = Boolean(
+    !state.poppedOut
+    && state.attached
+    && !error
+    && activeViewport
+    && availableRect
+    && activeViewport.frameHeight < availableRect.height - 28
+  );
   const currentOrigin = browserOriginKey(state.url);
   return (
     <div className="browser-preview">
@@ -603,7 +630,8 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
         <label className="browser-address"><Globe2 size={14} /><input ref={addressInputRef} value={address} aria-label="浏览器地址" placeholder="输入网址，或用 browser_navigate 让 AI 打开页面" spellCheck={false} onFocus={() => { addressFocusedRef.current = true; }} onBlur={() => { addressFocusedRef.current = false; }} onChange={(event) => setAddress(event.target.value)} /></label>
         <BrowserBookmarksMenu currentUrl={state.url} currentTitle={state.title} onNavigate={(url) => void navigateTo(url)} onMenuOpenChange={setBookmarksMenuOpen} />
         <BrowserDownloadMenu prefs={state.downloadPrefs} onSetPrefs={setDownloadPrefs} onMenuOpenChange={toggleDownloadMenu} />
-        <button type="button" className={pickMode ? "active" : ""} data-control="browser-pick" title={pickMode ? "取消元素选择" : "选择页面元素（可发送到聊天框）"} aria-label={pickMode ? "取消元素选择" : "选择页面元素"} aria-pressed={pickMode} disabled={!state.attached} onClick={togglePickMode}><Crosshair size={15} /></button>
+        <button type="button" className={pickMode ? "active" : ""} data-control="browser-pick" title={pickMode ? "取消元素选择" : "选择页面元素（可发送到聊天框）"} aria-label={pickMode ? "取消元素选择" : "选择页面元素"} aria-pressed={pickMode} disabled={!state.attached || state.poppedOut} onClick={togglePickMode}><Crosshair size={15} /></button>
+        <button type="button" className={state.poppedOut ? "active" : ""} title={state.poppedOut ? "将独立窗口收回侧边栏" : "弹出独立 1280×800 浏览器窗口（零刷新）"} aria-label={state.poppedOut ? "将独立窗口收回侧边栏" : "弹出独立浏览器窗口"} aria-pressed={Boolean(state.poppedOut)} disabled={!state.attached} onClick={() => void send({ type: "popout", open: !state.poppedOut })}><AppWindow size={15} /></button>
         <button type="button" title="在系统浏览器中打开" aria-label="在系统浏览器中打开" disabled={!state.url} onClick={() => void send({ type: "open-external" })}><ExternalLink size={15} /></button>
       </form>
         {state.attached && error && (
@@ -614,9 +642,26 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
           </div>
         )}
       <div className={`browser-preview-viewport${showDeviceFrame ? " letterboxed" : ""}`} ref={viewportRef}>
-          {suspended && state.attached && !error && <div className="browser-preview-empty"><LoaderCircle className="spinning" size={24} /><strong>浏览器预览已临时暂停</strong></div>}
-        {!state.attached && <div className={`browser-preview-empty${error ? " error" : ""}`}>{state.loading ? <LoaderCircle className="spinning" size={24} /> : <Globe2 size={28} />}<strong>{error ?? "新标签页"}</strong></div>}
-        {showDeviceFrame && activeViewport && availableRect && <div className="browser-device-frame" style={{ left: activeViewport.offsetX, top: menuOcclusionTop, width: activeViewport.frameWidth, height: availableRect.height }} aria-hidden="true" />}
+        {state.poppedOut && (
+          <div className="browser-popout-placeholder" role="status">
+            <AppWindow size={28} />
+            <strong>当前页面已在独立 1280×800 窗口打开</strong>
+            <p>扫码或操作完成后可随时收回，页面与登录态零刷新保留</p>
+            <div className="browser-popout-placeholder-actions">
+              <button type="button" className="primary" onClick={() => void send({ type: "popout", open: false })}>收回侧边栏</button>
+              <button type="button" onClick={() => void send({ type: "popout", open: true })}>切到独立窗口</button>
+            </div>
+          </div>
+        )}
+        {!state.poppedOut && suspended && state.attached && !error && <div className="browser-preview-empty"><LoaderCircle className="spinning" size={24} /><strong>浏览器预览已临时暂停</strong></div>}
+        {!state.poppedOut && !state.attached && <div className={`browser-preview-empty${error ? " error" : ""}`}>{state.loading ? <LoaderCircle className="spinning" size={24} /> : <Globe2 size={28} />}<strong>{error ?? "新标签页"}</strong></div>}
+        {showDeviceFrame && activeViewport && availableRect && <div className="browser-device-frame" style={{ left: activeViewport.offsetX, top: menuOcclusionTop, width: activeViewport.frameWidth, height: activeViewport.frameHeight }} aria-hidden="true" />}
+        {showVerticalCanvasFoot && activeViewport && (
+          <div className="browser-viewport-foot" style={{ top: menuOcclusionTop + activeViewport.frameHeight + 8 }}>
+            <span>桌面画布 {activeViewport.viewportWidth}×{activeViewport.viewportHeight}（{Math.round(activeViewport.scale * 100)}%）</span>
+            <button type="button" onClick={() => void send({ type: "popout", open: true })}>弹出 1:1 窗口</button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -530,15 +530,22 @@ export function buildBrowserTools(deps: BrowserToolDeps): ToolDefinition[] {
     defineTool({
       name: "browser_scroll",
       label: "浏览器滚动",
-      description: "滚动页面（自动适配主文档或 SPA 内部主滚动容器；amount 默认 500px），或传 ref 将该元素滚到视口中央。",
-      promptSnippet: "browser_scroll: 滚动浏览器页面或内部滚动容器",
+      description: "滚动页面（支持 up/down/left/right，自动适配主文档或 SPA 内部纵/横向滚动容器；amount 默认 500px），或传 ref 将该元素滚到视口中央。",
+      promptSnippet: "browser_scroll: 纵/横向滚动浏览器页面或内部滚动容器",
       parameters: Type.Object({
-        direction: Type.Union([Type.Literal("up"), Type.Literal("down")], { description: "滚动方向" }),
+        direction: Type.Union([
+          Type.Literal("up"),
+          Type.Literal("down"),
+          Type.Literal("left"),
+          Type.Literal("right")
+        ], { description: "滚动方向（纵向 up/down 或横向 left/right）" }),
         amount: Type.Optional(Type.Integer({ description: "滚动像素（1–5000，默认 500）", minimum: 1, maximum: 5000 })),
         ref: Type.Optional(Type.String({ description: "可选：要滚动到的元素引用" }))
       }),
       execute: async (_id, params, signal) => {
-        const direction = params?.direction === "up" ? "up" : "down";
+        const rawDir = params?.direction;
+        const direction: "up" | "down" | "left" | "right" =
+          rawDir === "up" || rawDir === "left" || rawDir === "right" ? rawDir : "down";
         const amount = typeof params?.amount === "number" && Number.isFinite(params.amount) ? Math.round(params.amount) : 500;
         const ref = normalizeRef(params?.ref);
         const result = await run(deps, { op: "scroll", direction, amount, ref }, signal);

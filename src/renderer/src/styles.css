@@ -4086,12 +4086,12 @@ html[data-theme-effective="dark"] .office-pptx-slide-card { box-shadow: 0 8px 28
 .browser-handoff-cancel { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 7px; border: 1px solid var(--accent-border); border-radius: 5px; background: var(--surface); color: var(--accent-text); font: inherit; font-size: 11px; cursor: pointer; }
 .browser-handoff-cancel:hover { background: var(--surface-button-hover); }
 .browser-pick-hint { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 5px 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-bottom: 1px solid var(--border); font-size: 11px; }
-.browser-preview-toolbar { position: relative; display: grid; grid-template-columns: 29px 29px 29px auto minmax(0, 1fr) 29px 29px 29px 29px; gap: 4px; align-items: center; min-width: 0; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.browser-preview-toolbar { position: relative; display: grid; grid-template-columns: 29px 29px 29px auto minmax(0, 1fr) 29px 29px 29px 29px 29px; gap: 4px; align-items: center; min-width: 0; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .browser-preview-toolbar > button { display: grid; place-items: center; width: 29px; height: 29px; padding: 0; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
 .browser-preview-toolbar > button:hover { color: var(--text); background: var(--surface-button-hover); }
 .browser-preview-toolbar > button:disabled { opacity: .4; cursor: default; }
 @container (max-width: 360px) {
-  .browser-preview-toolbar { grid-template-columns: 29px 29px 29px auto minmax(80px, 1fr) 29px; }
+  .browser-preview-toolbar { grid-template-columns: 29px 29px 29px auto minmax(80px, 1fr) 29px 29px; }
   .browser-preview-toolbar .browser-bookmarks-menu,
   .browser-preview-toolbar .browser-download-menu,
   .browser-preview-toolbar > button:last-child { display: none; }
@@ -4109,6 +4109,17 @@ html[data-theme-effective="dark"] .office-pptx-slide-card { box-shadow: 0 8px 28
 /* 设备视口：固定宽度设备框居中，框外露出的底面用面板底色。 */
 .browser-preview-viewport.letterboxed { background: var(--surface-detail, var(--surface-muted)); }
 .browser-device-frame { position: absolute; top: 0; pointer-events: none; box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-md); }
+.browser-viewport-foot { position: absolute; left: 10px; right: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-muted); }
+.browser-viewport-foot > button { flex: 0 0 auto; height: 24px; padding: 0 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-weight: 500; cursor: pointer; }
+.browser-viewport-foot > button:hover { border-color: var(--accent); color: var(--accent-text); }
+.browser-popout-placeholder { display: grid; place-items: center; align-content: center; gap: 8px; width: 100%; height: 100%; padding: 20px; text-align: center; color: var(--text-muted); }
+.browser-popout-placeholder strong { color: var(--text); font-size: 13px; font-weight: 600; }
+.browser-popout-placeholder p { margin: 0; max-width: 300px; font-size: 11.5px; line-height: 1.5; }
+.browser-popout-placeholder-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.browser-popout-placeholder-actions button { height: 28px; padding: 0 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; }
+.browser-popout-placeholder-actions button:hover { background: var(--surface-button-hover); }
+.browser-popout-placeholder-actions button.primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.browser-popout-placeholder-actions button.primary:hover { filter: brightness(1.06); }
 /* 设备视口切换菜单（浏览器工具栏 / 预览标签栏共用）。 */
 .preview-device-menu { position: relative; display: flex; min-width: 0; }
 .preview-device-menu > button { display: flex; align-items: center; justify-content: center; gap: 4px; height: 29px; min-width: 29px; padding: 0 5px; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; font-size: 10px; font-weight: 600; cursor: pointer; }

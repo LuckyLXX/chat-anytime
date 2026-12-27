@@ -3257,6 +3257,12 @@ export function App(): ReactNode {
   }, []);
 
   const openBackgroundBrowserTab = useCallback((tabId: string): void => {
+    const bgEntry = backgroundBrowserSessionsRef.current.find((entry) => entry.tabId === tabId);
+    if (bgEntry?.handoffReason) {
+      // 后台任务等待扫码/人工接管：直接弹出或聚焦独立 1280×800 浏览器窗口，不遮盖主窗口与总控界面。
+      void window.piDesktop.browserPreview({ type: "popout", tabId, open: true });
+      return;
+    }
     openPreviewTarget({ type: "browser", id: tabId }, tabId);
   }, [openPreviewTarget]);
 
