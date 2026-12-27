@@ -672,3 +672,29 @@
 
 2026-12-23 | v1.11.0 | 2026-12-21T22:24:09Z
 2026-12-24 | v1.11.0 | 无更新（沿用上次发布时间 2026-12-21T22:24:09Z）
+
+---
+
+## 2026-12-27 · v1.12.0（较上次已报告版本 v1.11.0 的增量）
+
+**✨ 新功能**
+
+- 无。
+
+**🐛 修复**
+
+- 版本范围解析的中危 ReDoS 修复：`semver` 升级到 7.8.6（GHSA-rfgr-cjwv-66j6）。
+- `bash` 工具对已退出 shell 的超时提示计时错误：此前从 `spawn()` 之后的初始化步骤结束起算，初始化缓慢时 `sleep 0.2` 会被报成 `exited with code 3 after 0 seconds`，现改为从 `spawn()` 返回时起算。
+
+**⚠️ 破坏性变更**
+
+- 无。
+
+**📝 文档与杂项**
+
+- 更新 Radius MCP 安装说明文案。
+- Google AI Ultra 计划登录过期与登录错误提示改为 "Please sign in again"，不再提示 "Run /login to sign in again"。
+
+**Release**：https://github.com/earendil-works/pi/releases/tag/v1.12.0 ｜ 共 1 个新版本
+
+2026-12-27 | v1.12.0 | 2026-12-25T18:51:28Z
