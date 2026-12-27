@@ -45,12 +45,12 @@ export interface McpServerConfigEntry {
 export interface ConfiguredMcpServer {
   name: string;
   entry: McpServerConfigEntry;
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
 }
 
 /** 设置页编辑表单回填用的配置投影（明文，与配置文件内容一致）。 */
 export interface McpServerConfigFields {
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
   transport: "stdio" | "http";
   command?: string;
   args?: string[];
@@ -144,8 +144,12 @@ function isEntry(value: unknown): value is McpServerConfigEntry {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-/** Merge project + global MCP configs; project entries override global on name conflict. */
-export function readConfiguredMcpServers(projectConfigPath: string, globalConfigPath: string): ConfiguredMcpServer[] {
+/** Merge global + optional group + optional project MCP configs; precedence: project > group > global. */
+export function readConfiguredMcpServers(
+  projectConfigPath: string | undefined,
+  globalConfigPath: string,
+  groupConfigPath?: string
+): ConfiguredMcpServer[] {
   const merged = new Map<string, ConfiguredMcpServer>();
   try {
     const globalServers = readServers(readConfig(globalConfigPath)).servers;
@@ -153,15 +157,27 @@ export function readConfiguredMcpServers(projectConfigPath: string, globalConfig
       if (isEntry(raw)) merged.set(name, { name, entry: raw, scope: "global" });
     }
   } catch {
-    // A missing/corrupt global config should not block project servers.
+    // A missing/corrupt global config should not block group/project servers.
   }
-  try {
-    const projectServers = readServers(readConfig(projectConfigPath)).servers;
-    for (const [name, raw] of Object.entries(projectServers)) {
-      if (isEntry(raw)) merged.set(name, { name, entry: raw, scope: "project" });
+  if (groupConfigPath) {
+    try {
+      const groupServers = readServers(readConfig(groupConfigPath)).servers;
+      for (const [name, raw] of Object.entries(groupServers)) {
+        if (isEntry(raw)) merged.set(name, { name, entry: raw, scope: "group" });
+      }
+    } catch {
+      // A missing/corrupt group config should not block project servers.
     }
-  } catch {
-    // Likewise, a missing project config is normal (no `.mcp.json` yet).
+  }
+  if (projectConfigPath) {
+    try {
+      const projectServers = readServers(readConfig(projectConfigPath)).servers;
+      for (const [name, raw] of Object.entries(projectServers)) {
+        if (isEntry(raw)) merged.set(name, { name, entry: raw, scope: "project" });
+      }
+    } catch {
+      // Likewise, a missing project config is normal (no `.mcp.json` yet).
+    }
   }
   return [...merged.values()].sort((left, right) => left.name.localeCompare(right.name));
 }

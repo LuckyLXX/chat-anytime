@@ -68,6 +68,8 @@ export function summarizeArgs(toolName: string, args: Record<string, unknown>): 
 export interface PermissionGateDeps {
   broker: PermissionBroker;
   workspace: () => string | undefined;
+  /** 可选同组扩展工作区集合（归属分组时含同组所有成员工作区与分组主目录，均视为工作区内）。 */
+  allowedWorkspaces?: () => readonly string[] | undefined;
   accessMode: () => AccessMode;
   session: () => AgentSession | undefined;
   agent: () => AgentProfile | undefined;
@@ -95,7 +97,7 @@ export interface PermissionRequestExtra {
 }
 
 export function requestPermission(deps: PermissionGateDeps, toolName: string, args: Record<string, unknown>, toolCallId: string, principalKind: "root-agent" | "subagent" = "root-agent", extra?: PermissionRequestExtra): Promise<PermissionDecision> {
-  const risk = toolRisk(deps.workspace(), toolName, args);
+  const risk = toolRisk(deps.workspace(), toolName, args, deps.allowedWorkspaces?.());
   if (!risk) return Promise.resolve("allow-once");
   const sessionId = deps.session()?.sessionId ?? "session-pending";
   const timeoutMs = extra?.timeoutMs ?? (deps.permissionTimeoutMs ? deps.permissionTimeoutMs() : undefined);
@@ -156,7 +158,7 @@ export function createPermissionExtension(deps: PermissionGateDeps, onApiBound: 
       onApiBound(pi);
       pi.on("tool_call", async (event) => {
         const args = event.input as Record<string, unknown>;
-        const risk = toolRisk(deps.workspace(), event.toolName, args);
+        const risk = toolRisk(deps.workspace(), event.toolName, args, deps.allowedWorkspaces?.());
         if (!risk) return undefined;
         let settled: PermissionSettlement | undefined;
         const decision = await requestPermission(deps, event.toolName, args, event.toolCallId, "root-agent", {

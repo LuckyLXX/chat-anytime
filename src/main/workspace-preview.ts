@@ -295,9 +295,44 @@ export function changedWorkspaceFile(workspace: string | undefined, toolName: st
   return relativePath ? { relativePath } : undefined;
 }
 
+/**
+ * 在主工作区 + 同组兄弟工作区集合中识别 edit/write 改动的文件：
+ * - 命中主工作区时省略 `workspace` 字段（与单工作区语义逐字节一致）；
+ * - 命中同组兄弟工作区时附带 `workspace` 标识所属仓，供产物预览与多仓 Checkpoint 回滚定位。
+ */
+export function changedWorkspaceFileInBoundary(
+  workspace: string | undefined,
+  extraWorkspaces: readonly string[] | undefined,
+  toolName: string,
+  args: unknown
+): { relativePath: string; workspace?: string } | undefined {
+  const primary = changedWorkspaceFile(workspace, toolName, args);
+  if (primary) return primary;
+  if (!extraWorkspaces || extraWorkspaces.length === 0) return undefined;
+  const primaryKey = workspace ? resolve(workspace).toLowerCase() : "";
+  for (const candidate of extraWorkspaces) {
+    if (!candidate?.trim()) continue;
+    const resolved = resolve(candidate);
+    if (resolved.toLowerCase() === primaryKey) continue;
+    const hit = changedWorkspaceFile(resolved, toolName, args);
+    if (hit) return { relativePath: hit.relativePath, workspace: resolved };
+  }
+  return undefined;
+}
+
 /** edit/write 的产物数组形态（与 changedFile 单文件语义一致，供渲染端聚合）。 */
 export function changedWorkspaceFiles(workspace: string | undefined, toolName: string, args: unknown): { relativePath: string }[] | undefined {
   const single = changedWorkspaceFile(workspace, toolName, args);
+  return single ? [single] : undefined;
+}
+
+export function changedWorkspaceFilesInBoundary(
+  workspace: string | undefined,
+  extraWorkspaces: readonly string[] | undefined,
+  toolName: string,
+  args: unknown
+): { relativePath: string; workspace?: string }[] | undefined {
+  const single = changedWorkspaceFileInBoundary(workspace, extraWorkspaces, toolName, args);
   return single ? [single] : undefined;
 }
 

@@ -28,13 +28,18 @@ import { searchAcrossMemoryStores, truncateChars, type MemoryStore } from "./mem
  * 长度/类型/来源/去重已下沉到工具 Schema 与 SQLite 门禁，提示词只需交代核心判据与用法。
  * 保留「【长期记忆」前缀以兼容 prompt-composition / context-inspection 区块识别。
  */
-export function buildMemorySystemPromptBlock(): string {
-  return [
+export function buildMemorySystemPromptBlock(options?: { hasGroup?: boolean; groupName?: string; isGroupHome?: boolean }): string {
+  const lines = [
     "【长期记忆（memory_* 工具）】",
     "代码与 git 是最终事实源：只记「读代码看不出来且影响未来决策」的原子事实（用户偏好、关键决策与被否决方案、实测数值/阈值、跨会话硬坑、外部平台约束、不可试错流程）；不记代码复述、文件清单、改动流水、临时进度或 AGENTS.md 已有约束。",
     "每条记忆独立原子（正文 ≤800 字，必填依据 evidence），写入时自动查重：重复请传 id 局部更新，规则变更请传 supersedes 取代旧条，不要堆叠冲突记录。",
-    "项目知识默认写项目库（所有助手共享），个人偏好/跨项目纪律传 agent_scoped=true 写助手库；工具结果即权威，索引快照在会话创建时冻结。"
-  ].join("\n");
+    options?.hasGroup
+      ? options.isGroupHome
+        ? `当前处于分组「${options.groupName ?? "工作区分组"}」级会话：系统级公共规范/跨服务约定/环境拓扑默认写分组库（同组所有工作区共享），个人偏好/跨系统纪律传 scope="agent"（或 agent_scoped=true）写助手库；工具结果即权威，索引快照在会话创建时冻结。`
+        : `单仓知识默认写项目库（scope="project"），属于「${options.groupName ?? "当前分组"}」全组共享的系统级规范/跨服务约定/公共环境传 scope="group" 写分组库，个人偏好/跨项目纪律传 scope="agent"（或 agent_scoped=true）写助手库；工具结果即权威，索引快照在会话创建时冻结。`
+      : "项目知识默认写项目库（所有助手共享），个人偏好/跨项目纪律传 agent_scoped=true 写助手库；工具结果即权威，索引快照在会话创建时冻结。"
+  ];
+  return lines.join("\n");
 }
 
 /** 单库快照包装（兼容无项目库场景）。 */
@@ -64,21 +69,47 @@ export function buildDualMemorySnapshotBlock(projectMarkdown: string, agentMarkd
   return lines.join("\n");
 }
 
+/** 多库冻结快照拼接（含分组库：项目库 + 分组库 + 助手库；无分组内容时退回双库格式逐字节一致）。 */
+export function buildMultiMemorySnapshotBlock(input: {
+  projectMarkdown?: string;
+  groupMarkdown?: string;
+  groupName?: string;
+  agentMarkdown?: string;
+}): string | undefined {
+  const project = input.projectMarkdown?.trim() ?? "";
+  const group = input.groupMarkdown?.trim() ?? "";
+  const agent = input.agentMarkdown?.trim() ?? "";
+  if (!group) return buildDualMemorySnapshotBlock(project, agent);
+  const titleParts = [project ? "项目库" : "", "分组库", agent ? "助手库" : ""].filter(Boolean);
+  const lines: string[] = [`【长期记忆索引（${titleParts.join(" + ")}）】`];
+  if (project) lines.push("【本项目记忆（单工作区）】", project);
+  lines.push(`【本分组记忆（${input.groupName?.trim() || "工作区分组"} · 组内共享）】`, group);
+  if (agent) lines.push("【助手记忆（个人偏好与纪律）】", agent);
+  lines.push("详情用 memory_get(ids) 按 ID 读取，更多条目用 memory_search 检索（支持关键词/类型/代码路径锚点）。");
+  return lines.join("\n");
+}
+
 export interface MemoryToolContext {
   /** 助手库（个人偏好与协作纪律）。 */
   store: MemoryStore;
-  /** 当前工作区项目库（项目知识，跨助手共享）。 */
+  /** 当前工作区项目库（单仓知识，跨助手共享；分组级会话为空）。 */
   workspaceStore?: MemoryStore;
+  /** 当前所属工作区分组库（组内所有成员工作区与分组会话共享）。 */
+  groupStore?: MemoryStore;
   /** 可选：按工作区绝对路径只读解析其他项目的记忆库（供总控跨项目检索，不建空库）。 */
   resolveWorkspaceStore?: (workspacePath: string) => MemoryStore | undefined;
+  /** 可选：按分组 id / 名称 / 别名解析分组记忆库（供总控跨分组检索）。 */
+  resolveGroupStore?: (groupQuery: string) => MemoryStore | undefined;
   /** 记忆总开关（实时判定，停用无需重建会话）。 */
   enabled: () => boolean;
 }
 
 const DISABLED_REPLY = "长期记忆功能当前已停用，本次操作未执行（可在记忆面板重新开启）。";
 
-function libraryLabel(entry: Pick<MemoryEntry, "library">): string {
-  return entry.library === "project" ? "项目库" : "助手库";
+function libraryLabel(entry: Pick<MemoryEntry, "library" | "groupName">): string {
+  if (entry.library === "project") return "项目库";
+  if (entry.library === "group") return entry.groupName ? `分组库·${entry.groupName}` : "分组库";
+  return "助手库";
 }
 
 function formatDate(ts: number): string {
@@ -106,25 +137,22 @@ function formatFullEntry(entry: MemoryEntry): string {
 const BATCH_FORGET_MAX_IDS = 30;
 
 /** 构建 v5 精简 4 工具：memory_save / memory_search / memory_get / memory_forget。 */
-export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore, enabled }: MemoryToolContext): ToolDefinition[] {
+export function buildMemoryTools({ store, workspaceStore, groupStore, resolveWorkspaceStore, resolveGroupStore, enabled }: MemoryToolContext): ToolDefinition[] {
   const disabled = () => !enabled();
-  const stores = (workspaceOverride?: string): { list: MemoryStore[]; projectStore?: MemoryStore } => {
-    const ws = workspaceOverride?.trim();
-    if (ws) {
-      const targetProject = resolveWorkspaceStore?.(ws);
-      return {
-        list: targetProject ? [targetProject, store] : [store],
-        projectStore: targetProject
-      };
-    }
-    return {
-      list: workspaceStore ? [workspaceStore, store] : [store],
-      projectStore: workspaceStore
-    };
+  const stores = (overrides?: { workspace?: string; group?: string }): { list: MemoryStore[]; projectStore?: MemoryStore; targetGroupStore?: MemoryStore } => {
+    const ws = overrides?.workspace?.trim();
+    const grp = overrides?.group?.trim();
+    const projectStore = ws ? resolveWorkspaceStore?.(ws) : workspaceStore;
+    const targetGroupStore = grp ? resolveGroupStore?.(grp) : groupStore;
+    const list: MemoryStore[] = [];
+    if (projectStore) list.push(projectStore);
+    if (targetGroupStore && !list.includes(targetGroupStore)) list.push(targetGroupStore);
+    if (!list.includes(store)) list.push(store);
+    return { list, projectStore, targetGroupStore };
   };
 
-  const locateById = (id: string, workspaceOverride?: string): { store: MemoryStore; entry: MemoryEntry } | undefined => {
-    for (const candidate of stores(workspaceOverride).list) {
+  const locateById = (id: string, overrides?: { workspace?: string; group?: string }): { store: MemoryStore; entry: MemoryEntry } | undefined => {
+    for (const candidate of stores(overrides).list) {
       const entry = candidate.get(id);
       if (entry) return { store: candidate, entry };
     }
@@ -148,7 +176,8 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
         keywords: Type.Optional(Type.Array(Type.String(), { description: `反直觉检索词/别名（≤${MEMORY_KEYWORD_MAX_COUNT} 个）` })),
         pinned: Type.Optional(Type.Boolean({ description: `是否置顶常驻会话前缀（单库上限 ${MEMORY_PINNED_MAX_PER_LIBRARY} 条）` })),
         supersedes: Type.Optional(Type.String({ description: "本条取代的旧记忆 ID（事务内自动将旧条标为 superseded）" })),
-        agent_scoped: Type.Optional(Type.Boolean({ description: "true 写助手库（个人偏好/跨项目纪律）；缺省写当前工作区项目库" })),
+        scope: Type.Optional(Type.String({ description: "写入目标库：project（当前单仓项目库）| group（当前分组共享库）| agent（助手个人库）；省略时单仓会话默认 project、分组级会话默认 group" })),
+        agent_scoped: Type.Optional(Type.Boolean({ description: "true 写助手库（等价于 scope=\"agent\"）；缺省走默认库" })),
         force: Type.Optional(Type.Boolean({ description: "确认为全新事实时传 true 跳过写前重复拦截" }))
       }),
       execute: async (_id, params): Promise<{
@@ -160,6 +189,10 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
         }
         const editId = params?.id ? String(params.id).trim() : undefined;
         const supersedes = params?.supersedes ? String(params.supersedes).trim() : undefined;
+        const requestedScope = params?.scope ? String(params.scope).trim().toLowerCase() : undefined;
+        if (requestedScope && requestedScope !== "project" && requestedScope !== "group" && requestedScope !== "agent") {
+          throw new Error("scope 必须是 project / group / agent 之一");
+        }
         let targetStore: MemoryStore;
 
         if (editId) {
@@ -170,10 +203,24 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
           const found = locateById(supersedes);
           if (!found) throw new Error(`要取代的旧记忆「${supersedes}」不存在；先用 memory_search 确认 ID`);
           targetStore = found.store;
-        } else if (params?.agent_scoped === true || !workspaceStore) {
+        } else if (requestedScope === "agent" || params?.agent_scoped === true) {
           targetStore = store;
-        } else {
+        } else if (requestedScope === "group") {
+          if (!groupStore) throw new Error("当前工作区未归属任何分组，无法写入分组记忆库（可改为默认项目库或 scope=\"agent\"）");
+          targetStore = groupStore;
+        } else if (requestedScope === "project") {
+          if (!workspaceStore) {
+            if (groupStore) targetStore = groupStore;
+            else throw new Error("当前会话没有单工作区项目库，请改用 scope=\"group\" 或 scope=\"agent\"");
+          } else {
+            targetStore = workspaceStore;
+          }
+        } else if (workspaceStore) {
           targetStore = workspaceStore;
+        } else if (groupStore) {
+          targetStore = groupStore;
+        } else {
+          targetStore = store;
         }
 
         const kindRaw = params?.kind !== undefined ? String(params.kind).trim().toLowerCase() as MemoryKind : undefined;
@@ -233,8 +280,9 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
         query: Type.Optional(Type.String({ description: "检索关键词（中英文皆可；省略则按置顶/频次/时间列出）" })),
         kind: Type.Optional(Type.String({ description: `按类型过滤：${MEMORY_KINDS.join(" | ")}` })),
         anchor: Type.Optional(Type.String({ description: "按代码路径片段过滤（如 ssh.ts 或 src/main/）" })),
-        scope: Type.Optional(Type.String({ description: "限定库：project | agent | all（默认 all）" })),
+        scope: Type.Optional(Type.String({ description: "限定库：project | group | agent | all（默认 all）" })),
         workspace: Type.Optional(Type.String({ description: "可选：指定其他项目工作区绝对路径检索其项目记忆库，适用于跨项目查询" })),
+        group: Type.Optional(Type.String({ description: "可选：指定分组 id / 名称 / 别名检索该分组共享记忆库，适用于跨系统查询" })),
         include_archived: Type.Optional(Type.Boolean({ description: "true 时包含已归档与历史取代条目" })),
         limit: Type.Optional(Type.Number({ description: `返回条数，默认 ${MEMORY_SEARCH_LIMIT}，最多 ${MEMORY_SEARCH_LIMIT_MAX}` }))
       }),
@@ -247,15 +295,21 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
           throw new Error(`kind 必须是 ${MEMORY_KINDS.join(" / ")} 之一`);
         }
         const workspaceParam = params?.workspace ? String(params.workspace).trim() : undefined;
-        const resolved = stores(workspaceParam);
+        const groupParam = params?.group ? String(params.group).trim() : undefined;
+        const resolved = stores({ ...(workspaceParam ? { workspace: workspaceParam } : {}), ...(groupParam ? { group: groupParam } : {}) });
         const scopeFilter = String(params?.scope ?? "all").trim().toLowerCase();
         const selectedStores = scopeFilter === "project"
           ? (resolved.projectStore ? [resolved.projectStore] : [])
-          : scopeFilter === "agent"
-            ? [store]
-            : resolved.list;
+          : scopeFilter === "group"
+            ? (resolved.targetGroupStore ? [resolved.targetGroupStore] : [])
+            : scopeFilter === "agent"
+              ? [store]
+              : resolved.list;
         if (workspaceParam && !resolved.projectStore && scopeFilter === "project") {
           return { content: [{ type: "text" as const, text: `工作区「${workspaceParam}」暂无项目记忆库（未找到 memory.db）。` }], details: { skipped: false, count: 0 } };
+        }
+        if (groupParam && !resolved.targetGroupStore && scopeFilter === "group") {
+          return { content: [{ type: "text" as const, text: `未找到分组「${groupParam}」或该分组暂无记忆库。` }], details: { skipped: false, count: 0 } };
         }
 
         const query = params?.query ? String(params.query).trim() : "";
@@ -316,7 +370,8 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
       promptSnippet: "memory_get: 按 ID 批量读取记忆完整详情",
       parameters: Type.Object({
         ids: Type.Array(Type.String(), { description: "要读取的记忆 ID 列表（如 [\"mem_a1b2c3d4\"]）" }),
-        workspace: Type.Optional(Type.String({ description: "可选：读取其他项目工作区记忆库中的条目详情" }))
+        workspace: Type.Optional(Type.String({ description: "可选：读取其他项目工作区记忆库中的条目详情" })),
+        group: Type.Optional(Type.String({ description: "可选：读取指定分组记忆库中的条目详情（传分组 id/名称/别名）" }))
       }),
       execute: async (_id, params): Promise<{
         content: { type: "text"; text: string }[];
@@ -329,10 +384,11 @@ export function buildMemoryTools({ store, workspaceStore, resolveWorkspaceStore,
         if (ids.length === 0) throw new Error("ids 不能为空");
 
         const workspaceParam = params?.workspace ? String(params.workspace).trim() : undefined;
+        const groupParam = params?.group ? String(params.group).trim() : undefined;
         const uniqueIds = [...new Set(ids)];
         const matchedById = new Map<string, MemoryEntry>();
         let remaining = uniqueIds;
-        for (const candidate of stores(workspaceParam).list) {
+        for (const candidate of stores({ ...(workspaceParam ? { workspace: workspaceParam } : {}), ...(groupParam ? { group: groupParam } : {}) }).list) {
           if (remaining.length === 0) break;
           const entries = candidate.getMany(remaining, { touch: true });
           for (const entry of entries) matchedById.set(entry.id, entry);

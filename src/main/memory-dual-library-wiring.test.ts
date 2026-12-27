@@ -6,10 +6,11 @@ const runtime = readFileSync(join(__dirname, "pi-runtime.ts"), "utf8").replaceAl
 const tools = readFileSync(join(__dirname, "runtime-memory-tools.ts"), "utf8").replaceAll("\r\n", "\n");
 
 describe("v5 SQLite dual-library memory wiring", () => {
-  it("uses agentMemoryStoreFor and workspaceMemoryStoreFor in session creation", () => {
+  it("uses agentMemoryStoreFor, workspaceMemoryStoreFor, and groupMemoryStoreFor in session creation", () => {
     expect(runtime).toContain("const recordMemoryStore = agentMemoryStoreFor(recordAgent.id);");
-    expect(runtime).toContain("const recordWorkspaceMemoryStore = workspaceMemoryStoreFor(recordWorkspace)!;");
-    expect(runtime).toContain("buildDualMemorySnapshotBlock(");
+    expect(runtime).toContain("workspaceMemoryStoreFor(recordWorkspace)");
+    expect(runtime).toContain("groupMemoryStoreFor(");
+    expect(runtime).toContain("buildMultiMemorySnapshotBlock(");
   });
 
   it("passes both stores to buildMemoryTools and exposes v5 4-tool surface", () => {

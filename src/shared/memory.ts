@@ -28,16 +28,16 @@ export const MEMORY_KIND_LABEL: Record<MemoryKind, string> = {
   workflow: "流程"
 };
 
-export type MemoryScope = "project" | "agent" | "user";
+export type MemoryScope = "project" | "group" | "agent" | "user";
 
-export const MEMORY_SCOPES: readonly MemoryScope[] = ["project", "agent", "user"];
+export const MEMORY_SCOPES: readonly MemoryScope[] = ["project", "group", "agent", "user"];
 
 export type MemoryStatus = "active" | "superseded" | "archived";
 
 export const MEMORY_STATUSES: readonly MemoryStatus[] = ["active", "superseded", "archived"];
 
-/** 记忆所在的物理库：project = `<workspace>/.pidesktop/memory.db`，agent = `<agentDir>/pidesktop-memory/memory.db`。 */
-export type MemoryLibrary = "project" | "agent";
+/** 记忆所在的物理库：project = `<workspace>/.pidesktop/memory.db`，group = `<agentDir>/pidesktop-groups/<groupId>/memory.db`，agent = `<agentDir>/pidesktop-memory/memory.db`。 */
+export type MemoryLibrary = "project" | "group" | "agent";
 
 /** 字段硬上限（Schema 门禁：超限直接拒写，绝不静默截断）。 */
 export const MEMORY_TITLE_MAX_CHARS = 100;
@@ -52,9 +52,12 @@ export const MEMORY_ANCHOR_MAX_CHARS = 160;
 /** 单库常驻置顶（pinned）条目上限，防止把整个库都钉进每轮前缀。 */
 export const MEMORY_PINNED_MAX_PER_LIBRARY = 10;
 
-/** 会话创建时注入的冻结索引快照总预算（字符）：项目库 1,400 + 助手库 600 = 2,000。 */
+/** 会话创建时注入的冻结索引快照总预算（字符）：未分组 = 项目 1,400 + 助手 600 = 2,000；归属分组时 = 项目 1,000 + 分组 800 + 助手 600；分组级会话 = 分组 1,400 + 助手 600。 */
 export const MEMORY_SNAPSHOT_BUDGET_CHARS = 2000;
 export const MEMORY_SNAPSHOT_PROJECT_CHARS = 1400;
+export const MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS = 1000;
+export const MEMORY_SNAPSHOT_GROUP_CHARS = 800;
+export const MEMORY_SNAPSHOT_GROUP_HOME_CHARS = 1400;
 export const MEMORY_SNAPSHOT_AGENT_CHARS = 600;
 /** 常驻条目在快照里附带正文要点的最大字数。 */
 export const MEMORY_SNAPSHOT_PINNED_BODY_MAX = 72;
@@ -106,10 +109,14 @@ export interface MemoryEntry {
   lastUsedAt?: number;
   createdAt: number;
   updatedAt: number;
-  /** 所属物理库（project / agent）。 */
+  /** 所属物理库（project / group / agent）。 */
   library: MemoryLibrary;
   /** 项目库展示用工作区路径（不参与可见性过滤）。 */
   workspace?: string;
+  /** 分组库所属分组 id（仅 library === "group" 时填充）。 */
+  groupId?: string;
+  /** 分组库展示用分组名称（仅 library === "group" 时填充）。 */
+  groupName?: string;
 }
 
 export interface MemorySnapshotEntry {

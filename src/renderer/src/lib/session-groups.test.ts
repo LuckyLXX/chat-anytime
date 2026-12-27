@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "../../../shared/protocol";
-import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, workspaceDisplayLabel } from "./session-groups";
+import type { SessionSummary, WorkspaceGroup } from "../../../shared/protocol";
+import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, organizeWorkspaceGroupsForSidebar, workspaceDisplayLabel } from "./session-groups";
 
 function session(overrides: Partial<SessionSummary> & Pick<SessionSummary, "id" | "path" | "workspace" | "title">): SessionSummary {
   return {
@@ -259,5 +259,47 @@ describe("orderWorkspaceSessionsTree", () => {
       ["cyc-a", 0],
       ["cyc-b", 0]
     ]);
+  });
+});
+
+describe("organizeWorkspaceGroupsForSidebar", () => {
+  it("groups member workspaces and group-home sessions under each group while keeping ungrouped workspaces separate", () => {
+    const groupA: WorkspaceGroup = {
+      id: "grp_a",
+      name: "A 系统",
+      aliases: ["交易"],
+      workspaces: ["D:/sys-a/order-svc", "D:/sys-a/pay-svc"],
+      homeWorkspace: "C:/agent/pidesktop-groups/grp_a/workspace",
+      createdAt: 1,
+      updatedAt: 1
+    };
+    const sessions: SessionSummary[] = [
+      session({ id: "gh1", path: "gh1.jsonl", workspace: groupA.homeWorkspace!, title: "排查全链路超时", modifiedAt: 50, runStatus: "running" }),
+      session({ id: "ord1", path: "ord1.jsonl", workspace: "D:/sys-a/order-svc", title: "改订单状态", modifiedAt: 40 }),
+      session({ id: "solo1", path: "solo1.jsonl", workspace: "D:/solo/app", title: "独立项目", modifiedAt: 30 })
+    ];
+    const recents = [
+      { path: "D:/sys-a/order-svc", openedAt: 40 },
+      { path: "D:/solo/app", openedAt: 30 }
+    ];
+    const baseGroups = groupSessionsByWorkspace(sessions, "", recents);
+    const layout = organizeWorkspaceGroupsForSidebar(baseGroups, [groupA], sessions, "", recents);
+
+    expect(layout.groupedSections).toHaveLength(1);
+    const sec = layout.groupedSections[0]!;
+    expect(sec.group.id).toBe("grp_a");
+    expect(sec.groupHomeSessions.map((s) => s.id)).toEqual(["gh1"]);
+    // pay-svc 即使不在 recentWorkspaces 中，也仍保留在分组下展示
+    expect(sec.memberWorkspaces.map((m) => m.workspace)).toEqual(["D:/sys-a/order-svc", "D:/sys-a/pay-svc"]);
+    expect(sec.hasRunning).toBe(true);
+    expect(sec.totalSessions).toBe(2);
+    // 分组 homeWorkspace 和成员仓不重复出现在未分组区
+    expect(layout.ungroupedWorkspaces.map((u) => u.workspace)).toEqual(["D:/solo/app"]);
+
+    // 按分组别名搜索：整组命中，未分组项被过滤掉
+    const filtered = organizeWorkspaceGroupsForSidebar(baseGroups, [groupA], sessions, "交易", recents);
+    expect(filtered.groupedSections).toHaveLength(1);
+    expect(filtered.groupedSections[0]!.memberWorkspaces).toHaveLength(2);
+    expect(filtered.ungroupedWorkspaces).toEqual([]);
   });
 });

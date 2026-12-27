@@ -19,6 +19,15 @@ import { scanSkills, skillPathsFor } from "./runtime-skills.js";
 import type { DiscoveredSkill } from "./skill-catalog.js";
 import { readSubagents } from "./subagents-store.js";
 
+import { workspaceGroupCommandsDir, workspaceGroupHooksPath, workspaceGroupSkillsDir, workspaceGroupSubagentsPath } from "./workspace-groups.js";
+
+export interface WorkspaceResourceGroupContext {
+  id: string;
+  name: string;
+  /** true = 当前 workspace 是分组级会话专用目录（不叠 project 层，避免与分组自身重复）。 */
+  isGroupHome: boolean;
+}
+
 export interface WorkspaceResources {
   /** 与 scanSkills().summaries 同源（未按 agent 过滤）。 */
   skills: SkillSummary[];
@@ -35,6 +44,8 @@ export interface WorkspaceResourceDeps {
   agentDir: string | (() => string);
   bundledSkillsDir?: string | (() => string | undefined);
   bundledSubagentsDir?: string | (() => string | undefined);
+  /** 可选：解析工作区所属分组（用于叠加 `全局 → 分组 → 项目` 资源层）。 */
+  resolveGroup?: (workspace: string | undefined) => WorkspaceResourceGroupContext | undefined;
   /** 缓存有效期，默认 5000ms。 */
   ttlMs?: number;
   now?: () => number;
@@ -85,22 +96,35 @@ export function createWorkspaceResources(deps: WorkspaceResourceDeps): {
     const agentDir = typeof deps.agentDir === "function" ? deps.agentDir() : deps.agentDir;
     const bundledSkillsDir = resolveOptionalPath(deps.bundledSkillsDir);
     const bundledSubagentsDir = resolveOptionalPath(deps.bundledSubagentsDir);
+    const group = deps.resolveGroup?.(workspace);
+    const effectiveProjectWorkspace = group?.isGroupHome ? undefined : workspace;
 
-    // skills 走既有四档路径函数，保证「共享 → 内置 → 全局 → 项目」的覆盖关系
-    // 与 pi-runtime 当前目录完全一致（项目 slug 覆盖全局/内置）。
+    // skills 走五档路径函数：共享 → 内置 → 全局 → 分组 → 项目（同名后者覆盖前者）。
     const scanned = attempt(
       "skills",
-      () => scanSkills(skillPathsFor(workspace, agentDir, bundledSkillsDir)),
+      () => scanSkills(skillPathsFor(
+        workspace,
+        agentDir,
+        bundledSkillsDir,
+        group
+          ? {
+              id: group.id,
+              name: group.name,
+              dir: workspaceGroupSkillsDir(agentDir, group.id),
+              isGroupHome: group.isGroupHome
+            }
+          : undefined
+      )),
       { discovered: [] as DiscoveredSkill[], summaries: [] as SkillSummary[] }
     );
 
-    // commands 双作用域：没有 workspace 时项目目录退回全局目录（与 pi-runtime 的
-    // commandPaths() 同口径），由 discoverCommands 的按名合并自然去重。
+    // commands 三作用域：全局 → 分组 → 项目（后者按名覆盖前者）。
     const globalCommandsDir = join(agentDir, "pidesktop-commands");
-    const projectCommandsDir = workspace ? resolve(workspace, ".pidesktop-commands") : globalCommandsDir;
+    const groupCommandsDir = group ? workspaceGroupCommandsDir(agentDir, group.id) : undefined;
+    const projectCommandsDir = effectiveProjectWorkspace ? resolve(effectiveProjectWorkspace, ".pidesktop-commands") : undefined;
     const discoveredCommandList = attempt(
       "commands",
-      () => discoverCommands(globalCommandsDir, projectCommandsDir),
+      () => discoverCommands(globalCommandsDir, projectCommandsDir, groupCommandsDir),
       [] as DiscoveredCommand[]
     );
     const commandSummaries = attempt(
@@ -109,18 +133,21 @@ export function createWorkspaceResources(deps: WorkspaceResourceDeps): {
       [] as CommandSummary[]
     );
 
+    const groupSubagentsPath = group ? workspaceGroupSubagentsPath(agentDir, group.id) : undefined;
     const subagents = attempt(
       "subagents",
-      () => readSubagents(workspace, agentDir, bundledSubagentsDir),
+      () => readSubagents(effectiveProjectWorkspace, agentDir, bundledSubagentsDir, groupSubagentsPath),
       [] as SubagentDefinition[]
     );
 
+    const groupHooksPath = group ? workspaceGroupHooksPath(agentDir, group.id) : undefined;
     const hooks = attempt(
       "hooks",
       () =>
         readConfiguredHooks(
-          workspace ? join(workspace, ".pidesktop-hooks.json") : undefined,
-          join(agentDir, "pidesktop-hooks.json")
+          effectiveProjectWorkspace ? join(effectiveProjectWorkspace, ".pidesktop-hooks.json") : undefined,
+          join(agentDir, "pidesktop-hooks.json"),
+          groupHooksPath
         ),
       [] as ConfiguredHook[]
     );

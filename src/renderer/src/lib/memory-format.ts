@@ -46,7 +46,10 @@ export function parseMemoryListInput(value: string): string[] {
     .filter(Boolean);
 }
 
-export function memoryLibraryLabel(entry: Pick<MemoryEntry, "library" | "workspace">): string {
+export function memoryLibraryLabel(entry: Pick<MemoryEntry, "library" | "workspace" | "groupName">): string {
+  if (entry.library === "group") {
+    return entry.groupName?.trim() ? `分组 · ${entry.groupName.trim()}` : "分组库";
+  }
   if (entry.library === "project") {
     if (!entry.workspace) return "项目库";
     const normalized = entry.workspace.replaceAll("\\", "/").replace(/\/+$/u, "");

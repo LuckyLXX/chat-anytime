@@ -195,6 +195,58 @@ describe("工作区资源隔离", () => {
       rule: { action: { kind: "notify", body: "项目版" } }
     });
   });
+
+  it("归属分组时按「全局 < 分组 < 项目」覆盖合并，分组级会话只叠全局与分组层", () => {
+    const agentDir = makeTempDir();
+    const wsOrder = makeTempDir("workspace-resources-order-");
+    const wsPay = makeTempDir("workspace-resources-pay-");
+    const groupHome = join(agentDir, "pidesktop-groups", "grp_a", "workspace");
+    mkdirSync(groupHome, { recursive: true });
+    const groupRoot = join(agentDir, "pidesktop-groups", "grp_a");
+
+    const sharedSkill = `${RUN_ID}-grp-shared-skill`;
+    const overrideSkill = `${RUN_ID}-grp-override-skill`;
+    writeSkill(join(agentDir, "pidesktop-skills"), overrideSkill, "全局版");
+    writeSkill(join(groupRoot, ".pidesktop-skills"), sharedSkill, "A组共享技能");
+    writeSkill(join(groupRoot, ".pidesktop-skills"), overrideSkill, "A组覆盖版");
+    writeSkill(join(wsOrder, ".pidesktop-skills"), overrideSkill, "订单仓特例版");
+
+    const grpCmd = `${RUN_ID}-grp-cmd`;
+    writeCommand(join(agentDir, "pidesktop-commands"), grpCmd, "全局命令");
+    writeCommand(join(groupRoot, ".pidesktop-commands"), grpCmd, "A组命令");
+
+    const grpSub = `${RUN_ID}-grp-sub`;
+    writeSubagentConfig(join(groupRoot, ".pidesktop-subagents.json"), [{ id: grpSub, systemPrompt: "A组子代理" }]);
+
+    const grpHook = `${RUN_ID}-grp-hook`;
+    writeHookConfig(join(groupRoot, ".pidesktop-hooks.json"), [{ name: grpHook, body: "A组钩子" }]);
+
+    const cache = createWorkspaceResources({
+      agentDir,
+      resolveGroup: (ws) => {
+        if (ws === wsOrder || ws === wsPay) return { id: "grp_a", name: "A 系统", isGroupHome: false };
+        if (ws === groupHome) return { id: "grp_a", name: "A 系统", isGroupHome: true };
+        return undefined;
+      }
+    });
+
+    const orderRes = cache.load(wsOrder);
+    const payRes = cache.load(wsPay);
+    const homeRes = cache.load(groupHome);
+
+    // 组内所有服务都能看到 A 组共享的 skill/command/subagent/hook
+    expect(payRes.discoveredSkills.find((s) => s.slug === sharedSkill)).toMatchObject({ scope: "group", groupId: "grp_a", groupName: "A 系统" });
+    expect(payRes.discoveredSkills.find((s) => s.slug === overrideSkill)).toMatchObject({ name: "A组覆盖版", scope: "group" });
+    // 订单仓同名项目 skill 覆盖组级
+    expect(orderRes.discoveredSkills.find((s) => s.slug === overrideSkill)).toMatchObject({ name: "订单仓特例版", scope: "project" });
+    expect(payRes.commands.find((c) => c.name === grpCmd)).toMatchObject({ description: "A组命令", scope: "group" });
+    expect(payRes.subagents.find((s) => s.id === grpSub)).toMatchObject({ systemPrompt: "A组子代理", scope: "group" });
+    expect(payRes.hooks.find((h) => h.name === grpHook)).toMatchObject({ scope: "group" });
+
+    // 分组级会话不加载 project 层，避免把 groupHome 目录重复当作项目来源
+    expect(homeRes.discoveredSkills.find((s) => s.slug === overrideSkill)).toMatchObject({ name: "A组覆盖版", scope: "group" });
+    expect(homeRes.discoveredSkills.every((s) => s.scope !== "project")).toBe(true);
+  });
 });
 
 describe("TTL 与失效", () => {

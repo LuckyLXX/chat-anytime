@@ -32,8 +32,12 @@ export function normalizeSubagent(value: unknown): SubagentDefinition {
   const systemPrompt = typeof value.systemPrompt === "string" ? value.systemPrompt.trim() : "";
   if (!systemPrompt) throw new Error("子智能体系统提示词不能为空");
   if (systemPrompt.length > 20_000) throw new Error("子智能体系统提示词过长（最多 20000 字符）");
-  // scope：bundled 不来自用户配置（由 readBundledSubagents 强制标定），这里仅区分项目/全局。
-  const scope: SubagentScope = value.scope === "project" ? "project" : "global";
+  // scope：bundled 不来自用户配置（由 readBundledSubagents 强制标定），这里区分项目/分组/全局。
+  const scope: SubagentScope = value.scope === "project"
+    ? "project"
+    : value.scope === "group"
+      ? "group"
+      : "global";
   const model = normalizeModel(value.model);
   const thinkingLevel = normalizeThinkingLevel(value.thinkingLevel);
   const color = typeof value.color === "string" && value.color.trim() ? value.color.trim() : undefined;
@@ -115,10 +119,16 @@ function joinUnix(...parts: string[]): string {
   return parts.join("/").replaceAll("\\", "/");
 }
 
-/** 双作用域路径：global 永远返回；project 仅在提供 workspace 时返回；bundled 仅在提供了目录时返回。 */
-export function subagentPathsFor(workspace: string | undefined, agentDir: string, bundledDir?: string): { global: string; project?: string; bundled?: string } {
+/** 多作用域路径：global 永远返回；group / project / bundled 按需提供。 */
+export function subagentPathsFor(
+  workspace: string | undefined,
+  agentDir: string,
+  bundledDir?: string,
+  groupPath?: string
+): { global: string; group?: string; project?: string; bundled?: string } {
   return {
     global: joinUnix(agentDir, "pidesktop-subagents.json"),
+    ...(groupPath ? { group: joinUnix(groupPath) } : {}),
     ...(workspace ? { project: joinUnix(workspace, ".pidesktop-subagents.json") } : {}),
     ...(bundledDir ? { bundled: joinUnix(bundledDir) } : {})
   };
@@ -281,8 +291,13 @@ function normalizeModel(value: unknown): { provider: string; id: string } | unde
  * 内置定义的「执行模型 / 思考等级」用用户覆盖表回填（用户在设置页能改的只有这两项）。
  * 坏文件只影响所在作用域。返回的每个定义带最终生效 scope。
  */
-export function readSubagents(workspace: string | undefined, agentDir: string, bundledDir?: string): SubagentDefinition[] {
-  const { global, project, bundled } = subagentPathsFor(workspace, agentDir, bundledDir);
+export function readSubagents(
+  workspace: string | undefined,
+  agentDir: string,
+  bundledDir?: string,
+  groupPath?: string
+): SubagentDefinition[] {
+  const { global, group, project, bundled } = subagentPathsFor(workspace, agentDir, bundledDir, groupPath);
   const merged = new Map<string, SubagentDefinition>();
   /** 插入一条定义：先逐掉同 id 与同名的低位条目，再按 id 落位。 */
   const upsert = (entry: SubagentDefinition): void => {
@@ -306,7 +321,7 @@ export function readSubagents(workspace: string | undefined, agentDir: string, b
       });
     }
   }
-  for (const [scope, path] of [["global", global], ["project", project]] as const) {
+  for (const [scope, path] of [["global", global], ["group", group], ["project", project]] as const) {
     if (!path) continue;
     try {
       for (const entry of listFromFile(path)) {
@@ -325,22 +340,39 @@ function rejectBundledWrite(scope: SubagentScope): void {
 }
 
 /** 按作用域 upsert；不清除目标文件中无关条目。 */
-export function saveSubagent(workspace: string | undefined, agentDir: string, subagent: SubagentDefinition): void {
+export function saveSubagent(
+  workspace: string | undefined,
+  agentDir: string,
+  subagent: SubagentDefinition,
+  groupPath?: string
+): void {
   rejectBundledWrite(subagent.scope);
   const normalized = normalizeSubagent(subagent);
+  const paths = subagentPathsFor(workspace, agentDir, undefined, groupPath);
   const path = normalized.scope === "project"
-    ? (subagentPathsFor(workspace, agentDir).project ?? (() => { throw new Error("保存项目级子智能体需要当前工作区"); })())
-    : subagentPathsFor(workspace, agentDir).global;
+    ? (paths.project ?? (() => { throw new Error("保存项目级子智能体需要当前工作区"); })())
+    : normalized.scope === "group"
+      ? (paths.group ?? (() => { throw new Error("保存分组级子智能体需要当前工作区归属分组"); })())
+      : paths.global;
   const existing = listFromFile(path);
   const rest = existing.filter((item) => item.id !== normalized.id);
   writeSubagentList(path, [...rest, normalized]);
 }
 
-export function deleteSubagent(workspace: string | undefined, agentDir: string, id: string, scope: SubagentScope): boolean {
+export function deleteSubagent(
+  workspace: string | undefined,
+  agentDir: string,
+  id: string,
+  scope: SubagentScope,
+  groupPath?: string
+): boolean {
   rejectBundledWrite(scope);
+  const paths = subagentPathsFor(workspace, agentDir, undefined, groupPath);
   const path = scope === "project"
-    ? (subagentPathsFor(workspace, agentDir).project ?? (() => { throw new Error("删除项目级子智能体需要当前工作区"); })())
-    : subagentPathsFor(workspace, agentDir).global;
+    ? (paths.project ?? (() => { throw new Error("删除项目级子智能体需要当前工作区"); })())
+    : scope === "group"
+      ? (paths.group ?? (() => { throw new Error("删除分组级子智能体需要当前工作区归属分组"); })())
+      : paths.global;
   const existing = listFromFile(path);
   if (!existing.some((item) => item.id === id)) return false;
   writeSubagentList(path, existing.filter((item) => item.id !== id));

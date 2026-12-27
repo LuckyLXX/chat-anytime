@@ -75,7 +75,7 @@ export type PanelMemoryRequest =
     query?: string;
     kind?: string;
     anchor?: string;
-    scope?: "all" | "project" | "agent";
+    scope?: "all" | "project" | "group" | "agent";
     pinnedOnly?: boolean;
     limit?: number;
   }

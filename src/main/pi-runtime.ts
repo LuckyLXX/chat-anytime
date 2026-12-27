@@ -114,6 +114,31 @@ import { readConfiguredMcpServers, removeMcpServerConfig, setMcpServerDisabled, 
 import { createPiMcpExtensionLayer, createPidesktopMcpBridge, buildMcpUiContext, type McpBridgeControl } from "./mcp-bridge.js";
 import { PermissionBroker } from "./permission-broker.js";
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace, writeRecentWorkspaces } from "./recent-workspaces.js";
+import {
+  findGroupByHomeWorkspace,
+  findGroupByQuery,
+  findGroupForWorkspace,
+  groupBoundaryWorkspaces,
+  normalizeWorkspaceGroupPathKey
+} from "../shared/workspace-groups.js";
+import {
+  annotateWorkspaceGroups,
+  assignWorkspaceToGroup,
+  buildGroupContextPromptBlock,
+  deleteWorkspaceGroup,
+  ensureWorkspaceGroupHomeDir,
+  loadWorkspaceGroups,
+  saveWorkspaceGroup,
+  workspaceGroupCommandsDir,
+  workspaceGroupHomeDir,
+  workspaceGroupHooksPath,
+  workspaceGroupMcpPath,
+  workspaceGroupMemoryDbPath,
+  workspaceGroupsFilePath,
+  workspaceGroupSkillsDir,
+  workspaceGroupSubagentsPath,
+  writeWorkspaceGroups
+} from "./workspace-groups.js";
 import { applyRecentCompletions, loadRecentCompletions, recentCompletionsPath, recordRecentCompletion, saveRecentCompletions, type RecentCompletion } from "./recent-completions.js";
 import { loadBundledGalleryApps, mergeBundledGalleryApps } from "./bundled-gallery.js";
 import {
@@ -175,7 +200,7 @@ import { readTeamMode, writeTeamMode } from "./team-mode-store.js";
 import type { TeamService } from "./team-contract.js";
 import { withCacheWarmingOff } from "./runtime-settings.js";
 import { readSubagents, saveSubagent, deleteSubagent, saveSubagentBackendOverride, saveSubagentModelOverride, saveSubagentThinkingOverride } from "./subagents-store.js";
-import type { PanelAiRequest, PanelMemoryRequest, SubagentDefinition, SubagentScope, DelegationProgress, SlashInvocation } from "../shared/protocol.js";
+import type { PanelAiRequest, PanelMemoryRequest, SubagentDefinition, SubagentScope, DelegationProgress, SlashInvocation, WorkspaceGroup } from "../shared/protocol.js";
 import type { SkillStoreResult } from "../shared/skill-store.js";
 import { SKILL_STORE_BASE_URL } from "../shared/skill-store.js";
 import { buildSkillsSystemPromptBlock, setSkillEnabled, type DiscoveredSkill } from "./skill-catalog.js";
@@ -264,7 +289,7 @@ import {
   type PersistedSessionMessage
 } from "./session-history.js";
 import { WorkspaceArtifactTracker } from "./workspace-artifact-tracker.js";
-import { changedWorkspaceFile, changedWorkspaceFiles, collectProducedArtifacts, filterExistingWorkspacePaths, isArtifactProducingTool, isNonArtifactShellCommand, pruneExecutionMissingFiles } from "./workspace-preview.js";
+import { changedWorkspaceFile, changedWorkspaceFileInBoundary, changedWorkspaceFiles, changedWorkspaceFilesInBoundary, collectProducedArtifacts, filterExistingWorkspacePaths, isArtifactProducingTool, isNonArtifactShellCommand, pruneExecutionMissingFiles } from "./workspace-preview.js";
 import { createToolAudit } from "./tool-audit.js";
 import { createShellNormalizeExtension } from "./runtime-shell-normalize.js";
 import {
@@ -289,11 +314,21 @@ import {
   type SessionTextIndex
 } from "./session-text-index.js";
 import * as runtimeMemoryTools from "./runtime-memory-tools.js";
-import { MEMORY_KINDS, MEMORY_SNAPSHOT_AGENT_CHARS, MEMORY_SNAPSHOT_BUDGET_CHARS, MEMORY_SNAPSHOT_PROJECT_CHARS, type MemoryKind } from "../shared/memory.js";
+import {
+  MEMORY_KINDS,
+  MEMORY_SNAPSHOT_AGENT_CHARS,
+  MEMORY_SNAPSHOT_BUDGET_CHARS,
+  MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS,
+  MEMORY_SNAPSHOT_GROUP_CHARS,
+  MEMORY_SNAPSHOT_GROUP_HOME_CHARS,
+  MEMORY_SNAPSHOT_PROJECT_CHARS,
+  type MemoryKind
+} from "../shared/memory.js";
 import {
   agentMemoryDbPathFor,
   createMemoryStore,
   listStoredMemoryAgentIds,
+  peekGroupMemoryTitles,
   searchAcrossMemoryStores,
   workspaceMemoryDbPathFor,
   type MemoryStore
@@ -351,11 +386,29 @@ let currentSessions: SessionSummary[] = [];
 /** 启动索引水合/首轮扫描完成；取代旧的 sessionListReadyFor（跨助手列表不再按助手作用域就绪）。 */
 let sessionsLoaded = false;
 let recentWorkspaces: RecentWorkspace[] = [];
+/** 工作区分组（单归属）：初始化读盘并附带 `homeWorkspace`，变更即原子落盘并经快照广播。 */
+let workspaceGroups: WorkspaceGroup[] = [];
 const workspaceExistsCache = new Map<string, WorkspaceExistsEntry>();
+
+function resolveWorkspaceGroupContext(targetWorkspace: string | undefined) {
+  return findGroupForWorkspace(workspaceGroups, targetWorkspace);
+}
+
+/** 某工作区（成员仓或分组级会话）的扩展工作区边界；未归属任何分组时返回 undefined（零行为变化）。 */
+function workspaceAllowedBoundary(targetWorkspace: string | undefined): string[] | undefined {
+  const match = resolveWorkspaceGroupContext(targetWorkspace);
+  if (!match) return undefined;
+  return groupBoundaryWorkspaces(workspaceGroups, targetWorkspace);
+}
+
 const workspaceResources = createWorkspaceResources({
   agentDir: () => getAgentDir(),
   bundledSkillsDir: () => bundledSkillsDir,
-  bundledSubagentsDir: () => bundledSubagentsDir
+  bundledSubagentsDir: () => bundledSubagentsDir,
+  resolveGroup: (targetWorkspace) => {
+    const match = resolveWorkspaceGroupContext(targetWorkspace);
+    return match ? { id: match.group.id, name: match.group.name, isGroupHome: match.isGroupHome } : undefined;
+  }
 });
 /** 作品清单（全局跨工作区：一份池子，换工作区也在）；初始化时读盘，变更即写盘 + 推送。 */
 let galleryApps: GalleryApp[] = [];
@@ -557,8 +610,14 @@ interface SessionRuntimeRecord {
   teamRuntime?: TeamRuntime;
   /** 按助手划分的长期记忆库（跨会话）；工具闭包读它，提示词快照在创建时冻结。 */
   memoryStore: MemoryStore;
-  /** 本会话工作区的项目记忆库（issue #2）：`<workspace>/.pidesktop/memory/`，跟项目走。 */
-  workspaceMemoryStore: MemoryStore;
+  /** 本会话工作区的单仓项目记忆库：`<workspace>/.pidesktop/memory.db`（分组级会话缺省）。 */
+  workspaceMemoryStore?: MemoryStore;
+  /** 本会话所属工作区分组的共享记忆库：`<agentDir>/pidesktop-groups/<groupId>/memory.db`。 */
+  groupMemoryStore?: MemoryStore;
+  /** 会话创建时命中的分组元信息（用于提示词/上下文中心与记忆展示）。 */
+  groupId?: string;
+  groupName?: string;
+  isGroupHome?: boolean;
   customTools: ToolDefinition[];
   subagentTools: ToolDefinition[];
   todoTools: ToolDefinition[];
@@ -1218,14 +1277,29 @@ function handleMcpNotify(message: string, type: "info" | "warning" | "error"): v
 const mcpUiContext = buildMcpUiContext({ onNotify: handleMcpNotify });
 
 function skillPaths(targetWorkspace: string | undefined = workspace): ReturnType<typeof runtimeSkills.skillPathsFor> {
-  return runtimeSkills.skillPathsFor(targetWorkspace, getAgentDir(), bundledSkillsDir);
+  const match = resolveWorkspaceGroupContext(targetWorkspace);
+  return runtimeSkills.skillPathsFor(
+    targetWorkspace,
+    getAgentDir(),
+    bundledSkillsDir,
+    match
+      ? {
+          id: match.group.id,
+          name: match.group.name,
+          dir: workspaceGroupSkillsDir(getAgentDir(), match.group.id),
+          isGroupHome: match.isGroupHome
+        }
+      : undefined
+  );
 }
 
-/** 自定义命令双作用域目录：项目 <workspace>/.pidesktop-commands，全局 <agentDir>/pidesktop-commands。 */
-function commandPaths(targetWorkspace: string | undefined = workspace): { globalDir: string; projectDir: string } {
+/** 自定义命令三作用域目录：项目 <workspace>/.pidesktop-commands、分组 <agentDir>/pidesktop-groups/<id>/.pidesktop-commands、全局 <agentDir>/pidesktop-commands。 */
+function commandPaths(targetWorkspace: string | undefined = workspace): { globalDir: string; groupDir?: string; projectDir?: string } {
+  const match = resolveWorkspaceGroupContext(targetWorkspace);
   return {
     globalDir: join(getAgentDir(), "pidesktop-commands"),
-    projectDir: targetWorkspace ? resolve(targetWorkspace, ".pidesktop-commands") : join(getAgentDir(), "pidesktop-commands")
+    ...(match ? { groupDir: workspaceGroupCommandsDir(getAgentDir(), match.group.id) } : {}),
+    ...(targetWorkspace && !match?.isGroupHome ? { projectDir: resolve(targetWorkspace, ".pidesktop-commands") } : {})
   };
 }
 
@@ -1236,10 +1310,11 @@ function syncCommands(targetWorkspace: string | undefined = workspace): void {
   nativeCommands = resources.commands;
 }
 
-/** 已知工作区列表（助手绑定目录、最近工作区、总控路由、自动化任务），用于汇总跨项目 Skill。 */
+/** 已知工作区列表（助手绑定目录、分组工作区、最近工作区、总控路由、自动化任务），用于汇总跨项目 Skill。 */
 function knownSkillWorkspaces(): (string | undefined)[] {
   return [
     ...Object.values(settings?.agentWorkspaces ?? {}),
+    ...workspaceGroups.flatMap((group) => group.workspaces),
     ...(settings?.personal?.routes ?? []).map((route) => route.workspace),
     ...recentWorkspaces.map((item) => item.path),
     ...automationTasks.map((task) => task.workspace)
@@ -1256,11 +1331,26 @@ function syncSkills(targetWorkspace: string | undefined = workspace): void {
   const resources = workspaceResources.load(targetWorkspace);
   discoveredSkills = resources.discoveredSkills;
   nativeSkills = resources.skills;
+  const extraGroups = workspaceGroups.map((group) => ({
+    id: group.id,
+    name: group.name,
+    skillsDir: workspaceGroupSkillsDir(getAgentDir(), group.id),
+    load: () => runtimeSkills.scanSkills(
+      runtimeSkills.skillPathsFor(undefined, getAgentDir(), bundledSkillsDir, {
+        id: group.id,
+        name: group.name,
+        dir: workspaceGroupSkillsDir(getAgentDir(), group.id),
+        isGroupHome: true
+      })
+    ).summaries
+  }));
   allKnownSkills = runtimeSkills.collectAllKnownSkills(
     nativeSkills,
     targetWorkspace,
     knownSkillWorkspaces(),
-    (ws) => workspaceResources.load(ws).skills
+    (ws) => workspaceResources.load(ws).skills,
+    undefined,
+    extraGroups
   );
 }
 
@@ -1428,15 +1518,20 @@ function buildSubagentTools(
   return createSubagentTools(ctx);
 }
 
-/** 双作用域 MCP 配置文件路径；targetWorkspace 缺省为当前工作区（会话内路径用 record.workspace）。 */
-function mcpConfigPaths(targetWorkspace: string | undefined = workspace): { project: string; global: string } {
-  return runtimeMcp.mcpConfigPathsFor(targetWorkspace, getAgentDir());
+/** 多作用域 MCP 配置文件路径；targetWorkspace 缺省为当前工作区（会话内路径用 record.workspace）。 */
+function mcpConfigPaths(targetWorkspace: string | undefined = workspace): { project?: string; group?: string; global: string } {
+  const match = resolveWorkspaceGroupContext(targetWorkspace);
+  const groupPath = match ? workspaceGroupMcpPath(getAgentDir(), match.group.id) : undefined;
+  const base = runtimeMcp.mcpConfigPathsFor(targetWorkspace, getAgentDir(), groupPath);
+  return match?.isGroupHome ? { ...(base.group ? { group: base.group } : {}), global: base.global } : base;
 }
 
-/** 钩子配置双作用域：项目 <workspace>/.pidesktop-hooks.json，全局 <agentDir>/pidesktop-hooks.json。 */
-function hooksConfigPaths(targetWorkspace: string | undefined = workspace): { project: string | undefined; global: string } {
+/** 钩子配置三作用域：项目 <workspace>/.pidesktop-hooks.json、分组 <agentDir>/pidesktop-groups/<id>/.pidesktop-hooks.json、全局 <agentDir>/pidesktop-hooks.json。 */
+function hooksConfigPaths(targetWorkspace: string | undefined = workspace): { project?: string; group?: string; global: string } {
+  const match = resolveWorkspaceGroupContext(targetWorkspace);
   return {
-    project: targetWorkspace ? join(targetWorkspace, ".pidesktop-hooks.json") : undefined,
+    ...(targetWorkspace && !match?.isGroupHome ? { project: join(targetWorkspace, ".pidesktop-hooks.json") } : {}),
+    ...(match ? { group: workspaceGroupHooksPath(getAgentDir(), match.group.id) } : {}),
     global: join(getAgentDir(), "pidesktop-hooks.json")
   };
 }
@@ -1519,10 +1614,10 @@ function refreshSubagents(targetWorkspace: string | undefined = workspace): void
   subagentCatalog = workspaceResources.load(targetWorkspace).subagents;
 }
 
-/** 读双作用域配置并合成资源目录里的 MCP 摘要（无网络：连接态由 refreshMcpCatalog 异步补齐）。 */
+/** 读多作用域配置并合成资源目录里的 MCP 摘要（无网络：连接态由 refreshMcpCatalog 异步补齐）。 */
 function rebuildMcpSummariesFromConfig(): void {
-  const { project, global } = mcpConfigPaths();
-  const configured = readConfiguredMcpServers(project, global);
+  const { project, group, global } = mcpConfigPaths();
+  const configured = readConfiguredMcpServers(project, global, group);
   mcpServers = runtimeMcp.buildMcpSummaries({
     configured,
     parsed: mcpParsedState,
@@ -1560,9 +1655,10 @@ function watchMcpConfigFiles(record: SessionRuntimeRecord): void {
   record.mcpConfigWatcher?.();
   // 用会话自己的工作区（workspaceOverride 的后台会话/切换工作区后的 parked 会话
   // 不能去读别的会话的项目配置）。
-  const { project, global } = mcpConfigPaths(record.workspace);
+  const { project, group, global } = mcpConfigPaths(record.workspace);
   const targets = new Map<string, Set<string>>();
-  for (const file of [project, global]) {
+  for (const file of [project, group, global]) {
+    if (!file) continue;
     const dir = dirname(file);
     if (!existsSync(dir)) continue;
     const names = targets.get(dir) ?? new Set<string>();
@@ -1704,29 +1800,38 @@ function refreshMemory(): void {
   emitResourceCatalog();
 }
 
-/** 激活会话的双库条目：项目库在前，助手库在后。 */
+/** 激活会话的多库条目：项目库 → 分组库 → 助手库。 */
 function recordMemoryEntries(record: SessionRuntimeRecord): MemoryEntry[] {
-  const projectEntries = record.workspaceMemoryStore.list();
+  const projectEntries = record.workspaceMemoryStore?.list() ?? [];
+  const groupEntries = record.groupMemoryStore?.list() ?? [];
   const agentEntries = record.memoryStore.list();
-  return [...projectEntries, ...agentEntries];
+  return [...projectEntries, ...groupEntries, ...agentEntries];
 }
 
 /**
- * 激活会话的「模型实际看到的索引」文本（双库口径）：
- * 项目段优先 1,400 字、助手段 600 字（总预算 2,000 字）。
+ * 激活会话的「模型实际看到的索引」文本：
+ * - 未分组单仓：项目 1,400 + 助手 600；
+ * - 归属分组单仓：项目 1,000 + 分组 800 + 助手 600；
+ * - 分组级会话：分组 1,400 + 助手 600。
  */
 function activeMemoryIndexMarkdown(): string {
   if (!activeRuntime) return memoryStore ? memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_BUDGET_CHARS) : "";
-  const project = activeRuntime.workspaceMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_PROJECT_CHARS);
+  const hasGroup = Boolean(activeRuntime.groupMemoryStore);
+  const projectBudget = hasGroup ? MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS : MEMORY_SNAPSHOT_PROJECT_CHARS;
+  const groupBudget = activeRuntime.isGroupHome ? MEMORY_SNAPSHOT_GROUP_HOME_CHARS : MEMORY_SNAPSHOT_GROUP_CHARS;
+  const project = activeRuntime.workspaceMemoryStore?.snapshotMarkdown(projectBudget) ?? "";
+  const group = activeRuntime.groupMemoryStore?.snapshotMarkdown(groupBudget) ?? "";
   const agent = activeRuntime.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS);
-  return [project, agent].filter((part) => part.trim()).join("\n\n");
+  return [project, group, agent].filter((part) => part.trim()).join("\n\n");
 }
 
-/** 助手库与工作区项目库进程级缓存：同进程复用同步 SQLite 连接，项目库按有界 LRU 淘汰防句柄泄露。 */
+/** 助手库、工作区项目库与分组库进程级缓存：同进程复用同步 SQLite 连接，项目库按有界 LRU 淘汰防句柄泄露。 */
 const agentMemoryStores = new Map<string, MemoryStore>();
 const workspaceMemoryStores = new Map<string, MemoryStore>();
+const groupMemoryStores = new Map<string, MemoryStore>();
 const MAX_WORKSPACE_MEMORY_STORES = 8;
 const PROJECT_ROW_PREFIX = "project:";
+const GROUP_ROW_PREFIX = "group:";
 
 function evictOverflowWorkspaceMemoryStores(): void {
   if (workspaceMemoryStores.size <= MAX_WORKSPACE_MEMORY_STORES) return;
@@ -1794,7 +1899,38 @@ function workspaceMemoryStoreFor(workspacePath: string | undefined): MemoryStore
   return store;
 }
 
-function resolveMemoryCommandStore(command: { library?: MemoryLibrary; agentId?: string; workspace?: string }): MemoryStore {
+function groupMemoryStoreFor(groupId: string | undefined, groupName?: string): MemoryStore | undefined {
+  const cleanId = groupId?.trim();
+  if (!cleanId) return undefined;
+  const resolvedName = groupName?.trim() || workspaceGroups.find((item) => item.id === cleanId)?.name;
+  const cached = groupMemoryStores.get(cleanId);
+  if (cached && (!resolvedName || cached.groupName === resolvedName)) return cached;
+  if (cached) {
+    try { cached.close(); } catch { /* ignore */ }
+    groupMemoryStores.delete(cleanId);
+  }
+  const store = createMemoryStore({
+    dbPath: workspaceGroupMemoryDbPath(getAgentDir(), cleanId),
+    library: "group",
+    groupId: cleanId,
+    ...(resolvedName ? { groupName: resolvedName } : {}),
+    onChanged: () => {
+      if (activeRuntime?.groupId === cleanId) refreshMemory();
+    }
+  });
+  groupMemoryStores.set(cleanId, store);
+  return store;
+}
+
+function resolveMemoryCommandStore(command: { library?: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string }): MemoryStore {
+  if (command.library === "group") {
+    const explicitGroupId = command.groupId?.trim()
+      || (command.agentId?.startsWith(GROUP_ROW_PREFIX) ? command.agentId.slice(GROUP_ROW_PREFIX.length) : undefined)
+      || resolveWorkspaceGroupContext(command.workspace ?? activeRuntime?.workspace ?? workspace)?.group.id;
+    const store = groupMemoryStoreFor(explicitGroupId);
+    if (!store) throw new Error("当前没有可用的分组记忆库");
+    return store;
+  }
   if (command.library === "project") {
     const explicitWs = command.workspace?.trim()
       || (command.agentId?.startsWith(PROJECT_ROW_PREFIX) ? command.agentId.slice(PROJECT_ROW_PREFIX.length) : undefined);
@@ -1802,7 +1938,7 @@ function resolveMemoryCommandStore(command: { library?: MemoryLibrary; agentId?:
     if (!store) throw new Error("当前没有可用的工作区项目记忆库");
     return store;
   }
-  const targetAgent = command.agentId && !command.agentId.startsWith(PROJECT_ROW_PREFIX)
+  const targetAgent = command.agentId && !command.agentId.startsWith(PROJECT_ROW_PREFIX) && !command.agentId.startsWith(GROUP_ROW_PREFIX)
     ? command.agentId.trim()
     : currentAgentId();
   if (!targetAgent) throw new Error("当前没有可用的助手记忆库，请先打开一个会话");
@@ -1811,12 +1947,18 @@ function resolveMemoryCommandStore(command: { library?: MemoryLibrary; agentId?:
 
 function locateMemoryStoreById(
   id: string,
-  hint: { library?: MemoryLibrary; agentId?: string; workspace?: string }
+  hint: { library?: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string }
 ): MemoryStore {
   if (hint.library) return resolveMemoryCommandStore(hint);
-  const project = workspaceMemoryStoreFor(hint.workspace ?? activeRuntime?.workspace ?? workspace);
+  const ws = hint.workspace ?? activeRuntime?.workspace ?? workspace;
+  const project = workspaceMemoryStoreFor(ws);
   if (project?.get(id)) return project;
-  const agentId = hint.agentId && !hint.agentId.startsWith(PROJECT_ROW_PREFIX) ? hint.agentId : currentAgentId();
+  const groupId = hint.groupId?.trim() || resolveWorkspaceGroupContext(ws)?.group.id;
+  const group = groupMemoryStoreFor(groupId);
+  if (group?.get(id)) return group;
+  const agentId = hint.agentId && !hint.agentId.startsWith(PROJECT_ROW_PREFIX) && !hint.agentId.startsWith(GROUP_ROW_PREFIX)
+    ? hint.agentId
+    : currentAgentId();
   if (agentId) {
     const agent = agentMemoryStoreFor(agentId);
     if (agent.get(id)) return agent;
@@ -1862,16 +2004,54 @@ function buildMemoryOverview(): MemoryOverview {
     return right.entries.length - left.entries.length || left.name.localeCompare(right.name, "zh");
   });
 
+  const groupRows: MemoryOverviewLibrary[] = [];
+  const activeGroupId = resolveWorkspaceGroupContext(activeRuntime?.workspace ?? workspace)?.group.id;
+  const groupHomeKeys = new Set<string>();
+  for (const group of workspaceGroups) {
+    if (group.homeWorkspace) groupHomeKeys.add(normalizeWorkspaceGroupPathKey(group.homeWorkspace));
+    const isActiveGroup = group.id === activeGroupId;
+    const dbFile = workspaceGroupMemoryDbPath(getAgentDir(), group.id);
+    if (!isActiveGroup && !existsSync(dbFile) && !groupMemoryStores.has(group.id)) {
+      // 已建分组即使暂为空库也在总览里展示，方便用户直接在记忆中心新建组级共享记忆。
+    }
+    const store = groupMemoryStoreFor(group.id, group.name);
+    if (!store) continue;
+    const entries = store.list();
+    const indexBudget = MEMORY_SNAPSHOT_GROUP_HOME_CHARS;
+    const index = store.snapshotDetailed(indexBudget);
+    groupRows.push({
+      id: `${GROUP_ROW_PREFIX}${group.id}`,
+      name: `分组库 · ${group.name}`,
+      library: "group",
+      groupId: group.id,
+      groupName: group.name,
+      entries,
+      index,
+      health: analyzeMemoryHealth(entries, { indexChars: index.characters, indexBudget })
+    });
+  }
+  groupRows.sort((left, right) => {
+    if (left.groupId === activeGroupId) return -1;
+    if (right.groupId === activeGroupId) return 1;
+    return right.entries.length - left.entries.length || left.name.localeCompare(right.name, "zh");
+  });
+
   const projectRows: MemoryOverviewLibrary[] = [];
   const seenWorkspaces = new Map<string, string>();
   const addWorkspace = (ws: string | undefined): void => {
     const trimmed = ws?.trim();
     if (!trimmed) return;
     const resolved = resolve(trimmed);
+    const normKey = normalizeWorkspaceGroupPathKey(resolved);
+    // 分组级会话专用主目录不作为单仓项目库列出（它直接读写对应分组库）。
+    if (groupHomeKeys.has(normKey)) return;
     const key = resolved.toLowerCase();
     if (!seenWorkspaces.has(key)) seenWorkspaces.set(key, resolved);
   };
   addWorkspace(activeRuntime?.workspace ?? workspace);
+  for (const group of workspaceGroups) {
+    for (const member of group.workspaces) addWorkspace(member);
+  }
   for (const item of recentWorkspaces) addWorkspace(item.path);
   for (const session of currentSessions) addWorkspace(session.workspace);
 
@@ -1921,7 +2101,7 @@ function buildMemoryOverview(): MemoryOverview {
     return right.entries.length - left.entries.length || left.name.localeCompare(right.name, "zh");
   });
 
-  return { libraries: [...projectRows, ...agentRows], at: Date.now() };
+  return { libraries: [...groupRows, ...projectRows, ...agentRows], at: Date.now() };
 }
 
 /** 某 Agent 的自动化任务文件路径。 */
@@ -3626,8 +3806,14 @@ function automationToolContextFor(
             homeDir: personalHomeDir(),
             personalAgentId: agentId,
             ...(settings?.personal?.allowedAgentIds?.length ? { allowedAgentIds: settings.personal.allowedAgentIds } : {}),
-            routeAccessModeFor: (targetWorkspace) => findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.accessMode,
-            routeWorktreeFor: (targetWorkspace) => findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.worktreeIsolation
+            routeAccessModeFor: (targetWorkspace) =>
+              findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace)?.accessMode
+              ?? resolveWorkspaceGroupContext(targetWorkspace)?.group.accessMode,
+            routeWorktreeFor: (targetWorkspace) => {
+              const route = findPersonalRouteByWorkspace(settings?.personal?.routes, targetWorkspace);
+              if (route?.worktreeIsolation !== undefined) return route.worktreeIsolation;
+              return resolveWorkspaceGroupContext(targetWorkspace)?.group.worktreeIsolation;
+            }
           })
         }
       : {})
@@ -3748,6 +3934,45 @@ function personalToolContextFor(
     source: "personal"
   });
   return {
+    listGroups: () => {
+      const intelSnap = getPersonalDispatchIntelSnapshot();
+      return workspaceGroups.map((group) => {
+        const members: runtimePersonal.PersonalRosterWorkspace[] = group.workspaces.map((rawPath) => {
+          const resolved = resolve(rawPath);
+          const key = normalizePersonalWorkspaceKey(resolved);
+          let exists = false;
+          try { exists = statSync(resolved).isDirectory(); } catch { exists = false; }
+          const summary = exists ? runtimePersonal.inspectWorkspaceSummary(resolved) : undefined;
+          const compactSummary = exists ? runtimePersonal.inspectWorkspaceCompactSummary(resolved) : undefined;
+          const intel = intelSnap.get(key);
+          return {
+            name: basename(resolved) || resolved,
+            path: resolved,
+            exists,
+            ...(summary ? { summary } : {}),
+            ...(compactSummary ? { compactSummary } : {}),
+            ...(intel && intel.topAgents.length > 0 ? { topAgents: intel.topAgents } : {}),
+            ...(intel && intel.hotDirs.length > 0 ? { hotDirs: intel.hotDirs } : {}),
+            ...(intel && intel.recentTasks.length > 0 ? { recentTasks: intel.recentTasks } : {}),
+            ...(intel && intel.notes.length > 0 ? { notes: intel.notes } : {}),
+            ...(intel && intel.activity > 0 ? { activity: intel.activity } : {})
+          };
+        });
+        const memoryTitles = peekGroupMemoryTitles(workspaceGroupMemoryDbPath(getAgentDir(), group.id), 3);
+        return {
+          id: group.id,
+          name: group.name,
+          aliases: group.aliases,
+          ...(group.note ? { note: group.note } : {}),
+          homeWorkspace: group.homeWorkspace ?? resolve(workspaceGroupHomeDir(getAgentDir(), group.id)),
+          ...(group.defaultAgentId ? { defaultAgentId: group.defaultAgentId } : {}),
+          ...(group.accessMode ? { accessMode: group.accessMode } : {}),
+          ...(group.worktreeIsolation ? { worktreeIsolation: true } : {}),
+          ...(memoryTitles.length > 0 ? { memoryTitles } : {}),
+          members
+        };
+      });
+    },
     listRoutes: () => settings?.personal?.routes ?? [],
     allowedAgentIds: () => settings?.personal?.allowedAgentIds,
     listAgents: () => {
@@ -3822,6 +4047,9 @@ function personalToolContextFor(
           ...(intel && intel.activity > 0 ? { activity: intel.activity } : {})
         });
       };
+      for (const group of workspaceGroups) {
+        for (const member of group.workspaces) addCandidate(member);
+      }
       for (const route of settings?.personal?.routes ?? []) addCandidate(route.workspace);
       for (const item of recentWorkspaces) addCandidate(item.path);
       addCandidate(resolveDefaultWorkspace(getAgentDir(), settings?.defaultWorkspace));
@@ -5169,7 +5397,8 @@ function snapshot(): RuntimeSnapshot {
     executions: pane?.executions ?? [],
     backgroundProcesses: backgroundProcesses.list(),
     sessions: currentSessions,
-    recentWorkspaces
+    recentWorkspaces,
+    workspaceGroups
   };
 }
 
@@ -5969,6 +6198,8 @@ function annotateRecentWorkspaces(): void {
 
 /** Record a workspace as recently opened and persist the list. */
 function touchRecentWorkspace(path: string): void {
+  // 分组级会话专用主目录不写入最近工作区（由分组头直接承接，不伪装成普通业务仓库）。
+  if (findGroupByHomeWorkspace(workspaceGroups, path)) return;
   recentWorkspaces = recordRecentWorkspace(recentWorkspaces, path);
   writeRecentWorkspaces(recentWorkspacesPath(), recentWorkspaces);
   annotateRecentWorkspaces();
@@ -6608,6 +6839,7 @@ function permissionDepsFor(holder: { session: AgentSession | undefined }, record
   return {
     broker: permissionBroker,
     workspace: () => recordWorkspace,
+    allowedWorkspaces: () => workspaceAllowedBoundary(recordWorkspace),
     // 后台自动化会话用任务级 accessMode（默认 full 自动放行，避免无人值守时遇权限确认挂死）；
     // 普通会话沿用全局 accessMode。
     accessMode: () => accessModeOverride?.() ?? accessMode,
@@ -6931,11 +7163,12 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       break;
     case "tool_execution_start": {
       const startedAt = Date.now();
-      const changedFile = changedWorkspaceFile(record.workspace, event.toolName, event.args);
-      const changedFiles = changedWorkspaceFiles(record.workspace, event.toolName, event.args);
+      const boundary = workspaceAllowedBoundary(record.workspace);
+      const changedFile = changedWorkspaceFileInBoundary(record.workspace, boundary, event.toolName, event.args);
+      const changedFiles = changedWorkspaceFilesInBoundary(record.workspace, boundary, event.toolName, event.args);
       if (record.workspace && passiveWatchAllowed) {
         record.artifactTracker.start(record.workspace);
-        if (changedFile?.relativePath) {
+        if (changedFile?.relativePath && !changedFile.workspace) {
           record.artifactTracker.recordExplicitWrite(changedFile.relativePath, startedAt);
         }
       }
@@ -6987,20 +7220,23 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       const aborted = current?.status === "aborted";
       // 工具耗时累计（dsh 口径：单次调用 end − start；与 LLM 耗时互斥配对）。
       record.speedStats = speedStats.addSpeedToolMs(record.speedStats, completedAt - startedAt);
+      const boundary = workspaceAllowedBoundary(record.workspace);
       const detailChangedFiles = changedFilesFromToolResult(event.result);
-      const baseChangedFile = current?.changedFile ?? changedWorkspaceFile(record.workspace, event.toolName, current?.args);
-      const mergedInitialMap = new Map<string, { relativePath: string }>();
-      for (const item of [
+      const baseChangedFile = current?.changedFile ?? changedWorkspaceFileInBoundary(record.workspace, boundary, event.toolName, current?.args);
+      const mergedInitialMap = new Map<string, { relativePath: string; workspace?: string }>();
+      const candidateChangedFiles: Array<{ relativePath: string; workspace?: string }> = [
         ...(current?.changedFiles ?? []),
         ...(baseChangedFile ? [baseChangedFile] : []),
         ...(detailChangedFiles ?? [])
-      ]) {
-        const key = item.relativePath.toLowerCase();
+      ];
+      for (const item of candidateChangedFiles) {
+        const wsPart = item.workspace ? `${item.workspace.toLowerCase()}::` : "";
+        const key = `${wsPart}${item.relativePath.toLowerCase()}`;
         if (!mergedInitialMap.has(key)) mergedInitialMap.set(key, item);
       }
       const changedFiles = mergedInitialMap.size > 0
         ? [...mergedInitialMap.values()]
-        : changedWorkspaceFiles(record.workspace, event.toolName, current?.args);
+        : changedWorkspaceFilesInBoundary(record.workspace, boundary, event.toolName, current?.args);
       const delegation = delegationFromToolResult(event.result) ?? current?.delegation;
       const parentToolCallId = event.parentToolCallId ?? current?.parentToolCallId;
       record.executions.set(event.toolCallId, {
@@ -7913,14 +8149,36 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // memory_* 工具调用出现在对话尾部）。enabled 开关从下一个会话起改变注入；
   // 工具 execute 则按实时开关判断。项目库按 recordWorkspace 解析：跨工作区自动化/
   // 总控派发的子会话带 workspaceOverride，天然拿到目标工作区的项目记忆（#2 核心诉求）。
+  const recordGroupMatch = options.personalMode ? undefined : resolveWorkspaceGroupContext(recordWorkspace);
   const recordMemoryStore = agentMemoryStoreFor(recordAgent.id);
-  const recordWorkspaceMemoryStore = workspaceMemoryStoreFor(recordWorkspace)!;
+  const recordWorkspaceMemoryStore = recordGroupMatch?.isGroupHome ? undefined : workspaceMemoryStoreFor(recordWorkspace);
+  const recordGroupMemoryStore = recordGroupMatch
+    ? groupMemoryStoreFor(recordGroupMatch.group.id, recordGroupMatch.group.name)
+    : undefined;
+  const groupContextBlock = recordGroupMatch
+    ? buildGroupContextPromptBlock({
+        group: recordGroupMatch.group,
+        workspace: recordWorkspace,
+        isGroupHome: recordGroupMatch.isGroupHome
+      })
+    : undefined;
+  const projectSnapshotBudget = recordGroupMemoryStore ? MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS : MEMORY_SNAPSHOT_PROJECT_CHARS;
+  const groupSnapshotBudget = recordGroupMatch?.isGroupHome ? MEMORY_SNAPSHOT_GROUP_HOME_CHARS : MEMORY_SNAPSHOT_GROUP_CHARS;
   const memoryPromptBlock = settings?.memory?.enabled === false
     ? undefined
-    : [runtimeMemoryTools.buildMemorySystemPromptBlock(), runtimeMemoryTools.buildDualMemorySnapshotBlock(
-        recordWorkspaceMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_PROJECT_CHARS),
-        recordMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
-      )].filter(Boolean).join("\n\n");
+    : [
+        runtimeMemoryTools.buildMemorySystemPromptBlock(
+          recordGroupMatch
+            ? { hasGroup: true, groupName: recordGroupMatch.group.name, isGroupHome: recordGroupMatch.isGroupHome }
+            : undefined
+        ),
+        runtimeMemoryTools.buildMultiMemorySnapshotBlock({
+          projectMarkdown: recordWorkspaceMemoryStore?.snapshotMarkdown(projectSnapshotBudget),
+          groupMarkdown: recordGroupMemoryStore?.snapshotMarkdown(groupSnapshotBudget),
+          groupName: recordGroupMatch?.group.name,
+          agentMarkdown: recordMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
+        })
+      ].filter(Boolean).join("\n\n");
   // 钩子依赖在会话创建时建一次：既给 pidesktop-hooks 扩展，也给 todo 的验收命令做
   // block 规则评估——验收命令由 todo_write 内部执行、不是真的 bash 工具调用，但用户
   // 配的 deny 规则（`rm -rf` 之类）必须同样生效，否则就多出一条绕开钩子的 shell 通路。
@@ -8029,6 +8287,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       // 路径按 record.agent.id 计算（parked 会话切助手不写错目录），best-effort。
       createCheckpointExtension({
         workspace: () => recordWorkspace,
+        allowedWorkspaces: () => workspaceAllowedBoundary(recordWorkspace),
         sessionId: () => sessionHolder.session?.sessionId ?? activeSessionManager.getSessionId(),
         agentSessionRoot: () => join(getAgentDir(), "chatanytime-sessions", recordAgent.id),
         enabled: () => settings?.checkpoint?.enabled !== false,
@@ -8070,6 +8329,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       ...(options.personalMode ? [] : [buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(resources.skillSummaries, recordAgent)), TOOL_ORCHESTRATION_PROMPT_BLOCK]),
       OUTPUT_FORMAT_PROMPT_BLOCK,
       ...(options.personalMode ? [] : [buildSubagentPromptBlock(resources.subagents)]),
+      groupContextBlock,
       memoryPromptBlock,
       buildDivModePrompt(divModeForSession())
     ].filter(Boolean).join("\n\n")
@@ -8174,6 +8434,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const memoryTools = runtimeMemoryTools.buildMemoryTools({
     store: recordMemoryStore,
     workspaceStore: recordWorkspaceMemoryStore,
+    groupStore: recordGroupMemoryStore,
     resolveWorkspaceStore: (targetWorkspace) => {
       const clean = targetWorkspace.trim();
       if (!clean || !isAbsolute(clean)) return undefined;
@@ -8186,6 +8447,13 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
         return undefined;
       }
       return workspaceMemoryStoreFor(resolvedWs);
+    },
+    resolveGroupStore: (groupQuery) => {
+      const targetGroup = findGroupByQuery(workspaceGroups, groupQuery);
+      if (!targetGroup) return undefined;
+      const dbPath = workspaceGroupMemoryDbPath(getAgentDir(), targetGroup.id);
+      if (!existsSync(dbPath) && !groupMemoryStores.has(targetGroup.id)) return undefined;
+      return groupMemoryStoreFor(targetGroup.id, targetGroup.name);
     },
     enabled: () => settings?.memory?.enabled !== false
   });
@@ -8506,7 +8774,9 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       teamMode: recordTeamMode,
       teamTools,
       memoryStore: recordMemoryStore,
-      workspaceMemoryStore: recordWorkspaceMemoryStore,
+      ...(recordWorkspaceMemoryStore ? { workspaceMemoryStore: recordWorkspaceMemoryStore } : {}),
+      ...(recordGroupMemoryStore ? { groupMemoryStore: recordGroupMemoryStore } : {}),
+      ...(recordGroupMatch ? { groupId: recordGroupMatch.group.id, groupName: recordGroupMatch.group.name, isGroupHome: recordGroupMatch.isGroupHome } : {}),
       customTools: recordCustomTools,
       subagentTools,
       todoTools,
@@ -8845,6 +9115,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   refreshHooksConfig();
   refreshSubagents();
   recentWorkspaces = loadRecentWorkspaces(recentWorkspacesPath());
+  workspaceGroups = annotateWorkspaceGroups(loadWorkspaceGroups(workspaceGroupsFilePath(getAgentDir())), getAgentDir());
   // 一次性迁移：旧配置的 per-agent 工作区/legacy workspace 播种 recents，
   // 否则升级后首屏只剩新打开过的目录，历史工作区看不到（但仍可按路径找回）。
   if (recentWorkspaces.length === 0) {
@@ -9711,17 +9982,31 @@ const DIV_MODE_LABELS: Record<string, string> = { off: "关", always: "全部回
  */
 function currentPromptBlocks(record: SessionRuntimeRecord): contextInspection.ContextInspectionSource["currentBlocks"] {
   const loaded = workspaceResources.load(record.workspace);
+  const groupMatch = record.personalMode ? undefined : resolveWorkspaceGroupContext(record.workspace);
+  const groupBlock = groupMatch
+    ? buildGroupContextPromptBlock({ group: groupMatch.group, workspace: record.workspace, isGroupHome: groupMatch.isGroupHome })
+    : undefined;
+  const projectBudget = record.groupMemoryStore ? MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS : MEMORY_SNAPSHOT_PROJECT_CHARS;
+  const groupBudget = record.isGroupHome ? MEMORY_SNAPSHOT_GROUP_HOME_CHARS : MEMORY_SNAPSHOT_GROUP_CHARS;
   const memoryBlock = settings?.memory?.enabled === false
     ? ""
-    : [runtimeMemoryTools.buildMemorySystemPromptBlock(), runtimeMemoryTools.buildDualMemorySnapshotBlock(
-        record.workspaceMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_PROJECT_CHARS),
-        record.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
-      )].filter(Boolean).join("\n\n");
+    : [
+        runtimeMemoryTools.buildMemorySystemPromptBlock(
+          groupMatch ? { hasGroup: true, groupName: groupMatch.group.name, isGroupHome: groupMatch.isGroupHome } : undefined
+        ),
+        runtimeMemoryTools.buildMultiMemorySnapshotBlock({
+          projectMarkdown: record.workspaceMemoryStore?.snapshotMarkdown(projectBudget),
+          groupMarkdown: record.groupMemoryStore?.snapshotMarkdown(groupBudget),
+          groupName: groupMatch?.group.name ?? record.groupName,
+          agentMarkdown: record.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
+        })
+      ].filter(Boolean).join("\n\n");
   return {
     skills: buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(loaded.skillSummaries, record.agent)) ?? "",
     orchestration: TOOL_ORCHESTRATION_PROMPT_BLOCK,
     output: OUTPUT_FORMAT_PROMPT_BLOCK,
     subagents: buildSubagentPromptBlock(loaded.subagents) ?? "",
+    ...(groupBlock ? { group: groupBlock } : {}),
     memory: memoryBlock,
     div: buildDivModePrompt(record.im ? "off" : record.agent.divMode) ?? ""
   };
@@ -9783,8 +10068,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     case "workspace.open": {
       // 工作区是路径身份：打开前必须真实存在且是目录（缺失路径不允许进入，避免
-      // 建出一个永远不可写的会话）。
+      // 建出一个永远不可写的会话）；分组级会话主目录按需自动创建。
       const targetWorkspace = resolve(command.path);
+      const openingGroupHome = findGroupByHomeWorkspace(workspaceGroups, targetWorkspace);
+      if (openingGroupHome) ensureWorkspaceGroupHomeDir(getAgentDir(), openingGroupHome.id);
       let info;
       try {
         info = statSync(targetWorkspace);
@@ -9855,12 +10142,109 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       }
       break;
     }
+    case "workspace.group.save": {
+      const outcome = saveWorkspaceGroup(workspaceGroups, command.group, { agentDir: getAgentDir() });
+      workspaceGroups = annotateWorkspaceGroups(outcome.groups, getAgentDir());
+      writeWorkspaceGroups(workspaceGroupsFilePath(getAgentDir()), workspaceGroups);
+      ensureWorkspaceGroupHomeDir(getAgentDir(), outcome.saved.id);
+      // 成员工作区若尚未进 recents，顺手补齐注解（但不覆盖排序）；刷新全量资源与记忆。
+      workspaceResources.invalidate();
+      syncSkills(workspace);
+      syncCommands(workspace);
+      refreshHooksConfig(workspace);
+      refreshSubagents(workspace);
+      rebuildMcpSummariesFromConfig();
+      if (activeRuntime && !activeRuntime.personalMode) {
+        const match = resolveWorkspaceGroupContext(activeRuntime.workspace);
+        activeRuntime.groupId = match?.group.id;
+        activeRuntime.groupName = match?.group.name;
+        activeRuntime.isGroupHome = match?.isGroupHome;
+        activeRuntime.groupMemoryStore = match ? groupMemoryStoreFor(match.group.id, match.group.name) : undefined;
+        activeRuntime.mcpBridgeControl?.resync();
+        watchMcpConfigFiles(activeRuntime);
+      }
+      refreshMemory();
+      emitResourceCatalog();
+      emitState();
+      break;
+    }
+    case "workspace.group.delete": {
+      const outcome = deleteWorkspaceGroup(workspaceGroups, command.groupId);
+      if (!outcome.removed) throw new Error("找不到要删除的工作区分组");
+      workspaceGroups = annotateWorkspaceGroups(outcome.groups, getAgentDir());
+      writeWorkspaceGroups(workspaceGroupsFilePath(getAgentDir()), workspaceGroups);
+      const cachedStore = groupMemoryStores.get(command.groupId);
+      if (cachedStore) {
+        groupMemoryStores.delete(command.groupId);
+        try { cachedStore.close(); } catch { /* ignore */ }
+      }
+      workspaceResources.invalidate();
+      syncSkills(workspace);
+      syncCommands(workspace);
+      refreshHooksConfig(workspace);
+      refreshSubagents(workspace);
+      rebuildMcpSummariesFromConfig();
+      if (activeRuntime && activeRuntime.groupId === command.groupId) {
+        activeRuntime.groupId = undefined;
+        activeRuntime.groupName = undefined;
+        activeRuntime.isGroupHome = undefined;
+        activeRuntime.groupMemoryStore = undefined;
+        activeRuntime.mcpBridgeControl?.resync();
+        watchMcpConfigFiles(activeRuntime);
+      }
+      refreshMemory();
+      emitResourceCatalog();
+      emitState();
+      break;
+    }
+    case "workspace.group.assign": {
+      const targetGroupId = command.groupId?.trim() || undefined;
+      workspaceGroups = annotateWorkspaceGroups(
+        assignWorkspaceToGroup(workspaceGroups, command.workspace, targetGroupId),
+        getAgentDir()
+      );
+      writeWorkspaceGroups(workspaceGroupsFilePath(getAgentDir()), workspaceGroups);
+      workspaceResources.invalidate();
+      syncSkills(workspace);
+      syncCommands(workspace);
+      refreshHooksConfig(workspace);
+      refreshSubagents(workspace);
+      rebuildMcpSummariesFromConfig();
+      if (activeRuntime && !activeRuntime.personalMode) {
+        const match = resolveWorkspaceGroupContext(activeRuntime.workspace);
+        activeRuntime.groupId = match?.group.id;
+        activeRuntime.groupName = match?.group.name;
+        activeRuntime.isGroupHome = match?.isGroupHome;
+        activeRuntime.groupMemoryStore = match ? groupMemoryStoreFor(match.group.id, match.group.name) : undefined;
+        activeRuntime.mcpBridgeControl?.resync();
+        watchMcpConfigFiles(activeRuntime);
+      }
+      refreshMemory();
+      emitResourceCatalog();
+      emitState();
+      break;
+    }
+    case "workspace.group.newSession": {
+      const targetGroup = workspaceGroups.find((item) => item.id === command.groupId);
+      if (!targetGroup) throw new Error("找不到目标工作区分组");
+      const homeDir = ensureWorkspaceGroupHomeDir(getAgentDir(), targetGroup.id);
+      await handleCommand({
+        type: "session.new",
+        workspace: homeDir,
+        ...(command.agentId ? { agentId: command.agentId } : {}),
+        ...(command.requestId ? { requestId: command.requestId } : {}),
+        ...(command.activate !== undefined ? { activate: command.activate } : {})
+      });
+      break;
+    }
     case "session.new": {
       const claim = command.requestId ? sessionNewClaims.get(command.requestId) : undefined;
       if (claim?.cancelled) throw new Error("新话题创建已取消");
       const activateNew = command.activate !== false;
       const targetWorkspace = command.workspace ? resolve(command.workspace) : workspace;
       if (!targetWorkspace) throw new Error("请先打开工作区，再新建话题");
+      const newGroupHome = findGroupByHomeWorkspace(workspaceGroups, targetWorkspace);
+      if (newGroupHome) ensureWorkspaceGroupHomeDir(getAgentDir(), newGroupHome.id);
       let targetInfo;
       try {
         targetInfo = statSync(targetWorkspace);
@@ -10632,12 +11016,14 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const entries = await readCheckpoints(filePath);
       const results = await rollbackPlan(record.workspace, command.targets, entries);
       for (const item of results) {
-        if (item.action === "restored") recordUserFileEdit(record.fileFreshness, record.workspace, item.relativePath);
-        else if (item.action === "deleted") clearFileFreshnessTracking(record.fileFreshness, record.workspace, item.relativePath);
+        const targetWs = item.workspace ?? record.workspace;
+        if (item.action === "restored") recordUserFileEdit(record.fileFreshness, targetWs, item.relativePath);
+        else if (item.action === "deleted") clearFileFreshnessTracking(record.fileFreshness, targetWs, item.relativePath);
       }
       // 给每个成功结果回填它的调用 id：渲染端据此把对应产物行标记为已回滚。
-      const callIdsByPath = new Map(command.targets.map((target) => [target.relativePath, target.toolCallIds]));
-      const annotated = results.map((result) => result.action === "skipped" ? result : { ...result, toolCallIds: callIdsByPath.get(result.relativePath) ?? [] });
+      const targetKey = (relativePath: string, ws?: string): string => `${ws ? `${normalizeWorkspaceGroupPathKey(ws)}::` : ""}${relativePath}`;
+      const callIdsByPath = new Map(command.targets.map((target) => [targetKey(target.relativePath, target.workspace), target.toolCallIds]));
+      const annotated = results.map((result) => result.action === "skipped" ? result : { ...result, toolCallIds: callIdsByPath.get(targetKey(result.relativePath, result.workspace)) ?? [] });
       const restored = annotated.filter((item) => item.action === "restored").length;
       const deleted = annotated.filter((item) => item.action === "deleted").length;
       const skipped = annotated.filter((item) => item.action === "skipped").length;
@@ -11490,6 +11876,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       for (const record of liveSessions.values()) {
         if (sameWorkspacePath(record.workspace, command.workspace)) {
           recordUserFileEdit(record.fileFreshness, record.workspace!, command.relativePath);
+          continue;
+        }
+        const boundary = workspaceAllowedBoundary(record.workspace);
+        if (boundary?.some((candidate) => sameWorkspacePath(candidate, command.workspace))) {
+          recordUserFileEdit(record.fileFreshness, command.workspace, command.relativePath);
         }
       }
       break;
@@ -11626,8 +12017,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "mcp.server.auth": {
       if (!/^[A-Za-z0-9._-]+$/u.test(command.name)) throw new Error("MCP Server 名称无效");
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const { project, global } = mcpConfigPaths(targetWorkspace);
-      const target = readConfiguredMcpServers(project, global).find((server) => server.name === command.name);
+      const { project, group, global } = mcpConfigPaths(targetWorkspace);
+      const target = readConfiguredMcpServers(project, global, group).find((server) => server.name === command.name);
       if (!target) throw new Error("找不到要认证的 MCP Server");
       if (!runtimeMcp.mcpOauthEligible(target)) throw new Error("仅 HTTP（且未使用 Bearer 环境变量）的 MCP Server 支持 OAuth 认证");
       const record = command.sessionId ? resolveTargetRecord(command.sessionId) : activeRuntime;
@@ -11660,8 +12051,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (!/^[A-Za-z0-9._-]+$/u.test(command.name)) throw new Error("MCP Server 名称无效");
       await runResourceOperation(command.enabled ? "正在启用 MCP Server" : "正在停用 MCP Server", async () => {
         const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-        const { project, global } = mcpConfigPaths(targetWorkspace);
-        if (!setMcpServerDisabled(project, command.name, !command.enabled) && !setMcpServerDisabled(global, command.name, !command.enabled)) {
+        const { project, group, global } = mcpConfigPaths(targetWorkspace);
+        const toggled = (project ? setMcpServerDisabled(project, command.name, !command.enabled) : false)
+          || (group ? setMcpServerDisabled(group, command.name, !command.enabled) : false)
+          || setMcpServerDisabled(global, command.name, !command.enabled);
+        if (!toggled) {
           throw new Error("找不到要切换的 MCP Server");
         }
         // 停用 = 注销（关连接移工具）；启用 = 重新注册。不再需要会话重建。
@@ -11673,12 +12067,12 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (!/^[A-Za-z0-9._-]+$/u.test(command.name)) throw new Error("MCP Server 名称无效");
       await runResourceOperation("正在删除 MCP Server", async () => {
         const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-        const { project, global } = mcpConfigPaths(targetWorkspace);
-        const target = command.scope === "project" ? project : global;
-        const other = command.scope === "project" ? global : project;
-        // 作用域提示可能过期（条目已被迁移到另一个文件）：先按声明的位置删，
-        // 找不到再尝试另一个文件，避免「明明看得见却删不掉」。
-        if (!removeMcpServerConfig(target, command.name) && !removeMcpServerConfig(other, command.name)) throw new Error("找不到要删除的 MCP Server");
+        const { project, group, global } = mcpConfigPaths(targetWorkspace);
+        const primary = command.scope === "project" ? project : command.scope === "group" ? group : global;
+        const fallbacks = [project, group, global].filter((item): item is string => Boolean(item) && item !== primary);
+        const removed = (primary ? removeMcpServerConfig(primary, command.name) : false)
+          || fallbacks.some((candidate) => removeMcpServerConfig(candidate, command.name));
+        if (!removed) throw new Error("找不到要删除的 MCP Server");
         // 删除 = 注销：unregisterMcpServer 关连接并移除工具，零会话重建。
         await applyMcpToolChanges([command.name]);
       });
@@ -11689,10 +12083,18 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       // 运行中的会话（发送时重读文件，下一次发送自然生效）。
       const draft = commandCatalog.validateCommandDraft(command.command);
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const { globalDir, projectDir } = commandPaths(targetWorkspace);
-      if (command.command.scope === "project" && !targetWorkspace) throw new Error("请先打开工作区，再保存项目级命令");
-      commandCatalog.writeCommandFile(command.command.scope === "project" ? projectDir : globalDir, draft.name, draft.description, draft.template);
-      workspaceResources.invalidate(targetWorkspace);
+      const { globalDir, groupDir, projectDir } = commandPaths(targetWorkspace);
+      const targetDir = command.command.scope === "project"
+        ? projectDir
+        : command.command.scope === "group"
+          ? groupDir
+          : globalDir;
+      if (!targetDir) {
+        throw new Error(command.command.scope === "group" ? "当前工作区未归属分组，无法保存分组级命令" : "请先打开工作区，再保存项目级命令");
+      }
+      commandCatalog.writeCommandFile(targetDir, draft.name, draft.description, draft.template);
+      if (command.command.scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       syncCommands(targetWorkspace);
       emitResourceCatalog();
       break;
@@ -11700,10 +12102,18 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "command.delete": {
       if (!COMMAND_NAME_PATTERN.test(command.name)) throw new Error("命令名无效");
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const { globalDir, projectDir } = commandPaths(targetWorkspace);
-      if (command.scope === "project" && !targetWorkspace) throw new Error("请先打开工作区，再删除项目级命令");
-      if (!commandCatalog.deleteCommandFile(command.scope === "project" ? projectDir : globalDir, command.name)) throw new Error("找不到要删除的命令文件");
-      workspaceResources.invalidate(targetWorkspace);
+      const { globalDir, groupDir, projectDir } = commandPaths(targetWorkspace);
+      const targetDir = command.scope === "project"
+        ? projectDir
+        : command.scope === "group"
+          ? groupDir
+          : globalDir;
+      if (!targetDir) {
+        throw new Error(command.scope === "group" ? "当前工作区未归属分组，无法删除分组级命令" : "请先打开工作区，再删除项目级命令");
+      }
+      if (!commandCatalog.deleteCommandFile(targetDir, command.name)) throw new Error("找不到要删除的命令文件");
+      if (command.scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       syncCommands(targetWorkspace);
       emitResourceCatalog();
       break;
@@ -11719,9 +12129,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       };
       validateHookRule(rule);
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const { project, global } = hooksConfigPaths(targetWorkspace);
-      const target = draft.scope === "project" ? project : global;
-      if (!target) throw new Error("请先打开工作区，再保存项目级钩子");
+      const { project, group, global } = hooksConfigPaths(targetWorkspace);
+      const target = draft.scope === "project" ? project : draft.scope === "group" ? group : global;
+      if (!target) {
+        throw new Error(draft.scope === "group" ? "当前工作区未归属分组，无法保存分组级钩子" : "请先打开工作区，再保存项目级钩子");
+      }
       // 钩子规则是事件触发时读取的缓存，不重建会话；也无需像 MCP 一样拒绝
       // 运行中的会话——用户可能正想在中途停用某条危险钩子。
       upsertHookConfig(target, rule);
@@ -11735,25 +12147,30 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           post({ type: "hook-notice", kind: "warn", message: `项目钩子已保存，但信任记录写入失败：${errorText(error)}` });
         }
       }
-      workspaceResources.invalidate(targetWorkspace);
+      if (draft.scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       refreshHooksConfig(targetWorkspace);
       emitResourceCatalog();
       break;
     }
     case "hooks.toggle": {
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const { project, global } = hooksConfigPaths(targetWorkspace);
-      const toggled = (project ? setHookDisabled(project, command.name, !command.enabled) : false) || setHookDisabled(global, command.name, !command.enabled);
+      const { project, group, global } = hooksConfigPaths(targetWorkspace);
+      const primary = command.scope === "project" ? project : command.scope === "group" ? group : global;
+      const fallbacks = [project, group, global].filter((item): item is string => Boolean(item) && item !== primary);
+      const toggled = (primary ? setHookDisabled(primary, command.name, !command.enabled) : false)
+        || fallbacks.some((candidate) => setHookDisabled(candidate, command.name, !command.enabled));
       if (!toggled) throw new Error("找不到要切换的钩子");
-      workspaceResources.invalidate(targetWorkspace);
+      if (command.scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       refreshHooksConfig(targetWorkspace);
       emitResourceCatalog();
       break;
     }
     case "hooks.delete": {
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      const { project, global } = hooksConfigPaths(targetWorkspace);
-      const target = command.scope === "project" ? project : global;
+      const { project, group, global } = hooksConfigPaths(targetWorkspace);
+      const target = command.scope === "project" ? project : command.scope === "group" ? group : global;
       if (!target || !removeHookConfig(target, command.name)) throw new Error("找不到要删除的钩子");
       if (command.scope === "project" && targetWorkspace) {
         const key = workspaceTrustKey(targetWorkspace);
@@ -11766,7 +12183,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           post({ type: "hook-notice", kind: "warn", message: `项目钩子已删除，但信任记录清理失败：${errorText(error)}` });
         }
       }
-      workspaceResources.invalidate(targetWorkspace);
+      if (command.scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       refreshHooksConfig(targetWorkspace);
       emitResourceCatalog();
       break;
@@ -11859,14 +12277,18 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       if (!skill) throw new Error("找不到要删除的 Skill");
       await runResourceOperation("正在删除 Skill", async () => {
         const projectWorkspace = skill.workspacePath ?? workspace;
+        const skillGroupId = skill.groupId ?? resolveWorkspaceGroupContext(workspace)?.group.id;
         const deleted = deleteLocalSkill(skill, {
           globalDir: join(getAgentDir(), "pidesktop-skills"),
+          ...(skillGroupId ? { groupDir: workspaceGroupSkillsDir(getAgentDir(), skillGroupId) } : {}),
           ...(projectWorkspace ? { projectDir: resolve(projectWorkspace, ".pidesktop-skills") } : {})
         });
         // 若该目录曾由商店安装，一并清理账本记录，避免商店页残留「已安装」状态。
-        removeInstallRecord(getAgentDir(), deleted.scope, deleted.deletedDir);
-        if (deleted.scope === "global") workspaceResources.invalidate();
-        else workspaceResources.invalidate(projectWorkspace);
+        if (deleted.scope === "global" || deleted.scope === "project") {
+          removeInstallRecord(getAgentDir(), deleted.scope, deleted.deletedDir);
+        }
+        if (deleted.scope === "project") workspaceResources.invalidate(projectWorkspace);
+        else workspaceResources.invalidate();
         syncSkills(workspace);
         emitResourceCatalog();
         await refreshActiveSessionForSkills();
@@ -11902,12 +12324,16 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       runSkillStoreCommand(command);
       break;
     case "subagent.save": {
-      // 子智能体定义写入目标作用域文件（项目级用当前工作区）；刷新渲染端列表。
+      // 子智能体定义写入目标作用域文件（项目级用当前工作区、分组级用所属分组目录）；刷新渲染端列表。
       // 保存后重建活动会话：按名委派靠 execute 实读的定义已即时可用，但系统提示里
       // 的可用清单与会话内新增的参考文本是创建会话时写入的，不重建就看不到改动。
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      saveSubagent(targetWorkspace, getAgentDir(), command.subagent);
-      workspaceResources.invalidate(targetWorkspace);
+      const groupMatch = resolveWorkspaceGroupContext(targetWorkspace);
+      const effectiveProjectWorkspace = groupMatch?.isGroupHome ? undefined : targetWorkspace;
+      const groupPath = groupMatch ? workspaceGroupSubagentsPath(getAgentDir(), groupMatch.group.id) : undefined;
+      saveSubagent(effectiveProjectWorkspace, getAgentDir(), command.subagent, groupPath);
+      if (command.subagent.scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       refreshSubagents(targetWorkspace);
       emitResourceCatalog();
       await refreshActiveSessionForSubagents();
@@ -11916,8 +12342,12 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "subagent.delete": {
       const scope = command.scope as SubagentScope;
       const targetWorkspace = command.sessionId ? resolveTargetRecord(command.sessionId).workspace : workspace;
-      if (!deleteSubagent(targetWorkspace, getAgentDir(), command.id, scope)) throw new Error("找不到要删除的子智能体");
-      workspaceResources.invalidate(targetWorkspace);
+      const groupMatch = resolveWorkspaceGroupContext(targetWorkspace);
+      const effectiveProjectWorkspace = groupMatch?.isGroupHome ? undefined : targetWorkspace;
+      const groupPath = groupMatch ? workspaceGroupSubagentsPath(getAgentDir(), groupMatch.group.id) : undefined;
+      if (!deleteSubagent(effectiveProjectWorkspace, getAgentDir(), command.id, scope, groupPath)) throw new Error("找不到要删除的子智能体");
+      if (scope === "project") workspaceResources.invalidate(targetWorkspace);
+      else workspaceResources.invalidate();
       refreshSubagents(targetWorkspace);
       emitResourceCatalog();
       break;
@@ -11974,10 +12404,14 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "memory.create": {
       const targetWorkspace = command.workspace
         ?? (command.sessionId ? resolveTargetRecord(command.sessionId).workspace : (activeRuntime?.workspace ?? workspace));
+      const groupMatch = resolveWorkspaceGroupContext(targetWorkspace);
+      const defaultLibrary = command.library
+        ?? (groupMatch?.isGroupHome ? "group" : targetWorkspace ? "project" : "agent");
       const targetStore = resolveMemoryCommandStore({
-        library: command.library ?? (targetWorkspace ? "project" : "agent"),
+        library: defaultLibrary,
         ...(command.agentId ? { agentId: command.agentId } : {}),
-        ...(targetWorkspace ? { workspace: targetWorkspace } : {})
+        ...(targetWorkspace ? { workspace: targetWorkspace } : {}),
+        ...(command.groupId ? { groupId: command.groupId } : groupMatch ? { groupId: groupMatch.group.id } : {})
       });
       const outcome = targetStore.save({
         kind: command.kind,
@@ -12043,7 +12477,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const targetStore = resolveMemoryCommandStore(command);
       const libraryName = targetStore.library === "project"
         ? `项目库 · ${basename(targetStore.workspace ?? "") || "project"}`
-        : `助手库 · ${targetStore.agentId}`;
+        : targetStore.library === "group"
+          ? `分组库 · ${targetStore.groupName ?? targetStore.groupId ?? "group"}`
+          : `助手库 · ${targetStore.agentId}`;
       post({ type: "memory.export-result", markdown: targetStore.exportMarkdown(libraryName), libraryName });
       break;
     }
@@ -12951,15 +13387,19 @@ function handlePanelMemoryRequest(requestId: string, panelWorkspace: string, req
     const agentId = currentAgent?.id ?? "default";
     const agentStore = agentMemoryStoreFor(agentId);
     const targetWorkspace = panelWorkspace.trim() || workspace;
-    const projectStore = targetWorkspace ? workspaceMemoryStoreFor(targetWorkspace) : undefined;
-    const allStores = projectStore ? [projectStore, agentStore] : [agentStore];
+    const panelGroupMatch = resolveWorkspaceGroupContext(targetWorkspace);
+    const projectStore = targetWorkspace && !panelGroupMatch?.isGroupHome ? workspaceMemoryStoreFor(targetWorkspace) : undefined;
+    const groupStore = panelGroupMatch ? groupMemoryStoreFor(panelGroupMatch.group.id, panelGroupMatch.group.name) : undefined;
+    const allStores = [projectStore, groupStore, agentStore].filter((item): item is MemoryStore => Boolean(item));
 
     if (request.action === "search") {
       const selectedStores = request.scope === "project"
         ? (projectStore ? [projectStore] : [])
-        : request.scope === "agent"
-          ? [agentStore]
-          : allStores;
+        : request.scope === "group"
+          ? (groupStore ? [groupStore] : [])
+          : request.scope === "agent"
+            ? [agentStore]
+            : allStores;
       const kind = request.kind && (MEMORY_KINDS as readonly string[]).includes(request.kind)
         ? (request.kind as MemoryKind)
         : undefined;
@@ -13112,6 +13552,14 @@ function shutdownRuntime(): void {
     }
   }
   workspaceMemoryStores.clear();
+  for (const store of groupMemoryStores.values()) {
+    try {
+      store.close();
+    } catch {
+      // best-effort
+    }
+  }
+  groupMemoryStores.clear();
   try {
     disposeComputerWorkers();
   } catch {

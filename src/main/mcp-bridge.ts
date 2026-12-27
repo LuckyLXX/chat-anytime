@@ -34,8 +34,8 @@ export const MCP_STARTUP_WAIT_MS = 15000;
 const UI_INPUT_TIMEOUT_MS = 90_000;
 
 export interface McpBridgeDeps {
-  /** 双作用域配置路径（项目随会话工作区变化，由 pi-runtime 的闭包提供）。 */
-  configPaths: () => { project: string; global: string };
+  /** 多作用域配置路径（项目/分组随会话工作区变化，由 pi-runtime 的闭包提供）。 */
+  configPaths: () => { project?: string; group?: string; global: string };
   /** 角色级 overlay 禁用的服务器名集合（`mcp:<name>` 键展开后的原始名）。 */
   disabledServers: () => ReadonlySet<string>;
   /** 服务器注册集合变化（register/unregister 后）→ 重推资源目录。 */
@@ -168,8 +168,8 @@ export function createPidesktopMcpBridge(deps: McpBridgeDeps & { onApi?: (contro
    */
   const buildControl = (pi: ExtensionAPI): McpBridgeControl => ({
     reapply: (name: string) => {
-      const { project, global } = deps.configPaths();
-      const target = readWorkspaceMcpServers(project, global).find((server) => server.name === name);
+      const { project, group, global } = deps.configPaths();
+      const target = readWorkspaceMcpServers(project, global, group).find((server) => server.name === name);
       if (target && !target.entry.disabled) {
         registerOne(pi, target);
       } else {
@@ -189,8 +189,8 @@ export function createPidesktopMcpBridge(deps: McpBridgeDeps & { onApi?: (contro
     resync: () => {
       let configured: ConfiguredMcpServer[];
       try {
-        const { project, global } = deps.configPaths();
-        configured = readWorkspaceMcpServers(project, global);
+        const { project, group, global } = deps.configPaths();
+        configured = readWorkspaceMcpServers(project, global, group);
       } catch {
         // 改到一半的非法 JSON：保留现状，等下一次文件事件重试。
         return false;
@@ -247,7 +247,8 @@ export function createPidesktopMcpBridge(deps: McpBridgeDeps & { onApi?: (contro
       // 错误经 notify 面（configErrors 由 /mcp 状态板呈现）。
       let configured: ReturnType<typeof readConfiguredMcpServers> = [];
       try {
-        configured = readWorkspaceMcpServers(deps.configPaths().project, deps.configPaths().global);
+        const { project, group, global } = deps.configPaths();
+        configured = readWorkspaceMcpServers(project, global, group);
       } catch (error) {
         deps.onNotify(`MCP 配置读取失败：${error instanceof Error ? error.message : String(error)}`, "error");
       }

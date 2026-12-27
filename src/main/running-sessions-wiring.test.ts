@@ -19,7 +19,7 @@ describe("sidebar running sessions wiring contract", () => {
 
   it("分区渲染在所有工作区分组之前", () => {
     const section = app.indexOf('<section className="session-running-group"');
-    const groups = app.indexOf("sessionGroups.map((group) =>");
+    const groups = app.indexOf("sidebarWorkspaceLayout.groupedSections.map(");
     expect(section).toBeGreaterThan(-1);
     expect(groups).toBeGreaterThan(-1);
     expect(section).toBeLessThan(groups);

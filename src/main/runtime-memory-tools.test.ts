@@ -6,7 +6,8 @@ import { createMemoryStore } from "./memory-store.js";
 import {
   buildDualMemorySnapshotBlock,
   buildMemorySystemPromptBlock,
-  buildMemoryTools
+  buildMemoryTools,
+  buildMultiMemorySnapshotBlock
 } from "./runtime-memory-tools.js";
 
 const tempDirs: string[] = [];
@@ -155,6 +156,69 @@ describe("runtime-memory-tools v5", () => {
     } finally {
       agentStore.close();
       otherWsStore.close();
+    }
+  });
+
+  it("supports group memory library (scope='group'), group-home default write, and cross-group search", async () => {
+    const dir = makeTempDir();
+    const projectStore = createMemoryStore({ dbPath: join(dir, "project.db"), library: "project", workspace: dir });
+    const groupStore = createMemoryStore({ dbPath: join(dir, "group.db"), library: "group", groupId: "grp_a", groupName: "A 系统" });
+    const agentStore = createMemoryStore({ dbPath: join(dir, "agent.db"), library: "agent", agentId: "coder" });
+    try {
+      // 1) 单仓成员会话：显式 scope="group" 写入分组库，三库联合检索与快照渲染
+      const memberTools = buildMemoryTools({ store: agentStore, workspaceStore: projectStore, groupStore, enabled: () => true });
+      const callMember = (name: string, params: Record<string, unknown>) =>
+        memberTools.find((t) => t.name === name)!.execute("c", params as never, undefined as never, undefined as never, undefined as never);
+
+      const savedGroup = await callMember("memory_save", {
+        scope: "group",
+        kind: "decision",
+        title: "A 系统全链路透传 X-Tenant-Id",
+        body: "网关与 10 个微服务必须透传 X-Tenant-Id 请求头。",
+        evidence: "架构评审 2026-12-20",
+        pinned: true
+      });
+      const groupMemId = (savedGroup.details as { id: string }).id;
+      expect((savedGroup.content[0] as { text: string }).text).toContain("分组库·A 系统");
+      expect(groupStore.get(groupMemId)?.groupId).toBe("grp_a");
+
+      const searchGroup = await callMember("memory_search", { query: "X-Tenant-Id", scope: "group" });
+      expect((searchGroup.content[0] as { text: string }).text).toContain(groupMemId);
+
+      const multiSnap = buildMultiMemorySnapshotBlock({
+        projectMarkdown: "[活跃索引]\n- [mem_p][事实] P",
+        groupMarkdown: groupStore.snapshotMarkdown(800),
+        groupName: "A 系统",
+        agentMarkdown: "[常驻核心]\n- [mem_a][偏好] A"
+      });
+      expect(multiSnap).toContain("本分组记忆（A 系统 · 组内共享）");
+      expect(multiSnap).toContain("X-Tenant-Id");
+
+      // 2) 分组级会话（无 workspaceStore）：默认直接写入分组库
+      const homeTools = buildMemoryTools({ store: agentStore, groupStore, enabled: () => true });
+      const callHome = (name: string, params: Record<string, unknown>) =>
+        homeTools.find((t) => t.name === name)!.execute("c2", params as never, undefined as never, undefined as never, undefined as never);
+      const homeSaved = await callHome("memory_save", {
+        kind: "workflow",
+        title: "A 系统联调前先刷新 Nacos 配置",
+        body: "所有微服务依赖同一套 Nacos 命名空间。",
+        evidence: "运维规范"
+      });
+      expect((homeSaved.details as { library: string }).library).toBe("group");
+
+      // 3) 总控跨分组检索 memory_search(group="A系统")
+      const conciergeTools = buildMemoryTools({
+        store: agentStore,
+        resolveGroupStore: (q) => (q === "A系统" || q === "grp_a" ? groupStore : undefined),
+        enabled: () => true
+      });
+      const crossGroupRes = await conciergeTools.find((t) => t.name === "memory_search")!
+        .execute("c3", { query: "Nacos", group: "A系统", scope: "group" } as never, undefined as never, undefined as never, undefined as never);
+      expect((crossGroupRes.content[0] as { text: string }).text).toContain("Nacos");
+    } finally {
+      projectStore.close();
+      groupStore.close();
+      agentStore.close();
     }
   });
 });

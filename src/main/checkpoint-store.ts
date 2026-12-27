@@ -19,6 +19,8 @@ export interface CheckpointEntry {
   toolName: string;
   /** 工作区相对路径（写入时已解析校验）。 */
   relativePath: string;
+  /** 跨同组兄弟工作区修改时记录的目标工作区绝对路径；本工作区改动缺省。 */
+  workspace?: string;
   /** 快照时文件是否存在；false = AI 新建，回滚语义为删除。 */
   existed: boolean;
   /** 改之前的文件内容；existed=false 或超限时缺省。 */
@@ -61,6 +63,7 @@ export function parseCheckpointEntry(line: string): CheckpointEntry | undefined 
       toolCallId: entry.toolCallId,
       toolName: entry.toolName,
       relativePath: entry.relativePath,
+      ...(typeof entry.workspace === "string" && entry.workspace.trim() ? { workspace: entry.workspace } : {}),
       existed: entry.existed,
       ...(typeof entry.content === "string" ? { content: entry.content } : {}),
       ...(entry.truncated === true ? { truncated: true } : {})
@@ -83,16 +86,25 @@ export async function readCheckpoints(filePath: string): Promise<CheckpointEntry
   });
 }
 
+function normalizeCheckpointWorkspace(workspace: string | undefined): string {
+  return workspace ? workspace.trim().replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase() : "";
+}
+
 /**
  * 回滚计划：对每个目标（文件 + 该回复内涉及它的全部调用 id），从快照条目中取
- * 「relativePath 精确匹配且 toolCallId ∈ 集合」的最早一条（JSONL 行序即时间序
+ * 「relativePath 与所属 workspace 精确匹配且 toolCallId ∈ 集合」的最早一条（JSONL 行序即时间序
  * = 该文件在本回复动手前的状态）。单文件粒度：每个目标至多产出一条计划。
  */
-export function selectRollbackPlan(entries: readonly CheckpointEntry[], targets: readonly { relativePath: string; toolCallIds: readonly string[] }[]): CheckpointEntry[] {
+export function selectRollbackPlan(entries: readonly CheckpointEntry[], targets: readonly { relativePath: string; workspace?: string; toolCallIds: readonly string[] }[]): CheckpointEntry[] {
   const plan: CheckpointEntry[] = [];
   for (const target of targets) {
     const wanted = new Set(target.toolCallIds);
-    const earliest = entries.find((entry) => entry.relativePath === target.relativePath && wanted.has(entry.toolCallId));
+    const targetWs = normalizeCheckpointWorkspace(target.workspace);
+    const earliest = entries.find((entry) =>
+      entry.relativePath === target.relativePath
+      && normalizeCheckpointWorkspace(entry.workspace) === targetWs
+      && wanted.has(entry.toolCallId)
+    );
     if (earliest) plan.push(earliest);
   }
   return plan;

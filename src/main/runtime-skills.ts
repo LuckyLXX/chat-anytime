@@ -8,7 +8,15 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentProfile, SkillSummary } from "../shared/protocol.js";
 import { buildSkillPrompt } from "./skill-prompt.js";
-import { BUNDLED_SKILL_SOURCE, GLOBAL_SKILL_SOURCE, PROJECT_SKILL_SOURCE, SHARED_SKILL_SOURCE, discoverSkills, isSkillDisabled, skillIdFromPath, toSkillSummaries, type DiscoveredSkill, type SkillSourceDir } from "./skill-catalog.js";
+import { BUNDLED_SKILL_SOURCE, GLOBAL_SKILL_SOURCE, GROUP_SKILL_SOURCE, PROJECT_SKILL_SOURCE, SHARED_SKILL_SOURCE, discoverSkills, isSkillDisabled, skillIdFromPath, toSkillSummaries, type DiscoveredSkill, type SkillSourceDir } from "./skill-catalog.js";
+
+export interface SkillGroupSource {
+  id: string;
+  name: string;
+  dir: string;
+  /** true = 分组级会话，跳过 project 源，避免与分组自身重复。 */
+  isGroupHome?: boolean;
+}
 
 export interface SkillPaths {
   /** 按优先级**由低到高**的扫描源（同名 slug 后者覆盖前者）。 */
@@ -17,19 +25,31 @@ export interface SkillPaths {
 }
 
 /**
- * Four skill sources, lowest precedence first:
- * shared `~/.agents/skills` → bundled app skills (only when the app bundle
- * actually has one) → user global `<agentDir>/pidesktop-skills` → project
- * `<workspace>/.pidesktop-skills`. No workspace means NO project source (a
- * previous version fell back to the global dir here, which mislabelled global
- * skills as 「当前项目」).
+ * Five skill sources, lowest precedence first:
+ * shared `~/.agents/skills` → bundled app skills → user global `<agentDir>/pidesktop-skills`
+ * → group `<agentDir>/pidesktop-groups/<groupId>/.pidesktop-skills` (when workspace belongs to a group)
+ * → project `<workspace>/.pidesktop-skills` (when single-workspace session).
  */
-export function skillPathsFor(workspace: string | undefined, agentDir: string, bundledDir?: string): SkillPaths {
+export function skillPathsFor(
+  workspace: string | undefined,
+  agentDir: string,
+  bundledDir?: string,
+  group?: SkillGroupSource
+): SkillPaths {
   const dirs: SkillSourceDir[] = [
     { dir: join(homedir(), ".agents", "skills"), ...SHARED_SKILL_SOURCE },
     ...(bundledDir ? [{ dir: bundledDir, ...BUNDLED_SKILL_SOURCE }] : []),
     { dir: join(agentDir, "pidesktop-skills"), ...GLOBAL_SKILL_SOURCE },
-    ...(workspace ? [{ dir: resolve(workspace, ".pidesktop-skills"), ...PROJECT_SKILL_SOURCE }] : [])
+    ...(group
+      ? [{
+          dir: group.dir,
+          ...GROUP_SKILL_SOURCE,
+          source: group.name ? `分组 · ${group.name}` : GROUP_SKILL_SOURCE.source,
+          groupId: group.id,
+          groupName: group.name
+        }]
+      : []),
+    ...(workspace && !group?.isGroupHome ? [{ dir: resolve(workspace, ".pidesktop-skills"), ...PROJECT_SKILL_SOURCE }] : [])
   ];
   return { dirs, statePath: join(agentDir, "pidesktop-skill-state.json") };
 }
@@ -97,7 +117,8 @@ export function collectAllKnownSkills(
   activeWorkspace: string | undefined,
   extraWorkspaces: readonly (string | undefined)[],
   loadWorkspaceSkills: (workspace: string) => readonly SkillSummary[],
-  hasProjectSkillsDir: (workspace: string) => boolean = (ws) => existsSync(resolve(ws, ".pidesktop-skills"))
+  hasProjectSkillsDir: (workspace: string) => boolean = (ws) => existsSync(resolve(ws, ".pidesktop-skills")),
+  extraGroups?: readonly { id: string; name: string; skillsDir: string; load: () => readonly SkillSummary[] }[]
 ): SkillSummary[] {
   const resolvedActive = activeWorkspace?.trim() ? resolve(activeWorkspace.trim()) : undefined;
   const activeKey = resolvedActive ? normalizePathForCompare(resolvedActive) : undefined;
@@ -108,6 +129,26 @@ export function collectAllKnownSkills(
   ));
   const seenSkillIds = new Set(result.map((skill) => skill.id));
   const seenWorkspaces = new Set<string>(activeKey ? [activeKey] : []);
+
+  const extraGroupSkills: SkillSummary[] = [];
+  for (const group of extraGroups ?? []) {
+    if (!existsSync(group.skillsDir)) continue;
+    let loaded: readonly SkillSummary[];
+    try {
+      loaded = group.load();
+    } catch {
+      continue;
+    }
+    for (const skill of loaded) {
+      if (skill.scope !== "group" || seenSkillIds.has(skill.id)) continue;
+      seenSkillIds.add(skill.id);
+      extraGroupSkills.push({ ...skill, groupId: skill.groupId ?? group.id, groupName: skill.groupName ?? group.name });
+    }
+  }
+  extraGroupSkills.sort((left, right) => (
+    (left.groupName ?? "").localeCompare(right.groupName ?? "")
+    || left.name.localeCompare(right.name)
+  ));
 
   const extraProjectSkills: SkillSummary[] = [];
   for (const raw of extraWorkspaces) {
@@ -135,7 +176,7 @@ export function collectAllKnownSkills(
     (left.workspacePath ?? "").localeCompare(right.workspacePath ?? "")
     || left.name.localeCompare(right.name)
   ));
-  return [...result, ...extraProjectSkills];
+  return [...result, ...extraGroupSkills, ...extraProjectSkills];
 }
 
 const MAX_INLINE_SKILL_CHARS = 64_000;

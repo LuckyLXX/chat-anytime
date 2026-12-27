@@ -10,7 +10,7 @@ import type { HookAction, HookEventName, HookRule } from "../shared/protocol.js"
 export interface ConfiguredHook {
   name: string;
   rule: HookRule;
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
 }
 
 export const HOOK_EVENTS: readonly HookEventName[] = ["session_start", "tool_call", "tool_execution_end", "agent_end", "turn_end", "user_input", "tool_result", "session_before_compact", "session_end"];
@@ -183,10 +183,14 @@ function readAndUpgradeRules(filePath: string): HookRule[] {
   return upgraded;
 }
 
-/** 合并项目 + 全局钩子；项目按 name 覆盖全局。坏文件只影响所在作用域。 */
-export function readConfiguredHooks(projectConfigPath: string | undefined, globalConfigPath: string): ConfiguredHook[] {
+/** 合并全局 + 分组 + 项目钩子；优先级：项目 > 分组 > 全局。坏文件只影响所在作用域。 */
+export function readConfiguredHooks(
+  projectConfigPath: string | undefined,
+  globalConfigPath: string,
+  groupConfigPath?: string
+): ConfiguredHook[] {
   const merged = new Map<string, ConfiguredHook>();
-  for (const [scope, path] of [["global", globalConfigPath], ["project", projectConfigPath]] as const) {
+  for (const [scope, path] of [["global", globalConfigPath], ["group", groupConfigPath], ["project", projectConfigPath]] as const) {
     if (!path) continue;
     try {
       for (const rule of readAndUpgradeRules(path)) {

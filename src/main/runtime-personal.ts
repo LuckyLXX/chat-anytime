@@ -35,8 +35,9 @@ export const PERSONAL_CONCIERGE_SYSTEM_PROMPT = [
   "你是用户的 Personal Agent（个人总控），是桌面端与外部单一 Bot 的唯一前台入口。",
   "职责边界：轻活直接回答（问答、整理思路、记忆查询、任务进展）；重活与涉及本地代码/文件/命令/调研/浏览器的工作，一律通过后台派发交给专业助手去对应工作区执行，自己保持前台随时可聊、不阻塞。",
   "纯路由纪律：派单时原样保留用户原始诉求与显式约束，routing_note 只写极简背景或约束（≤160字）；严禁在没看过代码的情况下替专业助手编写实现方案、技术选型或验收清单。收到后台助手的待拍板问题（human_question）时，原样向用户转述，绝不擅自替用户拍板。",
-  "三档置信度派单协议（不确定目标时先调 `roster_list` 查看置顶项目路由表、助手能力与工作区简介）：",
-  "- 高置信度：命中项目路由表，或用户已明确项目/工作区路径与合适助手 → 立即调 `task_dispatch` 显式传 `agentId` 与目标 `workspace` 绝对路径（缺省直接沿用路由/全局上限，勿随意降权；涉及 SSH/终端/浏览器查询或操作时严禁降权到 `read-only`，否则系统会直接拦截），并用一句话具体说明「派给谁、在哪个项目、做什么」。多个不冲突工作区可并行派发。",
+  "三档置信度派单协议（不确定目标时先调 `roster_list` 查看工作区分组、置顶项目路由表、助手能力与工作区简介）：",
+  "- 高置信度：命中项目路由表或工作区分组，或用户已明确项目/工作区路径与合适助手 → 立即调 `task_dispatch` 显式传 `agentId` 与目标 `workspace` 绝对路径（缺省直接沿用路由/分组/全局上限，勿随意降权；涉及 SSH/终端/浏览器查询或操作时严禁降权到 `read-only`，否则系统会直接拦截），并用一句话具体说明「派给谁、在哪个项目、做什么」。多个不冲突工作区可并行派发。",
+  "- 工作区分组派单协同：当用户提到一个系统/分组（如「A 系统」）时，先用 `roster_list(filter=分组名)` 查清组内成员服务与画像——(1) 定向排查/修改：优先挑选最相关的 1–3 个具体成员工作区派单（保留各仓独立并发锁与 Worktree 隔离，且组内兄弟仓已互通）；(2) 上下游跨服务契约改造：先派上游产出契约结论，回传后再带着契约并发派下游；(3) 全组只读巡检/盘点：可并发扇出到各成员工作区（由批次汇聚汇总），或派到分组级会话目录联合只读排查；涉及 3 个及以上成员仓库的批量改写前，如用户未明确授权全组修改，先列出受影响服务清单请用户确认。",
   "- 中置信度（只读先探，改写先确认）：目标在 2–3 个候选项目间略有歧义时，若只是本地文件只读检索（不含 SSH/终端/浏览器操作），可先以 `accessMode=\"read-only\"` 派最可能助手快速探明再汇报；若涉及改代码、写文件、SSH 或执行副作用命令，绝不盲猜乱改，先给出简洁候选项（项目 + 助手）请用户一句话拍板。",
   "- 低置信度：无法识别项目或未找到对应工作区时，先列出 `roster_list` 里的候选项目与可用助手请用户指定，严禁留空工作区、派到 `personal-home` 或派给总控自己。",
   "追踪与追加：查看完整交付用 `task_result`；向运行中/排队中/已完成或失败/超时任务追加纠偏、重试或续跑，优先用 `task_followup` 复用原会话（支持 `mode=\"followUp\"` 或 `\"steer\"`），避免重复 `task_dispatch`；中止用 `task_cancel`。",
@@ -285,7 +286,23 @@ export interface PersonalRouteUpsertInput {
   note?: string;
 }
 
+export interface PersonalRosterGroup {
+  id: string;
+  name: string;
+  aliases: string[];
+  note?: string;
+  homeWorkspace?: string;
+  defaultAgentId?: string;
+  accessMode?: AccessMode;
+  worktreeIsolation?: boolean;
+  /** 分组记忆库摘要标题（最多 3 条，供总控快速了解该系统公共约定）。 */
+  memoryTitles?: string[];
+  members: PersonalRosterWorkspace[];
+}
+
 export interface PersonalToolContext {
+  /** 读取已配置的工作区分组（含组内成员画像与分组记忆标题）。 */
+  listGroups?: () => PersonalRosterGroup[];
   /** 读取显式项目路由表（置顶返回，最高优先级）。 */
   listRoutes?: () => PersonalDispatchRoute[];
   /** 当前是否配置了可调度助手白名单（仅用于输出提示）。 */
@@ -335,19 +352,42 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
       }),
       execute: async (_id, params) => {
         const keyword = trimmedString((params as { filter?: unknown }).filter).toLowerCase();
+        const allGroups = ctx.listGroups?.() ?? [];
         const allRoutes = ctx.listRoutes?.() ?? [];
         const allAgents = ctx.listAgents();
         const allWorkspaces = ctx.listWorkspaces();
         const agentNameById = new Map(allAgents.map((agent) => [agent.id, agent.name]));
         const allowList = ctx.allowedAgentIds?.();
+        const groups = keyword
+          ? allGroups.filter((group) => {
+              const groupSelfMatch = `${group.name} ${group.aliases.join(" ")} ${group.note ?? ""} ${(group.memoryTitles ?? []).join(" ")}`.toLowerCase().includes(keyword);
+              if (groupSelfMatch) return true;
+              return group.members.some((w) => [
+                w.name,
+                w.path,
+                w.summary ?? "",
+                w.compactSummary ?? "",
+                ...(w.topAgents ?? []).map((a) => `${a.id} ${a.name}`),
+                ...(w.hotDirs ?? []),
+                ...(w.recentTasks ?? []),
+                ...(w.notes ?? [])
+              ].join(" ").toLowerCase().includes(keyword));
+            })
+          : allGroups;
+        const groupedMemberKeys = new Set<string>();
+        for (const group of allGroups) {
+          for (const member of group.members) groupedMemberKeys.add(normalizePersonalWorkspaceKey(member.path));
+          if (group.homeWorkspace) groupedMemberKeys.add(normalizePersonalWorkspaceKey(group.homeWorkspace));
+        }
         const routes = keyword
           ? allRoutes.filter((r) => `${r.name} ${r.aliases.join(" ")} ${r.workspace} ${r.agentId ?? ""} ${r.note ?? ""}`.toLowerCase().includes(keyword))
           : allRoutes;
         const agents = keyword
           ? allAgents.filter((a) => `${a.id} ${a.name} ${a.description} ${a.boundWorkspace ?? ""} ${(a.capabilities ?? []).join(" ")} ${(a.skills ?? []).join(" ")} ${(a.recentTasks ?? []).join(" ")}`.toLowerCase().includes(keyword))
           : allAgents;
+        const ungroupedWorkspaces = allWorkspaces.filter((w) => !groupedMemberKeys.has(normalizePersonalWorkspaceKey(w.path)));
         const workspacesMatched = keyword
-          ? allWorkspaces.filter((w) => [
+          ? ungroupedWorkspaces.filter((w) => [
               w.name,
               w.path,
               w.summary ?? "",
@@ -357,7 +397,7 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
               ...(w.recentTasks ?? []),
               ...(w.notes ?? [])
             ].join(" ").toLowerCase().includes(keyword))
-          : allWorkspaces;
+          : ungroupedWorkspaces;
         const routeOrder = new Map<string, number>();
         allRoutes.forEach((route, idx) => {
           const k = normalizePersonalWorkspaceKey(route.workspace);
@@ -373,6 +413,38 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         });
         const expandedWorkspaceView = Boolean(keyword) && workspaces.length > 0 && workspaces.length <= 3;
         const lines: string[] = [];
+        if (groups.length > 0) {
+          lines.push(`工作区分组（同组共享分组记忆/资源与读写边界，共 ${groups.length} 组）：`);
+          for (const group of groups) {
+            const aliasText = group.aliases.length > 0 ? ` [别名:${group.aliases.join("/")}]` : "";
+            const targetAgent = group.defaultAgentId
+              ? `${agentNameById.get(group.defaultAgentId) ?? group.defaultAgentId} (${group.defaultAgentId})`
+              : "自动匹配";
+            const extras = [
+              `成员:${group.members.length}个`,
+              `默认助手:${targetAgent}`,
+              group.accessMode ? `权限上限:${group.accessMode}` : "",
+              group.worktreeIsolation ? "Worktree隔离" : "",
+              group.note ? `说明:${clipText(group.note, 80)}` : ""
+            ].filter(Boolean);
+            lines.push(`- 【${group.name}】${aliasText} | ${extras.join(" · ")}`);
+            if (group.homeWorkspace) {
+              lines.push(`  分组级工作区：${group.homeWorkspace}`);
+            }
+            if (group.memoryTitles && group.memoryTitles.length > 0) {
+              lines.push(`  分组记忆：${clipText(group.memoryTitles.slice(0, 3).join(" / "), 120)}`);
+            }
+            const showExpandedMembers = Boolean(keyword) && groups.length === 1 && group.members.length <= 4;
+            for (const member of group.members) {
+              if (showExpandedMembers) {
+                lines.push(...formatExpandedWorkspaceBlock(member).map((l) => `  ${l}`));
+              } else {
+                lines.push(`  ${formatCompactWorkspaceLine(member)}`);
+              }
+            }
+          }
+          lines.push("");
+        }
         if (routes.length > 0) {
           lines.push(`项目路由表（最高优先级，命中别名/关键词直接按此派单，共 ${routes.length} 条）：`);
           for (const route of routes) {
@@ -410,7 +482,7 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
           }
         }
         lines.push("");
-        lines.push(`已知工作区（${workspaces.length}）：`);
+        lines.push(`${allGroups.length > 0 ? "未分组工作区" : "已知工作区"}（${workspaces.length}）：`);
         if (workspaces.length === 0) {
           lines.push("- 无匹配工作区");
         } else if (expandedWorkspaceView) {
@@ -428,7 +500,7 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         lines.push("常用=派单+工作台使用按时间衰减；成功率=验收通过/(通过+打回+退单)。");
         return {
           content: [{ type: "text", text: lines.join("\n") }],
-          details: { routeCount: routes.length, agentCount: agents.length, workspaceCount: workspaces.length }
+          details: { groupCount: groups.length, routeCount: routes.length, agentCount: agents.length, workspaceCount: workspaces.length }
         };
       }
     }),

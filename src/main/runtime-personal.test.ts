@@ -487,4 +487,55 @@ describe("runtime-personal", () => {
       deliverables: ["outputs/report.md", "http://localhost:5173"]
     }]);
   });
+
+  it("renders workspace groups with members, aliases, group home, and filters cleanly in roster_list", async () => {
+    const tools = buildPersonalTools({
+      listGroups: () => [
+        {
+          id: "grp_a",
+          name: "A 系统",
+          aliases: ["A系统", "交易链路"],
+          note: "核心交易微服务集群",
+          homeWorkspace: "C:/agent/pidesktop-groups/grp_a/workspace",
+          defaultAgentId: "coder",
+          accessMode: "workspace",
+          worktreeIsolation: true,
+          memoryTitles: ["统一透传 X-Tenant-Id"],
+          members: [
+            { name: "order-svc", path: "D:/sys-a/order-svc", exists: true, compactSummary: "Java｜订单服务" },
+            { name: "pay-svc", path: "D:/sys-a/pay-svc", exists: true, compactSummary: "Java｜支付服务" }
+          ]
+        }
+      ],
+      listAgents: () => [{ id: "coder", name: "代码助手", description: "负责后端代码" }],
+      listWorkspaces: () => [
+        { name: "order-svc", path: "D:/sys-a/order-svc", exists: true },
+        { name: "pay-svc", path: "D:/sys-a/pay-svc", exists: true },
+        { name: "standalone-tool", path: "D:/tools/standalone-tool", exists: true }
+      ],
+      workerAccessMode: () => "workspace",
+      findRun: () => undefined,
+      followupTask: async () => ({ delivery: "queued", taskId: "t", taskName: "t" }),
+      cancelTask: () => ({ stopped: false, message: "" })
+    });
+
+    const rosterTool = tools.find((t) => t.name === "roster_list")!;
+    const full = await (rosterTool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>)("g1", {});
+    const fullText = full.content[0]!.text;
+    expect(fullText).toContain("工作区分组（同组共享分组记忆/资源与读写边界，共 1 组）");
+    expect(fullText).toContain("【A 系统】 [别名:A系统/交易链路]");
+    expect(fullText).toContain("分组级工作区：C:/agent/pidesktop-groups/grp_a/workspace");
+    expect(fullText).toContain("分组记忆：统一透传 X-Tenant-Id");
+    expect(fullText).toContain("order-svc");
+    expect(fullText).toContain("未分组工作区（1）：");
+    expect(fullText).toContain("standalone-tool");
+
+    // 按分组别名过滤：命中整组且不带出无关未分组工作区
+    const filtered = await (rosterTool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>)("g2", { filter: "交易链路" });
+    const filteredText = filtered.content[0]!.text;
+    expect(filteredText).toContain("【A 系统】");
+    expect(filteredText).toContain("order-svc");
+    expect(filteredText).toContain("pay-svc");
+    expect(filteredText).not.toContain("standalone-tool");
+  });
 });

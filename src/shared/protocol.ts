@@ -266,8 +266,8 @@ export interface UiThemeContext {
   palette: Partial<UiThemePalette>;
 }
 
-/** 子智能体作用域：bundled=随安装包分发的内置定义（只读，只有执行模型可改）；global=用户级（所有工作区可见）；project=项目级（仅绑定工作区生效）。 */
-export type SubagentScope = "bundled" | "global" | "project";
+/** 子智能体作用域：bundled=随安装包分发的内置定义（只读，只有执行模型可改）；global=用户级（所有工作区可见）；group=分组级（同组工作区共享）；project=项目级（仅绑定工作区生效）。 */
+export type SubagentScope = "bundled" | "global" | "group" | "project";
 
 /** 自定义子智能体定义：delegate_agent 委派时可按名称引用，覆盖固定的 role 枚举。 */
 export interface SubagentDefinition {
@@ -845,6 +845,8 @@ export interface CheckpointSettings {
 /** 单个文件的回滚结果；action=skipped 时 detail 说明原因。toolCallIds 供渲染端把行标记为已回滚。 */
 export interface CheckpointRollbackResult {
   relativePath: string;
+  /** 跨同组兄弟工作区修改时记录的目标工作区路径；单工作区改动省略。 */
+  workspace?: string;
   action: "restored" | "deleted" | "skipped";
   detail?: string;
   /** 该文件在本回复内被改动的全部调用 id；skipped 时缺省。 */
@@ -854,6 +856,8 @@ export interface CheckpointRollbackResult {
 /** 回滚目标：单个文件 + 它在该回复内被改动的全部工具调用 id（主进程据此取该文件最早快照 = 回复动手前状态）。 */
 export interface CheckpointRollbackTarget {
   relativePath: string;
+  /** 跨同组兄弟工作区修改时记录的目标工作区路径；单工作区改动省略。 */
+  workspace?: string;
   toolCallIds: string[];
 }
 
@@ -1187,14 +1191,14 @@ export interface ToolExecution {
   output?: string;
   patch?: string;
   /** Workspace-relative file changed by a write/edit tool. */
-  changedFile?: { relativePath: string };
+  changedFile?: { relativePath: string; workspace?: string };
   /**
    * 交付产物：本次工具调用产出/改动的工作区内文件（可多个）。
    * edit/write 直接取路径；其它产出型工具（bash、MCP 等）从工具结果文本
    * 解析候选路径并校验存在性后回填。changedFile 为其单文件兼容形态，
-   * 渲染端优先读取本数组。
+   * 渲染端优先读取本数组。跨同组兄弟仓库改动时带 `workspace` 标识所属仓。
    */
-  changedFiles?: { relativePath: string }[];
+  changedFiles?: { relativePath: string; workspace?: string }[];
   /** delegate_agent 的实时/最终委派进度（见 DelegationProgress）；其余工具缺省。 */
   delegation?: DelegationProgress;
   /**
@@ -2517,7 +2521,46 @@ export interface RecentWorkspace {
   missing?: boolean;
 }
 
-export type ResourceScope = "global" | "project" | "package" | "bundled" | "temporary" | "unknown";
+/**
+ * 工作区分组（如「A 系统」下聚合多个微服务工作区）：
+ * - 单归属：每个工作区最多属于一个分组；
+ * - 同组共享分组长期记忆、Skills/Commands/Subagents/Hooks/MCP 与工作区读写边界；
+ * - 支持在分组级专用主目录 `homeWorkspace` 直接新建「分组级会话」。
+ */
+export interface WorkspaceGroup {
+  id: string;
+  name: string;
+  /** 供个人总控模式匹配的口语简称/系统别名。 */
+  aliases: string[];
+  /** 系统架构说明、跨服务约定或派单注意事项。 */
+  note?: string;
+  /** 组内成员工作区绝对路径（保留排序、单归属去重）。 */
+  workspaces: string[];
+  /** 个人总控派发本组任务时的默认执行助手 id（单仓路由优先覆盖）。 */
+  defaultAgentId?: string;
+  /** 个人总控派发本组任务时的组级权限上限（单仓路由优先覆盖）。 */
+  accessMode?: AccessMode;
+  /** 个人总控派发本组任务时是否默认启用 Git Worktree 隔离。 */
+  worktreeIsolation?: boolean;
+  createdAt: number;
+  updatedAt: number;
+  /** 运行时派生字段（不落盘）：分组级会话专用目录 `<agentDir>/pidesktop-groups/<id>/workspace`。 */
+  homeWorkspace?: string;
+}
+
+/** 新增或更新工作区分组时的表单载荷。 */
+export interface WorkspaceGroupDraft {
+  id?: string;
+  name: string;
+  aliases?: string[] | string;
+  note?: string;
+  workspaces: string[];
+  defaultAgentId?: string;
+  accessMode?: AccessMode;
+  worktreeIsolation?: boolean;
+}
+
+export type ResourceScope = "global" | "group" | "project" | "package" | "bundled" | "temporary" | "unknown";
 
 export interface SkillSummary {
   id: string;
@@ -2529,6 +2572,10 @@ export interface SkillSummary {
   scope: ResourceScope;
   /** 项目级 Skill 所属的工作区绝对路径（仅 scope === "project" 时填充，用于跨工作区展示与删除定位）。 */
   workspacePath?: string;
+  /** 分组级 Skill 所属分组 id（仅 scope === "group" 时填充）。 */
+  groupId?: string;
+  /** 分组级 Skill 所属分组展示名（仅 scope === "group" 时填充）。 */
+  groupName?: string;
   /** Absolute path to the SKILL.md file, so the agent can `read` it on invocation. */
   filePath?: string;
   defaultEnabled: boolean;
@@ -2663,7 +2710,7 @@ export interface CommandDraft {
   name: string;
   description?: string;
   template: string;
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
 }
 
 export type McpServerStatus = "connected" | "cached" | "failed" | "needs-auth" | "not-connected" | "disabled";
@@ -2692,8 +2739,8 @@ export interface McpToolSummary {
 
 export interface McpServerSummary {
   name: string;
-  /** 配置所在文件：项目 `.mcp.json` / 用户全局 `mcp.json`（编辑表单回填与删除定位）。 */
-  scope: "project" | "global";
+  /** 配置所在文件：项目 `.mcp.json` / 分组 `.mcp.json` / 用户全局 `mcp.json`（编辑表单回填与删除定位）。 */
+  scope: "project" | "group" | "global";
   /** 连接方式：有 command 即 stdio，否则 HTTP。 */
   transport: "stdio" | "http";
   /** 以下为配置投影，供设置页编辑表单明文回填（与配置文件内容一致）。 */
@@ -2756,7 +2803,7 @@ export interface McpOAuthAdvanced {
 
 export interface McpServerConfigDraft {
   name: string;
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
   transport: "stdio" | "http";
   command?: string;
   args?: string[];
@@ -2828,7 +2875,7 @@ export interface HookRule {
 /** 面板保存钩子时的载荷（规则 + 写入哪个作用域文件）。 */
 export interface HookRuleDraft {
   name: string;
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
   event: HookEventName;
   matcher?: string;
   timeoutMs?: number;
@@ -2847,8 +2894,8 @@ export interface HookSummary {
   actionPreview: string;
   /** tool_call 事件上的拦截型钩子（block 或 blocking command）。 */
   blocking: boolean;
-  scope: "project" | "global";
-  /** 项目钩子当前规则指纹的审批状态；全局规则不需要审批。 */
+  scope: "project" | "group" | "global";
+  /** 项目钩子当前规则指纹的审批状态；全局/分组规则不需要审批。 */
   trust?: "trusted" | "pending";
   enabled: boolean;
 }
@@ -3433,14 +3480,18 @@ export interface Todo {
  * 每个库携带完整原子条目（单条 ≤800 字）、同源冻结索引快照与健康检查结果。
  */
 export interface MemoryOverviewLibrary {
-  /** 唯一标识：助手库为 `agentId`，项目库为 `project:<工作区绝对路径>`。 */
+  /** 唯一标识：助手库为 `agentId`，分组库为 `group:<groupId>`，项目库为 `project:<工作区绝对路径>`。 */
   id: string;
   name: string;
   library: MemoryLibrary;
-  /** 助手库时为助手 id；项目库时省略。 */
+  /** 助手库时为助手 id；其余库省略。 */
   agentId?: string;
-  /** 项目库时为工作区路径；助手库时省略。 */
+  /** 项目库时为工作区路径；其余库省略。 */
   workspace?: string;
+  /** 分组库时为分组 id；其余库省略。 */
+  groupId?: string;
+  /** 分组库时为分组名称；其余库省略。 */
+  groupName?: string;
   entries: MemoryEntry[];
   /** 与会话注入同一函数的冻结索引快照。 */
   index: MemorySnapshot;
@@ -3700,6 +3751,8 @@ export interface RuntimeSnapshot {
   backgroundProcesses: BackgroundProcess[];
   sessions: SessionSummary[];
   recentWorkspaces: RecentWorkspace[];
+  /** 已配置的工作区分组列表（含运行时派生 `homeWorkspace`）。 */
+  workspaceGroups?: WorkspaceGroup[];
 }
 
 /**
@@ -3938,6 +3991,14 @@ export type RuntimeCommand =
   | { type: "workspace.open"; path: string }
   /** 仅从最近工作区列表移除，不碰任何会话；当前工作区被 forget 时回落到最近一个存在的工作区。 */
   | { type: "workspace.forget"; path: string }
+  /** 新增或更新工作区分组（单归属，自动从旧组剥离新迁入的成员工作区）。 */
+  | { type: "workspace.group.save"; group: WorkspaceGroupDraft }
+  /** 非破坏性删除工作区分组（只解除分组关系，不删除本地代码目录、单仓会话或单仓记忆）。 */
+  | { type: "workspace.group.delete"; groupId: string }
+  /** 将指定工作区快速归入某分组（groupId 省略/为空 = 移出为未分组）。 */
+  | { type: "workspace.group.assign"; workspace: string; groupId?: string }
+  /** 在指定分组的分组级会话主目录下新建或打开分组级会话。 */
+  | { type: "workspace.group.newSession"; groupId: string; agentId?: string; requestId?: string; activate?: boolean }
   /** 用户经桌面侧边栏编辑器手动保存了工作区文件：通知同工作区的活跃会话标记未读变更，供下次提问尾部提醒与写入防覆盖门禁使用。 */
   | { type: "workspace.fileEdited"; workspace: string; relativePath: string }
   /** agentId 缺省 = 当前助手；归档助手不能作为显式目标。activate=false 时在后台创建会话，不抢桌面焦点与工作区。 */
@@ -4074,6 +4135,7 @@ export type RuntimeCommand =
       library?: MemoryLibrary;
       agentId?: string;
       workspace?: string;
+      groupId?: string;
       sessionId?: string;
       force?: boolean;
     }
@@ -4092,6 +4154,7 @@ export type RuntimeCommand =
       library?: MemoryLibrary;
       agentId?: string;
       workspace?: string;
+      groupId?: string;
     }
   | {
       type: "memory.delete";
@@ -4100,15 +4163,16 @@ export type RuntimeCommand =
       library?: MemoryLibrary;
       agentId?: string;
       workspace?: string;
+      groupId?: string;
     }
   /** 记忆中心预览「模型实际看到的索引快照」（结果经 memory.index-preview 推送）。 */
   | { type: "memory.indexPreview" }
   /** 记忆中心「健康」页：失效代码锚点、长期零命中、重复候选与预算压力。 */
   | { type: "memory.health" }
-  /** 记忆中心总览：所有项目库与助手库的条目、索引快照与健康检查。 */
+  /** 记忆中心总览：所有项目库、分组库与助手库的条目、索引快照与健康检查。 */
   | { type: "memory.overview" }
   /** 导出指定库或当前可见库为可读 Markdown（结果经 memory.export-result 推送）。 */
-  | { type: "memory.export"; library?: MemoryLibrary; agentId?: string; workspace?: string }
+  | { type: "memory.export"; library?: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string }
   | { type: "subagent.save"; subagent: SubagentDefinition; sessionId?: string }
   | { type: "subagent.delete"; id: string; scope: SubagentScope; sessionId?: string }
   /** 仅改内置子智能体的执行模型（内置定义本体只读）；model 缺省 = 回到继承默认模型。 */
@@ -4121,23 +4185,23 @@ export type RuntimeCommand =
   | { type: "subagent.transcript"; childSessionId: string; path: string; kind?: "subagent" | "team" }
   | { type: "appearance.save"; appearance: AppearanceSettings }
   /** 保存 MCP Server：original = 编辑前的位置（名称/作用域），用于作用域迁移与保留停用态。 */
-  | { type: "mcp.server.save"; server: McpServerConfigDraft; original?: { name: string; scope: "project" | "global" }; sessionId?: string }
+  | { type: "mcp.server.save"; server: McpServerConfigDraft; original?: { name: string; scope: "project" | "group" | "global" }; sessionId?: string }
   /** 开始/重新打开 OAuth 授权（自动打开系统浏览器，回调落回应用后重连）。 */
   | { type: "mcp.server.auth"; name: string; sessionId?: string }
   /** 清除某个 server 已保存的 OAuth 凭据（client 注册信息 + token）。 */
   | { type: "mcp.server.auth.clear"; name: string; sessionId?: string }
   | { type: "mcp.server.toggle"; name: string; enabled: boolean; sessionId?: string }
-  | { type: "mcp.server.delete"; name: string; scope: "project" | "global"; sessionId?: string }
+  | { type: "mcp.server.delete"; name: string; scope: "project" | "group" | "global"; sessionId?: string }
   | { type: "hooks.save"; hook: HookRuleDraft; sessionId?: string }
-  | { type: "hooks.toggle"; name: string; scope: "project" | "global"; enabled: boolean; sessionId?: string }
-  | { type: "hooks.delete"; name: string; scope: "project" | "global"; sessionId?: string }
-  | { type: "hooks.trust"; name: string; scope: "project" | "global"; trusted: boolean; sessionId?: string }
+  | { type: "hooks.toggle"; name: string; scope: "project" | "group" | "global"; enabled: boolean; sessionId?: string }
+  | { type: "hooks.delete"; name: string; scope: "project" | "group" | "global"; sessionId?: string }
+  | { type: "hooks.trust"; name: string; scope: "project" | "group" | "global"; trusted: boolean; sessionId?: string }
   | { type: "hooks.settings"; hooks: HooksSettings }
   /** 用样例上下文试跑一条钩子（面板“测试”按钮）；sample 是给 bash/拦截正则用的样例行。 */
-  | { type: "hooks.run"; name: string; scope: "project" | "global"; sample?: string; sessionId?: string }
+  | { type: "hooks.run"; name: string; scope: "project" | "group" | "global"; sample?: string; sessionId?: string }
   /** 自定义斜杠命令管理：写/删命令目录下的 md 模板并刷新目录（不重建会话）。 */
   | { type: "command.save"; command: CommandDraft; sessionId?: string }
-  | { type: "command.delete"; name: string; scope: "project" | "global"; sessionId?: string }
+  | { type: "command.delete"; name: string; scope: "project" | "group" | "global"; sessionId?: string }
   | { type: "skill.toggle"; id: string; enabled: boolean }
   /** 按需读取 Skill 详情（SKILL.md 正文 + 附件清单），结果经 skill-detail 推送。 */
   | { type: "skill.inspect"; id: string }
@@ -4476,7 +4540,7 @@ export type RuntimeMessage =
     /** 该会话当前是否正被渲染端展示（激活或分屏 watch）；main 端免打扰判断用。 */
     visible?: boolean }
   | { type: "hook-notice"; kind: "info" | "warn"; message: string }
-  | { type: "hook-run"; name: string; scope: "project" | "global"; event: HookEventName; ok: boolean; blocked?: boolean; detail: string; durationMs: number; source: "trigger" | "test"; at: number }
+  | { type: "hook-run"; name: string; scope: "project" | "group" | "global"; event: HookEventName; ok: boolean; blocked?: boolean; detail: string; durationMs: number; source: "trigger" | "test"; at: number }
   /** checkpoint 回滚完成：逐文件结果随推送展示；渲染端据此刷新工作区树。 */
   | { type: "checkpoint-result"; sessionId: string; results: CheckpointRollbackResult[]; message?: string }
   /** 用量统计结果（响应 usage.stats.request；按需拉取，不进快照）。 */

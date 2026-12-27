@@ -3,6 +3,7 @@ import type { DelegationRole, ResourceScope, SessionRunStatus, SkillSummary, Thi
 /** 资源作用域显示名（设置页各处共用；原先在 App.tsx 内联，抽到此处避免复制）。 */
 export const resourceScopeLabels: Record<ResourceScope, string> = {
   global: "全局",
+  group: "当前分组",
   project: "当前项目",
   package: "Pi Package",
   bundled: "内置",
@@ -25,10 +26,14 @@ function workspaceFolderName(path: string): string {
  * 显示「当前项目」；若来自其它已知工作区则显示 `项目 · <目录名>`，避免跨项目展示时误导。
  */
 export function skillScopeLabel(
-  skill: Pick<SkillSummary, "scope" | "workspacePath">,
+  skill: Pick<SkillSummary, "scope" | "workspacePath" | "groupName">,
   activeWorkspace?: string,
   options?: { compactProject?: boolean }
 ): string {
+  if (skill.scope === "group") {
+    const groupName = skill.groupName?.trim();
+    return groupName ? `分组 · ${groupName}` : resourceScopeLabels.group;
+  }
   if (skill.scope !== "project") return resourceScopeLabels[skill.scope];
   const rawPath = skill.workspacePath?.trim();
   const fallback = options?.compactProject ? "项目" : resourceScopeLabels.project;

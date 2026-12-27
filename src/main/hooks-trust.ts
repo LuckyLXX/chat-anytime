@@ -79,12 +79,13 @@ export function workspaceTrustKey(workspace: string): string {
 }
 
 export function evaluateHookTrust(input: {
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
   workspace?: string;
   rule: HookRule;
   data: HookTrustData;
 }): "global" | "trusted" | "pending" {
-  if (input.scope === "global") return "global";
+  // 分组钩子落在用户自有 <agentDir>/pidesktop-groups/<id>/，与全局钩子同样受信，无需仓库审批。
+  if (input.scope === "global" || input.scope === "group") return "global";
   if (!input.workspace) return "pending";
   const record = input.data.workspaces[workspaceTrustKey(input.workspace)]?.[input.rule.name];
   return record?.digest === hookRuleDigest(input.rule) ? "trusted" : "pending";

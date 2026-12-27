@@ -2,7 +2,7 @@ import { readFile, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import { appendCheckpoint, CHECKPOINT_FILE_LIMIT, checkpointPathFor, selectRollbackPlan, type CheckpointEntry } from "./checkpoint-store.js";
-import { artifactCandidatesFromBashCommand, changedWorkspaceFile, writeWorkspaceFile } from "./workspace-preview.js";
+import { artifactCandidatesFromBashCommand, changedWorkspaceFileInBoundary, writeWorkspaceFile } from "./workspace-preview.js";
 import type { CheckpointRollbackResult, CheckpointRollbackTarget } from "../shared/protocol.js";
 
 /**
@@ -15,27 +15,48 @@ import type { CheckpointRollbackResult, CheckpointRollbackTarget } from "../shar
 
 export interface SnapshotTarget {
   relativePath: string;
+  /** 跨同组兄弟工作区改动时为该兄弟工作区路径；主工作区省略。 */
+  workspace?: string;
   /** true（bash 候选）= 只快照已存在的文件，不存在则跳过（防误删用户文件）。 */
   requireExisting: boolean;
 }
 
-/** 从工具调用参数解析值得快照的目标；write/edit 精确一个，bash/powershell 取显式输出路径候选。 */
-export function snapshotTargetsFor(workspace: string, toolName: string, args: unknown): SnapshotTarget[] {
+/** 从工具调用参数解析值得快照的目标；write/edit 精确一个（支持同组多仓边界），bash/powershell 取显式输出路径候选。 */
+export function snapshotTargetsFor(
+  workspace: string,
+  toolName: string,
+  args: unknown,
+  extraWorkspaces?: readonly string[]
+): SnapshotTarget[] {
   if (toolName === "write" || toolName === "edit") {
-    const changed = changedWorkspaceFile(workspace, toolName, args);
-    return changed ? [{ relativePath: changed.relativePath, requireExisting: false }] : [];
+    const changed = changedWorkspaceFileInBoundary(workspace, extraWorkspaces, toolName, args);
+    return changed ? [{ relativePath: changed.relativePath, ...(changed.workspace ? { workspace: changed.workspace } : {}), requireExisting: false }] : [];
   }
   if ((toolName === "bash" || toolName === "powershell") && args && typeof args === "object") {
     const command = (args as Record<string, unknown>).command;
     if (typeof command !== "string") return [];
-    return artifactCandidatesFromBashCommand(workspace, command)
+    const primary = artifactCandidatesFromBashCommand(workspace, command)
       .map((relativePath) => ({ relativePath, requireExisting: true }));
+    if (primary.length > 0 || !extraWorkspaces || extraWorkspaces.length === 0) return primary;
+    const primaryKey = resolve(workspace).toLowerCase();
+    const extra: SnapshotTarget[] = [];
+    for (const candidate of extraWorkspaces) {
+      if (!candidate?.trim()) continue;
+      const resolved = resolve(candidate);
+      if (resolved.toLowerCase() === primaryKey) continue;
+      for (const relativePath of artifactCandidatesFromBashCommand(resolved, command)) {
+        extra.push({ relativePath, workspace: resolved, requireExisting: true });
+      }
+    }
+    return extra;
   }
   return [];
 }
 
 export interface CheckpointExtensionDeps {
   workspace: () => string | undefined;
+  /** 同组扩展工作区列表（归属分组时支持对同组兄弟仓文件写改前快照）。 */
+  allowedWorkspaces?: () => readonly string[] | undefined;
   sessionId: () => string;
   agentSessionRoot: () => string | undefined;
   enabled: () => boolean;
@@ -52,7 +73,7 @@ export interface CheckpointExtensionDeps {
 
 /** 单个目标的快照：读「改之前」内容并追加；返回追加是否发生。 */
 export async function snapshotTarget(deps: CheckpointExtensionDeps, ts: string, toolCallId: string, toolName: string, target: SnapshotTarget): Promise<boolean> {
-  const workspace = deps.workspace();
+  const workspace = target.workspace ?? deps.workspace();
   const root = deps.agentSessionRoot();
   if (!workspace || !root) return false;
   const absolutePath = resolve(workspace, ...target.relativePath.split("/"));
@@ -75,6 +96,7 @@ export async function snapshotTarget(deps: CheckpointExtensionDeps, ts: string, 
     toolCallId,
     toolName,
     relativePath: target.relativePath,
+    ...(target.workspace ? { workspace: target.workspace } : {}),
     existed,
     ...(content !== undefined
       ? (Buffer.byteLength(content, "utf8") > CHECKPOINT_FILE_LIMIT ? { truncated: true } : { content })
@@ -98,21 +120,23 @@ export async function rollbackPlan(workspace: string, targets: readonly Checkpoi
   const plan = selectRollbackPlan(entries, targets);
   const results: CheckpointRollbackResult[] = [];
   for (const item of plan) {
+    const targetWorkspace = item.workspace ?? workspace;
+    const wsField = item.workspace ? { workspace: item.workspace } : {};
     try {
       if (!item.existed) {
         // AI 新建的文件：删除（已不存在时静默成功）。
-        await rm(resolve(workspace, ...item.relativePath.split("/")), { force: true });
-        results.push({ relativePath: item.relativePath, action: "deleted" });
+        await rm(resolve(targetWorkspace, ...item.relativePath.split("/")), { force: true });
+        results.push({ relativePath: item.relativePath, ...wsField, action: "deleted" });
         continue;
       }
       if (item.truncated || item.content === undefined) {
-        results.push({ relativePath: item.relativePath, action: "skipped", detail: "文件超出快照大小上限，未保存原始内容" });
+        results.push({ relativePath: item.relativePath, ...wsField, action: "skipped", detail: "文件超出快照大小上限，未保存原始内容" });
         continue;
       }
-      await writeWorkspaceFile(workspace, item.relativePath, item.content);
-      results.push({ relativePath: item.relativePath, action: "restored" });
+      await writeWorkspaceFile(targetWorkspace, item.relativePath, item.content);
+      results.push({ relativePath: item.relativePath, ...wsField, action: "restored" });
     } catch (error: unknown) {
-      results.push({ relativePath: item.relativePath, action: "skipped", detail: error instanceof Error ? error.message : String(error) });
+      results.push({ relativePath: item.relativePath, ...wsField, action: "skipped", detail: error instanceof Error ? error.message : String(error) });
     }
   }
   return results;
@@ -127,7 +151,7 @@ export function createCheckpointExtension(deps: CheckpointExtensionDeps): Inline
         if (!deps.enabled()) return;
         const workspace = deps.workspace();
         if (!workspace) return;
-        const targets = snapshotTargetsFor(workspace, event.toolName, event.args);
+        const targets = snapshotTargetsFor(workspace, event.toolName, event.args, deps.allowedWorkspaces?.());
         if (targets.length === 0) return;
         const ts = new Date().toISOString();
         const effectiveToolCallId = deps.toolCallIdOverride?.() ?? event.toolCallId;

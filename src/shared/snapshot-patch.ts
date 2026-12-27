@@ -130,13 +130,15 @@ export function toolExecutionPatchEqual(left: ToolExecution, right: ToolExecutio
   if (left.id !== right.id || left.name !== right.name || left.status !== right.status
     || left.startedAt !== right.startedAt || left.completedAt !== right.completedAt
     || left.output !== right.output || left.patch !== right.patch
-    || left.changedFile?.relativePath !== right.changedFile?.relativePath) return false;
+    || left.changedFile?.relativePath !== right.changedFile?.relativePath
+    || left.changedFile?.workspace !== right.changedFile?.workspace) return false;
   if (left.args !== right.args) return false;
   const leftFiles = left.changedFiles ?? [];
   const rightFiles = right.changedFiles ?? [];
   if (leftFiles.length !== rightFiles.length) return false;
   for (let index = 0; index < leftFiles.length; index += 1) {
-    if (leftFiles[index]?.relativePath !== rightFiles[index]?.relativePath) return false;
+    if (leftFiles[index]?.relativePath !== rightFiles[index]?.relativePath
+      || leftFiles[index]?.workspace !== rightFiles[index]?.workspace) return false;
   }
   if (left.delegation !== right.delegation) {
     if (!left.delegation || !right.delegation) return false;

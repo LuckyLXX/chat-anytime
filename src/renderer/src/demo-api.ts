@@ -1125,6 +1125,55 @@ export function createDemoApi(): DesktopApi {
         case "workspace.open":
           demoOpenWorkspace(command.path);
           break;
+        case "workspace.group.save": {
+          const existing = demoSnapshot.workspaceGroups ?? [];
+          const id = command.group.id ?? `grp_demo_${Date.now().toString(36)}`;
+          const now = Date.now();
+          const aliases = Array.isArray(command.group.aliases)
+            ? command.group.aliases
+            : typeof command.group.aliases === "string"
+              ? command.group.aliases.split(/[,，;；\n]+/u).map((s) => s.trim()).filter(Boolean)
+              : [];
+          const nextGroup = {
+            id,
+            name: command.group.name.trim(),
+            aliases,
+            ...(command.group.note?.trim() ? { note: command.group.note.trim() } : {}),
+            workspaces: command.group.workspaces,
+            ...(command.group.defaultAgentId ? { defaultAgentId: command.group.defaultAgentId } : {}),
+            ...(command.group.accessMode ? { accessMode: command.group.accessMode } : {}),
+            ...(command.group.worktreeIsolation ? { worktreeIsolation: true } : {}),
+            createdAt: now,
+            updatedAt: now,
+            homeWorkspace: `/demo-groups/${id}/workspace`
+          };
+          const memberKeys = new Set(command.group.workspaces.map((ws) => demoWorkspaceKey(ws)));
+          const cleaned = existing
+            .filter((g) => g.id !== id)
+            .map((g) => ({ ...g, workspaces: g.workspaces.filter((ws) => !memberKeys.has(demoWorkspaceKey(ws))) }));
+          updateSnapshot({ workspaceGroups: [...cleaned, nextGroup] });
+          break;
+        }
+        case "workspace.group.delete": {
+          const remaining = (demoSnapshot.workspaceGroups ?? []).filter((g) => g.id !== command.groupId);
+          updateSnapshot({ workspaceGroups: remaining });
+          break;
+        }
+        case "workspace.group.assign": {
+          const key = demoWorkspaceKey(command.workspace);
+          const next = (demoSnapshot.workspaceGroups ?? []).map((g) => {
+            const stripped = g.workspaces.filter((ws) => demoWorkspaceKey(ws) !== key);
+            if (g.id === command.groupId) return { ...g, workspaces: [...stripped, command.workspace] };
+            return { ...g, workspaces: stripped };
+          });
+          updateSnapshot({ workspaceGroups: next });
+          break;
+        }
+        case "workspace.group.newSession": {
+          const target = (demoSnapshot.workspaceGroups ?? []).find((g) => g.id === command.groupId);
+          if (target?.homeWorkspace) demoOpenWorkspace(target.homeWorkspace);
+          break;
+        }
         case "workspace.forget": {
           // 仅从最近列表移除，不碰会话；当前工作区被移除时回落到最近一个工作区。
           const forgotKey = demoWorkspaceKey(command.path);

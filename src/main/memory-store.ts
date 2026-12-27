@@ -50,10 +50,14 @@ const SNAPSHOT_FOOTER_RESERVE = 72;
 export interface MemoryStoreOptions {
   dbPath: string;
   library: MemoryLibrary;
-  /** 助手库时绑定助手 id；项目库留空。 */
+  /** 助手库时绑定助手 id；项目库与分组库留空。 */
   agentId?: string;
   /** 项目库展示用工作区路径（绝不用于可见性过滤）。 */
   workspace?: string;
+  /** 分组库所属分组 id（仅 library === "group" 时填充）。 */
+  groupId?: string;
+  /** 分组库展示用分组名称（仅 library === "group" 时填充）。 */
+  groupName?: string;
   onChanged?: () => void;
 }
 
@@ -107,6 +111,8 @@ export interface MemoryStore {
   readonly library: MemoryLibrary;
   readonly agentId: string;
   readonly workspace?: string;
+  readonly groupId?: string;
+  readonly groupName?: string;
   /** 列出本库全部条目（默认含 archived/superseded，UI 与总览用）。 */
   list(options?: { status?: MemoryStatus | "all"; kind?: MemoryKind }): MemoryEntry[];
   /** 统计当前活跃记忆条数（走 SQL COUNT(*)，避免整表加载与 JSON 解析）。 */
@@ -339,9 +345,9 @@ function formatDate(timestamp: number): string {
 }
 
 export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
-  const { dbPath, library, workspace, onChanged } = options;
-  const scope: MemoryScope = library === "project" ? "project" : "agent";
-  const agentId = library === "project" ? "" : (options.agentId ?? "").trim();
+  const { dbPath, library, workspace, groupId, groupName, onChanged } = options;
+  const scope: MemoryScope = library === "project" ? "project" : library === "group" ? "group" : "agent";
+  const agentId = library === "agent" ? (options.agentId ?? "").trim() : "";
 
   let db: DatabaseSync | undefined;
 
@@ -372,7 +378,9 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       library,
-      ...(workspace ? { workspace } : {})
+      ...(workspace ? { workspace } : {}),
+      ...(groupId ? { groupId } : {}),
+      ...(groupName ? { groupName } : {})
     };
   }
 
@@ -743,6 +751,8 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
     library,
     agentId,
     ...(workspace ? { workspace } : {}),
+    ...(groupId ? { groupId } : {}),
+    ...(groupName ? { groupName } : {}),
 
     list: listEntries,
 
@@ -1111,6 +1121,29 @@ export function listStoredMemoryAgentIds(dbPath: string): string[] {
       .prepare("SELECT DISTINCT agent_id FROM memories WHERE scope = 'agent' AND agent_id != '' ORDER BY agent_id")
       .all() as unknown as Array<{ agent_id: string }>;
     return rows.map((row) => row.agent_id);
+  } catch {
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/** 快速读取分组库前几条活跃记忆标题（供总控分组画像使用，零扫描目录）。 */
+export function peekGroupMemoryTitles(dbPath: string, limit = 4): string[] {
+  if (!existsSync(dbPath)) return [];
+  let db: DatabaseSync | undefined;
+  try {
+    db = openConfiguredDb(dbPath);
+    const rows = db
+      .prepare(
+        "SELECT title FROM memories WHERE scope = 'group' AND status = 'active' ORDER BY pinned DESC, use_count DESC, updated_at DESC LIMIT ?"
+      )
+      .all(limit) as unknown as Array<{ title: string }>;
+    return rows.map((row) => row.title);
   } catch {
     return [];
   } finally {

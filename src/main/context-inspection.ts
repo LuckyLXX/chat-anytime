@@ -66,6 +66,7 @@ export interface ContextInspectionSource {
     orchestration: string;
     output: string;
     subagents: string;
+    group?: string;
     memory: string;
     div: string;
   };
@@ -174,10 +175,19 @@ export function promptBlockInputs(agent: { name: string; systemPrompt: string },
       text: current.subagents,
       marker: "以下自定义子智能体是 delegate_agent 的唯一委派对象"
     },
+    ...(current.group
+      ? [{
+          id: "group",
+          label: "工作区分组拓扑",
+          origin: "buildGroupContextPromptBlock · 会话创建时冻结",
+          text: current.group,
+          marker: "【工作区分组："
+        }]
+      : []),
     {
       id: "memory",
       label: "记忆索引",
-      origin: "记忆治理块 + 双库快照 · 会话创建时冻结",
+      origin: "记忆治理块 + 冻结索引快照 · 会话创建时冻结",
       text: current.memory,
       marker: "【长期记忆"
     },

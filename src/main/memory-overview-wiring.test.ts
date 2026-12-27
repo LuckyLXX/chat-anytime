@@ -6,10 +6,10 @@ const runtime = readFileSync(join(__dirname, "pi-runtime.ts"), "utf8").replaceAl
 const center = readFileSync(join(__dirname, "..", "renderer", "src", "MemoryCenter.tsx"), "utf8").replaceAll("\r\n", "\n");
 
 describe("memory overview wiring (v5)", () => {
-  it("builds overview across project and agent SQLite libraries", () => {
+  it("builds overview across group, project and agent SQLite libraries", () => {
     expect(runtime).toContain("function buildMemoryOverview(): MemoryOverview");
     expect(runtime).toContain("listStoredMemoryAgentIds(dbPath)");
-    expect(runtime).toContain("return { libraries: [...projectRows, ...agentRows], at: Date.now() };");
+    expect(runtime).toContain("return { libraries: [...groupRows, ...projectRows, ...agentRows], at: Date.now() };");
   });
 
   it("requests overview and wires create/update/delete/export commands in MemoryCenter", () => {

@@ -28,7 +28,7 @@ export interface DiscoveredCommand {
 /** 命令名即文件名：字母/数字/下划线/短横线/中文（冒号等分隔符排除，避免撞 /skill: 前缀）。 */
 export const COMMAND_NAME_PATTERN = /^[A-Za-z0-9_\-\u4e00-\u9fff]+$/u;
 
-function scanCommandDir(rootDir: string, scope: "global" | "project"): DiscoveredCommand[] {
+function scanCommandDir(rootDir: string, scope: "global" | "group" | "project"): DiscoveredCommand[] {
   let entries: string[];
   try {
     entries = readdirSync(rootDir);
@@ -48,13 +48,18 @@ function scanCommandDir(rootDir: string, scope: "global" | "project"): Discovere
 }
 
 /**
- * Discover custom commands from the global dir and the project dir. On name
- * clash, project entries win (skill-catalog semantics).
+ * Discover custom commands from global, optional group, and optional project dirs.
+ * On name clash: project > group > global (skill-catalog semantics).
  */
-export function discoverCommands(globalDir: string, projectDir: string): DiscoveredCommand[] {
+export function discoverCommands(globalDir: string, projectDir?: string, groupDir?: string): DiscoveredCommand[] {
   const merged = new Map<string, DiscoveredCommand>();
   for (const command of scanCommandDir(globalDir, "global")) merged.set(command.name, command);
-  for (const command of scanCommandDir(projectDir, "project")) merged.set(command.name, command);
+  if (groupDir) {
+    for (const command of scanCommandDir(groupDir, "group")) merged.set(command.name, command);
+  }
+  if (projectDir) {
+    for (const command of scanCommandDir(projectDir, "project")) merged.set(command.name, command);
+  }
   return [...merged.values()];
 }
 

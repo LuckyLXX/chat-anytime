@@ -11,9 +11,14 @@ import { dirname, join, resolve } from "node:path";
 import type { McpServerSummary, McpServerConfigDraft, McpOAuthAdvanced, McpToolSummary } from "../shared/protocol.js";
 import { readConfiguredMcpServers, readMcpServerEntry, hasAuthorizationHeader, type McpServerConfigEntry, type ConfiguredMcpServer } from "./mcp-config.js";
 
-export function mcpConfigPathsFor(workspace: string | undefined, agentDir: string): { project: string; global: string } {
+export function mcpConfigPathsFor(
+  workspace: string | undefined,
+  agentDir: string,
+  groupPath?: string
+): { project: string; group?: string; global: string } {
   return {
     project: workspace ? resolve(workspace, ".mcp.json") : join(agentDir, ".mcp.json"),
+    ...(groupPath ? { group: resolve(groupPath) } : {}),
     global: join(agentDir, "mcp.json")
   };
 }
@@ -170,15 +175,32 @@ export interface McpServerSavePlan {
  * name clash, so a stale copy would silently shadow the edit), and the disabled
  * flag travels with the entry so editing never re-enables a paused server.
  */
+function resolveMcpScopePath(
+  paths: { project?: string; group?: string; global: string },
+  scope: "project" | "group" | "global"
+): string {
+  if (scope === "project") {
+    if (!paths.project) throw new Error("当前会话不支持写入项目级 MCP 配置（可改选分组级或全局）");
+    return paths.project;
+  }
+  if (scope === "group") {
+    if (!paths.group) throw new Error("当前工作区未归属分组，无法写入分组级 MCP 配置");
+    return paths.group;
+  }
+  return paths.global;
+}
+
 export function planMcpServerSave(
-  paths: { project: string; global: string },
+  paths: { project?: string; group?: string; global: string },
   draft: McpServerConfigDraft,
-  original?: { name: string; scope: "project" | "global" }
+  original?: { name: string; scope: "project" | "group" | "global" }
 ): McpServerSavePlan {
   const name = draft.name.trim();
-  const targetPath = draft.scope === "project" ? paths.project : paths.global;
+  const targetPath = resolveMcpScopePath(paths, draft.scope);
   const previousName = original?.name.trim();
-  const previousPath = original ? (original.scope === "project" ? paths.project : paths.global) : undefined;
+  const previousPath = original
+    ? (original.scope === "project" ? paths.project : original.scope === "group" ? paths.group : paths.global)
+    : undefined;
   const moving = Boolean(previousName && previousPath && (previousPath !== targetPath || previousName !== name));
   const previous = readMcpServerEntry(targetPath, name) ?? (moving ? readMcpServerEntry(previousPath!, previousName!) : undefined);
   const entry = mcpConfigEntry({ ...draft, name });
@@ -509,7 +531,11 @@ export function authorizedMcpServers(content: string | undefined, configured: re
   return authorized;
 }
 
-/** 双作用域读取（供会话装配与目录刷新共用）。全局损坏不阻断项目（readConfiguredMcpServers 已容错）。 */
-export function readWorkspaceMcpServers(projectConfigPath: string, globalConfigPath: string): ConfiguredMcpServer[] {
-  return readConfiguredMcpServers(projectConfigPath, globalConfigPath);
+/** 多作用域读取（全局 → 分组 → 项目，后者覆盖前者；坏文件仅影响所在作用域）。 */
+export function readWorkspaceMcpServers(
+  projectConfigPath: string | undefined,
+  globalConfigPath: string,
+  groupConfigPath?: string
+): ConfiguredMcpServer[] {
+  return readConfiguredMcpServers(projectConfigPath, globalConfigPath, groupConfigPath);
 }

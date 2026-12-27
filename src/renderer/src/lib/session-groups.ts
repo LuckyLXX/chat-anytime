@@ -1,4 +1,5 @@
-import type { RecentWorkspace, SessionSummary } from "../../../shared/protocol";
+import type { RecentWorkspace, SessionSummary, WorkspaceGroup } from "../../../shared/protocol";
+import { normalizeWorkspaceGroupPathKey } from "../../../shared/workspace-groups";
 
 export interface SessionWorkspaceGroup {
   key: string;
@@ -234,4 +235,138 @@ export function groupSessionsByWorkspace(
   return [...groups.values()].sort((left, right) =>
     Math.max(latestActivity(right), right.openedAt ?? 0) - Math.max(latestActivity(left), left.openedAt ?? 0)
   );
+}
+
+export interface SidebarWorkspaceGroupSection {
+  group: WorkspaceGroup;
+  /** 分组级会话（anchor = `group.homeWorkspace`）。 */
+  groupHomeSessions: SessionSummary[];
+  /** 组内各成员工作区（按组内顺序排列；即使跌出 recentWorkspaces 仍保留）。 */
+  memberWorkspaces: SessionWorkspaceGroup[];
+  /** 分组下所有会话总数（分组会话 + 成员工作区会话）。 */
+  totalSessions: number;
+  /** 本分组（含分组会话或任一成员仓）是否有运行中话题。 */
+  hasRunning: boolean;
+}
+
+export interface SidebarWorkspaceLayout {
+  groupedSections: SidebarWorkspaceGroupSection[];
+  ungroupedWorkspaces: SessionWorkspaceGroup[];
+}
+
+/**
+ * 将平铺的 `sessionGroups` 与 `workspaceGroups` 组装为侧栏的「分组 → 成员工作区 → 话题」结构：
+ * - 未创建任何分组时，`groupedSections` 为空、`ungroupedWorkspaces` 原样返回（零变化）；
+ * - 分组级会话（匹配 `group.homeWorkspace`）直接归拢到分组头下方，不再伪装成独立工作区；
+ * - 搜索时同时匹配分组名/别名、成员工作区路径、会话标题与助手名。
+ */
+export function organizeWorkspaceGroupsForSidebar(
+  sessionGroups: readonly SessionWorkspaceGroup[],
+  workspaceGroups: readonly WorkspaceGroup[] | undefined,
+  allSessions: readonly SessionSummary[],
+  query = "",
+  recentWorkspaces: readonly RecentWorkspace[] = [],
+  agentNames?: Record<string, string>
+): SidebarWorkspaceLayout {
+  if (!workspaceGroups || workspaceGroups.length === 0) {
+    return { groupedSections: [], ungroupedWorkspaces: [...sessionGroups] };
+  }
+  const search = query.trim().toLowerCase();
+  const groupByKey = new Map<string, SessionWorkspaceGroup>();
+  for (const item of sessionGroups) {
+    groupByKey.set(normalizeWorkspaceGroupPathKey(item.workspace), item);
+  }
+  const recentByKey = new Map<string, RecentWorkspace>();
+  for (const recent of recentWorkspaces) {
+    recentByKey.set(normalizeWorkspaceGroupPathKey(recent.path), recent);
+  }
+
+  const sessionsByWs = new Map<string, SessionSummary[]>();
+  for (const session of allSessions) {
+    const k = normalizeWorkspaceGroupPathKey(session.workspace);
+    const list = sessionsByWs.get(k) ?? [];
+    list.push(session);
+    sessionsByWs.set(k, list);
+  }
+  const sortSessions = (list: SessionSummary[]): SessionSummary[] =>
+    [...list].sort((left, right) => (Number(right.pinned ?? false) - Number(left.pinned ?? false)) || right.modifiedAt - left.modifiedAt);
+
+  const claimedKeys = new Set<string>();
+  const groupedSections: SidebarWorkspaceGroupSection[] = [];
+
+  for (const group of workspaceGroups) {
+    const homeKey = group.homeWorkspace ? normalizeWorkspaceGroupPathKey(group.homeWorkspace) : undefined;
+    if (homeKey) claimedKeys.add(homeKey);
+    const groupMetaHit = !search
+      || group.name.toLowerCase().includes(search)
+      || group.aliases.some((alias) => alias.toLowerCase().includes(search))
+      || (group.note?.toLowerCase().includes(search) ?? false);
+
+    const rawHomeSessions = homeKey ? (sessionsByWs.get(homeKey) ?? []) : [];
+    const homeSessions = sortSessions(
+      search && !groupMetaHit
+        ? rawHomeSessions.filter((s) => `${s.title} ${agentNames?.[s.agentId] ?? ""}`.toLowerCase().includes(search))
+        : rawHomeSessions
+    );
+
+    const memberWorkspaces: SessionWorkspaceGroup[] = [];
+    for (const memberPath of group.workspaces) {
+      const memberKey = normalizeWorkspaceGroupPathKey(memberPath);
+      claimedKeys.add(memberKey);
+      const existing = groupByKey.get(memberKey);
+      const rawMemberSessions = sessionsByWs.get(memberKey) ?? [];
+      const memberPathHit = !search || groupMetaHit || memberPath.toLowerCase().includes(search);
+      const filteredSessions = sortSessions(
+        memberPathHit
+          ? rawMemberSessions
+          : rawMemberSessions.filter((s) => `${s.title} ${memberPath} ${agentNames?.[s.agentId] ?? ""}`.toLowerCase().includes(search))
+      );
+      if (search && !memberPathHit && filteredSessions.length === 0) continue;
+      const recent = recentByKey.get(memberKey);
+      memberWorkspaces.push({
+        key: workspaceKey(memberPath),
+        workspace: existing?.workspace ?? memberPath,
+        sessions: filteredSessions,
+        openedAt: existing?.openedAt ?? recent?.openedAt,
+        missing: existing?.missing ?? recent?.missing
+      });
+    }
+
+    if (search && !groupMetaHit && homeSessions.length === 0 && memberWorkspaces.length === 0) {
+      continue;
+    }
+
+    const totalSessions = homeSessions.length + memberWorkspaces.reduce((sum, item) => sum + item.sessions.length, 0);
+    const hasRunning = homeSessions.some((s) => s.runStatus === "running")
+      || memberWorkspaces.some((m) => m.sessions.some((s) => s.runStatus === "running"));
+
+    groupedSections.push({
+      group,
+      groupHomeSessions: homeSessions,
+      memberWorkspaces,
+      totalSessions,
+      hasRunning
+    });
+  }
+
+  const ungroupedWorkspaces: SessionWorkspaceGroup[] = [];
+  for (const item of sessionGroups) {
+    if (claimedKeys.has(normalizeWorkspaceGroupPathKey(item.workspace))) continue;
+    if (!search) {
+      ungroupedWorkspaces.push(item);
+      continue;
+    }
+    if (item.workspace.toLowerCase().includes(search)) {
+      ungroupedWorkspaces.push(item);
+      continue;
+    }
+    const matchingSessions = item.sessions.filter((s) =>
+      `${s.title} ${item.workspace} ${agentNames?.[s.agentId] ?? ""}`.toLowerCase().includes(search)
+    );
+    if (matchingSessions.length > 0) {
+      ungroupedWorkspaces.push({ ...item, sessions: matchingSessions });
+    }
+  }
+
+  return { groupedSections, ungroupedWorkspaces };
 }

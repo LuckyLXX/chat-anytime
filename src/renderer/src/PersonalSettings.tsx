@@ -34,7 +34,8 @@ import type {
   PersonalModeSettings,
   PersonalProactiveMode,
   ProviderOption,
-  ThinkingLevel
+  ThinkingLevel,
+  WorkspaceGroup
 } from "../../shared/protocol";
 import {
   effectivePersonalCallbackPolicy,
@@ -65,6 +66,42 @@ interface PersonalSettingsProps {
   providers: ProviderOption[];
   onOpenImSettings(): void;
   onOpenWebhookSettings?(): void;
+}
+
+const EMPTY_GROUPS: WorkspaceGroup[] = [];
+
+function PersonalWorkspaceGroupsSummary({ agents }: { agents: DesktopSettings["agents"] }): ReactNode {
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups ?? EMPTY_GROUPS);
+  if (workspaceGroups.length === 0) return null;
+  const agentNameById = new Map(agents.map((item) => [item.id, item.name]));
+  return (
+    <div className="personal-groups-summary">
+      <div className="personal-groups-summary-head">
+        <strong><Layers size={14} />工作区分组（已自动接入总控路由）</strong>
+        <small>{workspaceGroups.length} 组 · 在侧栏工作区栏管理</small>
+      </div>
+      <div className="personal-groups-summary-list">
+        {workspaceGroups.map((group) => {
+          const defaultAgent = group.defaultAgentId
+            ? (agentNameById.get(group.defaultAgentId) ?? group.defaultAgentId)
+            : "自动匹配";
+          return (
+            <div className="personal-groups-summary-card" key={group.id}>
+              <div className="personal-groups-summary-card-head">
+                <strong>{group.name}</strong>
+                <em>{group.workspaces.length} 个工作区</em>
+                {group.aliases.length > 0 ? <em>别名：{group.aliases.join(" / ")}</em> : null}
+                <em>默认助手：{defaultAgent}</em>
+                {group.accessMode ? <em>上限：{group.accessMode}</em> : null}
+                {group.worktreeIsolation ? <em>Worktree隔离</em> : null}
+              </div>
+              {group.note ? <small>{group.note}</small> : null}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 interface PersonalRouteDraft {
@@ -665,6 +702,9 @@ export function PersonalSettings({
                 未勾选任何助手时表示全部允许；勾选后，总控的 `roster_list` 与 `task_dispatch` 均只允许调度白名单内的助手。
               </p>
             </div>
+
+            {/* 工作区分组概览（自动接入总控 roster_list 与派单默认策略） */}
+            <PersonalWorkspaceGroupsSummary agents={settings.agents} />
 
             {/* 显式项目路由表 */}
             <div className="personal-routes-block" ref={routesSectionRef}>

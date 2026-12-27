@@ -17,6 +17,7 @@ import {
   type MemoryKindFilter
 } from "./lib/memory-format";
 import { MemoryCard } from "./components/MemoryCard";
+import { findGroupForWorkspace } from "../../shared/workspace-groups";
 import { useDesktopStore } from "./store";
 
 export { formatMemoryChars } from "./lib/memory-format";
@@ -33,7 +34,7 @@ interface QuickDraft {
   library: MemoryLibrary;
 }
 
-function createEmptyDraft(hasWorkspace: boolean): QuickDraft {
+function createEmptyDraft(defaultLibrary: MemoryLibrary): QuickDraft {
   return {
     kind: "decision",
     title: "",
@@ -43,7 +44,7 @@ function createEmptyDraft(hasWorkspace: boolean): QuickDraft {
     anchors: "",
     keywords: "",
     pinned: false,
-    library: hasWorkspace ? "project" : "agent"
+    library: defaultLibrary
   };
 }
 
@@ -57,15 +58,18 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
 }): ReactNode {
   const memory = useDesktopStore((state) => state.memory);
   const workspace = useDesktopStore((state) => state.snapshot.workspace);
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups);
   const activeAgentId = useDesktopStore((state) => state.snapshot.agentId);
   const settings = useDesktopStore((state) => state.settings);
   const memoryEnabled = settings.memory?.enabled !== false;
+  const activeGroupMatch = useMemo(() => findGroupForWorkspace(workspaceGroups, workspace), [workspaceGroups, workspace]);
+  const defaultLibrary: MemoryLibrary = activeGroupMatch?.isGroupHome ? "group" : workspace ? "project" : "agent";
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
   const [creating, setCreating] = useState(false);
-  const [draft, setDraft] = useState<QuickDraft>(() => createEmptyDraft(Boolean(workspace)));
+  const [draft, setDraft] = useState<QuickDraft>(() => createEmptyDraft(defaultLibrary));
   const [filter, setFilter] = useState("");
   const [kindFilter, setKindFilter] = useState<MemoryKindFilter>("all");
   const [showArchived, setShowArchived] = useState(false);
@@ -97,6 +101,7 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
       pinned: !entry.pinned,
       library: entry.library,
       ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.groupId ? { groupId: entry.groupId } : {}),
       ...(entry.agentId ? { agentId: entry.agentId } : {})
     });
   }
@@ -108,6 +113,7 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
       status: entry.status === "archived" ? "active" : "archived",
       library: entry.library,
       ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.groupId ? { groupId: entry.groupId } : {}),
       ...(entry.agentId ? { agentId: entry.agentId } : {})
     });
   }
@@ -119,6 +125,7 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
       permanent: true,
       library: entry.library,
       ...(entry.workspace ? { workspace: entry.workspace } : {}),
+      ...(entry.groupId ? { groupId: entry.groupId } : {}),
       ...(entry.agentId ? { agentId: entry.agentId } : {})
     });
     if (done) setConfirmDeleteId(undefined);
@@ -136,11 +143,12 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
       ...(draft.keywords.trim() ? { keywords: parseMemoryListInput(draft.keywords) } : {}),
       pinned: draft.pinned,
       library: draft.library,
-      ...(draft.library === "project" && workspace ? { workspace } : {})
+      ...(draft.library === "project" && workspace && !activeGroupMatch?.isGroupHome ? { workspace } : {}),
+      ...(draft.library === "group" && activeGroupMatch ? { groupId: activeGroupMatch.group.id } : {})
     });
     if (done) {
       setCreating(false);
-      setDraft(createEmptyDraft(Boolean(workspace)));
+      setDraft(createEmptyDraft(defaultLibrary));
     }
   }
 
@@ -254,7 +262,16 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
                 <input type="checkbox" checked={draft.pinned} onChange={(event) => setDraft({ ...draft, pinned: event.target.checked })} />
                 <span>置顶常驻</span>
               </label>
-              {workspace && (
+              {activeGroupMatch ? (
+                <label className="memory-panel-check">
+                  <span>写入库</span>
+                  <select value={draft.library} onChange={(event) => setDraft({ ...draft, library: event.target.value as MemoryLibrary })}>
+                    {!activeGroupMatch.isGroupHome && <option value="project">本项目库（单工作区）</option>}
+                    <option value="group">分组库（{activeGroupMatch.group.name} · 全组共享）</option>
+                    <option value="agent">助手库（个人偏好）</option>
+                  </select>
+                </label>
+              ) : workspace ? (
                 <label className="memory-panel-check">
                   <input
                     type="checkbox"
@@ -263,17 +280,17 @@ export function MemoryPanelContent({ onSelectEntry, onOpenCenter }: {
                   />
                   <span>写入项目库（跨助手共享）</span>
                 </label>
-              )}
+              ) : null}
             </div>
             <div className="memory-topic-editor-actions">
               <button className="memory-panel-primary" type="button" disabled={busy || !draft.title.trim() || !draft.body.trim() || !draft.evidence.trim()} onClick={() => void createEntry()}>保存</button>
-              <button type="button" disabled={busy} onClick={() => { setCreating(false); setDraft(createEmptyDraft(Boolean(workspace))); }}>取消</button>
+              <button type="button" disabled={busy} onClick={() => { setCreating(false); setDraft(createEmptyDraft(defaultLibrary)); }}>取消</button>
             </div>
           </section>
         )}
       </div>
       <footer className="memory-panel-footer">
-        <button className="memory-panel-new" type="button" disabled={busy} onClick={() => { setCreating(!creating); setDraft(createEmptyDraft(Boolean(workspace))); setConfirmDeleteId(undefined); }}>
+        <button className="memory-panel-new" type="button" disabled={busy} onClick={() => { setCreating(!creating); setDraft(createEmptyDraft(defaultLibrary)); setConfirmDeleteId(undefined); }}>
           <Plus size={12} />
           <span>新建记忆</span>
         </button>

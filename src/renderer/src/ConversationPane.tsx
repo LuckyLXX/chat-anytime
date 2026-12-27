@@ -1297,14 +1297,15 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
   const foldable = files.length > DELIVERABLE_FOLD_LIMIT;
   const visibleFiles = foldable && !expanded ? files.slice(0, DELIVERABLE_FOLD_LIMIT) : files;
 
-  const openExternal = useCallback((relativePath: string): void => {
-    if (!workspace) return;
+  const openExternal = useCallback((relativePath: string, targetWorkspace?: string): void => {
+    const resolvedWs = targetWorkspace ?? workspace;
+    if (!resolvedWs) return;
     if (window.piDesktop.openWorkspaceFileDefault) {
-      void window.piDesktop.openWorkspaceFileDefault(workspace, relativePath).catch(() => {
-        void window.piDesktop.revealInExplorer(workspace, relativePath).catch(() => undefined);
+      void window.piDesktop.openWorkspaceFileDefault(resolvedWs, relativePath).catch(() => {
+        void window.piDesktop.revealInExplorer(resolvedWs, relativePath).catch(() => undefined);
       });
     } else {
-      void window.piDesktop.revealInExplorer(workspace, relativePath).catch(() => undefined);
+      void window.piDesktop.revealInExplorer(resolvedWs, relativePath).catch(() => undefined);
     }
   }, [workspace]);
 
@@ -1317,18 +1318,22 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
       <div className="reply-files-grid" data-single={visibleFiles.length === 1 ? "true" : undefined}>
         {visibleFiles.map((file) => {
           const { relativePath, kind, execution } = file;
+          const fileWorkspace = file.workspace ?? workspace;
+          const siblingRepoName = file.workspace ? (file.workspace.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? "") : "";
+          const displaySubpath = siblingRepoName ? `${siblingRepoName}/${relativePath}` : relativePath;
           const name = relativePath.split("/").at(-1) ?? relativePath;
           const hasDiff = Boolean(execution.patch);
           const isImage = kind === "image";
-          // 本文件已回滚：优先按「调用id:路径」精确命中（支持单次委派/多产物调用独立回滚），
+          // 本文件已回滚：优先按「调用id:路径」精确命中（支持单次委派/多产物/多仓独立回滚），
           // 兼容不带路径后缀的旧键格式。
-          const pathKey = relativePath.toLowerCase();
+          const wsPrefix = file.workspace ? `${file.workspace.trim().replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase()}::` : "";
+          const pathKey = `${wsPrefix}${relativePath.toLowerCase()}`;
           const rollbackAction = file.toolCallIds
             .map((id) => rollbackStates?.get(`${id}:${pathKey}`) ?? rollbackStates?.get(id))
             .find((action) => action !== undefined);
 
           const openRowContextMenu = (x: number, y: number): void => {
-            if (!workspace) return;
+            if (!fileWorkspace) return;
             const extraBottomItems: ContextMenuItem[] = [];
             if (!isImage && hasDiff) {
               extraBottomItems.push({
@@ -1350,9 +1355,9 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
             openFileMenu({
               x,
               y,
-              workspace,
+              workspace: fileWorkspace,
               relativePath,
-              onOpenPreview: () => onOpenFile(relativePath, workspace),
+              onOpenPreview: () => onOpenFile(relativePath, fileWorkspace),
               extraBottomItems
             });
           };
@@ -1360,9 +1365,9 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
           return (
             <div
               className="reply-file-row reply-file-card"
-              key={relativePath}
+              key={`${file.workspace ?? ""}:${relativePath}`}
               onContextMenu={(event) => {
-                if (!workspace) return;
+                if (!fileWorkspace) return;
                 event.preventDefault();
                 event.stopPropagation();
                 openRowContextMenu(event.clientX, event.clientY);
@@ -1371,21 +1376,21 @@ function ChangedFilesPanel({ files, workspace, onOpenFile, onOpenDiff, onRollbac
               <button
                 type="button"
                 className={isImage ? "reply-file-open reply-file-open-image" : "reply-file-open"}
-                title={isImage ? `预览图片 ${relativePath}（右键查看更多打开方式）` : `预览 ${relativePath}（右键查看更多打开方式）`}
+                title={isImage ? `预览图片 ${displaySubpath}（右键查看更多打开方式）` : `预览 ${displaySubpath}（右键查看更多打开方式）`}
                 aria-label={`预览 ${name}`}
-                onClick={() => onOpenFile(relativePath, workspace)}
+                onClick={() => onOpenFile(relativePath, fileWorkspace)}
               >
                 <FileTypeIcon path={relativePath} size={17} tile />
-                <span className="reply-file-text"><strong>{name}</strong><small>{relativePath}</small></span>
+                <span className="reply-file-text"><strong>{name}</strong><small>{displaySubpath}</small></span>
               </button>
               <span className="reply-file-actions">
-                {workspace && (
+                {fileWorkspace && (
                   <button
                     type="button"
                     className="reply-file-action"
                     title={`用系统默认应用打开 ${name}`}
                     aria-label={`用默认应用打开 ${name}`}
-                    onClick={() => openExternal(relativePath)}
+                    onClick={() => openExternal(relativePath, fileWorkspace)}
                   >
                     <ExternalLink size={13} />
                   </button>

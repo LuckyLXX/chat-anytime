@@ -7,10 +7,11 @@ import { toolLabel, thinkingLevelLabels } from "../../shared/locale";
 import { THINKING_LEVELS } from "../../shared/thinking-levels";
 import { selectableCatalogModels } from "./lib/model-list";
 import { ModelSelect } from "./components/ModelSelect";
+import { findGroupForWorkspace } from "../../shared/workspace-groups";
 import { useDesktopStore } from "./store";
 
 const SUBAGENT_TOOLS: BuiltinToolName[] = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
-const SCOPE_LABELS: Record<SubagentScope, string> = { bundled: "内置", global: "用户（全局）", project: "当前项目" };
+const SCOPE_LABELS: Record<SubagentScope, string> = { bundled: "内置", global: "用户（全局）", group: "当前分组", project: "当前项目" };
 const COLOR_OPTIONS = ["amber", "rose", "orange", "emerald", "teal", "blue", "violet", "slate"];
 const COLOR_SWATCHES: Record<string, string> = {
   amber: "#d97706",
@@ -48,6 +49,10 @@ interface SubagentSettingsProps {
  */
 export function SubagentSettings({ resources, workspaceOpen, models, providers }: SubagentSettingsProps): ReactNode {
   const [busy, setBusy] = useState(false);
+  const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups);
+  const activeGroupMatch = findGroupForWorkspace(workspaceGroups, activeWorkspace);
+  const canProjectScope = workspaceOpen && !activeGroupMatch?.isGroupHome;
   const [localError, setLocalError] = useState<string>();
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string>();
@@ -143,7 +148,7 @@ export function SubagentSettings({ resources, workspaceOpen, models, providers }
     setExternalModel("");
     setThinkingLevel("");
     setSystemPrompt("");
-    setScope(workspaceOpen ? "project" : "global");
+    setScope(activeGroupMatch?.isGroupHome ? "group" : canProjectScope ? "project" : "global");
     setBackend("pi");
     setInjectAgentsMd(false);
     setBrowserTools(false);
@@ -196,8 +201,12 @@ export function SubagentSettings({ resources, workspaceOpen, models, providers }
     formEvent.preventDefault();
     // 整页是 <form>（底部动作条要在滚动主体之外），未展开编辑器时的隐式提交直接忽略。
     if (!formOpen) return;
-    if (!workspaceOpen && scope === "project") {
-      setLocalError("项目级子智能体需要先打开工作区");
+    if (!canProjectScope && scope === "project") {
+      setLocalError("项目级子智能体需要先打开单工作区会话");
+      return;
+    }
+    if (!activeGroupMatch && scope === "group") {
+      setLocalError("分组级子智能体需要当前工作区归属分组");
       return;
     }
     const id = editingId ?? `subagent-${Date.now().toString(36)}`;
@@ -619,7 +628,8 @@ export function SubagentSettings({ resources, workspaceOpen, models, providers }
             )}
             <label>作用域
               <select value={scope} onChange={(changeEvent) => setScope(changeEvent.target.value as SubagentScope)}>
-                <option value="project" disabled={!workspaceOpen}>{workspaceOpen ? "当前项目 .pidesktop-subagents.json" : "当前项目（需先打开工作区）"}</option>
+                <option value="project" disabled={!canProjectScope}>{canProjectScope ? "当前项目 .pidesktop-subagents.json" : "当前项目（需单工作区会话）"}</option>
+                {activeGroupMatch ? <option value="group">当前分组（{activeGroupMatch.group.name}）.pidesktop-subagents.json</option> : null}
                 <option value="global">用户全局配置</option>
               </select>
             </label>

@@ -5,19 +5,38 @@ export function toolPath(args: Record<string, unknown>): unknown {
   return args.path ?? args.file_path ?? args.filePath;
 }
 
-export function pathLeavesWorkspace(workspace: string | undefined, pathValue: unknown): boolean {
-  if (!workspace || typeof pathValue !== "string" || !pathValue.trim()) return false;
-  const target = isAbsolute(pathValue) ? resolve(pathValue) : resolve(workspace, pathValue);
-  const relation = relative(resolve(workspace), target);
-  return relation.startsWith("..") || isAbsolute(relation);
+export function pathLeavesWorkspace(
+  workspace: string | undefined,
+  pathValue: unknown,
+  allowedWorkspaces?: readonly string[]
+): boolean {
+  if (typeof pathValue !== "string" || !pathValue.trim()) return false;
+  const roots: string[] = [];
+  if (workspace?.trim()) roots.push(resolve(workspace));
+  if (allowedWorkspaces) {
+    for (const candidate of allowedWorkspaces) {
+      if (candidate?.trim()) roots.push(resolve(candidate));
+    }
+  }
+  if (roots.length === 0) return false;
+  const target = isAbsolute(pathValue)
+    ? resolve(pathValue)
+    : (workspace?.trim() ? resolve(workspace, pathValue) : undefined);
+  if (!target) return false;
+  for (const root of roots) {
+    const relation = relative(root, target);
+    if (!relation.startsWith("..") && !isAbsolute(relation)) return false;
+  }
+  return true;
 }
 
 export function toolRisk(
   workspace: string | undefined,
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  allowedWorkspaces?: readonly string[]
 ): PermissionRequest["risk"] | undefined {
-  if (pathLeavesWorkspace(workspace, toolPath(args))) return "outside-workspace";
+  if (pathLeavesWorkspace(workspace, toolPath(args), allowedWorkspaces)) return "outside-workspace";
   if (toolName === "bash" || toolName === "powershell" || toolName === "mcp" || toolName.startsWith("mcp_") || toolName.startsWith("server_")) return "command";
   if (toolName === "edit" || toolName === "write") return "write";
   // 作品发布：把成果登记到全局作品清单（写 agentDir）并可能渲缩略图；与 write 同

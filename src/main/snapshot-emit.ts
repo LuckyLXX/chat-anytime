@@ -134,6 +134,7 @@ export function activeFieldsPatch(previous: RuntimeSnapshot, next: RuntimeSnapsh
   // 列表/进程数组变化频率低（refreshSessions / 进程发现），只在引用或内容变化时附带。
   if (previous.sessions !== next.sessions) fields.sessions = next.sessions;
   if (previous.recentWorkspaces !== next.recentWorkspaces) fields.recentWorkspaces = next.recentWorkspaces;
+  if (previous.workspaceGroups !== next.workspaceGroups) fields.workspaceGroups = next.workspaceGroups;
   if (!sameBackgroundProcesses(previous.backgroundProcesses, next.backgroundProcesses)) fields.backgroundProcesses = next.backgroundProcesses;
   return fields;
 }

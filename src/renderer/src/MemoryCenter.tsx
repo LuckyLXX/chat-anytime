@@ -28,6 +28,7 @@ import {
 import type {
   MemoryEntry,
   MemoryKind,
+  MemoryLibrary,
   MemoryOverviewLibrary,
   MemoryStatus
 } from "../../shared/protocol";
@@ -217,11 +218,12 @@ export function MemoryCenter({ onClose, initialEntryId }: {
     });
   }, [libraries, libraryFilter, statusFilter, kindFilter, needle]);
 
-  function libraryTarget(lib: MemoryOverviewLibrary): { library: "project" | "agent"; agentId?: string; workspace?: string } {
+  function libraryTarget(lib: MemoryOverviewLibrary): { library: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string } {
     return {
       library: lib.library,
       ...(lib.agentId ? { agentId: lib.agentId } : {}),
-      ...(lib.workspace ? { workspace: lib.workspace } : {})
+      ...(lib.workspace ? { workspace: lib.workspace } : {}),
+      ...(lib.groupId ? { groupId: lib.groupId } : {})
     };
   }
 

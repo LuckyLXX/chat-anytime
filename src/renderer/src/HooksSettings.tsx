@@ -1,6 +1,7 @@
 import { Bell, ChevronDown, Globe, Pencil, Play, Plus, ShieldAlert, ShieldCheck, TerminalSquare, Trash2, X, Zap } from "lucide-react";
 import { useState, type FormEvent, type ReactNode } from "react";
 import type { HookAction, HookEventName, HookRuleDraft, HookSummary, ResourceCatalog, RuntimeCommand } from "../../shared/protocol";
+import { findGroupForWorkspace } from "../../shared/workspace-groups";
 import { useDesktopStore, type HookRunResult } from "./store";
 
 const hookEventLabels: Record<HookEventName, string> = {
@@ -41,8 +42,9 @@ const hookActionIcons: Record<HookAction["kind"], typeof Bell> = {
   command: TerminalSquare
 };
 
-const hookScopeLabels: Record<"project" | "global", string> = {
+const hookScopeLabels: Record<"project" | "group" | "global", string> = {
   project: "当前项目",
+  group: "当前分组",
   global: "全局"
 };
 
@@ -160,6 +162,10 @@ interface HooksSettingsProps {
 
 export function HooksSettings({ resources, workspaceOpen }: HooksSettingsProps): ReactNode {
   const hookRuns = useDesktopStore((state) => state.hookRuns);
+  const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups);
+  const activeGroupMatch = findGroupForWorkspace(workspaceGroups, activeWorkspace);
+  const canProjectScope = workspaceOpen && !activeGroupMatch?.isGroupHome;
   const [expandedRunLog, setExpandedRunLog] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string>();
@@ -196,7 +202,7 @@ export function HooksSettings({ resources, workspaceOpen }: HooksSettingsProps):
 
   function resetForm(): void {
     setName("");
-    setScope(workspaceOpen ? "project" : "global");
+    setScope(activeGroupMatch?.isGroupHome ? "group" : canProjectScope ? "project" : "global");
     setEvent("agent_end");
     setMatcher("");
     setActionKind("notify");
@@ -394,7 +400,8 @@ export function HooksSettings({ resources, workspaceOpen }: HooksSettingsProps):
                 <label>名称<input value={name} placeholder="例如 git防火墙" autoFocus onChange={(changeEvent) => setName(changeEvent.target.value)} /></label>
                 <label>写入范围
                   <select value={scope} disabled={editingName !== undefined} onChange={(changeEvent) => setScope(changeEvent.target.value as HookRuleDraft["scope"])}>
-                    <option value="project" disabled={!workspaceOpen}>{workspaceOpen ? "当前项目 .pidesktop-hooks.json" : "当前项目（需先打开工作区）"}</option>
+                    <option value="project" disabled={!canProjectScope}>{canProjectScope ? "当前项目 .pidesktop-hooks.json" : "当前项目（需单工作区会话）"}</option>
+                    {activeGroupMatch ? <option value="group">当前分组（{activeGroupMatch.group.name}）.pidesktop-hooks.json</option> : null}
                     <option value="global">用户全局配置</option>
                   </select>
                 </label>

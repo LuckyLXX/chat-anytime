@@ -61,7 +61,7 @@ describe("sidebar recent completed wiring contract", () => {
 
   it("渲染端：分区在所有工作区分组之前、默认展开、只在「全部」视图出现", () => {
     const recentSection = app.indexOf('<section className="session-recent-group"');
-    const groups = app.indexOf("sessionGroups.map((group) =>");
+    const groups = app.indexOf("sidebarWorkspaceLayout.groupedSections.map(");
     expect(recentSection).toBeGreaterThan(-1);
     expect(groups).toBeGreaterThan(recentSection);
     // 紧跟「运行中」之后：实时状态优先，已完成紧随其后。

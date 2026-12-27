@@ -1,6 +1,7 @@
 import { AlertTriangle, BarChart3, Copy, Download, File, FileCode2, FileText, FolderOpen, Image as ImageIcon, KeyRound, Paperclip, Pencil, Plus, Puzzle, RefreshCw, Search, Server, Sparkles, Trash2, Wrench, X, Zap } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import { resourceScopeLabels, skillScopeLabel } from "../../shared/locale";
+import { findGroupForWorkspace } from "../../shared/workspace-groups";
 import type { CommandDraft, CommandSummary, McpServerConfigDraft, McpServerStatus, McpServerSummary, ResourceCatalog, RuntimeCommand, SkillStoreInstallSummary, SkillStoreSource, SkillStoreUpdateItem, SkillSummary, SkillUsageEntry } from "../../shared/protocol";
 import { MarkdownPreviewContent } from "./components/RichContent";
 import { newStoreRequestId } from "./components/SkillStoreBrowser";
@@ -227,6 +228,10 @@ export function McpSettings({ resources }: ResourcePageProps): ReactNode {
   const [mcpOauthOpen, setMcpOauthOpen] = useState(false);
   const [mcpOauth, setMcpOauth] = useState<McpOauthFormState>(EMPTY_MCP_OAUTH);
 
+  const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups);
+  const activeGroupMatch = useMemo(() => findGroupForWorkspace(workspaceGroups, activeWorkspace), [workspaceGroups, activeWorkspace]);
+
   const servers = resources.mcpServers;
   const visibleServers = servers.filter((server) => `${server.name} ${server.url ?? server.command ?? ""}`.toLowerCase().includes(query.trim().toLowerCase()));
   // 未显式选中时默认展示第一条：列表行内操作（工具暴露 / 编辑 / 删除）始终有落点。
@@ -241,7 +246,7 @@ export function McpSettings({ resources }: ResourcePageProps): ReactNode {
   function resetMcpForm(): void {
     setEditingMcp(undefined);
     setMcpName("");
-    setMcpScope("project");
+    setMcpScope(activeGroupMatch?.isGroupHome ? "group" : "project");
     setMcpTransport("stdio");
     setMcpCommand("npx");
     setMcpArgs("");
@@ -419,7 +424,7 @@ export function McpSettings({ resources }: ResourcePageProps): ReactNode {
       <form className="mcp-config-form" onSubmit={(event) => void addMcpServer(event)}>
         <div className="mcp-form-grid">
           <label>名称{editingMcp ? <input value={mcpName} disabled title="名称即配置键，不支持改名；需要改名请删除后新建" /> : <input value={mcpName} placeholder="例如 context7" onChange={(event) => setMcpName(event.target.value)} />}</label>
-          <label>写入范围<select value={mcpScope} onChange={(event) => setMcpScope(event.target.value as McpServerConfigDraft["scope"])}><option value="project">当前项目 .mcp.json</option><option value="global">用户全局配置</option></select></label>
+          <label>写入范围<select value={mcpScope} onChange={(event) => setMcpScope(event.target.value as McpServerConfigDraft["scope"])}><option value="project" disabled={activeGroupMatch?.isGroupHome}>{activeGroupMatch?.isGroupHome ? "当前项目（分组会话请选分组或全局）" : "当前项目 .mcp.json"}</option>{activeGroupMatch ? <option value="group">当前分组（{activeGroupMatch.group.name}）.mcp.json</option> : null}<option value="global">用户全局配置</option></select></label>
           <label>连接方式<select value={mcpTransport} onChange={(event) => setMcpTransport(event.target.value as McpServerConfigDraft["transport"])}><option value="stdio">本地命令（stdio）</option><option value="http">远程地址（HTTP）</option></select></label>
           <label>工具暴露<select value={mcpExposure} onChange={(event) => setMcpExposure(event.target.value as NonNullable<McpServerConfigDraft["exposure"]>)}><option value="direct">直连（工具声明给模型）</option><option value="codemode">脚本（codemode，不占前缀）</option></select></label>
           {mcpTransport === "stdio" ? <>
@@ -1156,7 +1161,10 @@ export function CommandSettings({ resources }: ResourcePageProps): ReactNode {
   const [commandDescription, setCommandDescription] = useState("");
   const [commandTemplate, setCommandTemplate] = useState("");
   const [commandScope, setCommandScope] = useState<CommandDraft["scope"]>("project");
-  const workspaceOpen = useDesktopStore((state) => Boolean(state.snapshot.workspace));
+  const activeWorkspace = useDesktopStore((state) => state.snapshot.workspace);
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups);
+  const activeGroupMatch = useMemo(() => findGroupForWorkspace(workspaceGroups, activeWorkspace), [workspaceGroups, activeWorkspace]);
+  const workspaceOpen = Boolean(activeWorkspace) && !activeGroupMatch?.isGroupHome;
 
   const commands = resources.commands;
   const visibleCommands = commands.filter((entry) => `${entry.name} ${entry.description}`.toLowerCase().includes(query.trim().toLowerCase()));
@@ -1169,7 +1177,7 @@ export function CommandSettings({ resources }: ResourcePageProps): ReactNode {
     setCommandName(entry.name);
     setCommandDescription(entry.description);
     setCommandTemplate(entry.template ?? "");
-    setCommandScope(entry.scope === "project" ? "project" : "global");
+    setCommandScope(entry.scope === "project" ? "project" : entry.scope === "group" ? "group" : "global");
     setCommandFormOpen(true);
   }
 
@@ -1178,7 +1186,7 @@ export function CommandSettings({ resources }: ResourcePageProps): ReactNode {
     setCommandName("");
     setCommandDescription("");
     setCommandTemplate("");
-    setCommandScope(workspaceOpen ? "project" : "global");
+    setCommandScope(activeGroupMatch?.isGroupHome ? "group" : workspaceOpen ? "project" : "global");
     setCommandFormOpen(true);
   }
 
@@ -1216,7 +1224,7 @@ export function CommandSettings({ resources }: ResourcePageProps): ReactNode {
       <form className="mcp-config-form" onSubmit={(event) => void saveCommand(event)}>
         <div className="mcp-form-grid">
           <label>命令名{editingCommand ? <input value={commandName} disabled title="编辑时不改名；需要改名请删除后新建" /> : <input value={commandName} placeholder="例如 commit（支持中文）" onChange={(event) => setCommandName(event.target.value)} />}</label>
-          <label>写入范围<select value={commandScope} onChange={(event) => setCommandScope(event.target.value as CommandDraft["scope"])}><option value="project">当前项目 .pidesktop-commands/</option><option value="global">用户全局 pidesktop-commands/</option></select></label>
+          <label>写入范围<select value={commandScope} onChange={(event) => setCommandScope(event.target.value as CommandDraft["scope"])}><option value="project" disabled={!workspaceOpen}>{workspaceOpen ? "当前项目 .pidesktop-commands/" : "当前项目（需单工作区会话）"}</option>{activeGroupMatch ? <option value="group">当前分组（{activeGroupMatch.group.name}）</option> : null}<option value="global">用户全局 pidesktop-commands/</option></select></label>
           <label className="mcp-form-wide">说明（菜单副标题，可空）<input value={commandDescription} placeholder="例如 为当前改动生成提交信息" onChange={(event) => setCommandDescription(event.target.value)} /></label>
           <label className="mcp-form-wide">提示词模板（$ARGUMENTS 替换为发送时输入的参数）<textarea value={commandTemplate} rows={6} placeholder={"读取暂存区改动，按 type(scope): 中文描述 规范生成提交：$ARGUMENTS"} onChange={(event) => setCommandTemplate(event.target.value)} /></label>
         </div>
@@ -1230,7 +1238,7 @@ export function CommandSettings({ resources }: ResourcePageProps): ReactNode {
             <div className="resource-item-icon"><Zap size={14} /></div>
             <div className="resource-item-copy"><strong>/{selected.name}</strong><small>{selected.description || "自定义命令"}</small><em>{resourceScopeLabels[selected.scope]}{selected.filePath ? ` · ${selected.filePath}` : ""}</em></div>
             <button className="icon-button" type="button" title={`编辑 ${selected.name}`} aria-label={`编辑命令 ${selected.name}`} disabled={controlsBusy} onClick={() => editCommand(selected)}><Pencil size={14} /></button>
-            <button className="icon-button resource-remove" type="button" title={`删除 ${selected.name}`} aria-label={`删除命令 ${selected.name}`} disabled={controlsBusy} onClick={() => void run({ type: "command.delete", name: selected.name, scope: selected.scope === "project" ? "project" : "global" })}><Trash2 size={14} /></button>
+            <button className="icon-button resource-remove" type="button" title={`删除 ${selected.name}`} aria-label={`删除命令 ${selected.name}`} disabled={controlsBusy} onClick={() => void run({ type: "command.delete", name: selected.name, scope: selected.scope === "project" ? "project" : selected.scope === "group" ? "group" : "global" })}><Trash2 size={14} /></button>
           </div>
           <p className="resource-form-help">md 模板文件名即命令名，正文支持 <code>$ARGUMENTS</code> 占位符；放到全局目录 <code>pidesktop-commands/</code> 或项目目录 <code>.pidesktop-commands/</code>（项目同名覆盖全局），也可直接在这里创建维护。输入框 <code>/命令名</code> 调用，改完下次发送即生效。</p>
           {selected.template && <pre className="resource-split-template"><code>{selected.template}</code></pre>}

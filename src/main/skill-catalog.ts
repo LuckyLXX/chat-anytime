@@ -28,9 +28,12 @@ export interface DiscoveredSkill {
   name: string;
   description: string;
   filePath: string;
-  scope: "global" | "project" | "bundled";
-  /** 展示用的来源名（「随应用分发」/「用户资源」/「共享目录」/「当前项目」）。 */
+  scope: "global" | "group" | "project" | "bundled";
+  /** 展示用的来源名（「随应用分发」/「用户资源」/「共享目录」/「当前分组」/「当前项目」）。 */
   source: string;
+  /** 分组级 Skill 所属分组 id/名称（仅 scope === "group" 时填充）。 */
+  groupId?: string;
+  groupName?: string;
   /** frontmatter 声明 `disable-model-invocation: true` 时不注入系统提示，仅允许手动 `/skill:` 调用。 */
   disableModelInvocation?: boolean;
   /** 轻量质量提示（不阻断加载）。 */
@@ -44,12 +47,15 @@ export interface SkillSourceDir {
   dir: string;
   scope: DiscoveredSkill["scope"];
   source: string;
+  groupId?: string;
+  groupName?: string;
 }
 
-/** 四种来源的标准展示名与作用域。 */
+/** 五种来源的标准展示名与作用域。 */
 export const SHARED_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "global", source: "共享目录" };
 export const BUNDLED_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "bundled", source: "随应用分发" };
 export const GLOBAL_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "global", source: "用户资源" };
+export const GROUP_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "group", source: "当前分组" };
 export const PROJECT_SKILL_SOURCE: Omit<SkillSourceDir, "dir"> = { scope: "project", source: "当前项目" };
 
 /** 触发描述偏长的软告警阈值（字符数）；不影响加载，只在设置页提醒前缀开销。 */
@@ -247,6 +253,8 @@ function scanSkillDir(source: SkillSourceDir): DiscoveredSkill[] {
       filePath: skillFile,
       scope: source.scope,
       source: source.source,
+      ...(source.groupId ? { groupId: source.groupId } : {}),
+      ...(source.groupName ? { groupName: source.groupName } : {}),
       disableModelInvocation: parsed.disableModelInvocation,
       ...(parsed.warnings.length > 0 ? { warnings: parsed.warnings } : {})
     });
@@ -326,6 +334,8 @@ export function toSkillSummaries(skills: DiscoveredSkill[], disabledIds: Set<str
       description: skill.description || "无描述",
       source: skill.source,
       scope: skill.scope,
+      ...(skill.groupId ? { groupId: skill.groupId } : {}),
+      ...(skill.groupName ? { groupName: skill.groupName } : {}),
       filePath: skill.filePath,
       defaultEnabled: true,
       enabled: !disabledIds.has(id),

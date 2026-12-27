@@ -189,4 +189,42 @@ describe("rollbackPlan", () => {
     await expect(readFile(join(workspace, "deep", "nested", "file.txt"), "utf8")).resolves.toBe("restored");
     expect(results[1]).toMatchObject({ relativePath: "../escaped.txt", action: "skipped" });
   });
+
+  it("snapshots and rolls back files edited in sibling workspaces belonging to the same group", async () => {
+    const primary = await makeWorkspace();
+    const sibling = await makeWorkspace();
+    const root = await makeWorkspace();
+    const siblingFile = join(sibling, "src", "dto.ts");
+    await mkdir(join(sibling, "src"), { recursive: true });
+    await writeFile(siblingFile, "export const v = 1;", "utf8");
+
+    const deps: CheckpointExtensionDeps = {
+      ...makeDeps(primary, root),
+      allowedWorkspaces: () => [primary, sibling]
+    };
+    const pi = bind(createCheckpointExtension(deps));
+    await pi.handlers.get("tool_execution_start")!({
+      type: "tool_execution_start",
+      toolCallId: "call-sib",
+      toolName: "edit",
+      args: { path: siblingFile }
+    });
+    // 模拟工具修改兄弟仓文件
+    await writeFile(siblingFile, "export const v = 2;", "utf8");
+
+    const store = await import("./checkpoint-store.js");
+    const entries = await store.readCheckpoints(store.checkpointPathFor(root, "session-1"));
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      toolCallId: "call-sib",
+      relativePath: "src/dto.ts",
+      workspace: sibling,
+      existed: true,
+      content: "export const v = 1;"
+    });
+
+    const results = await rollbackPlan(primary, [{ relativePath: "src/dto.ts", workspace: sibling, toolCallIds: ["call-sib"] }], entries);
+    expect(results).toEqual([{ relativePath: "src/dto.ts", workspace: sibling, action: "restored" }]);
+    await expect(readFile(siblingFile, "utf8")).resolves.toBe("export const v = 1;");
+  });
 });

@@ -22,6 +22,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   Globe2,
   ListChecks,
   LoaderCircle,
@@ -88,6 +89,7 @@ import type {
   SessionSummary,
   SessionSearchHit,
   SshHostSummary,
+  WorkspaceGroup,
 } from "../../shared/protocol";
 import type { ReplyChangedFile } from "./lib/changed-files";
 import { lastCompletedChangedExecutionId, lastReviewExecutionId } from "./lib/execution-select";
@@ -167,7 +169,9 @@ import { resolvePreviewKind } from "./lib/preview-kind";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
 import { nextActivePreviewTabId } from "./lib/preview-tabs";
 import { isAutomationSessionSummary, isPersonalSessionSummary, isViewingPersonalMainSession } from "../../shared/session-origin";
-import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, workspaceDisplayLabel, workspaceKey } from "./lib/session-groups";
+import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, organizeWorkspaceGroupsForSidebar, workspaceDisplayLabel, workspaceKey, type SessionWorkspaceGroup } from "./lib/session-groups";
+import { findGroupByHomeWorkspace, findGroupForWorkspace, normalizeWorkspaceGroupPathKey } from "../../shared/workspace-groups";
+import { WorkspaceGroupModal } from "./components/WorkspaceGroupModal";
 import { requestSessionFork, waitAndPrefillForkMessage } from "./lib/session-fork-client";
 import { pickTopicAgentId } from "./lib/topic-agent";
 import { archivedSessionCount, personalArchivedSessionCount, personalSessionsForView, selectSessionPaths, selectedPathsInView, sessionsForView, toggleSessionSelection, type SessionSelection, type SessionView } from "./lib/session-view";
@@ -376,13 +380,18 @@ interface WorkspaceMenuEntry {
   missing?: boolean;
 }
 
-/** 顶栏工作区切换菜单：当前 + 全部最近工作区 + 有会话的工作区（按路径去重）。 */
-function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, onOpen, onChoose, onMenuOpenChange }: {
+const EMPTY_WORKSPACE_GROUPS: WorkspaceGroup[] = [];
+
+/** 顶栏工作区切换菜单：当前 + 分组 + 全部最近工作区 + 有会话的工作区（按路径去重）。 */
+function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, workspaceGroups, sessions, onOpen, onOpenGroupSession, onManageGroups, onChoose, onMenuOpenChange }: {
   activeWorkspace?: string;
   subtitle?: string;
   recentWorkspaces: readonly RecentWorkspace[];
+  workspaceGroups: readonly WorkspaceGroup[];
   sessions: readonly SessionSummary[];
   onOpen(path: string): void;
+  onOpenGroupSession(groupId: string): void;
+  onManageGroups(): void;
   onChoose(): void;
   onMenuOpenChange?(open: boolean): void;
 }): ReactNode {
@@ -415,11 +424,20 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  const groupHomeKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const group of workspaceGroups) {
+      if (group.homeWorkspace) set.add(normalizeWorkspaceGroupPathKey(group.homeWorkspace));
+    }
+    return set;
+  }, [workspaceGroups]);
+
   const items = useMemo(() => {
     const byKey = new Map<string, WorkspaceMenuEntry>();
     const add = (path: string, openedAt?: number, missing?: boolean): void => {
       const trimmed = path.trim();
       if (!trimmed) return;
+      if (groupHomeKeys.has(normalizeWorkspaceGroupPathKey(trimmed))) return;
       const key = workspaceKey(trimmed);
       const existing = byKey.get(key);
       if (existing) {
@@ -430,13 +448,37 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
       byKey.set(key, { path: trimmed, openedAt, missing });
     };
     if (activeWorkspace) add(activeWorkspace);
+    for (const group of workspaceGroups) {
+      for (const member of group.workspaces) add(member);
+    }
     for (const recent of recentWorkspaces) add(recent.path, recent.openedAt, recent.missing);
     for (const session of sessions) add(session.workspace, undefined, session.workspaceMissing);
     return [...byKey.values()];
-  }, [activeWorkspace, recentWorkspaces, sessions]);
+  }, [activeWorkspace, workspaceGroups, recentWorkspaces, sessions, groupHomeKeys]);
   const allPaths = items.map((item) => item.path);
 
-  const workspaceTitle = activeWorkspace?.split(/[\\/]/u).at(-1) ?? "选择工作区";
+  const activeGroupMatch = findGroupForWorkspace(workspaceGroups, activeWorkspace);
+  const workspaceTitle = activeGroupMatch?.isGroupHome
+    ? `分组 · ${activeGroupMatch.group.name}`
+    : (activeWorkspace?.split(/[\\/]/u).at(-1) ?? "选择工作区");
+  const effectiveSubtitle = activeGroupMatch?.isGroupHome
+    ? `${activeGroupMatch.group.workspaces.length} 个成员工作区${subtitle ? ` · ${subtitle}` : ""}`
+    : activeGroupMatch
+      ? `${activeGroupMatch.group.name}${subtitle ? ` · ${subtitle}` : ""}`
+      : subtitle;
+
+  const itemByKey = useMemo(() => new Map(items.map((item) => [normalizeWorkspaceGroupPathKey(item.path), item])), [items]);
+  const groupedPathKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const group of workspaceGroups) {
+      for (const ws of group.workspaces) set.add(normalizeWorkspaceGroupPathKey(ws));
+    }
+    return set;
+  }, [workspaceGroups]);
+  const ungroupedItems = useMemo(
+    () => items.filter((item) => !groupedPathKeys.has(normalizeWorkspaceGroupPathKey(item.path))),
+    [items, groupedPathKeys]
+  );
 
   return (
     <div className="workspace-menu-shell" ref={rootRef}>
@@ -446,20 +488,63 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
         type="button"
         aria-haspopup="menu"
         aria-expanded={open}
-        title={activeWorkspace ? `${activeWorkspace}（点击切换工作区）` : "点击打开工作区"}
+        title={activeGroupMatch?.isGroupHome
+          ? `分组级会话：${activeGroupMatch.group.name}（${activeGroupMatch.group.workspaces.length} 个工作区）`
+          : activeWorkspace
+            ? `${activeWorkspace}（点击切换工作区）`
+            : "点击打开工作区"}
         onClick={() => toggle(!open)}
       >
-        <Folder size={15} />
+        {activeGroupMatch?.isGroupHome ? <Layers size={15} /> : <Folder size={15} />}
         <span className="workspace-title-text">
           <strong>{workspaceTitle}</strong>
-          {subtitle && <small>{subtitle}</small>}
+          {effectiveSubtitle && <small>{effectiveSubtitle}</small>}
         </span>
         <ChevronDown size={13} />
       </button>
       {open ? (
         <div className="workspace-switch-menu" role="menu" aria-label="切换工作区">
           <div className="workspace-switch-head"><span>切换工作区</span><small>{items.length} 个</small></div>
-          {items.map((item) => {
+          {workspaceGroups.map((group) => {
+            const isHomeCurrent = Boolean(
+              activeWorkspace && group.homeWorkspace && normalizeWorkspaceGroupPathKey(activeWorkspace) === normalizeWorkspaceGroupPathKey(group.homeWorkspace)
+            );
+            return (
+              <div className="workspace-switch-group" key={group.id}>
+                <button
+                  className={`workspace-switch-item workspace-switch-group-home${isHomeCurrent ? " current" : ""}`}
+                  type="button"
+                  role="menuitem"
+                  title={`新建或进入分组「${group.name}」级会话（覆盖组内 ${group.workspaces.length} 个工作区）`}
+                  onClick={() => { toggle(false); onOpenGroupSession(group.id); }}
+                >
+                  <Layers size={14} />
+                  <span><strong>{group.name}</strong><small>分组级会话 · {group.workspaces.length} 个工作区</small></span>
+                  {isHomeCurrent ? <Check size={13} /> : null}
+                </button>
+                {group.workspaces.map((memberPath) => {
+                  const entry = itemByKey.get(normalizeWorkspaceGroupPathKey(memberPath)) ?? { path: memberPath };
+                  const current = activeWorkspace !== undefined && workspaceKey(entry.path) === workspaceKey(activeWorkspace);
+                  return (
+                    <button
+                      className={`workspace-switch-item workspace-switch-group-member${current ? " current" : ""}`}
+                      type="button"
+                      role="menuitem"
+                      key={workspaceKey(entry.path)}
+                      title={entry.missing ? `目录不存在：${entry.path}` : entry.path}
+                      disabled={entry.missing}
+                      onClick={() => { toggle(false); onOpen(entry.path); }}
+                    >
+                      <Folder size={13} />
+                      <span><strong>{workspaceDisplayLabel(entry.path, allPaths)}</strong><small>{entry.path}</small></span>
+                      {entry.missing ? <span className="session-workspace-missing">目录不存在</span> : current ? <Check size={13} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {ungroupedItems.map((item) => {
             const current = activeWorkspace !== undefined && workspaceKey(item.path) === workspaceKey(activeWorkspace);
             return (
               <button
@@ -477,9 +562,14 @@ function WorkspaceMenu({ activeWorkspace, subtitle, recentWorkspaces, sessions, 
               </button>
             );
           })}
-          <button className="workspace-switch-open-folder" type="button" data-control="workspace-choose" onClick={() => { toggle(false); onChoose(); }}>
-            <FolderOpen size={14} />打开文件夹…
-          </button>
+          <div className="workspace-switch-footer-actions">
+            <button className="workspace-switch-open-folder" type="button" data-control="workspace-choose" onClick={() => { toggle(false); onChoose(); }}>
+              <FolderOpen size={14} />打开文件夹…
+            </button>
+            <button className="workspace-switch-open-folder" type="button" onClick={() => { toggle(false); onManageGroups(); }}>
+              <FolderPlus size={14} />新建分组…
+            </button>
+          </div>
         </div>
       ) : null}
     </div>
@@ -837,6 +927,7 @@ export function App(): ReactNode {
   /** 命令面板的会话检索结果（与侧栏那份分开，避免两边互相淹没）。 */
   const paletteSearch = useDesktopStore((state) => state.paletteSearch);
   const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
+  const workspaceGroups = useDesktopStore((state) => state.snapshot.workspaceGroups ?? EMPTY_WORKSPACE_GROUPS);
   const activeAgentId = useDesktopStore((state) => state.snapshot.agentId);
   const activeAgentName = useDesktopStore((state) => state.snapshot.agentName);
   const gitBranch = useDesktopStore((state) => state.snapshot.gitBranch);
@@ -1213,6 +1304,9 @@ export function App(): ReactNode {
   const [sidebarFlyoutOpen, setSidebarFlyoutOpen] = useState(false);
   const sidebarSearchRef = useRef<HTMLInputElement>(null);
   const [browsingWorkspace, setBrowsingWorkspace] = useState("");
+  const [browsingGroupId, setBrowsingGroupId] = useState<string | undefined>();
+  const [groupModalState, setGroupModalState] = useState<{ group?: WorkspaceGroup; initialWorkspaces?: string[] } | null>(null);
+  const [collapsedGroupSections, setCollapsedGroupSections] = useState<Record<string, boolean>>({});
   const [treeRefreshSignal, setTreeRefreshSignal] = useState(0);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
   const [renameSession, setRenameSession] = useState<{ path: string; title: string } | null>(null);
@@ -2275,10 +2369,19 @@ export function App(): ReactNode {
   // sessionGroups 影响；空工作区来自 recents，当前工作区再做一次兜底。
   const workspacePaths = useMemo(() => {
     const paths = new Map<string, string>();
+    const groupHomes = new Set<string>();
+    for (const group of workspaceGroups) {
+      if (group.homeWorkspace) groupHomes.add(normalizeWorkspaceGroupPathKey(group.homeWorkspace));
+    }
     const add = (path: string | undefined): void => {
       const trimmed = path?.trim();
-      if (trimmed) paths.set(workspaceKey(trimmed), trimmed);
+      if (!trimmed) return;
+      if (groupHomes.has(normalizeWorkspaceGroupPathKey(trimmed))) return;
+      paths.set(workspaceKey(trimmed), trimmed);
     };
+    for (const group of workspaceGroups) {
+      for (const member of group.workspaces) add(member);
+    }
     for (const recent of recentWorkspaces) add(recent.path);
     // 隐藏的自动化运行会话不应把只跑过自动化的工作区顶进计数/分组；
     // 用户打开开关后它们照常参与。
@@ -2289,7 +2392,7 @@ export function App(): ReactNode {
     }
     add(activeWorkspace);
     return [...paths.values()];
-  }, [recentWorkspaces, sessionSummaries, activeWorkspace, showAutomationSessions, personalSettings?.mainSessionPath]);
+  }, [workspaceGroups, recentWorkspaces, sessionSummaries, activeWorkspace, showAutomationSessions, personalSettings?.mainSessionPath]);
   const workspaceCount = workspacePaths.length;
   const sessionsByWorkspaceKey = useMemo(() => {
     const map = new Map<string, SessionSummary[]>();
@@ -2405,6 +2508,15 @@ export function App(): ReactNode {
     [recentCompletedSessions, sidebarQuery, agentNames, onScreenSessionIds]
   );
   const sessionGroups = useMemo(() => groupSessionsByWorkspace(visibleSessions, sidebarQuery, recentWorkspaces, activeWorkspace, agentNames), [visibleSessions, recentWorkspaces, activeWorkspace, sidebarQuery, agentNames]);
+  const sidebarWorkspaceLayout = useMemo(
+    () => organizeWorkspaceGroupsForSidebar(sessionGroups, workspaceGroups, visibleSessions, sidebarQuery, recentWorkspaces, agentNames),
+    [sessionGroups, workspaceGroups, visibleSessions, sidebarQuery, recentWorkspaces, agentNames]
+  );
+  const labelForSessionWorkspace = useCallback((ws: string): string => {
+    const homeGroup = findGroupByHomeWorkspace(workspaceGroups, ws);
+    if (homeGroup) return `分组 · ${homeGroup.name}`;
+    return workspaceDisplayLabel(ws, workspacePaths);
+  }, [workspaceGroups, workspacePaths]);
   const archivedCount = useMemo(() => archivedSessionCount(sessionSummaries, sessionViewOptions), [sessionSummaries, sessionViewOptions]);
   const automationSessionCount = useMemo(() => sessionSummaries.filter(isAutomationSessionSummary).length, [sessionSummaries]);
   // 选择集按当前视图过滤：会话被删/刷新后可能残留陈旧键，操作时必须只拿「还在列表里」的那些。
@@ -4165,15 +4277,171 @@ export function App(): ReactNode {
     </>
   );
 
+  const openGroupNewSession = useCallback(async (groupId: string): Promise<void> => {
+    try {
+      await window.piDesktop.send({ type: "workspace.group.newSession", groupId });
+      setSidebarFlyoutOpen(false);
+    } catch (error) {
+      setMessageActionError(error instanceof Error ? error.message : "新建分组会话失败");
+    }
+  }, []);
+
+  const assignWorkspaceGroup = useCallback(async (wsPath: string, targetGroupId: string | undefined): Promise<void> => {
+    try {
+      await window.piDesktop.send({ type: "workspace.group.assign", workspace: wsPath, ...(targetGroupId ? { groupId: targetGroupId } : {}) });
+    } catch (error) {
+      setMessageActionError(error instanceof Error ? error.message : "更新工作区分组失败");
+    }
+  }, []);
+
+  const activeBrowsingGroup = browsingGroupId
+    ? workspaceGroups.find((g) => g.id === browsingGroupId)
+    : findGroupForWorkspace(workspaceGroups, browsingWorkspace)?.group;
+
+  const renderSessionRow = (item: SessionSummary, depth: 0 | 1 | 2): ReactNode => {
+    const inPane = splitTree ? leafIds(splitTree).includes(item.id) : false;
+    const rowActive = item.id === activeSessionId || inPane;
+    const rowSelected = sessionMultiSelect && Boolean(selectedSessionPaths[item.path]);
+    const agentName = agentNames[item.agentId] ?? "已归档助手";
+    const forkTitle = item.fork
+      ? `（分支自「${item.fork.parentTitle || "母会话"}」${item.fork.fromTurnIndex ? ` · 第 ${item.fork.fromTurnIndex} 轮` : ""}）`
+      : "";
+    const rowClass = `${rowActive ? "active" : ""}${rowSelected ? " selected" : ""}${depth > 0 ? " session-item-branch" : ""}${depth >= 2 ? " session-item-branch-deep" : ""}`.trim();
+    return <button
+      className={rowClass}
+      type="button"
+      key={item.path}
+      title={sessionMultiSelect ? (rowSelected ? `取消选择：${item.title}` : `选择：${item.title}`) : `${item.title} · ${agentName}${forkTitle}`}
+      data-row-kind="session"
+      data-row-active={rowActive || undefined}
+      onClick={() => {
+        if (sessionMultiSelect) { setSelectedSessionPaths((current) => toggleSessionSelection(current, item.path)); return; }
+        void openSession(item.path, item.workspace, item.id, item.agentId);
+      }}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        setContextMenu({ x: event.clientX, y: event.clientY, items: sessionContextItems(item) });
+      }}
+    >
+      {openingSession && sameSessionPath(openingSession.path, item.path) ? <LoaderCircle size={14} className="spinning" /> : sessionMultiSelect ? (rowSelected ? <CheckCircle2 size={14} /> : <Circle size={14} />) : item.fork ? <GitBranch size={14} className="session-branch-icon" /> : <MessageCircle size={14} />}
+      <span>
+        <span className="session-item-heading"><strong>{item.title}</strong><span className="session-agent-badge" title={`助手：${agentName}`}>{agentName}</span></span>
+        <small title={formatFullDateTime(item.modifiedAt) || undefined}>{formatSessionListTime(item.modifiedAt)}</small>
+      </span>
+      {(() => { const automationOrigin = isAutomationSessionSummary(item); if (!(item.runStatus || item.pinned || item.archived || automationSessionIds.has(item.id) || automationOrigin)) return null; return <div className="session-item-meta">{item.runStatus && <i className={`session-status-dot ${item.runStatus}`} title={sessionRunStatusLabels[item.runStatus]} aria-label={sessionRunStatusLabels[item.runStatus]!} />}{automationOrigin && <span className="session-automation-origin" title="自动化运行会话" aria-label="自动化运行会话"><Zap size={11} /></span>}{automationSessionIds.has(item.id) && <span className="session-automation-indicator" title="有定时任务" aria-label="有定时任务"><Clock size={11} /></span>}{item.pinned && <Pin size={11} className="session-pin-indicator" />}{item.archived && <Archive size={11} className="session-archive-indicator" />}</div>; })()}
+    </button>;
+  };
+
+  const renderWorkspaceGroupRow = (group: SessionWorkspaceGroup, ownerGroup?: WorkspaceGroup): ReactNode => {
+    const collapsed = expandedWorkspaceGroups[group.key] !== true;
+    const workspaceName = workspaceDisplayLabel(group.workspace, workspacePaths);
+    const groupMissing = group.missing === true || group.sessions.some((item) => item.workspaceMissing === true);
+    const allGroupSessions = sessionsByWorkspaceKey.get(group.key) ?? [];
+    const groupActive = activeWorkspace !== undefined && workspaceKey(group.workspace) === workspaceKey(activeWorkspace);
+    const groupAssignItems: ContextMenuItem[] = [
+      ...(ownerGroup
+        ? [{ label: `移出分组「${ownerGroup.name}」`, onClick: () => void assignWorkspaceGroup(group.workspace, undefined) }]
+        : []),
+      ...workspaceGroups
+        .filter((candidate) => candidate.id !== ownerGroup?.id)
+        .map((candidate) => ({
+          label: `移入分组「${candidate.name}」`,
+          onClick: () => void assignWorkspaceGroup(group.workspace, candidate.id)
+        })),
+      { label: "新建分组并移入…", onClick: () => setGroupModalState({ initialWorkspaces: [group.workspace] }) }
+    ];
+    return (
+      <section className={`session-workspace-group${ownerGroup ? " in-group" : ""}`} key={group.key}>
+        <div className="session-workspace-heading" data-row-kind="workspace" data-row-active={groupActive || undefined} data-row-expanded={!collapsed || undefined} title={group.workspace} onContextMenu={(event) => { event.preventDefault(); setContextMenu({ x: event.clientX, y: event.clientY, items: [
+          { label: "打开文件目录", onClick: () => { setBrowsingGroupId(ownerGroup?.id); setBrowsingWorkspace(group.workspace); setTreeRefreshSignal(0); setSidebarView("files"); } },
+          ...groupAssignItems,
+          { label: "从列表移除", onClick: () => { void window.piDesktop.send({ type: "workspace.forget", path: group.workspace }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "移除工作区失败")); } },
+          ...(allGroupSessions.length > 0 ? [{ label: "删除此工作区全部会话…", danger: true, onClick: () => setDeleteWorkspace({ workspace: group.workspace, name: workspaceName, paths: allGroupSessions.map((item) => item.path), runningCount: allGroupSessions.filter((item) => item.runStatus === "running").length }) }] : [])
+        ] }); }}>
+          <button
+            className="session-workspace-toggle"
+            type="button"
+            title={group.workspace}
+            aria-expanded={!collapsed}
+            onClick={() => {
+              if (collapsed) setMountedWorkspaceGroups((current) => current[group.key] ? current : { ...current, [group.key]: true });
+              setExpandedWorkspaceGroups((current) => ({ ...current, [group.key]: collapsed }));
+            }}
+          >
+            <Folder size={15} />
+            <span><strong>{workspaceName}</strong></span>
+            {groupMissing ? <span className="session-workspace-missing" title={`目录不存在：${group.workspace}`}>目录不存在</span> : null}
+            {hasRunningSession(group.sessions) ? <i className="session-status-dot running session-workspace-running" title="本工作区有话题正在运行" aria-label="本工作区有话题正在运行" /> : null}
+            <em>{group.sessions.length}</em>
+            <ChevronDown size={14} className={collapsed ? "collapsed" : ""} />
+          </button>
+          <button
+            className="session-workspace-files-button"
+            type="button"
+            title={`查看 ${workspaceName} 文件`}
+            aria-label={`查看 ${workspaceName} 文件`}
+            onClick={() => { setBrowsingGroupId(ownerGroup?.id); setBrowsingWorkspace(group.workspace); setTreeRefreshSignal(0); setSidebarView("files"); }}
+          >
+            <FolderTree size={14} />
+          </button>
+          {sessionView === "active" ? <button
+            className="session-workspace-new-button"
+            type="button"
+            title={groupMissing ? `目录不存在，无法在 ${workspaceName} 中新建话题` : `在 ${workspaceName} 中新建话题`}
+            aria-label={groupMissing ? `目录不存在，无法在 ${workspaceName} 中新建话题` : `在 ${workspaceName} 中新建话题`}
+            disabled={groupMissing}
+            onClick={() => void createNewSession(group.workspace)}
+          >
+            <SquarePen size={14} />
+          </button> : null}
+        </div>
+        <div className={`session-workspace-items${collapsed ? " collapsed" : ""}`}>
+          <div className="session-workspace-items-inner">
+          {group.sessions.length === 0
+            ? <div className="session-workspace-empty">{groupMissing ? "工作区目录不存在" : sessionView === "archived" ? "本工作区暂无归档话题" : "暂无话题，点击右上角新建"}</div>
+            : !mountedWorkspaceGroups[group.key] && collapsed
+              ? null
+              : orderWorkspaceSessionsTree(group.sessions).map(({ session: item, depth }) => renderSessionRow(item, depth))}
+          </div>
+        </div>
+      </section>
+    );
+  };
+
   const sidebarInner = (
     <>
       {sidebarView === "files" ? (
         <>
           <div className="workspace-tree-header">
-            <button type="button" className="workspace-tree-back" onClick={() => setSidebarView("topics")}><ChevronLeft size={14} />返回</button>
-            <span title={browsingWorkspace}>{browsingWorkspace ? (browsingWorkspace.split(/[\\/]/u).at(-1) ?? browsingWorkspace) : "工作区文件"}</span>
+            <button type="button" className="workspace-tree-back" onClick={() => { setSidebarView("topics"); setBrowsingGroupId(undefined); }}><ChevronLeft size={14} />返回</button>
+            <span title={browsingWorkspace}>
+              {activeBrowsingGroup && findGroupByHomeWorkspace(workspaceGroups, browsingWorkspace)?.id === activeBrowsingGroup.id
+                ? `${activeBrowsingGroup.name} · 分组目录`
+                : (browsingWorkspace ? (browsingWorkspace.split(/[\\/]/u).at(-1) ?? browsingWorkspace) : "工作区文件")}
+            </span>
             <button type="button" className="workspace-tree-refresh" title="刷新文件列表" aria-label="刷新文件列表" onClick={() => setTreeRefreshSignal((signal) => signal + 1)}><RefreshCw size={13} /></button>
           </div>
+          {activeBrowsingGroup && (activeBrowsingGroup.workspaces.length > 0 || activeBrowsingGroup.homeWorkspace) ? (
+            <div className="workspace-tree-group-switcher">
+              <Layers size={13} aria-hidden="true" />
+              <select
+                aria-label={`切换「${activeBrowsingGroup.name}」组内工作区`}
+                value={browsingWorkspace}
+                onChange={(event) => { setBrowsingWorkspace(event.target.value); setTreeRefreshSignal((signal) => signal + 1); }}
+              >
+                {activeBrowsingGroup.workspaces.map((memberPath) => (
+                  <option key={memberPath} value={memberPath}>
+                    {workspaceDisplayLabel(memberPath, workspacePaths)}
+                  </option>
+                ))}
+                {activeBrowsingGroup.homeWorkspace ? (
+                  <option value={activeBrowsingGroup.homeWorkspace}>
+                    分组主目录（{activeBrowsingGroup.name}）
+                  </option>
+                ) : null}
+              </select>
+            </div>
+          ) : null}
           {browsingWorkspace
             ? <WorkspaceTree key={browsingWorkspace} workspace={browsingWorkspace} onOpenFile={(relativePath) => openFilePreview(relativePath, browsingWorkspace)} onAddToChat={(relativePath) => void addFileToChat(relativePath, browsingWorkspace)} onPublish={(relativePath, name, kind) => openGalleryDraft({ path: relativePath, title: name, kind: kind === "directory" ? "server" : "file" })} onError={(message) => setMessageActionError(message)} refreshSignal={treeRefreshSignal} />
             : <div className="session-list-empty">请从话题列表选择工作区</div>}
@@ -4221,6 +4489,7 @@ export function App(): ReactNode {
                 <button type="button" className={sessionView === "active" ? "active" : ""} aria-pressed={sessionView === "active"} onClick={() => { setSessionView("active"); setSidebarQuery(""); setSelectedSessionPaths({}); }}>全部</button>
                 <button type="button" className={sessionView === "archived" ? "active" : ""} aria-pressed={sessionView === "archived"} title={`已归档 ${archivedCount} 个会话`} onClick={() => { setSessionView("archived"); setSidebarQuery(""); setSelectedSessionPaths({}); }}>已归档{archivedCount > 0 ? <em>{archivedCount}</em> : null}</button>
               </div>
+              {sessionView === "active" ? <button type="button" className="session-view-action" title="新建工作区分组（聚合多个微服务工程共享记忆、资源与读写边界）" aria-label="新建工作区分组" onClick={() => setGroupModalState({})}><FolderPlus size={13} /></button> : null}
               <button type="button" className="session-view-action" title="多选：批量归档 / 恢复 / 删除" aria-label="多选" onClick={() => setSessionMultiSelect(true)}><ListChecks size={13} /></button>
               {sessionView === "archived" && archivedCount > 0
                 ? <button type="button" className="session-view-action danger" title="清空归档（删除全部已归档会话）" aria-label="清空归档" onClick={() => setDeleteSession({ paths: visibleSessions.map((item) => item.path), title: `全部 ${archivedCount} 个已归档会话`, mode: "bulk" })}><Trash2 size={13} /></button>
@@ -4260,7 +4529,7 @@ export function App(): ReactNode {
                     const rowActive = item.id === activeSessionId || inPane;
                     const rowSelected = sessionMultiSelect && Boolean(selectedSessionPaths[item.path]);
                     const agentName = agentNames[item.agentId] ?? "已归档助手";
-                    const where = workspaceDisplayLabel(item.workspace, workspacePaths);
+                    const where = labelForSessionWorkspace(item.workspace);
                     return <button
                       className={`${rowActive ? "active" : ""}${rowSelected ? " selected" : ""}`}
                       type="button"
@@ -4304,7 +4573,7 @@ export function App(): ReactNode {
                   {listedRecentCompletedSessions.map((item) => {
                     const rowSelected = sessionMultiSelect && Boolean(selectedSessionPaths[item.path]);
                     const agentName = agentNames[item.agentId] ?? "已归档助手";
-                    const where = workspaceDisplayLabel(item.workspace, workspacePaths);
+                    const where = labelForSessionWorkspace(item.workspace);
                     // 结局影响状态点颜色（成功绿 / 失败红 / 中止灰）；记录缺失时按成功渲染。
                     const outcome = item.completedOutcome ?? "completed";
                     const outcomeLabel = sessionRunStatusLabels[outcome];
@@ -4338,106 +4607,112 @@ export function App(): ReactNode {
                 </div>
               </section>
             ) : null}
-            {sessionGroups.length === 0
+            {sidebarWorkspaceLayout.groupedSections.length === 0 && sidebarWorkspaceLayout.ungroupedWorkspaces.length === 0
               ? (sessionSearch.loading || sessionSearch.hits.length > 0 ? null : <div className="session-list-empty">{sessionView === "archived" ? "暂无归档话题" : "暂无匹配话题"}</div>)
-              : sessionGroups.map((group) => {
-              const collapsed = expandedWorkspaceGroups[group.key] !== true;
-              const workspaceName = workspaceDisplayLabel(group.workspace, workspacePaths);
-              const groupMissing = group.missing === true || group.sessions.some((item) => item.workspaceMissing === true);
-              const allGroupSessions = sessionsByWorkspaceKey.get(group.key) ?? [];
-              const groupActive = activeWorkspace !== undefined && workspaceKey(group.workspace) === workspaceKey(activeWorkspace);
-              return (
-                <section className="session-workspace-group" key={group.key}>
-                  <div className="session-workspace-heading" data-row-kind="workspace" data-row-active={groupActive || undefined} data-row-expanded={!collapsed || undefined} title={group.workspace} onContextMenu={(event) => { event.preventDefault(); setContextMenu({ x: event.clientX, y: event.clientY, items: [
-                    { label: "打开文件目录", onClick: () => { setBrowsingWorkspace(group.workspace); setTreeRefreshSignal(0); setSidebarView("files"); } },
-                    { label: "从列表移除", onClick: () => { void window.piDesktop.send({ type: "workspace.forget", path: group.workspace }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "移除工作区失败")); } },
-                    ...(allGroupSessions.length > 0 ? [{ label: "删除此工作区全部会话…", danger: true, onClick: () => setDeleteWorkspace({ workspace: group.workspace, name: workspaceName, paths: allGroupSessions.map((item) => item.path), runningCount: allGroupSessions.filter((item) => item.runStatus === "running").length }) }] : [])
-                  ] }); }}>
-                    <button
-                      className="session-workspace-toggle"
-                      type="button"
-                      title={group.workspace}
-                      aria-expanded={!collapsed}
-                      onClick={() => {
-                        if (collapsed) setMountedWorkspaceGroups((current) => current[group.key] ? current : { ...current, [group.key]: true });
-                        setExpandedWorkspaceGroups((current) => ({ ...current, [group.key]: collapsed }));
-                      }}
-                    >
-                      <Folder size={15} />
-                      <span><strong>{workspaceName}</strong></span>
-                      {groupMissing ? <span className="session-workspace-missing" title={`目录不存在：${group.workspace}`}>目录不存在</span> : null}
-                      {hasRunningSession(group.sessions) ? <i className="session-status-dot running session-workspace-running" title="本工作区有话题正在运行" aria-label="本工作区有话题正在运行" /> : null}
-                      <em>{group.sessions.length}</em>
-                      <ChevronDown size={14} className={collapsed ? "collapsed" : ""} />
-                    </button>
-                    <button
-                      className="session-workspace-files-button"
-                      type="button"
-                      title={`查看 ${workspaceName} 文件`}
-                      aria-label={`查看 ${workspaceName} 文件`}
-                      onClick={() => { setBrowsingWorkspace(group.workspace); setTreeRefreshSignal(0); setSidebarView("files"); }}
-                    >
-                      <FolderTree size={14} />
-                    </button>
-                    {sessionView === "active" ? <button
-                      className="session-workspace-new-button"
-                      type="button"
-                      title={groupMissing ? `目录不存在，无法在 ${workspaceName} 中新建话题` : `在 ${workspaceName} 中新建话题`}
-                      aria-label={groupMissing ? `目录不存在，无法在 ${workspaceName} 中新建话题` : `在 ${workspaceName} 中新建话题`}
-                      disabled={groupMissing}
-                      onClick={() => void createNewSession(group.workspace)}
-                    >
-                      <SquarePen size={14} />
-                    </button> : null}
-                  </div>
-                  {/* 从未展开的分组不挂载子项（几百条会话不必进 DOM）；展开过的
-                      分组保留挂载，collapsed 只切 class，展开/折叠由 styles.css 的
-                      grid-template-rows 过渡驱动（内层 wrapper 负责剪裁）。 */}
-                  <div className={`session-workspace-items${collapsed ? " collapsed" : ""}`}>
-                    <div className="session-workspace-items-inner">
-                    {group.sessions.length === 0
-                      ? <div className="session-workspace-empty">{groupMissing ? "工作区目录不存在" : sessionView === "archived" ? "本工作区暂无归档话题" : "暂无话题，点击右上角新建"}</div>
-                      : !mountedWorkspaceGroups[group.key] && collapsed
-                        ? null
-                        : orderWorkspaceSessionsTree(group.sessions).map(({ session: item, depth }) => {
-                        const inPane = splitTree ? leafIds(splitTree).includes(item.id) : false;
-                        const rowActive = item.id === activeSessionId || inPane;
-                        const rowSelected = sessionMultiSelect && Boolean(selectedSessionPaths[item.path]);
-                        const agentName = agentNames[item.agentId] ?? "已归档助手";
-                        const forkTitle = item.fork
-                          ? `（分支自「${item.fork.parentTitle || "母会话"}」${item.fork.fromTurnIndex ? ` · 第 ${item.fork.fromTurnIndex} 轮` : ""}）`
-                          : "";
-                        const rowClass = `${rowActive ? "active" : ""}${rowSelected ? " selected" : ""}${depth > 0 ? " session-item-branch" : ""}${depth >= 2 ? " session-item-branch-deep" : ""}`.trim();
-                        return <button
-                          className={rowClass}
+              : <>
+                {sidebarWorkspaceLayout.groupedSections.map((section) => {
+                  const { group } = section;
+                  const collapsed = collapsedGroupSections[group.id] === true;
+                  const isHomeActive = Boolean(
+                    activeWorkspace && group.homeWorkspace && normalizeWorkspaceGroupPathKey(activeWorkspace) === normalizeWorkspaceGroupPathKey(group.homeWorkspace)
+                  );
+                  return (
+                    <section className="workspace-group-section" key={group.id}>
+                      <div
+                        className={`workspace-group-section-head${isHomeActive ? " active" : ""}`}
+                        title={group.note ? `${group.name}：${group.note}` : `${group.name}（${group.workspaces.length} 个工作区）`}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          setContextMenu({
+                            x: event.clientX,
+                            y: event.clientY,
+                            items: [
+                              { label: `新建「${group.name}」分组级会话`, onClick: () => void openGroupNewSession(group.id) },
+                              {
+                                label: "查看组内文件",
+                                onClick: () => {
+                                  const firstTarget = group.workspaces[0] ?? group.homeWorkspace;
+                                  if (!firstTarget) return;
+                                  setBrowsingGroupId(group.id);
+                                  setBrowsingWorkspace(firstTarget);
+                                  setTreeRefreshSignal(0);
+                                  setSidebarView("files");
+                                }
+                              },
+                              { label: "编辑分组与成员…", onClick: () => setGroupModalState({ group }) },
+                              {
+                                label: "解散分组…",
+                                danger: true,
+                                onClick: () => setGroupModalState({ group })
+                              }
+                            ]
+                          });
+                        }}
+                      >
+                        <button
                           type="button"
-                          key={item.path}
-                          title={sessionMultiSelect ? (rowSelected ? `取消选择：${item.title}` : `选择：${item.title}`) : `${item.title} · ${agentName}${forkTitle}`}
-                          data-row-kind="session"
-                          data-row-active={rowActive || undefined}
+                          className="workspace-group-section-toggle"
+                          aria-expanded={!collapsed}
+                          onClick={() => setCollapsedGroupSections((current) => ({ ...current, [group.id]: !collapsed }))}
+                        >
+                          <Layers size={14} className="workspace-group-section-icon" />
+                          <span className="workspace-group-section-name"><strong>{group.name}</strong></span>
+                          {section.hasRunning ? <i className="session-status-dot running session-workspace-running" title="本分组有话题正在运行" aria-label="本分组有话题正在运行" /> : null}
+                          <em title={`${group.workspaces.length} 个成员工作区，${section.totalSessions} 个话题`}>{group.workspaces.length}仓</em>
+                          <ChevronDown size={13} className={collapsed ? "collapsed" : ""} />
+                        </button>
+                        <button
+                          type="button"
+                          className="session-workspace-files-button"
+                          title={`查看「${group.name}」组内文件`}
+                          aria-label={`查看「${group.name}」组内文件`}
+                          disabled={group.workspaces.length === 0 && !group.homeWorkspace}
                           onClick={() => {
-                            // 多选模式下行点击 = 切换选中（不打开会话）。
-                            if (sessionMultiSelect) { setSelectedSessionPaths((current) => toggleSessionSelection(current, item.path)); return; }
-                            void openSession(item.path, item.workspace, item.id, item.agentId);
-                          }}
-                          onContextMenu={(event) => {
-                            event.preventDefault();
-                            setContextMenu({ x: event.clientX, y: event.clientY, items: sessionContextItems(item) });
+                            const firstTarget = group.workspaces[0] ?? group.homeWorkspace;
+                            if (!firstTarget) return;
+                            setBrowsingGroupId(group.id);
+                            setBrowsingWorkspace(firstTarget);
+                            setTreeRefreshSignal(0);
+                            setSidebarView("files");
                           }}
                         >
-                          {openingSession && sameSessionPath(openingSession.path, item.path) ? <LoaderCircle size={14} className="spinning" /> : sessionMultiSelect ? (rowSelected ? <CheckCircle2 size={14} /> : <Circle size={14} />) : item.fork ? <GitBranch size={14} className="session-branch-icon" /> : <MessageCircle size={14} />}
-                          <span>
-                            <span className="session-item-heading"><strong>{item.title}</strong><span className="session-agent-badge" title={`助手：${agentName}`}>{agentName}</span></span>
-                            <small title={formatFullDateTime(item.modifiedAt) || undefined}>{formatSessionListTime(item.modifiedAt)}</small>
-                          </span>
-                          {(() => { const automationOrigin = isAutomationSessionSummary(item); if (!(item.runStatus || item.pinned || item.archived || automationSessionIds.has(item.id) || automationOrigin)) return null; return <div className="session-item-meta">{item.runStatus && <i className={`session-status-dot ${item.runStatus}`} title={sessionRunStatusLabels[item.runStatus]} aria-label={sessionRunStatusLabels[item.runStatus]!} />}{automationOrigin && <span className="session-automation-origin" title="自动化运行会话" aria-label="自动化运行会话"><Zap size={11} /></span>}{automationSessionIds.has(item.id) && <span className="session-automation-indicator" title="有定时任务" aria-label="有定时任务"><Clock size={11} /></span>}{item.pinned && <Pin size={11} className="session-pin-indicator" />}{item.archived && <Archive size={11} className="session-archive-indicator" />}</div>; })()}
-                        </button>;
-                      })}
-                    </div>
-                  </div>
-                </section>
-              );
-            })}
+                          <FolderTree size={13} />
+                        </button>
+                        {sessionView === "active" ? (
+                          <button
+                            type="button"
+                            className="session-workspace-new-button"
+                            title={`在「${group.name}」新建分组级会话（读写覆盖全组 ${group.workspaces.length} 个工作区）`}
+                            aria-label={`在「${group.name}」新建分组级会话`}
+                            onClick={() => void openGroupNewSession(group.id)}
+                          >
+                            <SquarePen size={13} />
+                          </button>
+                        ) : null}
+                      </div>
+                      {!collapsed ? (
+                        <div className="workspace-group-section-body">
+                          {section.groupHomeSessions.length > 0 ? (
+                            <div className="workspace-group-home-sessions">
+                              <div className="workspace-group-home-label">
+                                <Layers size={11} aria-hidden="true" />
+                                <span>分组会话</span>
+                                <em>{section.groupHomeSessions.length}</em>
+                              </div>
+                              {orderWorkspaceSessionsTree(section.groupHomeSessions).map(({ session: item, depth }) => renderSessionRow(item, depth))}
+                            </div>
+                          ) : null}
+                          {section.memberWorkspaces.map((memberGroup) => renderWorkspaceGroupRow(memberGroup, group))}
+                          {section.memberWorkspaces.length === 0 && section.groupHomeSessions.length === 0 ? (
+                            <div className="session-workspace-empty">暂无成员工作区，右键分组头添加或新建分组会话</div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </section>
+                  );
+                })}
+                {sidebarWorkspaceLayout.ungroupedWorkspaces.map((group) => renderWorkspaceGroupRow(group))}
+              </>}
           </nav>}
         </>
       )}
@@ -5062,8 +5337,11 @@ export function App(): ReactNode {
                   activeWorkspace={activeWorkspace}
                   subtitle={activeAgentName}
                   recentWorkspaces={recentWorkspaces}
+                  workspaceGroups={workspaceGroups}
                   sessions={sessionSummaries}
                   onOpen={(path) => void window.piDesktop.send({ type: "workspace.open", path }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "打开工作区失败"))}
+                  onOpenGroupSession={(groupId) => void openGroupNewSession(groupId)}
+                  onManageGroups={() => setGroupModalState({})}
                   onChoose={() => void openWorkspace()}
                   onMenuOpenChange={setWorkspaceMenuOpen}
                 />
@@ -5690,7 +5968,7 @@ export function App(): ReactNode {
         <ExitWrap exiting={rollbackPresence.exiting}>
         <div className="modal-backdrop permission-backdrop in-chat" onClick={() => setRollbackTarget(null)}>
           <div className="permission-dialog" role="alertdialog" aria-modal="true" aria-label="回滚文件" onClick={(event) => event.stopPropagation()}>
-            <header><div className="risk-icon write"><History size={20} /></div><div><h2>回滚文件「{rollbackTarget.file.relativePath.split("/").at(-1)}」？</h2><p>{rollbackTarget.file.relativePath}</p><p>该文件将恢复到本次改动前的状态；若它是本次新建的文件则会被删除，当前内容会被覆盖。</p></div></header>
+            <header><div className="risk-icon write"><History size={20} /></div><div><h2>回滚文件「{rollbackTarget.file.relativePath.split("/").at(-1)}」？</h2><p>{rollbackTarget.file.workspace ? `${rollbackTarget.file.workspace.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1)}/${rollbackTarget.file.relativePath}` : rollbackTarget.file.relativePath}</p><p>该文件将恢复到本次改动前的状态；若它是本次新建的文件则会被删除，当前内容会被覆盖。</p></div></header>
             <footer>
               <button className="secondary-button" type="button" onClick={() => setRollbackTarget(null)}>取消</button>
               <button
@@ -5700,7 +5978,11 @@ export function App(): ReactNode {
                   void window.piDesktop.send({
                     type: "checkpoint.rollback",
                     sessionId: rollbackTarget.sessionId,
-                    targets: [{ relativePath: rollbackTarget.file.relativePath, toolCallIds: rollbackTarget.file.toolCallIds }]
+                    targets: [{
+                      relativePath: rollbackTarget.file.relativePath,
+                      ...(rollbackTarget.file.workspace ? { workspace: rollbackTarget.file.workspace } : {}),
+                      toolCallIds: rollbackTarget.file.toolCallIds
+                    }]
                   });
                   setRollbackTarget(null);
                 }}
@@ -5710,6 +5992,16 @@ export function App(): ReactNode {
         </div>
         </ExitWrap>
       ); })()}
+      {groupModalState ? (
+        <WorkspaceGroupModal
+          group={groupModalState.group}
+          initialWorkspaces={groupModalState.initialWorkspaces}
+          allGroups={workspaceGroups}
+          knownWorkspaces={workspacePaths}
+          agents={settings.agents}
+          onClose={() => setGroupModalState(null)}
+        />
+      ) : null}
       {checkpointToast && (
         <div className="error-toast checkpoint-toast" data-surface="toast"><History size={18} /><span>{checkpointToast}</span><button className="icon-button" type="button" title="关闭提示" aria-label="关闭提示" onClick={() => setCheckpointToast(undefined)}><X size={16} /></button></div>
       )}

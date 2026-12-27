@@ -198,4 +198,28 @@ describe("desktop tool permissions", () => {
     broker.resolve(emitted.at(-1)!, "deny");
     expect(await userPending).toEqual({ block: true, reason: "用户已在 CA 中拒绝此操作" });
   });
+
+  it("treats all member workspaces in the same group as inside the workspace boundary across all access modes", () => {
+    const orderSvc = "D:\\sys-a\\order-svc";
+    const paySvc = "D:\\sys-a\\pay-svc";
+    const groupHome = "C:\\agent\\pidesktop-groups\\grp_a\\workspace";
+    const outsideOtherSystem = "D:\\sys-b\\billing-svc\\src\\index.ts";
+    const boundary = [orderSvc, paySvc, groupHome];
+
+    // 同组兄弟仓：读免风险、写归入 write（非 outside-workspace），分组级会话同理
+    expect(pathLeavesWorkspace(orderSvc, `${paySvc}\\src\\dto.ts`, boundary)).toBe(false);
+    expect(toolRisk(orderSvc, "read", { path: `${paySvc}\\src\\dto.ts` }, boundary)).toBeUndefined();
+    expect(toolRisk(orderSvc, "write", { path: `${paySvc}\\src\\dto.ts` }, boundary)).toBe("write");
+    expect(toolRisk(groupHome, "edit", { path: `${orderSvc}\\src\\app.ts` }, boundary)).toBe("write");
+    expect(permissionAction("workspace", "write", toolRisk(orderSvc, "write", { path: `${paySvc}\\src\\dto.ts` }, boundary))).toBe("allow");
+    expect(permissionAction("read-only", "write", toolRisk(groupHome, "write", { path: `${orderSvc}\\src\\app.ts` }, boundary))).toBe("deny");
+    expect(permissionAction("read-only", "read", toolRisk(groupHome, "read", { path: `${paySvc}\\src\\dto.ts` }, boundary))).toBe("allow");
+    expect(permissionAction("ask", "write", toolRisk(groupHome, "write", { path: `${orderSvc}\\src\\app.ts` }, boundary))).toBe("ask");
+
+    // 组外其它系统目录依然触发 outside-workspace
+    expect(pathLeavesWorkspace(orderSvc, outsideOtherSystem, boundary)).toBe(true);
+    expect(toolRisk(orderSvc, "read", { path: outsideOtherSystem }, boundary)).toBe("outside-workspace");
+    expect(toolRisk(groupHome, "write", { path: outsideOtherSystem }, boundary)).toBe("outside-workspace");
+    expect(permissionAction("workspace", "read", toolRisk(groupHome, "read", { path: outsideOtherSystem }, boundary))).toBe("ask");
+  });
 });

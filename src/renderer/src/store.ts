@@ -218,7 +218,7 @@ export interface HookNotice {
 /** 面板“测试”按钮最近一次钩子试跑的结果（hooks.run → hook-run 推送）。 */
 export interface HookRunResult {
   name: string;
-  scope: "project" | "global";
+  scope: "project" | "group" | "global";
   event: HookEventName;
   ok: boolean;
   blocked?: boolean;
@@ -347,6 +347,34 @@ export function mergeRecentWorkspacesPreservingIdentity(previous: RuntimeSnapsho
   const equal = previous.every((item, index) => {
     const other = incoming[index];
     return other !== undefined && item.path === other.path && item.openedAt === other.openedAt && item.missing === other.missing;
+  });
+  return equal ? previous : incoming;
+}
+
+/** workspaceGroups 的身份保留：跨帧内容未变时复用原数组引用，避免侧栏整树重渲染。 */
+export function mergeWorkspaceGroupsPreservingIdentity(
+  previous: RuntimeSnapshot["workspaceGroups"],
+  incoming: RuntimeSnapshot["workspaceGroups"]
+): RuntimeSnapshot["workspaceGroups"] {
+  if (previous === incoming) return previous;
+  const prev = previous ?? [];
+  const next = incoming ?? [];
+  if (prev.length !== next.length) return incoming;
+  const equal = prev.every((item, index) => {
+    const other = next[index];
+    return other !== undefined
+      && item.id === other.id
+      && item.name === other.name
+      && item.note === other.note
+      && item.defaultAgentId === other.defaultAgentId
+      && item.accessMode === other.accessMode
+      && item.worktreeIsolation === other.worktreeIsolation
+      && item.homeWorkspace === other.homeWorkspace
+      && item.updatedAt === other.updatedAt
+      && item.aliases.length === other.aliases.length
+      && item.aliases.every((alias, i) => alias === other.aliases[i])
+      && item.workspaces.length === other.workspaces.length
+      && item.workspaces.every((ws, i) => ws === other.workspaces[i]);
   });
   return equal ? previous : incoming;
 }
@@ -1174,6 +1202,7 @@ const emptySnapshot: RuntimeSnapshot = {
   backgroundProcesses: [],
   sessions: [],
   recentWorkspaces: [],
+  workspaceGroups: [],
   queuedMessages: []
 };
 const emptySettings: DesktopSettings = { version: 2, thinkingLevel: "medium", accessMode: "ask", providers: [], agents: [], currentAgentId: "default", lastWorkspace: "", defaultWorkspace: "", appearance: { theme: "system", themePreset: "default", customCss: "", customThemes: [], showThinking: true, showGalleryWall: true } };
@@ -1521,7 +1550,15 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         // 比较的身份保留合并，否则“无变化早退”永远不命中、订阅方每帧重渲染。
         const mergedSessions = mergeSessionsPreservingIdentity(previous.sessions, incoming.sessions);
         const mergedRecentWorkspaces = mergeRecentWorkspacesPreservingIdentity(previous.recentWorkspaces, incoming.recentWorkspaces);
-        const next: RuntimeSnapshot = { ...incoming, messages: mergedMessages, executions: mergedExecutions, sessions: mergedSessions, recentWorkspaces: mergedRecentWorkspaces };
+        const mergedWorkspaceGroups = mergeWorkspaceGroupsPreservingIdentity(previous.workspaceGroups, incoming.workspaceGroups);
+        const next: RuntimeSnapshot = {
+          ...incoming,
+          messages: mergedMessages,
+          executions: mergedExecutions,
+          sessions: mergedSessions,
+          recentWorkspaces: mergedRecentWorkspaces,
+          workspaceGroups: mergedWorkspaceGroups
+        };
         // 全量帧永远是当前 active 会话的权威：基线直接换成这一份（无论内容是否变化）；
         // 它也满足任何在途的定向恢复请求（世界已经被重建过了）。
         rememberActiveBaseline(next);
@@ -1534,6 +1571,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         if (!changed && previous.busy === incoming.busy && previous.status === incoming.status &&
             previous.turnTiming === incoming.turnTiming && previous.executions === mergedExecutions &&
             previous.sessions === mergedSessions && previous.recentWorkspaces === mergedRecentWorkspaces &&
+            previous.workspaceGroups === mergedWorkspaceGroups &&
             previous.model === incoming.model && previous.gitBranch === incoming.gitBranch &&
             previous.workspace === incoming.workspace && previous.readOnlyReason === incoming.readOnlyReason &&
             previous.agentId === incoming.agentId && previous.agentName === incoming.agentName &&
@@ -1647,12 +1685,14 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         // 身份保留合并：否则每次恢复都白刷一遍侧栏与「最近工作区」。
         const mergedSessions = mergeSessionsPreservingIdentity(previous.sessions, incoming.sessions);
         const mergedRecentWorkspaces = mergeRecentWorkspacesPreservingIdentity(previous.recentWorkspaces, incoming.recentWorkspaces);
+        const mergedWorkspaceGroups = mergeWorkspaceGroupsPreservingIdentity(previous.workspaceGroups, incoming.workspaceGroups);
         const snapshot: RuntimeSnapshot = {
           ...incoming,
           messages: mergedMessages,
           executions: mergedExecutions,
           sessions: mergedSessions,
-          recentWorkspaces: mergedRecentWorkspaces
+          recentWorkspaces: mergedRecentWorkspaces,
+          workspaceGroups: mergedWorkspaceGroups
         };
         rememberActiveBaseline(snapshot);
         const parkedPanels = previous.sessionId && previous.sessionId !== snapshot.sessionId
@@ -1939,7 +1979,8 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
           const rollbacks = { ...state.rollbacks };
           for (const result of message.results) {
             if (result.action === "skipped") continue;
-            const pathKey = result.relativePath.toLowerCase();
+            const wsPrefix = result.workspace ? `${result.workspace.trim().replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase()}::` : "";
+            const pathKey = `${wsPrefix}${result.relativePath.toLowerCase()}`;
             for (const toolCallId of result.toolCallIds ?? []) {
               // 同时带路径键：同一调用（如 delegate_agent / bash / 团队回合）改动多个文件时，
               // 回滚单个文件不会把同一次调用下的其他文件误标为「已回滚」。

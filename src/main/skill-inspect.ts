@@ -254,20 +254,25 @@ export function forkSkillToGlobal(
 }
 
 /**
- * 删除用户自建的全局（`用户资源`）或项目（`当前项目`）Skill 目录。
+ * 删除用户自建的全局（`用户资源`）、分组（`当前分组`）或项目（`当前项目`）Skill 目录。
  * 严格拒绝内置资产与共享目录 `~/.agents/skills/`，并校验目录真实位于允许根的直接子级。
  */
 export function deleteLocalSkill(
   skill: { slug?: string; filePath?: string; scope: string; source: string },
-  allowedRoots: { globalDir: string; projectDir?: string }
-): { slug: string; deletedDir: string; scope: "global" | "project" } {
+  allowedRoots: { globalDir: string; groupDir?: string; projectDir?: string }
+): { slug: string; deletedDir: string; scope: "global" | "group" | "project" } {
   if (!skill.filePath) throw new Error("该 Skill 没有磁盘路径，无法删除");
   const isProject = skill.scope === "project";
+  const isGroup = skill.scope === "group";
   const isUserGlobal = skill.scope === "global" && skill.source === "用户资源";
-  if (!isProject && !isUserGlobal) {
+  if (!isProject && !isGroup && !isUserGlobal) {
     throw new Error(skill.scope === "bundled" ? "内置 Skill 随应用分发，不可删除（可停用开关或复制到全局覆盖）" : "共享目录（~/.agents/skills）中的 Skill 不在此处删除，请前往原目录管理");
   }
-  const allowedRoot = isProject ? allowedRoots.projectDir : allowedRoots.globalDir;
+  const allowedRoot = isProject
+    ? allowedRoots.projectDir
+    : isGroup
+      ? allowedRoots.groupDir
+      : allowedRoots.globalDir;
   if (!allowedRoot) throw new Error("缺少对应的 Skill 根目录，无法删除");
 
   const skillDir = dirname(skill.filePath);
@@ -285,5 +290,5 @@ export function deleteLocalSkill(
   }
   const slug = skill.slug?.trim() || basename(skillDir);
   rmSync(skillDir, { recursive: true, force: true });
-  return { slug, deletedDir: skillDir, scope: isProject ? "project" : "global" };
+  return { slug, deletedDir: skillDir, scope: isProject ? "project" : isGroup ? "group" : "global" };
 }
