@@ -23,11 +23,14 @@
 
 /// <reference lib="dom" />
 import { ipcRenderer } from "electron";
+import type { BrowserAiCursorEvent } from "../shared/protocol.js";
+import { createBrowserAiCursor } from "./browser-ai-cursor.js";
 import { installBrowserSelectionUI, resolveBrowserSelectionReply, setBrowserSelectionAutomation, setBrowserSelectionPickMode } from "./browser-selection-ui.js";
 
 const PICK_MODE_CHANNEL = "browser-preview:pick-mode";
 const PICK_RESULT_CHANNEL = "browser-preview:pick-result";
 const SELECTION_RESULT_CHANNEL = "browser-preview:selection-result";
+const AI_CURSOR_CHANNEL = "browser-preview:ai-cursor";
 const MAX_TEXT_CHARS = 4000;
 const MAX_PATH_CHARS = 600;
 const OUTLINE = "2px solid #f59e0b";
@@ -393,6 +396,12 @@ ipcRenderer.on(PICK_MODE_CHANNEL, (_event, enabled: unknown) => {
 
 ipcRenderer.on("browser-preview:selection-automation", (_event, enabled: unknown) => setBrowserSelectionAutomation(enabled === true));
 ipcRenderer.on("browser-preview:selection-reply", (_event, reply: unknown) => resolveBrowserSelectionReply(reply));
+const aiCursor = createBrowserAiCursor(document);
+ipcRenderer.on(AI_CURSOR_CHANNEL, (_event, payload: unknown) => {
+  if (payload && typeof payload === "object" && "kind" in payload) {
+    aiCursor.handle(payload as BrowserAiCursorEvent);
+  }
+});
 
 // Install immediately at preload time — the document object already exists,
 // the observer picks up everything inserted afterwards.

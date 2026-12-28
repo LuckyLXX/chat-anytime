@@ -1096,4 +1096,88 @@ describe("anti-scroll snapshot metrics, horizontal scroll, sticky-header nudge, 
       expect(res.data.height).toBe(960);
     }
   });
+
+  it("skips data-pi-ai-cursor overlay in snapshot/pageText, emits move→click cursor events, and hides cursor before screenshot", async () => {
+    // 1. 快照与正文采集完全跳过 AI 光标宿主节点
+    const { result } = evalInDom<{ pageText: string; items: Array<{ id: string | null }> }>(
+      `<div data-pi-ai-cursor="1"><button id="ghost">AI 点击中</button></div><button id="real-btn">提交</button>`,
+      buildSnapshotScript(50, 1000)
+    );
+    expect(result.items.some((i) => i.id === "real-btn")).toBe(true);
+    expect(result.items.some((i) => i.id === "ghost")).toBe(false);
+    expect(result.pageText).not.toContain("AI 点击中");
+
+    // 2. click 依次派发 move → click，screenshot 在光标活跃时同步隐身防污染
+    const cursorEvents: unknown[] = [];
+    const evalExprs: string[] = [];
+    let cursorActive = false;
+    const fakeContents = {
+      isDestroyed: () => false,
+      getURL: () => "https://example.com/",
+      getTitle: () => "Test",
+      debugger: {
+        isAttached: () => true,
+        attach: () => undefined,
+        on: () => undefined,
+        sendCommand: async (method: string, params?: Record<string, unknown>) => {
+          if (method === "Runtime.evaluate") {
+            const expr = String(params?.expression ?? "");
+            evalExprs.push(expr);
+            if (expr.includes("querySelectorAll('[data-pi-ai-cursor]')")) return { result: { value: true } };
+            return {
+              result: {
+                value: {
+                  ok: true,
+                  x: 200,
+                  y: 120,
+                  rect: { x: 140, y: 104, width: 120, height: 32 },
+                  signature: "button||||||提交|||||",
+                  description: '<button> "提交"',
+                  noDownloadControl: true
+                }
+              }
+            };
+          }
+          if (method === "Page.captureScreenshot") {
+            return { data: Buffer.from("fake-png").toString("base64") };
+          }
+          return {};
+        }
+      }
+    };
+    const preview = {
+      tabIds: () => ["default"],
+      foregroundTab: () => "default",
+      ensureTab: () => undefined,
+      ensurePageReady: async () => undefined,
+      webContentsFor: () => fakeContents as unknown as WebContents,
+      snapshot: () => ({ attached: true, url: "https://example.com/", title: "Test", loading: false, canGoBack: false, canGoForward: false }),
+      isTabRendered: () => true,
+      isWindowRenderable: () => true,
+      emitAiCursor: (_tabId: string, ev: { kind: string }) => {
+        cursorEvents.push(ev);
+        if (ev.kind === "hide") { cursorActive = false; return false; }
+        cursorActive = true;
+        return false; // 返回 false 跳过测试内 120ms 滑行等待，保持单测毫秒级
+      },
+      hasActiveAiCursor: () => cursorActive,
+      setAutomating: () => undefined,
+      handle: async () => ({ attached: true, url: "https://example.com/", title: "Test", loading: false, canGoBack: false, canGoForward: false })
+    } as unknown as BrowserPreviewController;
+
+    const controller = new BrowserAutomationController(preview);
+    controllers.push(controller);
+
+    const clickRes = await controller.handle("s-cur", { op: "click", text: "提交" });
+    expect(clickRes.ok).toBe(true);
+    expect(cursorEvents).toMatchObject([
+      { kind: "move", x: 200, y: 120, rect: { x: 140, y: 104, width: 120, height: 32 }, label: "AI 点击「提交」" },
+      { kind: "click", x: 200, y: 120, rect: { x: 140, y: 104, width: 120, height: 32 }, label: "AI 点击「提交」" }
+    ]);
+
+    const shotRes = await controller.handle("s-cur", { op: "screenshot" });
+    expect(shotRes.ok).toBe(true);
+    expect(cursorEvents[cursorEvents.length - 1]).toEqual({ kind: "hide", immediate: true });
+    expect(evalExprs.some((e) => e.includes("[data-pi-ai-cursor]") && e.includes("visibility = 'hidden'"))).toBe(true);
+  });
 });

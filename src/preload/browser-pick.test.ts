@@ -1,4 +1,6 @@
+import { Window } from "happy-dom";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { AI_CURSOR_HOST_ATTR, computePillFlip, createBrowserAiCursor, normalizeCursorRect } from "./browser-ai-cursor.js";
 
 vi.mock("electron", () => ({
   ipcRenderer: { on: vi.fn(), send: vi.fn() }
@@ -88,5 +90,56 @@ describe("browser pick element path (CSS selector)", () => {
     const host = el("SECTION", { parentElement: el("BODY") });
     const inner = el("SPAN", { parentElement: null, getRootNode: () => ({ host }) });
     expect(mod.elementPath(inner as Element)).toBe("body > section > span");
+  });
+});
+
+describe("browser AI virtual cursor overlay", () => {
+  it("flips pill near right/bottom viewport edges and validates cursor rects", () => {
+    expect(computePillFlip(200, 200, 1280, 800)).toEqual({ flipLeft: false, flipTop: false });
+    expect(computePillFlip(1220, 770, 1280, 800)).toEqual({ flipLeft: true, flipTop: true });
+    expect(normalizeCursorRect({ x: 10.4, y: 20.6, width: 100.2, height: 32.8 })).toEqual({ x: 10, y: 21, width: 100, height: 33 });
+    expect(normalizeCursorRect({ x: 0, y: 0, width: 1, height: 1 })).toBeUndefined();
+    expect(normalizeCursorRect(undefined)).toBeUndefined();
+  });
+
+  it("lazily mounts a pointer-events-none closed Shadow DOM host, handles events, and hides immediately on demand", () => {
+    vi.useFakeTimers();
+    try {
+      const win = new Window({ url: "https://example.com/", width: 1280, height: 800 });
+      const doc = win.document as unknown as Document;
+      const cursor = createBrowserAiCursor(doc);
+
+      // 初始未触发事件时零 DOM 挂载
+      expect(win.document.querySelector(`[${AI_CURSOR_HOST_ATTR}]`)).toBeNull();
+      cursor.handle({ kind: "hide", immediate: true });
+      expect(win.document.querySelector(`[${AI_CURSOR_HOST_ATTR}]`)).toBeNull();
+
+      // move / click / type / scroll / press 后挂载隔离宿主
+      cursor.handle({ kind: "move", x: 320, y: 180, rect: { x: 260, y: 164, width: 120, height: 32 }, label: "AI 点击「保存」" });
+      const host = win.document.querySelector(`[${AI_CURSOR_HOST_ATTR}="1"]`) as HTMLElement | null;
+      expect(host).not.toBeNull();
+      expect(host?.getAttribute("aria-hidden")).toBe("true");
+      expect(host?.style.pointerEvents).toBe("none");
+      expect(host?.shadowRoot).toBeNull(); // closed Shadow DOM 对页面脚本不可见
+
+      cursor.handle({ kind: "click", x: 320, y: 180, rect: { x: 260, y: 164, width: 120, height: 32 }, label: "AI 点击「保存」" });
+      cursor.handle({ kind: "type", x: 400, y: 240, rect: { x: 300, y: 224, width: 200, height: 32 }, label: "AI 输入" });
+      cursor.handle({ kind: "scroll", direction: "down", label: "AI 向下滚动" });
+      cursor.handle({ kind: "press", key: "Enter" });
+
+      // 截图前立即隐身（0ms 同步隐藏）
+      cursor.handle({ kind: "hide", immediate: true });
+      expect(host?.style.display).toBe("none");
+
+      // 下一次动作自动恢复显示
+      cursor.handle({ kind: "click", x: 100, y: 100, label: "AI 点击" });
+      expect(host?.style.display).toBe("");
+
+      vi.advanceTimersByTime(2500);
+      cursor.dispose();
+      expect(win.document.querySelector(`[${AI_CURSOR_HOST_ATTR}]`)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

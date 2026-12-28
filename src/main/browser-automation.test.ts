@@ -1555,7 +1555,7 @@ describe("type/select capture the signature before mutating the value", () => {
     expect(signatureAt).toBeLessThan(assignAt);
     expect(signatureAt).toBeLessThan(multiAt);
     // 返回的对象里不能现场重算签名（那正是旧缺陷）。
-    expect(script).toContain("return { ok: true, signature, description };");
+    expect(script).toContain("return { ok: true, signature, description,");
   });
 });
 

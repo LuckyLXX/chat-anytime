@@ -715,4 +715,26 @@ describe("browser viewport & emulation controller", () => {
     expect(buildPopoutChromeHtml()).toContain("__updatePopout");
     expect(buildPopoutChromeHtml()).toContain("Content-Security-Policy");
   });
+
+  it("AI 虚拟光标仅向前台/弹窗可见视图派发，后台离屏零开销，接管时自动立即隐身", async () => {
+    const controller = makeController();
+
+    // 1. 后台离屏宿主：直接跳过，零 IPC 发送
+    controller.ensureTab("bg-cur", { background: true });
+    const bgWc = hoisted.views[0]!.webContents;
+    expect(controller.emitAiCursor("bg-cur", { kind: "click", x: 100, y: 100 })).toBe(false);
+    expect(controller.hasActiveAiCursor("bg-cur")).toBe(false);
+    expect(bgWc.send).not.toHaveBeenCalledWith("browser-preview:ai-cursor", expect.anything());
+
+    // 2. 弹出到独立可见 1280×800 窗口后恢复派发，进入 handoff 时自动立即隐身
+    expect(controller.openPopout("bg-cur", { reason: "manual" })).toBe(true);
+    expect(controller.emitAiCursor("bg-cur", { kind: "click", x: 240, y: 180, label: "AI 点击" })).toBe(true);
+    expect(controller.hasActiveAiCursor("bg-cur")).toBe(true);
+    expect(bgWc.send).toHaveBeenCalledWith("browser-preview:ai-cursor", { kind: "click", x: 240, y: 180, label: "AI 点击" });
+
+    controller.setHandoff("bg-cur", { mode: "delegated", reason: "请扫码", startedAt: Date.now() });
+    expect(controller.hasActiveAiCursor("bg-cur")).toBe(false);
+    expect(bgWc.send).toHaveBeenCalledWith("browser-preview:ai-cursor", { kind: "hide", immediate: true });
+    controller.dispose();
+  });
 });

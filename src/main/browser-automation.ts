@@ -29,6 +29,7 @@ import { stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { nativeImage, type WebContents } from "electron";
 import type {
+  BrowserAiCursorRect,
   BrowserAutomationData,
   BrowserAutomationDialogNote,
   BrowserAutomationIssue,
@@ -139,6 +140,7 @@ interface LocatedElement {
   text?: string;
   x?: number;
   y?: number;
+  rect?: BrowserAiCursorRect;
   signature?: string;
   description?: string;
   cleared?: boolean;
@@ -219,6 +221,8 @@ const COLLECT_CORE = `(() => {
      // 不剪 aria-hidden="true"：Angular CDK/Material（Gemini 等）与 React 弹层会在整个应用根节点挂
      // aria-hidden="true"（仅影响读屏器，视觉上完全可见可点击）；视觉隐藏由 hidden 与样式规则判定。
      if (el.hidden === true) return true;
+     // 跳过内置 AI 虚拟光标宿主，确保光标层永不混入快照元素表。
+     if (typeof el.hasAttribute === 'function' && el.hasAttribute('data-pi-ai-cursor')) return true;
      const style = getComputedStyle(el);
      return style.display === 'none' || style.visibility === 'hidden' || (style.opacity !== '' && Number(style.opacity) === 0);
    }
@@ -679,6 +683,7 @@ const PAGE_TEXT_FN = `function collectPageText(max, rootNode) {
        }
        if (node.nodeType !== 1) return;
        if (SKIP.has(node.tagName)) return;
+       if (typeof node.hasAttribute === 'function' && node.hasAttribute('data-pi-ai-cursor')) return;
        if (node.hidden === true || (!ignoreAriaHidden && node.getAttribute('aria-hidden') === 'true')) return;
        const style = getComputedStyle(node);
        if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity !== '' && Number(style.opacity) === 0)) return;
@@ -1020,6 +1025,7 @@ export interface JevActTarget {
   error?: string;
   x?: number;
   y?: number;
+  rect?: BrowserAiCursorRect;
   signature?: string;
   description?: string;
   isContentEditable?: boolean;
@@ -1059,6 +1065,7 @@ export function buildJevLocateScript(nodeId: number): string {
      ok: true,
      x: Math.round(hit.x),
      y: Math.round(hit.y),
+     rect: { x: Math.round(pos.x), y: Math.round(pos.y), width: Math.round(rect.width), height: Math.round(rect.height) },
      signature: ${SIG_OF_EL},
      description: ${DESCRIBE_EL},
      role: jevRole(el),
@@ -1295,10 +1302,13 @@ export function buildLocateScript(target: number | ElementTarget): string {
     return { ok: false, error: '元素被遮挡' + (bDesc ? '（' + bDesc + '）' : '') + '，无法点击（请先关闭遮挡层或滚动后重试）' };
   }
   const dlHint = classifyClickDownload(el);
+  const elRect = el.getBoundingClientRect();
+  const elPos = viewportPosition(el);
   return {
     ok: true,
     x: Math.round(hit.x),
     y: Math.round(hit.y),
+    rect: isFile ? undefined : { x: Math.round(elPos.x), y: Math.round(elPos.y), width: Math.round(elRect.width), height: Math.round(elRect.height) },
     signature: ${SIG_OF_EL},
     description: ${DESCRIBE_EL},
     // 上传路径的两个提前判据（同一趟脚本里带出，不额外花往返）。
@@ -1362,7 +1372,7 @@ export function buildTypeScript(target: number | ElementTarget, mode: "fill" | "
   ${clearBlock}
   const rect = el.getBoundingClientRect();
   const pos = viewportPosition(el);
-  return { ok: true, cleared, isContentEditable, resolvedByRefCache, x: Math.round(pos.x + rect.width / 2), y: Math.round(pos.y + rect.height / 2), signature, description };
+  return { ok: true, cleared, isContentEditable, resolvedByRefCache, x: Math.round(pos.x + rect.width / 2), y: Math.round(pos.y + rect.height / 2), rect: { x: Math.round(pos.x), y: Math.round(pos.y), width: Math.round(rect.width), height: Math.round(rect.height) }, signature, description };
 })()`;
 }
 
@@ -1376,6 +1386,7 @@ export function buildSelectScript(target: number | ElementTarget, values: string
   const queryMode = isQueryTarget(target);
   return `(() => {
    ${queryMode ? QUERY_ALL_DEEP_FN : ""}
+   ${VIEWPORT_POSITION_FN}
    ${REVEAL_FN}
    ${ACCESSIBLE_NAME_FN}
    ${CLEAN_CLASS_FN}
@@ -1404,7 +1415,9 @@ export function buildSelectScript(target: number | ElementTarget, values: string
    }
    el.dispatchEvent(new Event('input', { bubbles: true }));
    el.dispatchEvent(new Event('change', { bubbles: true }));
-   return { ok: true, signature, description };
+   const rect = el.getBoundingClientRect();
+   const pos = viewportPosition(el);
+   return { ok: true, signature, description, x: Math.round(pos.x + rect.width / 2), y: Math.round(pos.y + rect.height / 2), rect: { x: Math.round(pos.x), y: Math.round(pos.y), width: Math.round(rect.width), height: Math.round(rect.height) } };
  })()`;
 }
 
@@ -1450,13 +1463,25 @@ export function buildImageSourceScript(ref: string | undefined, selector: string
 export function buildScrollScript(direction: "up" | "down" | "left" | "right", amount: number, index?: number): string {
   if (index !== undefined) {
     return `(() => {
+  ${VIEWPORT_POSITION_FN}
   ${REVEAL_FN}
   ${ACCESSIBLE_NAME_FN}
   ${CLEAN_CLASS_FN}
   ${resolveRefExpr(index)}
   if (!el) return { ok: false, error: '元素不存在（页面可能已变化，请重新 browser_snapshot）' };
   reveal(el);
-  return { ok: true, resolvedByRefCache, scrollY: window.scrollY, signature: ${SIG_OF_EL}, description: ${DESCRIBE_EL} };
+  const rect = el.getBoundingClientRect();
+  const pos = viewportPosition(el);
+  return {
+    ok: true,
+    resolvedByRefCache,
+    scrollY: window.scrollY,
+    x: Math.round(pos.x + rect.width / 2),
+    y: Math.round(pos.y + rect.height / 2),
+    rect: { x: Math.round(pos.x), y: Math.round(pos.y), width: Math.round(rect.width), height: Math.round(rect.height) },
+    signature: ${SIG_OF_EL},
+    description: ${DESCRIBE_EL}
+  };
 })()`;
   }
   if (direction === "left" || direction === "right") {
@@ -1701,6 +1726,17 @@ export function formatSnapshotViewport(vp: SnapshotViewportInfo | undefined): st
     : "横向无溢出";
   return `【视口】${Math.round(vp.width)}×${Math.round(vp.height)}｜${vPart}｜${hPart}`;
 }
+
+/** 组装虚拟光标旁边的紧凑中文标签（优先提取元素可读文案，过长自动截断）。 */
+function aiCursorLabel(verb: string, description?: string): string {
+  if (!description) return `AI ${verb}`;
+  const quoted = /"([^"]{1,24})"/u.exec(description);
+  if (quoted && quoted[1]) return `AI ${verb}「${quoted[1]}」`;
+  return `AI ${verb}`;
+}
+
+/** 虚拟光标在可见前景窗口滑行到目标点的短暂停留（后台离屏或无光标时恒为 0ms）。 */
+const AI_CURSOR_GLIDE_MS = 120;
 
 interface RefEntry {
   signature: string;
@@ -3166,6 +3202,7 @@ export class BrowserAutomationController {
         const value = this.jevOptionValue(tabId, nodeId, action.optionIndex);
         const applied = await this.evaluate<{ ok: boolean; error?: string; description?: string }>(contents, buildJevSelectScript(nodeId, value));
         if (!applied.ok) throw new Error(applied.error ?? "选择失败");
+        this.preview.emitAiCursor?.(tabId, { kind: "select", x, y, rect: located.rect, label: `AI 选择「${value.slice(0, 14)}」` });
         return { ok: true, data: { kind: "jevAct", description: `${applied.description ?? located.description ?? `#${nodeId}`} → ${value}` } };
       }
       if (action.kind === "click") {
@@ -3174,6 +3211,16 @@ export class BrowserAutomationController {
           noDownloadControl: located.noDownloadControl
         });
       }
+      const cursorLabel = aiCursorLabel(action.kind === "click" ? "点击" : "输入", located.description);
+      const glided = this.preview.emitAiCursor?.(tabId, { kind: "move", x, y, rect: located.rect, label: cursorLabel }) === true;
+      if (glided) await sleep(AI_CURSOR_GLIDE_MS);
+      this.preview.emitAiCursor?.(tabId, {
+        kind: action.kind === "click" ? "click" : "type",
+        x,
+        y,
+        rect: located.rect,
+        label: cursorLabel
+      });
       // 真实鼠标事件派发：先 mouseMoved 让页面 hover 态就位（与 click 同口径）。
       // 开启设备仿真缩放时，CDP Input.dispatchMouseEvent 需按仿真 scale 换算视觉坐标。
       const pt = this.cdpMouseCoords(tabId, x, y);
@@ -3322,6 +3369,10 @@ export class BrowserAutomationController {
       });
       const x = located.x ?? 0;
       const y = located.y ?? 0;
+      const cursorLabel = aiCursorLabel("点击", located.description);
+      const glided = this.preview.emitAiCursor?.(tabId, { kind: "move", x, y, rect: located.rect, label: cursorLabel }) === true;
+      if (glided) await sleep(AI_CURSOR_GLIDE_MS);
+      this.preview.emitAiCursor?.(tabId, { kind: "click", x, y, rect: located.rect, label: cursorLabel });
       const pt = this.cdpMouseCoords(tabId, x, y);
       await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mouseMoved", x: pt.x, y: pt.y });
       await this.cdp(contents, "Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
@@ -3353,6 +3404,11 @@ export class BrowserAutomationController {
       const located = await this.evaluate<LocatedElement>(contents, buildTypeScript(target, mode));
       if (!located.ok) throw new Error(located.error ?? "元素定位失败");
       if (ref) this.verifyRef(tabId, ref, located.signature, located.resolvedByRefCache === true);
+      if (typeof located.x === "number" && typeof located.y === "number") {
+        const typeLabel = aiCursorLabel("输入", located.description);
+        const shown = this.preview.emitAiCursor?.(tabId, { kind: "type", x: located.x, y: located.y, rect: located.rect, label: typeLabel }) === true;
+        if (shown) await sleep(90);
+      }
       // 富文本 contenteditable（Slate / ProseMirror / TipTap / Lexical）走真实点击聚焦 + SelectAll + Backspace，
       // 避免 el.textContent = '' 破坏框架内部文档状态。
       if (located.isContentEditable && mode === "fill") {
@@ -3388,6 +3444,7 @@ export class BrowserAutomationController {
   private async press(tabId: string, contents: WebContents, key: string): Promise<BrowserAutomationResult> {
     this.preview.setAutomating(tabId, `正在按键 ${key}`);
     try {
+      this.preview.emitAiCursor?.(tabId, { kind: "press", key, label: `AI 按键 ${key}` });
       await this.dispatchKey(contents, key);
       return { ok: true, data: { kind: "press", key } };
     } finally {
@@ -3404,6 +3461,12 @@ export class BrowserAutomationController {
       const result = await this.evaluate<LocatedElement>(contents, buildScrollScript(direction, Math.max(1, Math.min(5000, amount)), index));
       if (!result.ok) throw new Error(result.error ?? "滚动失败");
       if (ref !== undefined) this.verifyRef(tabId, ref, result.signature, result.resolvedByRefCache === true);
+      this.preview.emitAiCursor?.(tabId, {
+        kind: "scroll",
+        direction,
+        ...(typeof result.x === "number" && typeof result.y === "number" ? { x: result.x, y: result.y, rect: result.rect } : {}),
+        label: ref ? aiCursorLabel("定位", result.description) : `AI 向${dirLabel}滚动`
+      });
       return { ok: true, data: { kind: "scroll", description: result.description ?? "已滚动" } };
     } finally {
       this.preview.setAutomating(tabId, undefined);
@@ -3431,6 +3494,15 @@ export class BrowserAutomationController {
       const result = await this.evaluate<LocatedElement>(contents, buildSelectScript(target, values));
       if (!result.ok) throw new Error(result.error ?? "选择失败");
       if (ref) this.verifyRef(tabId, ref, result.signature, result.resolvedByRefCache === true);
+      if (typeof result.x === "number" && typeof result.y === "number") {
+        this.preview.emitAiCursor?.(tabId, {
+          kind: "select",
+          x: result.x,
+          y: result.y,
+          rect: result.rect,
+          label: `AI 选择「${(values[0] ?? "").slice(0, 14)}」`
+        });
+      }
       return { ok: true, data: { kind: "select", description: `${result.description ?? targetLabel} → ${values.join(", ")}` } };
     } finally {
       this.preview.setAutomating(tabId, undefined);
@@ -4042,6 +4114,14 @@ export class BrowserAutomationController {
   ): Promise<BrowserAutomationResult> {
     this.preview.setAutomating(tabId, "正在截图");
     try {
+      // 截图前同步隐身 AI 虚拟光标，防止发光指针与气泡盖住网页元素污染视觉识别。
+      if (this.preview.hasActiveAiCursor?.(tabId)) {
+        this.preview.emitAiCursor?.(tabId, { kind: "hide", immediate: true });
+        await this.evaluate(
+          contents,
+          "(() => { document.querySelectorAll('[data-pi-ai-cursor]').forEach((n) => { n.style.visibility = 'hidden'; }); return true; })()"
+        ).catch(() => undefined);
+      }
       const mode = await this.ensureTabRenderable(tabId);
       if (mode === "capturePage") {
         if (ref !== undefined || selector !== undefined || fullPage) {

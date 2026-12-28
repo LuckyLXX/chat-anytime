@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserWindow, screen, shell, WebContentsView, type Rectangle, type Session } from "electron";
-import type { BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserHandoffState, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
+import type { BrowserAiCursorEvent, BrowserDownloadNotice, BrowserDownloadPrefs, BrowserElementPick, BrowserHandoffState, BrowserTextSelection, BrowserPendingDownload, BrowserPreviewBounds, BrowserPreviewCommand, BrowserPreviewState, BrowserTabsEvent } from "../shared/protocol.js";
 import { MAX_TAB_DOWNLOADS, sanitizeDownloadName } from "./browser-downloads.js";
 import { moveDownloadedFile, uniqueDownloadName } from "./browser-manual-download.js";
 import { NAVIGATE_BUDGET_MS, resolveNavigateOutcome, withNavigationBudget } from "./browser-navigate.js";
@@ -217,6 +217,8 @@ export class BrowserPreviewController {
   private lastActivatedTabId = DEFAULT_TAB_ID;
   /** AI operations that just finished: short window where CDP click pick messages may still arrive. */
   private readonly automationEndedAt = new Map<string, number>();
+  /** 最近展示过前台/弹窗 AI 虚拟光标的标签时间戳（用于截图前零开销判断是否需要同步隐身）。 */
+  private readonly activeAiCursorAt = new Map<string, number>();
   private readonly downloadGuardSessions = new Set<Session>();
   /** 具名下载监听：供 dispose() 从全局单例 Session 上精确卸载，避免窗口重建后残留闭包泄露并误取消下载。 */
   private readonly onWillDownload = (event: Electron.Event, item: Electron.DownloadItem, webContents: Electron.WebContents): void => {
@@ -424,7 +426,37 @@ export class BrowserPreviewController {
     const prev = tab.state.handoff;
     if (!prev && !handoff) return;
     if (prev && handoff && JSON.stringify(prev) === JSON.stringify(handoff)) return;
+    if (handoff) this.emitAiCursor(tabId, { kind: "hide", immediate: true });
     this.updateState(tabId, { handoff });
+  }
+
+  /**
+   * 向可见的前台/独立窗标签页发送 AI 虚拟光标事件（滑行/点击波纹/输入框微光/滚动指示）。
+   * 后台离屏宿主或未渲染标签页直接返回 false，零 IPC 与 DOM 开销。
+   */
+  emitAiCursor(tabId: string, event: BrowserAiCursorEvent): boolean {
+    if (event.kind === "hide") {
+      this.activeAiCursorAt.delete(tabId);
+      this.tryCommand(tabId, (contents) => contents.send("browser-preview:ai-cursor", event));
+      return false;
+    }
+    if (this.isTabBackgroundHosted(tabId) || !this.isTabRendered(tabId)) return false;
+    const contents = this.webContentsFor(tabId);
+    if (!contents) return false;
+    this.activeAiCursorAt.set(tabId, Date.now());
+    contents.send("browser-preview:ai-cursor", event);
+    return true;
+  }
+
+  /** 该标签页近期是否展示过前台虚拟光标（供截图前判断是否需要同步隐身防污染）。 */
+  hasActiveAiCursor(tabId: string): boolean {
+    const at = this.activeAiCursorAt.get(tabId);
+    if (at === undefined) return false;
+    if (Date.now() - at > 3_000) {
+      this.activeAiCursorAt.delete(tabId);
+      return false;
+    }
+    return !this.isTabBackgroundHosted(tabId);
   }
 
   /** Whether a pick-result is too close to an AI input dispatch to be trusted as a human pick. */
@@ -909,6 +941,7 @@ export class BrowserPreviewController {
   private mountViewInBackground(tabId: string, wrapper: BrowserTabView): void {
     const view = wrapper.view;
     if (!view) return;
+    this.emitAiCursor(tabId, { kind: "hide", immediate: true });
     this.viewport.suspendForBackground(tabId, view.webContents);
     if (wrapper.hostedIn !== "background") {
       this.detachView(wrapper);
@@ -1487,6 +1520,7 @@ export class BrowserPreviewController {
     this.downloadCounts.delete(tabId);
     this.downloadStarts.delete(tabId);
     this.automationEndedAt.delete(tabId);
+    this.activeAiCursorAt.delete(tabId);
     // 该标签页上待决策的人工下载：记录随标签页一起消失。已下载完的文件保留
     // （用户没点取消 = 不丢文件），仍在下的取消并清掉半成品。
     for (const [id, record] of [...this.pendingManual]) {

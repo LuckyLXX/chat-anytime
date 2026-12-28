@@ -1605,6 +1605,23 @@ export type BrowserPreviewCommand =
   /** 人工下载的决策：保存（默认目录）/ 另存为（弹系统保存窗口）/ 取消。 */
   | { type: "download-decision"; tabId?: string; id: string; action: "save" | "save-as" | "cancel" };
 
+/** 浏览器内 AI 虚拟光标与操作反馈事件（main → WebContentsView preload）。 */
+export interface BrowserAiCursorRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type BrowserAiCursorEvent =
+  | { kind: "move"; x: number; y: number; rect?: BrowserAiCursorRect; label?: string }
+  | { kind: "click"; x: number; y: number; rect?: BrowserAiCursorRect; label?: string }
+  | { kind: "type"; x: number; y: number; rect?: BrowserAiCursorRect; label?: string }
+  | { kind: "select"; x: number; y: number; rect?: BrowserAiCursorRect; label?: string }
+  | { kind: "scroll"; direction: "up" | "down" | "left" | "right"; x?: number; y?: number; rect?: BrowserAiCursorRect; label?: string }
+  | { kind: "press"; key: string; label?: string }
+  | { kind: "hide"; immediate?: boolean };
+
 /** 预览网页中用户右键选择的文本；tabId 由主进程补充。 */
 export interface BrowserTextSelection {
   tabId: string;
