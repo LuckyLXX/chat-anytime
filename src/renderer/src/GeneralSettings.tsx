@@ -391,6 +391,16 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
     patchSettings({ ssh: { ...settings.ssh, allowAiPassword: enabled } });
   }
 
+  function patchComputerOption(patch: { livePreview?: boolean; codeMode?: boolean; groundingVlm?: boolean }): void {
+    patchSettings({
+      computer: {
+        enabled: settings.computer?.enabled !== false,
+        ...settings.computer,
+        ...patch
+      }
+    });
+  }
+
   function toggleAppGrantsPanel(): void {
     const next = !appGrantsExpanded;
     setAppGrantsExpanded(next);
@@ -766,10 +776,51 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
                     <input type="checkbox" className="general-switch" data-control="ssh-ai-password" checked={settings.ssh?.allowAiPassword === true} onChange={(event) => toggleAllowAiPassword(event.target.checked)} />
                   </label>
                 )}
-                {/* 电脑控制按应用持久化授权子面板：紧跟在「电脑控制」总闸行下方，默认折叠按需拉取，
-                    独立于「保存通用设置」，撤销立即生效并同步作用于当前打开的会话。 */}
+                {/* 电脑控制 M3 增强开关与按应用持久化授权子面板：紧跟在「电脑控制」总闸行下方 */}
                 {key === "computer" && (
-                  <div className={appGrantsExpanded ? "general-subpanel expanded" : "general-subpanel"}>
+                  <>
+                    <div className="general-subpanel general-computer-m3-panel">
+                      <label className="general-m3-option" title="AI 在后台操作被遮住的桌面窗口时，在应用内悬浮小窗实时预览进度（纯本地画中画，不耗模型 Token、不破坏前缀缓存）">
+                        <span className="general-m3-copy">
+                          <strong>后台窗口实时画中画预览</strong>
+                          <small>后台操控窗口时浮出可拖拽/缩放的实时小窗（不耗模型 Token）</small>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="general-switch"
+                          data-control="computer-live-preview"
+                          checked={settings.computer?.livePreview !== false}
+                          onChange={(event) => patchComputerOption({ livePreview: event.target.checked })}
+                        />
+                      </label>
+                      <label className="general-m3-option" title="默认关闭。开启后在电脑控制会话额外注入 computer_run_code 持久 JS 编排工具，可用单段脚本批量过滤 UIA 节点并循环执行（仍严格走按应用权限门）">
+                        <span className="general-m3-copy">
+                          <strong>代码编排模式（computer_run_code）</strong>
+                          <small>长流程/表格遍历用单段 JS 脚本批量跑完，显著省轮次与 Token（强模型推荐）</small>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="general-switch"
+                          data-control="computer-code-mode"
+                          checked={settings.computer?.codeMode === true}
+                          onChange={(event) => patchComputerOption({ codeMode: event.target.checked })}
+                        />
+                      </label>
+                      <label className="general-m3-option" title="默认关闭。当 UIA 与系统离线 OCR 均无法定位无文字纯图标或 Canvas 元素时，自动借已配置的多模态视觉模型返回 0..999 精准坐标">
+                        <span className="general-m3-copy">
+                          <strong>Grounding VLM 视觉坐标路由</strong>
+                          <small>无 UIA 且无文字的纯图标/Canvas 自动借视觉模型定位 0..999 坐标</small>
+                        </span>
+                        <input
+                          type="checkbox"
+                          className="general-switch"
+                          data-control="computer-grounding-vlm"
+                          checked={settings.computer?.groundingVlm === true}
+                          onChange={(event) => patchComputerOption({ groundingVlm: event.target.checked })}
+                        />
+                      </label>
+                    </div>
+                    <div className={appGrantsExpanded ? "general-subpanel expanded" : "general-subpanel"}>
                     <button
                       type="button"
                       className="general-subpanel-toggle"
@@ -841,7 +892,8 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
                         )}
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </>
                 )}
               </Fragment>
             ))}

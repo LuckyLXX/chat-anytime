@@ -112,7 +112,7 @@ import { builtinProviderOverlay, buildFetchedProviderModels, resolveBuiltinOverl
 import { buildDivModePrompt, buildDivModeReminder, buildUiThemeContextBlock } from "./div-prompt.js";
 import { readConfiguredMcpServers, removeMcpServerConfig, setMcpServerDisabled, upsertMcpServerConfig } from "./mcp-config.js";
 import { createPiMcpExtensionLayer, createPidesktopMcpBridge, buildMcpUiContext, type McpBridgeControl } from "./mcp-bridge.js";
-import { PermissionBroker } from "./permission-broker.js";
+import { PermissionBroker, type PermissionSettlement } from "./permission-broker.js";
 import { loadRecentWorkspaces, recordRecentWorkspace, removeRecentWorkspace, writeRecentWorkspaces } from "./recent-workspaces.js";
 import {
   findGroupByHomeWorkspace,
@@ -342,7 +342,8 @@ import * as runtimeVision from "./runtime-vision.js";
 import * as runtimeBrowser from "./runtime-browser.js";
 import * as runtimeSsh from "./runtime-ssh.js";
 import * as runtimeComputer from "./runtime-computer.js";
-import { disposeComputerWorkers } from "./computer-worker.js";
+import { callDesktopHelper, disposeComputerWorkers } from "./computer-worker.js";
+import { ComputerPreviewCastManager, type PreviewCaptureResult } from "./computer-preview-cast.js";
 import * as runtimePermissions from "./runtime-permissions.js";
 import * as runtimeMcp from "./runtime-mcp.js";
 import * as runtimeContextUsage from "./runtime-context-usage.js";
@@ -640,6 +641,9 @@ interface SessionRuntimeRecord {
   browserTools: ToolDefinition[];
   sshTools: ToolDefinition[];
   computerTools: ToolDefinition[];
+  /** M3-2 可选代码编排工具（默认关闭，仅 settings.computer.codeMode === true 且电脑控制开启时激活）。 */
+  computerCodeTools: ToolDefinition[];
+  computerCodeRunner?: runtimeComputer.ComputerCodeRunner;
   automationTools: ToolDefinition[];
   personalTools: ToolDefinition[];
   /** Personal 后台派发会话专属的轻量结构化回报工具（仅派单会话非空，普通会话零成本）。 */
@@ -654,6 +658,8 @@ interface SessionRuntimeRecord {
   jevGlobalEnabled: () => boolean;
   /** 电脑控制总闸的实时读取（settings.computer?.enabled !== false）；活动集重算时用。 */
   computerGlobalEnabled: () => boolean;
+  /** M3-2 电脑控制代码编排开关实时读取（settings.computer?.codeMode === true）。 */
+  computerCodeModeEnabled: () => boolean;
   /** 可单独终止的 bash/powershell 工具（同名覆盖内建定义）；任务面板按命令停止的执行端。 */
   shellKill: runtimeShellKill.KillableShellTools;
   /**
@@ -5767,6 +5773,8 @@ function disposeRecord(record: SessionRuntimeRecord, options: { keepBrowserTab?:
   // 同 id 替换（createSession 内部 dispose existing）不缓存：新会话马上会用新 manager，
   // 缓存旧 manager 只会白占一份大会话内存。
   if (options.cacheForReopen !== false && !options.shuttingDown) rememberSessionManagerForReopen(record);
+  computerPreviewCast.closeSession(record.session.sessionId);
+  record.computerCodeRunner?.reset();
   // MCP 连接先显式收回：Pi 的 dispose() 不发 session_shutdown，MCP 扩展不会自己
   // 关连接（stdio 子进程会活着占住句柄）——这是迁移后必须自己补的一步。
   try {
@@ -6004,6 +6012,24 @@ function ensureComputerAppGrantStore(): ComputerAppGrantStore {
 function emitComputerAppGrants(): void {
   post({ type: "computer.appGrants", grants: ensureComputerAppGrantStore().list() });
 }
+
+const computerPreviewCast = new ComputerPreviewCastManager({
+  enabled: () => settings?.computer?.enabled !== false && settings?.computer?.livePreview !== false,
+  emit: (message) => post(message),
+  captureFrame: async (hwnd) => {
+    if (process.platform !== "win32") return undefined;
+    const exe = runtimeComputer.locateDesktopHelperExe();
+    if (!exe) return undefined;
+    const outcome = await callDesktopHelper(exe, "capture_preview", { window: hwnd, maxWidth: 540, quality: 68 }, { timeoutMs: 3_000 });
+    return outcome.ok ? (outcome.data as PreviewCaptureResult | undefined) : undefined;
+  },
+  focusWindow: async (hwnd) => {
+    if (process.platform !== "win32") return;
+    const exe = runtimeComputer.locateDesktopHelperExe();
+    if (!exe) return;
+    await callDesktopHelper(exe, "window", { action: "activate", window: hwnd }, { timeoutMs: 4_000 });
+  }
+});
 
 function galleryFilePath(): string {
   return galleryPathFor(getAgentDir());
@@ -6637,7 +6663,7 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "personalTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "computerCodeTools" | "automationTools" | "personalTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "computerCodeModeEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
   if (record.personalMode) {
     return runtimePersonal.personalSessionToolNames({
       personalTools: record.personalTools,
@@ -6693,6 +6719,14 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
     // 注入（五个定义实测 ≈580 tokens/请求）；无人值守后台会话天然不满足。
     ...(runtimeComputer.shouldActivateComputerTools({ sessionEnabled: record.computerMode.enabled, globalEnabled: record.computerGlobalEnabled() })
       ? record.computerTools.map((tool) => tool.name)
+      : []),
+    // M3-2 代码编排工具（computer_run_code）：默认关闭，须会话电脑控制 + 总闸 + settings.computer.codeMode 三者均开。
+    ...(runtimeComputer.shouldActivateComputerCodeTool({
+      sessionEnabled: record.computerMode.enabled,
+      globalEnabled: record.computerGlobalEnabled(),
+      codeModeEnabled: record.computerCodeModeEnabled()
+    })
+      ? record.computerCodeTools.map((tool) => tool.name)
       : []),
     ...record.automationTools.map((tool) => tool.name),
     // Personal 后台派发会话专属的结构化回报工具（仅派单会话非空，普通会话零前缀成本）。
@@ -7171,6 +7205,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       }
       break;
     case "agent_settled":
+      computerPreviewCast.onTurnEnd(record.session.sessionId);
       record.busy = false;
       record.status = "就绪";
       // 回合在这里才定稿（含中止时没有 agent_end 的情况）；重试 / 压缩恢复 /
@@ -8719,16 +8754,52 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     : [];
   // 电脑控制工具（原生 Windows C# .NET 4.8 desktop-helper.exe，零 Python 依赖）：
   // 5 个高语义工具（computer_apps / computer_observe / computer_act / computer_window /
-  // computer_wait），默认 L4 后台 UIA Pattern / WGC 截图 / 系统离线 OCR，显式 systemInput
-  // 走 L1 物理键鼠并由 Raw Input Input Gap 礼让用户输入。
-  const computerTools = runtimeComputer.buildComputerTools({
+  // computer_wait）+ M3-1 后台实时画中画预览 + M3-2 可选持久 JS 编排 + M3-3 Grounding VLM 坐标路由。
+  const computerCodeRunner = new runtimeComputer.ComputerCodeRunner();
+  const computerSharedDeps: runtimeComputer.ComputerToolDeps = {
     enabled: () => settings?.computer?.enabled !== false,
     workspace: () => recordWorkspace || undefined,
     locateHelperExe: () => runtimeComputer.locateDesktopHelperExe(),
     saveScreenshot: (data, mimeType) => saveBrowserScreenshot(recordWorkspace, data, mimeType, "computer"),
     // 桌面共驾视觉覆盖层（main 进程 ComputerOverlayController）：目标窗口高亮边框 + 点击涟漪 + 状态胶囊
-    notify: (signal) => post({ type: "computer-overlay.request", ...signal })
-  });
+    notify: (signal) => post({ type: "computer-overlay.request", ...signal }),
+    // M3-1：后台窗口实时画中画预览推流（纯本地 UI，不进模型上下文、零 Token 消耗）
+    onWindowActivity: (event) => {
+      if (!recordSessionId) return;
+      computerPreviewCast.noteActivity({ sessionId: recordSessionId, ...event });
+    },
+    // M3-3：Grounding VLM 坐标路由（优先用 settings.vision，其次当前支持识图的会话模型）
+    grounding: {
+      enabled: () => settings?.computer?.groundingVlm === true,
+      resolveModel: () => {
+        if (visionModel) return visionModel;
+        const current = sessionHolder.session?.model;
+        return current && hasImageInput(current) ? current : undefined;
+      },
+      caller: () => modelRuntime
+    },
+    // M3-2：脚本内每一次 desktop.* 调用走与普通工具完全相同的权限门与按应用授权
+    authorizeCodeTool: async (toolName, args) => {
+      let settled: PermissionSettlement | undefined;
+      const decision = await runtimePermissions.requestPermission(
+        permissionDeps,
+        toolName,
+        args,
+        `code-${Date.now().toString(36)}`,
+        "root-agent",
+        { onSettled: (s) => { settled = s; } }
+      );
+      if (isPermissionDenied(decision)) {
+        return {
+          allowed: false,
+          reason: runtimePermissions.formatPermissionDenyReason(settled?.cause, permissionDeps.accessMode(), toolName)
+        };
+      }
+      return { allowed: true };
+    }
+  };
+  const computerTools = runtimeComputer.buildComputerTools(computerSharedDeps);
+  const computerCodeTools: ToolDefinition[] = [runtimeComputer.buildComputerCodeTool(computerSharedDeps, computerCodeRunner)];
   // 作品发布工具（每会话注册，无条件激活）：把完成的成果登记到全局作品墙。
   // 发布是写入动作，权限走 write 风险轴（已加进 toolRisk 白名单）。
   const galleryTools = runtimeGallery.buildGalleryTools({
@@ -8790,7 +8861,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     onChanged: emitCalendarTodos,
     isEnabled: () => recordAgent.toolOverrides?.calendar !== false
   });
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...automationTools, ...calendarTools, ...personalTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...computerCodeTools, ...automationTools, ...calendarTools, ...personalTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -8917,6 +8988,8 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       browserTools,
       sshTools,
       computerTools,
+      computerCodeTools,
+      computerCodeRunner,
       automationTools,
       personalTools,
       workerReportTools,
@@ -8925,6 +8998,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       jevTools,
       jevGlobalEnabled: () => settings?.jev?.enabled === true,
       computerGlobalEnabled: () => settings?.computer?.enabled !== false,
+      computerCodeModeEnabled: () => settings?.computer?.codeMode === true,
       shellKill,
       steeringImages: [],
       followUpImages: [],
@@ -11180,6 +11254,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       // 中止会话时同步释放原生桌面控制可能按住的键鼠输入并收起桌面高亮边框。
       void runtimeComputer.releaseComputerInputs();
       post({ type: "computer-overlay.request", kind: "hide" });
+      computerPreviewCast.closeSession(record.session.sessionId);
       // Make the task panel reflect the abort immediately: mark every running
       // tool execution as aborted so its card disappears without waiting for
       // the SDK's tool_execution_end (which may be delayed or never arrive
@@ -12148,7 +12223,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       // 总闸是否真的翻转：只有翻转才需要重算活动集（computer_* / jev 注入与否）。
       // 无关保存（只改模型/外观等）不碰活动集，避免白做一次前缀重算。
       // 电脑控制总闸同时是能力下架开关与会话级注入的总闸。
-      const computerSwitchChanged = (settings.computer?.enabled !== false) !== (command.settings.computer?.enabled !== false);
+      const computerSwitchChanged = (settings.computer?.enabled !== false) !== (command.settings.computer?.enabled !== false)
+        || (settings.computer?.codeMode === true) !== (command.settings.computer?.codeMode === true);
+      const computerPreviewTurnedOff = (settings.computer?.enabled !== false && settings.computer?.livePreview !== false)
+        && (command.settings.computer?.enabled === false || command.settings.computer?.livePreview === false);
       // Jev 总闸同理（缺省关闭：=== true 才算开）：它决定 browser_jev_run 是否注入
       // 本次请求的活动工具集，所以翻转必须重算，否则已开的会话要等重启才生效。
       const jevSwitchChanged = (settings.jev?.enabled === true) !== (command.settings.jev?.enabled === true);
@@ -12201,9 +12279,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         // 切换之后，保证最终活动集以最新镜像为准。
         if (computerSwitchChanged || jevSwitchChanged) reconcileActiveTools(activeRuntime);
       }
+      if (computerPreviewTurnedOff) computerPreviewCast.stopAll();
       // 浏览器/SSH 总闸翻转：整族注入与否变化，遍历全部 live 会话（含 parked 后台
       // 会话）重算活动集；无关保存不碰，避免白做前缀重算。放在镜像赋值之后，以最新镜像为准。
       if (browserSwitchChanged || sshSwitchChanged) for (const record of liveSessions.values()) reconcileActiveTools(record);
+      if (computerSwitchChanged) for (const record of liveSessions.values()) if (record !== activeRuntime) reconcileActiveTools(record);
       // 改 defaultWorkspace 只更新兜底值，不切换当前工作区（workspace-first 语义）。
       emitState();
       break;
@@ -13016,6 +13096,14 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const res = store.clear();
       permissionBroker.clearDesktopAppSessionGrants();
       post({ type: "computer.appGrants", grants: res.grants });
+      break;
+    }
+    case "computer.preview.dismiss": {
+      computerPreviewCast.dismiss(command.sessionId, command.hwnd);
+      break;
+    }
+    case "computer.preview.focus": {
+      void computerPreviewCast.focus(command.hwnd);
       break;
     }
     case "question.resolve": {
@@ -13847,6 +13935,7 @@ function shutdownRuntime(): void {
   }
   groupMemoryStores.clear();
   try {
+    computerPreviewCast.stopAll();
     disposeComputerWorkers();
   } catch {
     // best-effort

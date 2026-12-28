@@ -225,6 +225,54 @@ namespace PiDesktop.Helper
             };
         }
 
+        /// <summary>
+        /// Strictly non-intrusive background-only capture for live PiP preview streaming:
+        /// uses WGC GPU frame or PrintWindow only; NEVER restores minimized windows or steals foreground focus.
+        /// </summary>
+        public static CaptureResult CaptureWindowBackgroundOnly(IntPtr hwnd, WindowGeometry geom)
+        {
+            if (Win32.IsIconic(hwnd) || geom.ClientWidth <= 0 || geom.ClientHeight <= 0)
+            {
+                return null;
+            }
+            if (IsWgcSupported())
+            {
+                try
+                {
+                    Bitmap wgcBmp = TryCaptureWgcClient(hwnd, geom);
+                    if (wgcBmp != null && !IsBlankBitmap(wgcBmp))
+                    {
+                        return new CaptureResult
+                        {
+                            FullClientBitmap = wgcBmp,
+                            Mode = "wgc",
+                            Restored = false,
+                            FgOk = true
+                        };
+                    }
+                    if (wgcBmp != null) wgcBmp.Dispose();
+                }
+                catch { }
+            }
+            try
+            {
+                Bitmap pwBmp = TryCapturePrintWindow(hwnd, geom.ClientWidth, geom.ClientHeight);
+                if (pwBmp != null && !IsBlankBitmap(pwBmp))
+                {
+                    return new CaptureResult
+                    {
+                        FullClientBitmap = pwBmp,
+                        Mode = "printwindow",
+                        Restored = false,
+                        FgOk = true
+                    };
+                }
+                if (pwBmp != null) pwBmp.Dispose();
+            }
+            catch { }
+            return null;
+        }
+
         private static Bitmap TryCaptureWgcClient(IntPtr hwnd, WindowGeometry geom)
         {
             IDirect3DDevice device = CreateCaptureDevice();

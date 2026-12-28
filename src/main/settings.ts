@@ -435,7 +435,13 @@ export function withBrowserDownloadPrefs(current: BrowserSettings | undefined, p
  *  注意：它只决定「能不能用」；能不能注入工具还看会话级 computerMode。 */
 export function normalizeComputer(value: unknown): ComputerSettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  return { enabled: (value as Record<string, unknown>).enabled !== false };
+  const raw = value as Record<string, unknown>;
+  return {
+    enabled: raw.enabled !== false,
+    ...(raw.livePreview === false ? { livePreview: false } : {}),
+    ...(raw.codeMode === true ? { codeMode: true } : {}),
+    ...(raw.groundingVlm === true ? { groundingVlm: true } : {})
+  };
 }
 
 /** checkpoint 回滚总开关，语义与 memory/hooks/browser 相同：缺省视为启用。 */

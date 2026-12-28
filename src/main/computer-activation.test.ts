@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { buildComputerTools, shouldActivateComputerTools } from "./runtime-computer.js";
+import {
+  buildComputerCodeTool,
+  buildComputerTools,
+  shouldActivateComputerCodeTool,
+  shouldActivateComputerTools
+} from "./runtime-computer.js";
 import { estimateToolTokens } from "./context-breakdown.js";
 
 /**
@@ -46,5 +51,18 @@ describe("computer 工具前缀成本与 promptSnippet", () => {
     const tokens = estimateToolTokens(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })));
     expect(tokens).toBeGreaterThan(300);
     expect(tokens).toBeLessThan(1200);
+  });
+
+  it("M3-2 computer_run_code 默认关闭，仅三闸齐开才激活，且定义紧凑", () => {
+    expect(shouldActivateComputerCodeTool({ sessionEnabled: true, globalEnabled: true, codeModeEnabled: false })).toBe(false);
+    expect(shouldActivateComputerCodeTool({ sessionEnabled: false, globalEnabled: true, codeModeEnabled: true })).toBe(false);
+    expect(shouldActivateComputerCodeTool({ sessionEnabled: true, globalEnabled: false, codeModeEnabled: true })).toBe(false);
+    expect(shouldActivateComputerCodeTool({ sessionEnabled: true, globalEnabled: true, codeModeEnabled: true })).toBe(true);
+
+    const codeTool = buildComputerCodeTool({ workspace: () => "/ws", enabled: () => true });
+    expect(codeTool.name).toBe("computer_run_code");
+    expect(codeTool.promptSnippet?.trim().length ?? 0).toBeGreaterThan(0);
+    const codeTokens = estimateToolTokens([{ name: codeTool.name, description: codeTool.description, parameters: codeTool.parameters }]);
+    expect(codeTokens).toBeLessThan(300);
   });
 });

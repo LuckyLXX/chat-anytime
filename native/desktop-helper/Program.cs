@@ -138,6 +138,8 @@ namespace PiDesktop.Helper
                     return OpApps(args);
                 case "resolve_app":
                     return Apps.ResolveAppTarget(args);
+                case "capture_preview":
+                    return OpCapturePreview(args);
                 case "observe":
                     return OpObserve(args);
                 case "act":
@@ -201,6 +203,72 @@ namespace PiDesktop.Helper
             AttachMatches(res, matches);
             _activity.WatchWindow(target.Hwnd, target.Title);
             return res;
+        }
+
+        private static Dictionary<string, object> OpCapturePreview(Dictionary<string, object> args)
+        {
+            object winSel;
+            if (!args.TryGetValue("window", out winSel) && !args.TryGetValue("hwnd", out winSel))
+                throw new HelperFailure("INVALID_ARGUMENT", "window 或 hwnd 参数必填");
+            List<WindowEntry> matches;
+            try { matches = Apps.ResolveWindowMatches(winSel, 1); }
+            catch (HelperFailure)
+            {
+                return new Dictionary<string, object> { { "ok", true }, { "closed", true } };
+            }
+            var win = matches[0];
+            if (!Win32.IsWindow(win.Hwnd) || !Win32.IsWindowVisible(win.Hwnd))
+            {
+                return new Dictionary<string, object> { { "ok", true }, { "closed", true }, { "hwnd", win.Hwnd.ToInt64() } };
+            }
+            if (Win32.IsIconic(win.Hwnd))
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "minimized", true },
+                    { "hwnd", win.Hwnd.ToInt64() },
+                    { "title", Win32.SafeWindowTitle(win.Hwnd) },
+                    { "appName", win.AppName }
+                };
+            }
+            var geom = Win32.ReadGeometry(win.Hwnd);
+            var captured = CaptureAndOcr.CaptureWindowBackgroundOnly(win.Hwnd, geom);
+            if (captured == null || captured.FullClientBitmap == null)
+            {
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "unavailable", true },
+                    { "hwnd", win.Hwnd.ToInt64() },
+                    { "title", Win32.SafeWindowTitle(win.Hwnd) },
+                    { "appName", win.AppName }
+                };
+            }
+            try
+            {
+                int maxWidth = Math.Max(200, Math.Min(960, Args.Int(args, "maxWidth", 540)));
+                int quality = Math.Max(45, Math.Min(90, Args.Int(args, "quality", 68)));
+                var encoded = CaptureAndOcr.EncodeScreenshot(captured.FullClientBitmap, null, null, false, maxWidth, "jpeg", quality, false, null);
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "hwnd", win.Hwnd.ToInt64() },
+                    { "title", Win32.SafeWindowTitle(win.Hwnd) },
+                    { "appName", win.AppName },
+                    { "captureMode", captured.Mode },
+                    { "width", encoded["width"] },
+                    { "height", encoded["height"] },
+                    { "clientWidth", geom.ClientWidth },
+                    { "clientHeight", geom.ClientHeight },
+                    { "mimeType", encoded["mimeType"] },
+                    { "imageB64", encoded["imageB64"] }
+                };
+            }
+            finally
+            {
+                captured.FullClientBitmap.Dispose();
+            }
         }
 
         private static Dictionary<string, object> OpObserve(Dictionary<string, object> args)

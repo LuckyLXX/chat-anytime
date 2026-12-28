@@ -1969,6 +1969,28 @@ export interface JevSettings {
  *  （session.computerMode / 会话级状态文件），本总闸关闭时任何会话都不注入。 */
 export interface ComputerSettings {
   enabled: boolean;
+  /** 后台窗口实时画中画预览（缺省开启；纯本地 UI 预览，不进模型上下文、零 Token 消耗）。 */
+  livePreview?: boolean;
+  /** 代码编排模式：在电脑控制会话额外注入 `computer_run_code` 持久 JS 编排工具（缺省关闭）。 */
+  codeMode?: boolean;
+  /** Grounding VLM 视觉坐标路由：无 UIA 且无文字的纯图标/Canvas 借视觉模型返回 0..999 坐标（缺省关闭）。 */
+  groundingVlm?: boolean;
+}
+
+/** 后台窗口实时画中画（App Cast）单帧载荷（utility → renderer，不进模型上下文）。 */
+export interface ComputerPreviewFrame {
+  sessionId: string;
+  hwnd: number;
+  title: string;
+  appName: string;
+  mode: "background" | "system";
+  actionLabel?: string;
+  /** 最近操作在客户区内的 0..999 归一化坐标（用于绘制虚拟指针与点击涟漪）。 */
+  point?: [number, number];
+  width: number;
+  height: number;
+  imageDataUrl: string;
+  updatedAt: number;
 }
 
 /** 桌面控制权限卡携带的目标应用身份（由原生 desktop-helper `resolve_app` 解析）。 */
@@ -4326,6 +4348,9 @@ export type RuntimeCommand =
   | { type: "computer.appGrants.get" }
   | { type: "computer.appGrants.revoke"; appId: string }
   | { type: "computer.appGrants.clear" }
+  /** 桌面控制后台画中画预览交互：在当前会话隐藏某窗口预览，或一键聚焦目标窗口。 */
+  | { type: "computer.preview.dismiss"; sessionId: string; hwnd: number }
+  | { type: "computer.preview.focus"; hwnd: number }
   /**
    * —— IM 通道（2026-11-12 飞书长连接 P1）——
    * 会话侧命令（main → utility）：网关只管路由与绑定，真正开/复用会话、投递
@@ -4590,6 +4615,9 @@ export type RuntimeMessage =
   | { type: "permission.dismiss"; id: string }
   /** 持久化桌面应用授权清单推送（响应 computer.appGrants.get / revoke / clear，以及用户点击始终允许/始终禁止后主动广播）。 */
   | { type: "computer.appGrants"; grants: ComputerAppGrant[] }
+  /** 桌面控制后台窗口实时画中画预览帧与关闭信号（纯本地 UI，不进模型上下文）。 */
+  | { type: "computer.preview"; kind: "frame"; frame: ComputerPreviewFrame }
+  | { type: "computer.preview"; kind: "close"; sessionId: string; hwnd?: number }
   | { type: "question"; request: QuestionRequest }
   | { type: "question.dismiss"; id: string }
   | { type: "hook-notify"; title: string; body: string; /** 触发钩子的会话；主进程据此在“正在查看且窗口聚焦”时免打扰。 */

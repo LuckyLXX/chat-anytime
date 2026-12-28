@@ -187,5 +187,14 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     expect(resolvedExe.data?.found).toBe(true);
     expect(String(resolvedExe.data?.appId ?? "").toLowerCase()).toContain("notepad.exe");
     expect(String(resolvedExe.data?.iconDataUrl ?? "")).toMatch(/^data:image\/png;base64,/u);
+
+    // M3-1: background-only capture_preview returns lightweight JPEG frame without stealing focus
+    const preview = await callDesktopHelper(exe, "capture_preview", { window: hwnd, maxWidth: 480, quality: 65 });
+    expect(preview.ok).toBe(true);
+    expect(preview.data?.closed).toBeUndefined();
+    expect(typeof preview.data?.imageB64).toBe("string");
+    expect(String(preview.data?.imageB64 ?? "").length).toBeGreaterThan(200);
+    expect(Number(preview.data?.width ?? 0)).toBeGreaterThan(100);
+    expect(Number(preview.data?.width ?? 0)).toBeLessThanOrEqual(480);
   }, 25_000);
 });

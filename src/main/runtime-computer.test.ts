@@ -10,10 +10,14 @@ import {
   normalizeComputerAppId,
   sanitizeIconDataUrl
 } from "./computer-app-grants.js";
+import { ComputerCodeRunner } from "./computer-code-runner.js";
+import { parseGroundingResponse, parseObserveItems } from "./computer-grounding.js";
+import { ComputerPreviewCastManager, type ComputerPreviewEmitMessage } from "./computer-preview-cast.js";
 import { PermissionBroker } from "./permission-broker.js";
 import { computerAppTarget, permissionAction, toolRisk } from "./permissions.js";
 import { createPermissionExtension, requestPermission, summarizeArgs } from "./runtime-permissions.js";
 import {
+  buildComputerCodeTool,
   buildComputerSkillReminder,
   buildComputerTools,
   createComputerSkillExtension,
@@ -482,5 +486,197 @@ describe("per-app persistent consent store & permission gate (M2)", () => {
     const blockedObsWechat = await toolCallHandler!({ toolName: "computer_observe", input: { window: "微信" }, toolCallId: "c-ro-3" }) as { block?: boolean; reason?: string } | undefined;
     expect(blockedObsWechat?.block).toBe(true);
     expect(blockedObsWechat?.reason).toContain("永久禁止");
+  });
+});
+
+describe("M3: live preview cast, Grounding VLM routing, and computer_run_code REPL", () => {
+  it("M3-1 ComputerPreviewCastManager streams frames, enforces LRU cap, honors dismiss, and auto-closes after turn end", async () => {
+    vi.useFakeTimers();
+    const emitted: ComputerPreviewEmitMessage[] = [];
+    const closedHwnds = new Set<number>();
+    let enabled = true;
+    const manager = new ComputerPreviewCastManager({
+      enabled: () => enabled,
+      emit: (m) => emitted.push(m),
+      captureFrame: async (hwnd) => {
+        if (closedHwnds.has(hwnd)) return { ok: true, closed: true, hwnd };
+        return {
+          ok: true,
+          hwnd,
+          title: `Win-${hwnd}`,
+          appName: `App-${hwnd}`,
+          width: 480,
+          height: 320,
+          mimeType: "image/jpeg",
+          imageB64: "AAAA"
+        };
+      },
+      pollIntervalMs: 500,
+      turnEndTimeoutMs: 2_000,
+      maxWindowsPerSession: 2
+    });
+
+    manager.noteActivity({ sessionId: "s1", hwnd: 101, actionLabel: "invoke", point: [500, 400] });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(emitted.some((m) => m.kind === "frame" && m.frame.hwnd === 101 && m.frame.point?.[0] === 500)).toBe(true);
+
+    // LRU cap = 2: adding 102 and 103 evicts 101
+    vi.advanceTimersByTime(10);
+    manager.noteActivity({ sessionId: "s1", hwnd: 102 });
+    vi.advanceTimersByTime(10);
+    manager.noteActivity({ sessionId: "s1", hwnd: 103 });
+    expect(manager.activeCount("s1")).toBe(2);
+    expect(emitted.some((m) => m.kind === "close" && m.hwnd === 101)).toBe(true);
+
+    // Dismissing 102 blocks subsequent activity in the same session
+    manager.dismiss("s1", 102);
+    expect(manager.activeCount("s1")).toBe(1);
+    const beforeLen = emitted.length;
+    manager.noteActivity({ sessionId: "s1", hwnd: 102 });
+    expect(manager.activeCount("s1")).toBe(1);
+    expect(emitted.length).toBe(beforeLen);
+
+    // Turn end closes remaining previews after turnEndTimeoutMs
+    manager.onTurnEnd("s1");
+    await vi.advanceTimersByTimeAsync(2_050);
+    expect(manager.activeCount("s1")).toBe(0);
+    expect(emitted.some((m) => m.kind === "close" && m.hwnd === 103)).toBe(true);
+
+    // Disabling livePreview stops everything cleanly
+    enabled = false;
+    manager.noteActivity({ sessionId: "s2", hwnd: 201 });
+    expect(manager.activeCount()).toBe(0);
+    vi.useRealTimers();
+  });
+
+  it("M3-3 parses UIA/OCR observe items and Grounding VLM JSON, short-circuiting Tier 1/2 and escalating to Tier 3 VLM", async () => {
+    const items = parseObserveItems(
+      '- [@c1] Button "保存草稿" [Invoke] @(820,45)\n- [@c2] OcrText "导出报表" @(640,210)'
+    );
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ ref: "@c1", role: "Button", name: "保存草稿", source: "uia", x: 820, y: 45 });
+    expect(items[1]).toMatchObject({ ref: "@c2", role: "OcrText", name: "导出报表", source: "ocr", x: 640, y: 210 });
+
+    expect(parseGroundingResponse('```json\n{"found":true,"x":312.4,"y":488.7,"confidence":0.94,"reason":"裁剪图标"}\n```'))
+      .toMatchObject({ found: true, x: 312, y: 489, confidence: 0.94 });
+    expect(parseGroundingResponse('{"found":true,"x":100,"y":100,"confidence":0.2}')).toMatchObject({ found: false });
+    expect(parseGroundingResponse("not-json")).toMatchObject({ found: false });
+
+    const completeSimple = vi.fn(async () => ({
+      role: "assistant" as const,
+      content: [{ type: "text" as const, text: '{"found":true,"x":77,"y":285,"confidence":0.95,"reason":"左侧工具栏裁剪图标"}' }]
+    }));
+    const actCalls: Array<Record<string, unknown>> = [];
+    const caller: DesktopHelperCaller = vi.fn(async (op, args) => {
+      if (op === "observe" && args.query === "保存草稿") {
+        return { ok: true, data: { hwnd: 50, tree: '- [@c4] Button "保存草稿" [Invoke] @(820,45)' } };
+      }
+      if (op === "observe" && args.query === "左侧裁剪图标") {
+        return { ok: true, data: { hwnd: 50, tree: "" } };
+      }
+      if (op === "observe" && args.screenshot === true) {
+        return { ok: true, data: { hwnd: 50, screenshot: { imageB64: "SHOTB64", mimeType: "image/jpeg" } } };
+      }
+      if (op === "act") {
+        actCalls.push(args);
+        return { ok: true, data: { hwnd: 50, title: "绘图软件", steps: [{ action: "click", disruptionLevel: 4, client: [77, 285] }] } };
+      }
+      return { ok: true, data: {} };
+    });
+
+    const tools = buildComputerTools(makeDeps(caller, {
+      grounding: {
+        enabled: () => true,
+        resolveModel: () => ({ provider: "test", id: "vision-grounder", input: ["text", "image"] } as never),
+        caller: () => ({ completeSimple } as never)
+      }
+    }));
+    const act = getTool(tools, "computer_act");
+
+    // 1) Tier 1 UIA short-circuit: zero VLM calls!
+    const rUia = await act.execute("1", { window: 50, action: "invoke", target: "保存草稿" }, undefined, undefined, undefined as never);
+    expect(completeSimple).not.toHaveBeenCalled();
+    expect(actCalls[0]!.ref).toBe("@c4");
+    expect((rUia.content[0] as { text: string }).text).toContain("[视觉路由 UIA]");
+
+    // 2) Tier 3 Grounding VLM escalation: UIA/OCR miss -> VLM returns (77, 285)
+    const rVlm = await act.execute("2", { window: 50, action: "click", target: "左侧裁剪图标" }, undefined, undefined, undefined as never);
+    expect(completeSimple).toHaveBeenCalledTimes(1);
+    expect(actCalls[1]).toMatchObject({ x: 77, y: 285, normalized: true });
+    expect((rVlm.content[0] as { text: string }).text).toContain("Grounding VLM");
+    expect((rVlm.content[0] as { text: string }).text).toContain("(77, 285)");
+  });
+
+  it("M3-2 computer_run_code executes persistent JS orchestration, enforces permission gate, isolates globals, and attaches inspect images", async () => {
+    const authCalls: string[] = [];
+    let allowAct = true;
+    const helperCalls: Array<{ op: string; args: Record<string, unknown> }> = [];
+    const caller: DesktopHelperCaller = vi.fn(async (op, args) => {
+      helperCalls.push({ op, args });
+      if (op === "observe") {
+        return {
+          ok: true,
+          data: {
+            hwnd: 88,
+            title: "审批表",
+            appName: "ERP",
+            tree: '- [@c1] CheckBox "待审核 ¥1200" [Toggle]\n- [@c2] CheckBox "已通过 ¥900" [Toggle]\n- [@c3] CheckBox "待审核 ¥3400" [Toggle]',
+            ...(args.screenshot ? { screenshot: { imageB64: "PNGDATA", mimeType: "image/png" } } : {})
+          }
+        };
+      }
+      if (op === "act") {
+        return { ok: true, data: { hwnd: 88, title: "审批表", steps: [{ action: "toggle", disruptionLevel: 4 }] } };
+      }
+      return { ok: true, data: {} };
+    });
+
+    const runner = new ComputerCodeRunner();
+    const codeTool = buildComputerCodeTool(makeDeps(caller, {
+      authorizeCodeTool: async (toolName, _args) => {
+        authCalls.push(toolName);
+        if (toolName === "computer_act" && !allowAct) {
+          return { allowed: false, reason: "应用已被永久禁止" };
+        }
+        return { allowed: true };
+      }
+    }), runner);
+
+    // Turn 1: filter items in JS, toggle matching refs, store count in persistent `state`, attach screenshot via `inspect`
+    const r1 = await codeTool.execute("1", {
+      code: `
+        const obs = await desktop.observe(88, { screenshot: true });
+        const targets = obs.items.filter((i) => i.name.includes("待审核"));
+        for (const item of targets) {
+          await desktop.act(88, { action: "toggle", ref: item.ref });
+        }
+        state.lastCount = targets.length;
+        inspect(obs);
+        return { matched: targets.map((t) => t.ref), hasProcess: typeof process !== "undefined", hasRequire: typeof require !== "undefined" };
+      `
+    }, undefined, undefined, undefined as never);
+
+    expect(authCalls).toEqual(["computer_observe", "computer_act", "computer_act"]);
+    expect(r1.content).toHaveLength(2);
+    expect(r1.content[1]).toEqual({ type: "image", data: "PNGDATA", mimeType: "image/png" });
+    const text1 = (r1.content[0] as { text: string }).text;
+    expect(text1).toContain("@c1");
+    expect(text1).toContain("@c3");
+    expect(text1).toContain('"hasProcess": false');
+    expect(text1).toContain('"hasRequire": false');
+
+    // Turn 2: persistent `state.lastCount` survives across turns; reset clears it
+    const r2 = await codeTool.execute("2", { code: "return state.lastCount;" }, undefined, undefined, undefined as never);
+    expect((r2.content[0] as { text: string }).text).toContain("2");
+
+    const rReset = await codeTool.execute("3", { reset: true, code: "return state.lastCount ?? -1;" }, undefined, undefined, undefined as never);
+    expect((rReset.content[0] as { text: string }).text).toContain("-1");
+
+    // Permission gate cannot be bypassed from inside script
+    allowAct = false;
+    await expect(codeTool.execute("4", {
+      code: 'await desktop.act(88, { action: "invoke", ref: "@c1" });'
+    }, undefined, undefined, undefined as never)).rejects.toThrow("应用已被永久禁止");
   });
 });

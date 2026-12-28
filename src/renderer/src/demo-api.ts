@@ -2215,6 +2215,11 @@ export function createDemoApi(): DesktopApi {
         case "computer.appGrants.clear":
           emit({ type: "computer.appGrants", grants: [] });
           break;
+        case "computer.preview.dismiss":
+          emit({ type: "computer.preview", kind: "close", sessionId: command.sessionId, hwnd: command.hwnd });
+          break;
+        case "computer.preview.focus":
+          break;
         case "memory.overview": {
           emit({ type: "memory.overview", overview: { libraries: [], at: Date.now() } });
           break;

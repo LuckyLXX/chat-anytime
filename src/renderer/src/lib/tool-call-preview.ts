@@ -368,7 +368,7 @@ export function toolCallTargetSummary(name: string, args: unknown): string | und
       return `${win ? `${win} · ` : ""}${steps.length} 步 [${mode}]`;
     }
     const act = str("action") ?? "act";
-    const ref = str("ref");
+    const ref = str("ref") ?? (str("target") ? `「${truncateInlineSummary(str("target")!, 20)}」` : undefined);
     return `${win ? `${win} · ` : ""}${act}${ref ? ` ${ref}` : ""} [${mode}]`;
   }
   if (name === "computer_window") {
@@ -380,6 +380,12 @@ export function toolCallTargetSummary(name: string, args: unknown): string | und
     const win = record.window !== undefined ? truncateInlineSummary(String(record.window), 32) : "";
     const q = str("query");
     return [win, q ? truncateInlineSummary(q, 28) : ""].filter(Boolean).join(" · ") || undefined;
+  }
+  if (name === "computer_run_code") {
+    const code = str("code") ?? "";
+    const firstLine = code.split(/\r?\n/u).map((l) => l.trim()).find((l) => l && !l.startsWith("//")) ?? "";
+    const lines = code ? code.split(/\r?\n/u).length : 0;
+    return firstLine ? `${truncateInlineSummary(firstLine, 44)}（${lines} 行）` : (record.reset ? "重置桌面代码环境" : undefined);
   }
   if (name === "automation_create") {
     const title = str("name");

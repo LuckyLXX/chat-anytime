@@ -66,8 +66,9 @@ description: 调用任何 computer_* 工具操作桌面窗口前必读。定义�
    - UIA 节点 `< 3` 时 `computer_observe` 自动走 **Windows 原生离线中英文 OCR** 分配 `@cN`；若 UIA 只给了一个壳节点（≥3 个空壳）导致看不到文字，显式传 `ocr: "always", annotate: true` 直接拿带红蓝 `@cN` 编号的标注图；
    - 聊天发多行消息走默认 `method: "auto"`（自动粘贴），避免 `\n` 被拆成回车提前发送；
    - 发送消息/提交审批属于不可逆动作：发送前需确认内容与收件人，发送后通过 `observeAfter: "diff"` 或截图**确认消息已出现在列表里**才算完成。
-4. **密集小按钮 / 表格 / 纯图标**：先 `computer_observe { window, screenshot: true, annotate: true }` 定位大区，再用 `region: [x, y, w, h]`（0..999）局部高清放大后精准点击。
+4. **密集小按钮 / 表格 / 纯图标**：先 `computer_observe { window, screenshot: true, annotate: true }` 定位大区，再用 `region: [x, y, w, h]`（0..999）局部高清放大后精准点击；若用户开启了 **Grounding VLM 视觉坐标路由**，也可直接在 `computer_act` 传 `target: "左侧工具栏的裁剪图标"`（引擎先免费查 UIA/OCR，未命中再路由视觉模型返回 0..999 坐标）。
 5. **等待弹窗/启动/导出完成**：直接调 `computer_wait { window, query: "导出成功", timeoutMs: 10000 }`，不要空轮询。
+6. **长链路批量循环（若已激活 `computer_run_code`）**：面对需要过滤几十个 UIA 节点、循环填多行表单或带分支重试的任务，直接用一段 `async` JS 调 `desktop.observe`（自带结构化 `items[]`）、`desktop.act`、`desktop.wait`、`desktop.locate` 完成，并把中间变量挂在持久对象 `state` 上、只用 `return` / `inspect()` 回传精简结果或截图（严禁在脚本里返回整棵原始大树）。
 
 ---
 

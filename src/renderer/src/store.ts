@@ -11,6 +11,7 @@ import type {
   ChatMessage,
   CheckpointRollbackResult,
   ComputerAppGrant,
+  ComputerPreviewFrame,
   ContextInspection,
   CustomProviderModel,
   CustomThemeDefinition,
@@ -1045,6 +1046,8 @@ interface DesktopState {
   personalIntel?: PersonalDispatchIntelWorkspace[];
   /** 电脑控制按应用持久化授权清单（响应 computer.appGrants.get / revoke / clear 与实时变更广播）。 */
   computerAppGrants?: ComputerAppGrant[];
+  /** 电脑控制后台窗口实时画中画预览帧表（键为 `${sessionId}:${hwnd}`）。 */
+  computerPreviews: Record<string, ComputerPreviewFrame>;
   /** 工作台内就地预览的运行转写缓存：key = runId 或 sessionId。 */
   automationTranscripts: Record<string, { messages: ChatMessage[]; live?: boolean }>;
   /** 运行转写读取错误：key = runId 或 sessionId。 */
@@ -1408,6 +1411,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   automationQueue: { active: [], queued: [] },
   personalStatus: { paused: false, failedCallbackCount: 0, observeProposals: [] },
   personalIntel: undefined,
+  computerPreviews: {},
   automationTranscripts: {},
   automationTranscriptErrors: {},
   automationSeenAttentionAt: (() => {
@@ -2144,6 +2148,24 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "computer.appGrants":
         set({ computerAppGrants: message.grants });
+        break;
+      case "computer.preview":
+        set((state) => {
+          const next = { ...state.computerPreviews };
+          if (message.kind === "frame") {
+            next[`${message.frame.sessionId}:${message.frame.hwnd}`] = message.frame;
+            return { computerPreviews: next };
+          }
+          if (message.hwnd !== undefined) {
+            delete next[`${message.sessionId}:${message.hwnd}`];
+          } else {
+            const prefix = `${message.sessionId}:`;
+            for (const key of Object.keys(next)) {
+              if (key.startsWith(prefix)) delete next[key];
+            }
+          }
+          return { computerPreviews: next };
+        });
         break;
       case "im.save-result": {
         const channel = message.channel;

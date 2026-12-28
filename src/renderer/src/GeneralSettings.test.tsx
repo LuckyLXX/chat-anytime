@@ -6,6 +6,7 @@ import type { DesktopSettings, ModelOption, ProviderOption } from "../../shared/
 import { PALETTE_HOTKEY } from "../../shared/shortcuts";
 import { APP_SHORTCUT_LABELS } from "./lib/keyboard-shortcuts";
 import { GeneralSettings } from "./GeneralSettings";
+import { ComputerPreviewFloat } from "./components/ComputerPreviewFloat";
 import { PermissionDialog } from "./components/RuntimeDialogs";
 import { useDesktopStore } from "./store";
 
@@ -579,5 +580,72 @@ describe("保存与取消", () => {
 
     await act(async () => { allowAlways!.click(); });
     expect(sends).toContainEqual({ type: "permission.resolve", id: "perm-app-1", decision: "allow-always" });
+  });
+
+  it("电脑控制 M3 三项开关（画中画默认开 / 代码编排与 Grounding 默认关）正确写入 settings.computer", async () => {
+    render();
+    const livePreview = container.querySelector('[data-control="computer-live-preview"]') as HTMLInputElement;
+    const codeMode = container.querySelector('[data-control="computer-code-mode"]') as HTMLInputElement;
+    const groundingVlm = container.querySelector('[data-control="computer-grounding-vlm"]') as HTMLInputElement;
+    expect(livePreview.checked).toBe(true);
+    expect(codeMode.checked).toBe(false);
+    expect(groundingVlm.checked).toBe(false);
+
+    await act(async () => {
+      livePreview.click();
+      codeMode.click();
+      groundingVlm.click();
+    });
+    expect(useDesktopStore.getState().settings.computer).toEqual({
+      enabled: true,
+      livePreview: false,
+      codeMode: true,
+      groundingVlm: true
+    });
+  });
+
+  it("ComputerPreviewFloat 渲染后台窗口画中画预览、虚拟指针，并支持聚焦与关闭回调", async () => {
+    const dismissed: Array<{ sessionId: string; hwnd: number }> = [];
+    const focused: number[] = [];
+    const aborted: string[] = [];
+    act(() => {
+      root.render(
+        <ComputerPreviewFloat
+          frames={[
+            {
+              sessionId: "s-pip",
+              hwnd: 777,
+              title: "Q4财务汇总.xlsx",
+              appName: "Excel",
+              mode: "background",
+              actionLabel: "set_value",
+              point: [420, 610],
+              width: 540,
+              height: 360,
+              imageDataUrl: "data:image/jpeg;base64,AAAA",
+              updatedAt: 1000
+            }
+          ]}
+          busy={true}
+          onDismiss={(sessionId, hwnd) => dismissed.push({ sessionId, hwnd })}
+          onFocus={(hwnd) => focused.push(hwnd)}
+          onAbort={(sessionId) => aborted.push(sessionId)}
+        />
+      );
+    });
+
+    const card = container.querySelector('[data-control="computer-preview-float"]') as HTMLElement;
+    expect(card).not.toBeNull();
+    expect(card.textContent).toContain("Q4财务汇总.xlsx");
+    expect(card.textContent).toContain("L4 后台预览");
+    expect(card.querySelector(".computer-pip-cursor")).not.toBeNull();
+
+    await act(async () => {
+      (card.querySelector('[data-control="computer-preview-focus"]') as HTMLButtonElement).click();
+      (card.querySelector('[data-control="computer-preview-close"]') as HTMLButtonElement).click();
+    });
+    expect(focused).toEqual([777]);
+    expect(dismissed).toEqual([{ sessionId: "s-pip", hwnd: 777 }]);
+    expect(aborted).toEqual([]);
   });
 });

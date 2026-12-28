@@ -102,6 +102,7 @@ import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { ThemeVideoLayer } from "./components/ThemeVideoLayer";
 import { ExitWrap, useExitPresence, useExitPresenceValue } from "./components/Presence";
 import { PermissionDialog } from "./components/RuntimeDialogs";
+import { ComputerPreviewFloat } from "./components/ComputerPreviewFloat";
 import { PersonalModeDrawer } from "./components/PersonalModeDrawer";
 import { PersonalTopbarActions } from "./components/PersonalTopbarActions";
 import { WorkspaceModeSwitch } from "./components/WorkspaceModeSwitch";
@@ -1406,6 +1407,13 @@ export function App(): ReactNode {
   // 五个 computer_* 定义实测 ≈580 tokens/请求的前缀成本，绝大多数会话（写代码/查资料/整理文档）
   // 不会操作桌面窗口，不该替它付这份钱。全局总闸（设置页「通用」）关掉即任何会话都不注入。
   const computerMode = useDesktopStore((state) => state.snapshot.computerMode === true);
+  const computerPreviews = useDesktopStore((state) => state.computerPreviews);
+  const activeComputerPreviews = useMemo(() => {
+    if (!activeSessionId) return [];
+    return Object.values(computerPreviews)
+      .filter((frame) => frame.sessionId === activeSessionId)
+      .sort((a, b) => a.hwnd - b.hwnd);
+  }, [computerPreviews, activeSessionId]);
   const teamMode = useDesktopStore((state) => state.snapshot.teamMode === true);
   // 作品发布结果 toast（gallery.notice）：成功也提示（用户需要知道发到哪了），
   // 缩略图降级/失败走 warn 文案。
@@ -5896,6 +5904,13 @@ export function App(): ReactNode {
       )}
       {settingsPresence.rendered && <ExitWrap exiting={settingsPresence.exiting}><SettingsDialog settings={settings} models={models} providers={providers} resources={resources} workspaceOpen={Boolean(activeWorkspace)} workspacePath={activeWorkspace} initialTab={settingsInitialTab} jevKeyConfigured={jevKeyConfigured} registerClose={registerSettingsClose} onClose={() => { setSettingsOpen(false); setSettingsInitialTab(undefined); }} onCreateInSession={() => void createNewSession()} onInvokeSkill={invokeSkillInComposer} onOpenWorkbench={() => openAutomationCenter()} /></ExitWrap>}
       {permissionPresence.rendered && (() => { const permission = permissionPresence.value; return permission ? <ExitWrap exiting={permissionPresence.exiting}><PermissionDialog request={permission} sessionTitle={sessionSummaries.find((item) => item.id === permission.principal.sessionId)?.title} /></ExitWrap> : null; })()}
+      <ComputerPreviewFloat
+        frames={activeComputerPreviews}
+        busy={runtimeBusy}
+        onDismiss={(sessionId, hwnd) => void window.piDesktop.send({ type: "computer.preview.dismiss", sessionId, hwnd })}
+        onFocus={(hwnd) => void window.piDesktop.send({ type: "computer.preview.focus", hwnd })}
+        onAbort={(sessionId) => void window.piDesktop.send({ type: "session.abort", sessionId })}
+      />
       {transcriptPresence.rendered && (() => { const transcriptTarget = transcriptPresence.value; return transcriptTarget ? <ExitWrap exiting={transcriptPresence.exiting}><DelegationTranscript delegation={transcriptTarget} onClose={() => setTranscriptTarget(undefined)} onOpenArtifact={openArtifactPreview} /></ExitWrap> : null; })()}
       {galleryWallOpen && (
         <GalleryWallDialog

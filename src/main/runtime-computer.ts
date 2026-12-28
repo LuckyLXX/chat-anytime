@@ -15,6 +15,8 @@ import { defineTool, type InlineExtension, type ToolDefinition } from "@earendil
 import { Type } from "typebox";
 import type { ComputerAppSubject } from "../shared/protocol.js";
 import { isPersistableComputerAppId, normalizeComputerAppId, sanitizeIconDataUrl } from "./computer-app-grants.js";
+import { ComputerCodeRunner } from "./computer-code-runner.js";
+import { locateVisualTargetCascade, type ComputerGroundingDeps } from "./computer-grounding.js";
 import type { ComputerAppTargetSpec } from "./permissions.js";
 import {
   callDesktopHelper,
@@ -25,7 +27,7 @@ import {
   type DesktopHelperOutcome
 } from "./computer-worker.js";
 
-export { disposeComputerWorkers, locateDesktopHelperExe, releaseComputerInputs };
+export { ComputerCodeRunner, disposeComputerWorkers, locateDesktopHelperExe, releaseComputerInputs };
 
 const REQUEST_IMAGE_B64_LIMIT_BYTES = 1.5 * 1024 * 1024;
 const DISABLED_TEXT = "电脑控制已在设置中停用（settings.computer.enabled），请在设置中开启后再试。";
@@ -36,6 +38,15 @@ export interface ComputerOverlaySignal {
   bounds?: { x: number; y: number; width: number; height: number };
   point?: { x: number; y: number };
   mode?: "background" | "system";
+}
+
+export interface ComputerWindowActivitySignal {
+  hwnd: number;
+  title?: string;
+  appName?: string;
+  mode: "background" | "system";
+  actionLabel?: string;
+  point?: [number, number];
 }
 
 export interface ComputerToolDeps {
@@ -49,6 +60,12 @@ export interface ComputerToolDeps {
   saveScreenshot?: (data: string, mimeType: "image/png" | "image/jpeg") => Promise<string>;
   /** Notify main-process co-driving overlay (window border + click ripple + status pill). */
   notify?: (signal: ComputerOverlaySignal) => void;
+  /** Notify M3-1 live floating PiP preview cast manager when a window is observed or acted on. */
+  onWindowActivity?: (event: ComputerWindowActivitySignal) => void;
+  /** M3-3 Grounding VLM visual coordinate router deps. */
+  grounding?: ComputerGroundingDeps;
+  /** M3-2 code-mode authorization callback (reuses session requestPermission + per-app consent). */
+  authorizeCodeTool?: (toolName: string, args: Record<string, unknown>) => Promise<{ allowed: boolean; reason?: string }>;
   /** Injectable helper caller for unit tests. */
   callHelper?: DesktopHelperCaller;
 }
@@ -58,6 +75,17 @@ export interface ComputerToolDeps {
  */
 export function shouldActivateComputerTools(input: { sessionEnabled: boolean; globalEnabled: boolean }): boolean {
   return input.sessionEnabled && input.globalEnabled;
+}
+
+/**
+ * M3-2 `computer_run_code` 代码编排工具的激活判据：默认关闭，须会话电脑控制 + 全局总闸 + codeMode 三者均开启。
+ */
+export function shouldActivateComputerCodeTool(input: {
+  sessionEnabled: boolean;
+  globalEnabled: boolean;
+  codeModeEnabled: boolean;
+}): boolean {
+  return input.sessionEnabled && input.globalEnabled && input.codeModeEnabled;
 }
 
 export interface ComputerSkillRef {
@@ -206,6 +234,18 @@ function readPoint(arr: unknown): { x: number; y: number } | undefined {
   const x = Number(arr[0]), y = Number(arr[1]);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
   return { x, y };
+}
+
+function readNormPoint(clientPt: unknown, clientBounds: unknown): [number, number] | undefined {
+  if (!Array.isArray(clientPt) || clientPt.length < 2) return undefined;
+  const b = readBounds(clientBounds);
+  if (!b || b.width <= 0 || b.height <= 0) return undefined;
+  const cx = Number(clientPt[0]), cy = Number(clientPt[1]);
+  if (!Number.isFinite(cx) || !Number.isFinite(cy)) return undefined;
+  return [
+    Math.max(0, Math.min(999, Math.round((cx * 1000) / b.width))),
+    Math.max(0, Math.min(999, Math.round((cy * 1000) / b.height)))
+  ];
 }
 
 // ---------------------------------------------------------------- Tool Schemas
@@ -412,7 +452,18 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
         format: params?.format
       });
       if (!outcome.ok) throw new Error(formatErrorWithCode(outcome));
-      const formatted = await formatObservePayload(outcome.data ?? {});
+      const obsData = outcome.data ?? {};
+      const obsHwnd = Number(obsData.hwnd);
+      if (deps.onWindowActivity && Number.isFinite(obsHwnd) && obsHwnd > 0) {
+        deps.onWindowActivity({
+          hwnd: obsHwnd,
+          title: typeof obsData.title === "string" ? obsData.title : undefined,
+          appName: typeof obsData.appName === "string" ? obsData.appName : undefined,
+          mode: "background",
+          actionLabel: params?.screenshot ? "后台截屏观察" : "后台读取控件树"
+        });
+      }
+      const formatted = await formatObservePayload(obsData);
       return {
         content: [
           { type: "text" as const, text: formatted.text },
@@ -433,6 +484,7 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       action: Type.Optional(Type.String({ description: "invoke|set_value|toggle|select|expand|collapse|scroll_item|select_text|pattern|click|double_click|right_click|hover|drag|scroll|type|press|key_event|mouse_toggle|sleep" })),
       steps: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Unknown()), { minItems: 1, maxItems: 20, description: "批量步骤（每项同顶层动作字段）" })),
       ref: Type.Optional(Type.String()),
+      target: Type.Optional(Type.String({ description: "自然语言视觉定位(需开Grounding)" })),
       x: Type.Optional(Type.Number()),
       y: Type.Optional(Type.Number()),
       toRef: Type.Optional(Type.String()),
@@ -456,23 +508,76 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       normalized: Type.Optional(Type.Boolean()),
       observeAfter: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("diff"), Type.Literal("tree"), Type.Literal("screenshot"), Type.Literal("both")]))
     }),
-    async execute(_id, params) {
+    async execute(_id, params, signal) {
       const mode: "background" | "system" = params?.systemInput ? "system" : "background";
       if (deps.notify && params?.window !== undefined) {
         const modeTag = mode === "system" ? "前台键鼠" : "后台操作";
         deps.notify({ kind: "show", text: `AI 正在${modeTag}「${String(params.window)}」`, mode });
       }
-      const outcome = await invokeHelper("act", { ...(params as Record<string, unknown>) });
+
+      // M3-3: Resolve optional natural-language visual `target` via 3-tier cascade (UIA -> OCR -> Grounding VLM)
+      const groundingNotes: string[] = [];
+      const payload: Record<string, unknown> = { ...(params as Record<string, unknown>) };
+      const resolveStepTarget = async (step: Record<string, unknown>): Promise<Record<string, unknown>> => {
+        if (typeof step.target !== "string" || !step.target.trim() || step.ref || (step.x !== undefined && step.y !== undefined)) {
+          return step;
+        }
+        const located = await locateVisualTargetCascade({
+          window: params!.window,
+          target: step.target,
+          invokeHelper,
+          grounding: deps.grounding,
+          signal
+        });
+        const next = { ...step };
+        delete next.target;
+        if (located.ref) {
+          next.ref = located.ref;
+          groundingNotes.push(`[视觉路由 ${located.tier.toUpperCase()}] 「${step.target}」→ ${located.ref}${located.name ? `「${located.name}」` : ""}`);
+        } else if (located.x !== undefined && located.y !== undefined) {
+          next.x = located.x;
+          next.y = located.y;
+          next.normalized = true;
+          const conf = located.confidence !== undefined ? ` 置信度 ${Math.round(located.confidence * 100)}%` : "";
+          groundingNotes.push(`[视觉路由 Grounding VLM] 「${step.target}」→ (${located.x}, ${located.y})${conf}${located.model ? ` (${located.model})` : ""}`);
+        }
+        return next;
+      };
+
+      if (Array.isArray(payload.steps)) {
+        const resolvedSteps: Array<Record<string, unknown>> = [];
+        for (const rawStep of payload.steps as Array<Record<string, unknown>>) {
+          resolvedSteps.push(await resolveStepTarget(rawStep));
+        }
+        payload.steps = resolvedSteps;
+      } else if (typeof payload.target === "string" && payload.target.trim()) {
+        Object.assign(payload, await resolveStepTarget(payload));
+        delete payload.target;
+      }
+
+      const outcome = await invokeHelper("act", payload);
       if (!outcome.ok) throw new Error(formatErrorWithCode(outcome));
       const data = outcome.data ?? {};
 
-      // Push precise window highlight bounds + last click screen point to co-driving overlay
+      // Push precise window highlight bounds + last click screen point to co-driving overlay & M3-1 PiP preview
       const winBounds = readBounds(data.bounds);
       const screenPt = readPoint(data.lastScreenPoint);
+      const normPt = readNormPoint(data.lastClientPoint, data.clientBounds);
+      const stepList = Array.isArray(data.steps) ? (data.steps as Record<string, unknown>[]) : [];
+      const usedSystem = stepList.some((s) => s.disruptionLevel === 1) || mode === "system";
+      const actHwnd = Number(data.hwnd);
+      if (deps.onWindowActivity && Number.isFinite(actHwnd) && actHwnd > 0) {
+        deps.onWindowActivity({
+          hwnd: actHwnd,
+          title: typeof data.title === "string" ? data.title : undefined,
+          appName: typeof data.appName === "string" ? data.appName : undefined,
+          mode: usedSystem ? "system" : "background",
+          actionLabel: stepList.length > 1 ? `批量 ${stepList.length} 步` : String(stepList[0]?.action ?? params?.action ?? "act"),
+          ...(normPt ? { point: normPt } : {})
+        });
+      }
       if (deps.notify && winBounds) {
         const title = String(data.title ?? params?.window ?? "");
-        const stepList = Array.isArray(data.steps) ? (data.steps as Record<string, unknown>[]) : [];
-        const usedSystem = stepList.some((s) => s.disruptionLevel === 1) || mode === "system";
         deps.notify({
           kind: "show",
           text: `AI 正在${usedSystem ? "操控" : "后台操作"}「${title.slice(0, 36)}」`,
@@ -506,7 +611,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       const ambiguity = describeWindowAmbiguity(data);
       const held = formatHeldInputsNotice(data.heldInputs);
       const activity = formatExternalActivityNotice(data.activity);
-      let text = `已在「${title}」(hwnd=${String(data.hwnd ?? "?")}) 完成 ${steps.length} 步操作：\n${stepLines.join("\n")}${ambiguity ? `\n${ambiguity}` : ""}${held}${activity}`;
+      const groundingBlock = groundingNotes.length > 0 ? `\n${groundingNotes.join("\n")}` : "";
+      let text = `已在「${title}」(hwnd=${String(data.hwnd ?? "?")}) 完成 ${steps.length} 步操作：\n${stepLines.join("\n")}${groundingBlock}${ambiguity ? `\n${ambiguity}` : ""}${held}${activity}`;
 
       const after = data.afterObserve && typeof data.afterObserve === "object"
         ? (data.afterObserve as Record<string, unknown>)
@@ -565,6 +671,15 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       if (!outcome.ok) throw new Error(formatErrorWithCode(outcome));
       const data = outcome.data ?? {};
       const bounds = readBounds(data.bounds);
+      const winHwnd = Number(data.hwnd);
+      if (deps.onWindowActivity && Number.isFinite(winHwnd) && winHwnd > 0 && action !== "minimize" && action !== "close" && action !== "release_inputs") {
+        deps.onWindowActivity({
+          hwnd: winHwnd,
+          title: typeof data.title === "string" ? data.title : undefined,
+          mode: action === "activate" ? "system" : "background",
+          actionLabel: `窗口 ${action}`
+        });
+      }
       if (deps.notify && bounds && action !== "minimize" && action !== "close") {
         deps.notify({
           kind: "show",
@@ -622,4 +737,98 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
   });
 
   return [apps, observe, act, winCtrl, waitTool];
+}
+
+/**
+ * M3-2：可选桌面代码编排工具（默认关闭，仅当 settings.computer.codeMode === true 且电脑控制开启时注入）。
+ * 在单会话持久 JS 沙箱中执行 async 编排脚本，暴露 `desktop` SDK、`state`（跨轮保留）与 `inspect()`，
+ * 所有桌面操作均复用 M2 按应用权限门与 M1/M3 覆盖层和画中画预览。
+ */
+export function buildComputerCodeTool(
+  deps: ComputerToolDeps,
+  runner: ComputerCodeRunner = new ComputerCodeRunner()
+): ToolDefinition {
+  async function invokeHelper(
+    op: string,
+    args: Record<string, unknown>,
+    options: { timeoutMs?: number } = {}
+  ): Promise<DesktopHelperOutcome> {
+    if (!deps.enabled()) throw new Error(DISABLED_TEXT);
+    if (deps.callHelper) {
+      try {
+        return await deps.callHelper(op, args, options);
+      } catch (err) {
+        throw new Error(describeHelperFailure(err, false));
+      }
+    }
+    if (process.platform !== "win32") {
+      throw new Error("原生电脑控制当前仅支持 Windows 桌面环境。");
+    }
+    const exePath = deps.locateHelperExe ? deps.locateHelperExe() : locateDesktopHelperExe();
+    if (!exePath) throw new Error(describeHelperFailure(undefined, true));
+    try {
+      return await callDesktopHelper(exePath, op, args, options);
+    } catch (err) {
+      throw new Error(describeHelperFailure(err, false));
+    }
+  }
+
+  return defineTool({
+    name: "computer_run_code",
+    label: "桌面代码编排",
+    description: "在持久 JS 沙箱执行 async 桌面编排脚本（可用 desktop.listApps/findApps/launch/observe/act/window/wait/locate/sleep、state、inspect），批量过滤/循环省轮次。",
+    promptSnippet: "computer_run_code: 用一段 async JS 在本地批量观察/过滤/循环操作桌面窗口（省轮次与 Token）",
+    parameters: Type.Object({
+      code: Type.Optional(Type.String({ description: "async JS 脚本主体（支持 await 与 return）" })),
+      timeoutMs: Type.Optional(Type.Number({ minimum: 1000, maximum: 90000 })),
+      reset: Type.Optional(Type.Boolean({ description: "true 时清空持久 state 后再执行（或仅重置）" }))
+    }),
+    async execute(_id, params, signal) {
+      if (!deps.enabled()) throw new Error(DISABLED_TEXT);
+      if (params?.reset === true) {
+        runner.reset();
+        if (!params.code?.trim()) {
+          return {
+            content: [{ type: "text" as const, text: "已重置本会话的桌面代码编排环境（state 已清空）。" }],
+            details: { reset: true } as Record<string, unknown>
+          };
+        }
+      }
+      const res = await runner.run(
+        params?.code ?? "",
+        {
+          invokeHelper,
+          authorize: deps.authorizeCodeTool,
+          grounding: deps.grounding,
+          onActivity: (event) => {
+            deps.onWindowActivity?.({
+              hwnd: event.hwnd,
+              title: event.title,
+              appName: event.appName,
+              mode: event.mode,
+              actionLabel: event.actionLabel,
+              point: event.point
+            });
+            if (deps.notify && event.bounds) {
+              deps.notify({
+                kind: "show",
+                text: `AI 正在${event.mode === "system" ? "操控" : "后台编排"}「${(event.title ?? "").slice(0, 36)}」`,
+                bounds: event.bounds,
+                ...(event.screenPoint ? { point: event.screenPoint } : {}),
+                mode: event.mode
+              });
+            }
+          }
+        },
+        { timeoutMs: params?.timeoutMs, signal }
+      );
+      return {
+        content: [
+          { type: "text" as const, text: res.text },
+          ...res.images
+        ],
+        details: { opsExecuted: res.opsExecuted, elapsedMs: res.elapsedMs, images: res.images.length } as Record<string, unknown>
+      };
+    }
+  });
 }

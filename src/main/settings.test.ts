@@ -534,6 +534,12 @@ describe("desktop settings migration", () => {
     // {enabled:false} 重启即被丢弃，运行时总闸恒为 true（总闸形同虚设）。
     expect(migrateSettings({ computer: { enabled: false } }).settings.computer).toEqual({ enabled: false });
     expect(migrateSettings({ computer: { enabled: true } }).settings.computer).toEqual({ enabled: true });
+    expect(migrateSettings({
+      computer: { enabled: true, livePreview: false, codeMode: true, groundingVlm: true }
+    }).settings.computer).toEqual({ enabled: true, livePreview: false, codeMode: true, groundingVlm: true });
+    expect(migrateSettings({
+      computer: { enabled: true, livePreview: true, codeMode: false, groundingVlm: false }
+    }).settings.computer).toEqual({ enabled: true });
     expect(migrateSettings({}).settings.computer).toBeUndefined();
   });
 

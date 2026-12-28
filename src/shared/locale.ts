@@ -121,6 +121,7 @@ const toolLabels: Record<string, string> = {
   computer_act: "操控桌面窗口",
   computer_window: "桌面窗口管理",
   computer_wait: "等待桌面控件",
+  computer_run_code: "桌面代码编排",
   gallery_publish: "发布作品"
 };
 
