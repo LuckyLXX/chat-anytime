@@ -346,19 +346,26 @@ check('内置 skill / subagent 资产齐备', () => {
   return `skills ${REQUIRED_SKILLS.length} 个关键文件 + subagents ${REQUIRED_SUBAGENTS.length} 份`
 })
 
-const REQUIRED_TOOLS = ['fd.exe', 'rg.exe', 'desktop-helper.exe']
+// 体积阈值按工具分档：fd / rg 是 Go 单体二进制（各 ~4MB），desktop-helper.exe 是
+// .NET Framework 4.8 单体 IL 可执行文件（~120KB，不含运行时），不能套用同一个 1MB 阈值。
+const REQUIRED_TOOLS = [
+  { name: 'fd.exe', minBytes: 1024 * 1024 },
+  { name: 'rg.exe', minBytes: 1024 * 1024 },
+  { name: 'desktop-helper.exe', minBytes: 32 * 1024 }
+]
 
 // 随包内置的 fd / rg：Pi 的 find / grep 只认 <agentDir>/bin 与系统 PATH，内网机器下载不到，
 // 所以这两个二进制必须在包里（主进程 → utility 启动时同步到用户目录，见 bundled-tools.ts）。
-check('内置查找工具（fd / rg）齐备', () => {
+// desktop-helper.exe 是电脑控制的原生引擎（scripts/build-desktop-helper.mjs 从 native/desktop-helper/*.cs 编译）。
+check('内置工具二进制（fd / rg / desktop-helper）齐备', () => {
   const toolsDir = path.join(UNPACKED, 'resources', 'tools')
   assert(fs.existsSync(toolsDir), `缺少 ${toolsDir}`)
-  const missing = REQUIRED_TOOLS.filter((name) => {
+  const missing = REQUIRED_TOOLS.filter(({ name, minBytes }) => {
     const file = path.join(toolsDir, name)
-    return !fs.existsSync(file) || fs.statSync(file).size < 1024 * 1024
-  })
-  assert(missing.length === 0, `缺少或体积异常（应 >1MB）：${missing.join(', ')}`)
-  const total = REQUIRED_TOOLS.reduce((sum, name) => sum + fs.statSync(path.join(toolsDir, name)).size, 0)
+    return !fs.existsSync(file) || fs.statSync(file).size < minBytes
+  }).map(({ name, minBytes }) => `${name}（应 >${Math.round(minBytes / 1024)}KB）`)
+  assert(missing.length === 0, `缺少或体积异常：${missing.join(', ')}`)
+  const total = REQUIRED_TOOLS.reduce((sum, { name }) => sum + fs.statSync(path.join(toolsDir, name)).size, 0)
   return `${REQUIRED_TOOLS.length} 个二进制，共 ${(total / 1024 / 1024).toFixed(1)}MB`
 })
 
