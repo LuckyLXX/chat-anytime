@@ -62,3 +62,5 @@ resources/runtime/
 # 原生桌面自动化引擎（由 scripts/build-desktop-helper.mjs 从 native/desktop-helper/*.cs 自动编译）
 native/desktop-helper/.build-stamp
 resources/tools/desktop-helper.exe
+resources/tools/desktop-helper.*.exe
+resources/tools/*_desktop-helper.exe

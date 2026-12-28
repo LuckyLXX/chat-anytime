@@ -28,12 +28,12 @@ description: 调用任何 computer_* 工具操作桌面窗口前必读。定义�
 默认假设用户正在电脑前工作，按 **L4 → L3 → L2 → L1** 递增，绝不默认抢焦点或抢鼠标：
 
 1. **Level 4（零打扰，默认首选）**：
-   - 观察：`computer_observe` 后台抓 UIA 树 / WGC 帧 / WinRT OCR；
+   - 观察：`computer_observe` 后台抓 UIA 树 / WGC 帧 / WinRT OCR（绝不抢焦点）；
    - 控件动作：`invoke`、`set_value`、`toggle`、`select`、`expand`、`collapse`、`scroll_item`、`select_text`、`pattern`（纯 UIA 后台直达，不切焦点、不动鼠标）；
-   - 后台窗口消息：`click` / `double_click` / `right_click` / `hover` / `drag` / 单键 `press`（不传 `systemInput` 时走 `PostMessage`，Win32 / Chromium / Electron 可用）。
+   - 后台窗口消息：`click` / `double_click` / `right_click` / `hover` / `drag` / `scroll` / `type`（`WM_CHAR`）/ `press`（含组合键）在不传 `systemInput` 时**一律走 L4 后台消息投递，绝不把微信等后台窗口置顶到最前面**（用户在 PiDesktop 内已有实时画中画预览可见进度）。
 2. **Level 3（低打扰）**：目标窗口被最小化时，用 `computer_window(action="show")` 在后台恢复（不抢焦点）；用完若原本是最小化的，尽量再 `minimize` 复原。
-3. **Level 2（中打扰）**：仅当后台方式无法完成（如应用只在活跃前台接受输入）时，先用一句话告知用户即将切换焦点，再调 `computer_window(action="activate")`（内置 Input Gap 礼让）。
-4. **Level 1（最高打扰，兜底）**：仅当 UWP/WPF/WinUI 忽略后台鼠标消息、或需要滚轮/组合快捷键/系统键入时，显式传 `systemInput: true`。输入默认 `method="auto"`（短单行走 `KEYEVENTF_UNICODE` 0 剪贴板污染、终端可用；多行或 >200 字走剪贴板粘贴并自动恢复原文本）。
+3. **Level 2（中打扰）**：**禁止无故调 `computer_window(action="activate")`**！仅当 L4 后台操作经 `observeAfter` 确认完全无效、且目标应用只在活跃前台响应时，才可激活前台（内置 Input Gap 礼让）。
+4. **Level 1（最高打扰，最后兜底）**：仅当 L4 后台投递经观察确认无效（如部分 UWP/WPF/WinUI 或需物理剪贴板粘贴/输入法）时，才显式传 `systemInput: true`。输入默认 `method="auto"`（短单行走 `KEYEVENTF_UNICODE`；多行或 >200 字走剪贴板粘贴并自动恢复原文本）。
 
 ---
 
@@ -50,8 +50,8 @@ description: 调用任何 computer_* 工具操作桌面窗口前必读。定义�
 | **指针动作** | `click` / `double_click` / `right_click` | `ref` 或 `x,y`；可选 `button`, `clickCount`, `modifiers`, `holdMs`, `systemInput`, `normalized` | 默认 L4 `PostMessage`；UWP/WPF/WinUI 无响应时传 `systemInput: true` |
 | | `hover` | `ref` 或 `x,y`；可选 `systemInput` | 悬停展开菜单或 Tooltip |
 | | `drag` | `ref`/`x,y` + `toRef`/`toX,toY`；可选 `button`, `systemInput` | 平滑拖拽 |
-| | `scroll` | `direction`（`up/down/left/right`）, `amount`（1–30）, 可选 `ref`/`x,y` | 滚轮滚动（缺省落点取窗口中心） |
-| **键盘与等待** | `type` | `text`；可选 `ref`/`x,y`（先聚焦）, `clear: true`, `pressAfter: "enter"`, `method: "auto"\|"unicode"\|"paste"` | 表单填报一步到位（支持 `ref` 先尝试 `ValuePattern`，否则点击聚焦后输入） |
+| | `scroll` | `direction`（`up/down/left/right`）, `amount`（1–30）, 可选 `ref`/`x,y`, `systemInput` | 默认 L4 后台 `WM_MOUSEWHEEL` 滚轮（不抢焦点） |
+| **键盘与等待** | `type` | `text`；可选 `ref`/`x,y`（先后台聚焦）, `clear: true`, `pressAfter: "enter"`, `systemInput`, `method: "auto"\|"unicode"\|"paste"` | 默认 L4 后台投递（先试 `ValuePattern`，否则后台 `WM_CHAR`，绝不置顶窗口）；仅 L4 无效时再传 `systemInput: true` |
 | | `press` | `key`（如 `ctrl+s` / `enter` / `down` / `ctrl++`）, 可选 `modifiers`, `systemInput` | 发送按键或组合键 |
 | | `key_event` / `mouse_toggle` | `key`/`button`, `direction: "down"\|"up"` | 跨步按住原语；结束后必须补 `up` 或调 `release_inputs` |
 | | `sleep` | `ms`（10–10000） | 批处理步骤间的短暂等待 |

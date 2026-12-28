@@ -174,6 +174,20 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     expect(waitRes.ok).toBe(true);
     expect(waitRes.data?.satisfied).toBe(true);
 
+    // Background type + scroll + press MUST stay at disruptionLevel 4 and NEVER steal foreground!
+    const bgOps = await callDesktopHelper(exe, "act", {
+      window: hwnd,
+      steps: [
+        { action: "scroll", direction: "down", amount: 2 },
+        { action: "type", x: 120, y: 78, text: "bg-ok" },
+        { action: "press", key: "ctrl+a" }
+      ]
+    });
+    expect(bgOps.ok).toBe(true);
+    const bgSteps = bgOps.data?.steps as Record<string, unknown>[];
+    expect(bgSteps).toHaveLength(3);
+    expect(bgSteps.every((s) => s.disruptionLevel === 4)).toBe(true);
+
     // M2: resolve_app on live probe window AND executable returns canonical identity + real PNG icon
     const resolvedWin = await callDesktopHelper(exe, "resolve_app", { window: hwnd, includeIcon: true });
     expect(resolvedWin.ok).toBe(true);

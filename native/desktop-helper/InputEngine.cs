@@ -471,7 +471,7 @@ namespace PiDesktop.Helper
             };
         }
 
-        public Dictionary<string, object> Scroll(IntPtr hwnd, WindowGeometry geom, int clientX, int clientY, string direction, int amount)
+        public Dictionary<string, object> Scroll(IntPtr hwnd, WindowGeometry geom, int clientX, int clientY, string direction, int amount, bool systemInput)
         {
             string dir = (direction ?? "down").Trim().ToLowerInvariant();
             int steps = Math.Max(1, Math.Min(30, amount <= 0 ? 3 : amount));
@@ -479,6 +479,23 @@ namespace PiDesktop.Helper
             int delta = (dir == "up" || dir == "right") ? steps : -steps;
             int screenX = geom.ClientLeft + clientX;
             int screenY = geom.ClientTop + clientY;
+
+            if (!systemInput)
+            {
+                // Level 4: Background WM_MOUSEWHEEL / WM_MOUSEHWHEEL (zero focus steal, zero cursor hijack)
+                IntPtr recipient = ResolveChildRecipient(hwnd, screenX, screenY);
+                uint wParam = unchecked((uint)((delta * 120) << 16));
+                // Per Win32 specification, WM_MOUSEWHEEL / WM_MOUSEHWHEEL lParam carries screen coordinates.
+                IntPtr lParam = new IntPtr((screenY << 16) | (screenX & 0xFFFF));
+                Win32.PostMessage(recipient, horiz ? Win32.WM_MOUSEHWHEEL : Win32.WM_MOUSEWHEEL, new UIntPtr(wParam), lParam);
+                Win32.WaitQueueIdle(recipient, 180);
+                return new Dictionary<string, object>
+                {
+                    { "ok", true }, { "mode", "window_message" }, { "disruptionLevel", 4 },
+                    { "direction", dir }, { "amount", steps },
+                    { "client", new int[] { clientX, clientY } }, { "screen", new int[] { screenX, screenY } }
+                };
+            }
 
             _activity.WaitForInputGap(500, 2000, keyboardOnly: false, actionLabel: "滚动");
             if (!Apps.ActivateForeground(hwnd, _activity, checkGap: false))
@@ -567,33 +584,105 @@ namespace PiDesktop.Helper
             };
         }
 
+        private static IntPtr ResolveKeyboardRecipient(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+            uint dummyPid;
+            uint tid = Win32.GetWindowThreadProcessId(hwnd, out dummyPid);
+            if (tid != 0)
+            {
+                var gti = new Win32.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf(typeof(Win32.GUITHREADINFO)) };
+                if (Win32.GetGUIThreadInfo(tid, ref gti) && gti.hwndFocus != IntPtr.Zero)
+                {
+                    if (gti.hwndFocus == hwnd || Win32.IsChild(hwnd, gti.hwndFocus))
+                        return gti.hwndFocus;
+                }
+            }
+            return hwnd;
+        }
+
+        private static void UpdateKeyboardStateByte(byte[] state, ushort vk, bool down)
+        {
+            if (vk < 256) state[vk] = (byte)(down ? (state[vk] | 0x80) : (state[vk] & 0x7F));
+            if (vk == 0x10) state[0xA0] = (byte)(down ? (state[0xA0] | 0x80) : (state[0xA0] & 0x7F)); // VK_LSHIFT
+            if (vk == 0x11) state[0xA2] = (byte)(down ? (state[0xA2] | 0x80) : (state[0xA2] & 0x7F)); // VK_LCONTROL
+            if (vk == 0x12) state[0xA4] = (byte)(down ? (state[0xA4] | 0x80) : (state[0xA4] & 0x7F)); // VK_LMENU
+        }
+
+        private static void PostBackgroundKey(IntPtr recipient, ushort vk, bool down, IntPtr layout)
+        {
+            uint scan = Win32.MapVirtualKeyEx(vk, 0, layout);
+            uint lParam = 1u | ((scan & 0xFFu) << 16);
+            if (ExtendedVks.Contains(vk)) lParam |= 1u << 24;
+            if (!down) lParam |= (1u << 30) | (1u << 31);
+            Win32.PostMessage(recipient, down ? Win32.WM_KEYDOWN : Win32.WM_KEYUP, new UIntPtr(vk), new IntPtr(unchecked((int)lParam)));
+        }
+
         public Dictionary<string, object> Press(IntPtr hwnd, string keyExpr, string[] modifiers, bool systemInput)
         {
             var keys = ParseKeyChord(keyExpr, modifiers);
             if (keys.Count == 0) throw new HelperFailure("INVALID_ARGUMENT", "按键名不能为空");
             var vks = keys.Select(ResolveVk).ToList();
 
-            // Single non-modifier key can optionally try background PostMessage if systemInput=false and hwnd given
-            if (!systemInput && hwnd != IntPtr.Zero && vks.Count == 1)
+            // Level 4: Background window-directed key / key-chord (NEVER steals foreground when systemInput=false)
+            if (!systemInput && hwnd != IntPtr.Zero)
             {
-                ushort vk = vks[0];
+                IntPtr recipient = ResolveKeyboardRecipient(hwnd);
                 uint dummyPid;
-                uint tid = Win32.GetWindowThreadProcessId(hwnd, out dummyPid);
-                IntPtr recipient = hwnd;
-                var gti = new Win32.GUITHREADINFO { cbSize = (uint)Marshal.SizeOf(typeof(Win32.GUITHREADINFO)) };
-                if (tid != 0 && Win32.GetGUIThreadInfo(tid, ref gti) && gti.hwndFocus != IntPtr.Zero)
-                    recipient = gti.hwndFocus;
-                uint scan = Win32.MapVirtualKeyEx(vk, 0, IntPtr.Zero);
-                uint lDown = 1u | ((scan & 0xFFu) << 16);
-                if (ExtendedVks.Contains(vk)) lDown |= 1u << 24;
-                uint lUp = lDown | (1u << 30) | (1u << 31);
-                Win32.PostMessage(recipient, Win32.WM_KEYDOWN, new UIntPtr(vk), new IntPtr(unchecked((int)lDown)));
-                Thread.Sleep(15);
-                Win32.PostMessage(recipient, Win32.WM_KEYUP, new UIntPtr(vk), new IntPtr(unchecked((int)lUp)));
-                Win32.WaitQueueIdle(recipient, 180);
+                uint targetTid = Win32.GetWindowThreadProcessId(recipient, out dummyPid);
+                IntPtr layout = targetTid != 0 ? Win32.GetKeyboardLayout(targetTid) : IntPtr.Zero;
+                IntPtr fgBefore = Win32.GetForegroundWindow();
+
+                if (vks.Count == 1)
+                {
+                    PostBackgroundKey(recipient, vks[0], true, layout);
+                    Thread.Sleep(15);
+                    PostBackgroundKey(recipient, vks[0], false, layout);
+                    Win32.WaitQueueIdle(recipient, 180);
+                }
+                else
+                {
+                    uint curTid = Win32.GetCurrentThreadId();
+                    bool attached = targetTid != 0 && curTid != targetTid && Win32.AttachThreadInput(curTid, targetTid, true);
+                    byte[] savedState = new byte[256];
+                    bool hasSaved = attached && Win32.GetKeyboardState(savedState);
+                    try
+                    {
+                        byte[] workState = hasSaved ? (byte[])savedState.Clone() : null;
+                        for (int i = 0; i < vks.Count; i++)
+                        {
+                            if (workState != null)
+                            {
+                                UpdateKeyboardStateByte(workState, vks[i], true);
+                                Win32.SetKeyboardState(workState);
+                            }
+                            PostBackgroundKey(recipient, vks[i], true, layout);
+                            Thread.Sleep(25);
+                        }
+                        for (int i = vks.Count - 1; i >= 0; i--)
+                        {
+                            if (workState != null)
+                            {
+                                UpdateKeyboardStateByte(workState, vks[i], false);
+                                Win32.SetKeyboardState(workState);
+                            }
+                            PostBackgroundKey(recipient, vks[i], false, layout);
+                            Thread.Sleep(15);
+                        }
+                        Win32.WaitQueueIdle(recipient, 180);
+                    }
+                    finally
+                    {
+                        if (hasSaved) { try { Win32.SetKeyboardState(savedState); } catch { } }
+                        if (attached) { try { Win32.AttachThreadInput(curTid, targetTid, false); } catch { } }
+                    }
+                }
+                IntPtr fgAfter = Win32.GetForegroundWindow();
                 return new Dictionary<string, object>
                 {
-                    { "ok", true }, { "mode", "window_message" }, { "disruptionLevel", 4 }, { "key", string.Join("+", keys) }
+                    { "ok", true }, { "mode", "window_message" }, { "disruptionLevel", 4 },
+                    { "key", string.Join("+", keys) },
+                    { "foregroundChanged", fgBefore != fgAfter }
                 };
             }
 
@@ -623,6 +712,22 @@ namespace PiDesktop.Helper
             if (!down && !up) throw new HelperFailure("INVALID_ARGUMENT", "direction 必须是 down 或 up");
             ushort vk = ResolveVk((keyName ?? "").Trim());
 
+            if (!systemInput && hwnd != IntPtr.Zero)
+            {
+                IntPtr recipient = ResolveKeyboardRecipient(hwnd);
+                PostBackgroundKey(recipient, vk, down, IntPtr.Zero);
+                if (down)
+                    Held.RecordDown(keyName, true, false, hwnd, () => PostBackgroundKey(recipient, vk, false, IntPtr.Zero));
+                else
+                    Held.RecordUp(keyName, true, false, hwnd);
+                return new Dictionary<string, object>
+                {
+                    { "ok", true }, { "mode", "window_message" }, { "disruptionLevel", 4 },
+                    { "key", keyName }, { "direction", down ? "down" : "up" },
+                    { "heldInputs", Held.Snapshot() }
+                };
+            }
+
             if (down)
             {
                 _activity.WaitForInputGap(500, 2000, keyboardOnly: true, actionLabel: "按住按键");
@@ -637,7 +742,8 @@ namespace PiDesktop.Helper
 
             return new Dictionary<string, object>
             {
-                { "ok", true }, { "key", keyName }, { "direction", down ? "down" : "up" },
+                { "ok", true }, { "mode", "system_input" }, { "disruptionLevel", 1 },
+                { "key", keyName }, { "direction", down ? "down" : "up" },
                 { "heldInputs", Held.Snapshot() }
             };
         }
@@ -669,16 +775,77 @@ namespace PiDesktop.Helper
             };
         }
 
+        public IntPtr ResolveRecipientAt(IntPtr hwnd, WindowGeometry geom, int clientX, int clientY)
+        {
+            return ResolveChildRecipient(hwnd, geom.ClientLeft + clientX, geom.ClientTop + clientY);
+        }
+
         public Dictionary<string, object> TypeText(
             IntPtr hwnd,
             string text,
             string method,
             bool clear,
             string pressAfter,
-            bool systemInput)
+            bool systemInput,
+            IntPtr preferredRecipient)
         {
             string s = text ?? "";
             string mode = (method ?? "auto").Trim().ToLowerInvariant();
+
+            if (!systemInput && hwnd != IntPtr.Zero)
+            {
+                // Level 4: Background WM_CHAR character delivery (zero focus steal, zero cursor hijack, zero clipboard mutation)
+                IntPtr fgBefore = Win32.GetForegroundWindow();
+                IntPtr focused = ResolveKeyboardRecipient(hwnd);
+                IntPtr recipient = (focused != hwnd && focused != IntPtr.Zero)
+                    ? focused
+                    : (preferredRecipient != IntPtr.Zero && Win32.IsWindow(preferredRecipient) ? preferredRecipient : hwnd);
+                if (clear)
+                {
+                    Press(recipient, "ctrl+a", null, false);
+                    Thread.Sleep(20);
+                    Press(recipient, "backspace", null, false);
+                    Thread.Sleep(20);
+                }
+                for (int i = 0; i < s.Length; i++)
+                {
+                    char ch = s[i];
+                    if (ch == '\r')
+                    {
+                        if (i + 1 < s.Length && s[i + 1] == '\n') i++;
+                        Win32.PostMessage(recipient, Win32.WM_CHAR, new UIntPtr((ushort)'\r'), new IntPtr(1));
+                    }
+                    else if (ch == '\n')
+                    {
+                        Win32.PostMessage(recipient, Win32.WM_CHAR, new UIntPtr((ushort)'\r'), new IntPtr(1));
+                    }
+                    else
+                    {
+                        Win32.PostMessage(recipient, Win32.WM_CHAR, new UIntPtr((ushort)ch), new IntPtr(1));
+                    }
+                    if ((i + 1) % 8 == 0) Thread.Sleep(2);
+                }
+                Win32.WaitQueueIdle(recipient, 220);
+
+                if (!string.IsNullOrWhiteSpace(pressAfter))
+                {
+                    Thread.Sleep(30);
+                    Press(recipient, pressAfter.Trim(), null, false);
+                }
+                IntPtr fgAfter = Win32.GetForegroundWindow();
+                return new Dictionary<string, object>
+                {
+                    { "ok", true },
+                    { "method", "window_message" },
+                    { "mode", "window_message" },
+                    { "disruptionLevel", 4 },
+                    { "typed", s.Length },
+                    { "cleared", clear },
+                    { "pressedAfter", string.IsNullOrWhiteSpace(pressAfter) ? null : pressAfter.Trim() },
+                    { "foregroundChanged", fgBefore != fgAfter },
+                    { "hint", "已通过后台 WM_CHAR 投递（未切前台、未动鼠标与剪贴板）。若目标窗口未接收文字，请优先用 set_value，或仅在确需前台时显式传 systemInput=true。" }
+                };
+            }
 
             _activity.WaitForInputGap(500, 2000, keyboardOnly: true, actionLabel: "输入文本");
             if (hwnd != IntPtr.Zero)

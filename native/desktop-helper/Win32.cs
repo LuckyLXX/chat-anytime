@@ -64,6 +64,8 @@ namespace PiDesktop.Helper
         public const uint WM_MBUTTONDOWN = 0x0207;
         public const uint WM_MBUTTONUP = 0x0208;
         public const uint WM_MBUTTONDBLCLK = 0x0209;
+        public const uint WM_MOUSEWHEEL = 0x020A;
+        public const uint WM_MOUSEHWHEEL = 0x020E;
 
         public const uint MK_LBUTTON = 0x0001;
         public const uint MK_RBUTTON = 0x0002;

@@ -12,7 +12,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -117,13 +117,21 @@ if (missingRefs.length > 0) {
 }
 
 mkdirSync(OUT_DIR, { recursive: true });
+// Clean up any stale temp/old helper binaries left from earlier locked swaps
+for (const name of readdirSync(OUT_DIR)) {
+  if (/desktop-helper\.(tmp|old)\.\d+\.exe$/iu.test(name) || /_desktop-helper\.exe$/iu.test(name)) {
+    try { rmSync(join(OUT_DIR, name), { force: true }); } catch { /* still in use by old process */ }
+  }
+}
+
+const TMP_EXE = join(OUT_DIR, `desktop-helper.tmp.${process.pid}.exe`);
 const args = [
   "/nologo",
   "/target:exe",
   "/platform:x64",
   "/optimize+",
   "/unsafe+",
-  `/out:${OUT_EXE}`,
+  `/out:${TMP_EXE}`,
   ...refs.map((r) => `/r:${r}`),
   ...sources
 ];
@@ -133,8 +141,21 @@ console.log(`[desktop-helper] compiling ${sources.length} files with ${csc}…`)
 try {
   execFileSync(csc, args, { stdio: "inherit", windowsHide: true });
 } catch (err) {
+  try { rmSync(TMP_EXE, { force: true }); } catch { /* ignore */ }
   console.error("[desktop-helper] compilation failed");
   process.exit(1);
 }
+
+// Atomic hot-swap on Windows: even if an older desktop-helper.exe process is running,
+// Windows allows renaming a running executable within the same directory before placing the new binary.
+if (existsSync(OUT_EXE)) {
+  try {
+    rmSync(OUT_EXE, { force: true });
+  } catch {
+    const OLD_EXE = join(OUT_DIR, `desktop-helper.old.${Date.now()}.exe`);
+    renameSync(OUT_EXE, OLD_EXE);
+  }
+}
+renameSync(TMP_EXE, OUT_EXE);
 writeFileSync(STAMP_FILE, `${digest}\n`, "utf8");
 console.log(`[desktop-helper] built ${OUT_EXE} in ${((Date.now() - started) / 1000).toFixed(2)}s`);

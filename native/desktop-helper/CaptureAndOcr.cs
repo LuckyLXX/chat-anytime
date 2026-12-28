@@ -205,9 +205,12 @@ namespace PiDesktop.Helper
             }
             catch { }
 
-            // 3) Last resort: Foreground screen copy (with foreground verification)
-            bool fgOk = Apps.ActivateForeground(hwnd, activity, checkGap: true);
-            Thread.Sleep(80);
+            // 3) Last resort: only copy from screen if target window is ALREADY foreground (NEVER hijack focus during observe!)
+            IntPtr fgCheck = Win32.GetForegroundWindow();
+            if (fgCheck != hwnd && !Win32.SameApp(fgCheck, hwnd))
+            {
+                throw new HelperFailure("CAPTURE_BACKGROUND_FAILED", "后台 WGC 与 PrintWindow 均未抓到有效画面（为保护用户前台工作未强行切换焦点；如需抓前台画面请显式调用 computer_window(action=\"activate\")）。");
+            }
             geom = Win32.ReadGeometry(hwnd);
             var screenBmp = new Bitmap(geom.ClientWidth, geom.ClientHeight, PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(screenBmp))
@@ -220,7 +223,7 @@ namespace PiDesktop.Helper
                 FullClientBitmap = screenBmp,
                 Mode = "foreground",
                 Restored = restored,
-                FgOk = fgOk && (fg == hwnd || Win32.SameApp(fg, hwnd)),
+                FgOk = fg == hwnd || Win32.SameApp(fg, hwnd),
                 FgTitle = Win32.SafeWindowTitle(fg)
             };
         }

@@ -588,7 +588,7 @@ namespace PiDesktop.Helper
             {
                 int cx, cy;
                 ResolvePoint(win.Hwnd, curGeom, step, "ref", "x", "y", normalized, true, out cx, out cy);
-                return _input.Scroll(win.Hwnd, curGeom, cx, cy, Args.Str(step, "direction", "down"), Args.Int(step, "amount", 3));
+                return _input.Scroll(win.Hwnd, curGeom, cx, cy, Args.Str(step, "direction", "down"), Args.Int(step, "amount", 3), systemInput);
             }
 
             if (act == "drag")
@@ -618,15 +618,17 @@ namespace PiDesktop.Helper
                     }
                 }
 
-                // Focus target first if ref or x/y provided
+                // Focus target first if ref or x/y provided (stays strictly background when systemInput=false!)
+                IntPtr preferredRecipient = IntPtr.Zero;
                 if (!string.IsNullOrEmpty(refStr) || hasXY)
                 {
                     int cx, cy;
                     ResolvePoint(win.Hwnd, curGeom, step, "ref", "x", "y", normalized, false, out cx, out cy);
-                    _input.Click(win.Hwnd, curGeom, cx, cy, "left", 1, null, 0, true);
+                    preferredRecipient = _input.ResolveRecipientAt(win.Hwnd, curGeom, cx, cy);
+                    _input.Click(win.Hwnd, curGeom, cx, cy, "left", 1, null, 0, systemInput);
                     Thread.Sleep(25);
                 }
-                return _input.TypeText(win.Hwnd, text, Args.Str(step, "method", "auto"), clear, pressAfter, true);
+                return _input.TypeText(win.Hwnd, text, Args.Str(step, "method", "auto"), clear, pressAfter, systemInput, preferredRecipient);
             }
 
             if (act == "press")
@@ -638,7 +640,7 @@ namespace PiDesktop.Helper
 
             if (act == "key_event")
             {
-                return _input.KeyEvent(win.Hwnd, Args.Str(step, "key", ""), Args.Str(step, "direction", ""), true);
+                return _input.KeyEvent(win.Hwnd, Args.Str(step, "key", ""), Args.Str(step, "direction", ""), systemInput);
             }
 
             if (act == "mouse_toggle")
