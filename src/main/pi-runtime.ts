@@ -240,12 +240,14 @@ import {
   extractSyntheticQuestionTaskId,
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
+  isPersonalHomePath,
   isPersonalRunNeedingRecovery,
   isPersonalRunSupersededByTarget,
   normalizePersonalSettings,
   normalizePersonalWorkspaceKey,
   PERSONAL_BUILTIN_AGENT_ID,
   PERSONAL_HOME_DIR_NAME,
+  pickWorkbenchRestoreWorkspace,
   resolvePersonalReworkAccessMode,
   resolvePersonalTargetRun,
   type PersonalTaskSupersedeTarget
@@ -3825,11 +3827,54 @@ function automationToolContextFor(
 /** 切入 Personal 模式前的工作台上下文快照：切回工作台时无缝恢复原会话与工作区。 */
 let lastWorkbenchContext: { workspace?: string; sessionId?: string; agentId?: string } | undefined;
 
+/** 个人总控中性主目录路径（纯路径计算，不触发 mkdir）。 */
+function personalHomeDirPath(): string {
+  return join(getAgentDir(), PERSONAL_HOME_DIR_NAME);
+}
+
+/** 判断候选路径是否指向个人总控中性主目录（`<agentDir>/personal-home`）。 */
+function isPersonalHomeWorkspace(candidate: string | undefined): boolean {
+  return isPersonalHomePath(candidate, personalHomeDirPath());
+}
+
 /** 个人总控中性主目录（`<agentDir>/personal-home`，避免污染业务代码仓库）。 */
 function personalHomeDir(): string {
-  const dir = join(getAgentDir(), PERSONAL_HOME_DIR_NAME);
+  const dir = personalHomeDirPath();
   mkdirSync(dir, { recursive: true });
   return dir;
+}
+
+/** 解析退出 Personal 模式时应恢复的工程工作台目录（严格排除 `personal-home`）。 */
+function resolveWorkbenchRestoreWorkspace(): string | undefined {
+  const defaultWorkspacePath = resolveDefaultWorkspace(getAgentDir(), settings?.defaultWorkspace);
+  const startupFallback = resolveStartupWorkspace({
+    ...(settings?.lastWorkspace ? { lastWorkspace: settings.lastWorkspace } : {}),
+    ...(settings?.agentWorkspaces ? { agentWorkspaces: settings.agentWorkspaces } : {}),
+    agentId: activeAgent().id,
+    ...(settings?.workspace ? { legacyWorkspace: resolve(settings.workspace) } : {}),
+    defaultWorkspace: defaultWorkspacePath,
+    excludeWorkspaces: [personalHomeDirPath()]
+  });
+  const picked = pickWorkbenchRestoreWorkspace({
+    personalHomeDir: personalHomeDirPath(),
+    lastWorkbenchWorkspace: lastWorkbenchContext?.workspace,
+    currentWorkspace: workspace,
+    recentWorkspaces,
+    fallbackWorkspace: startupFallback,
+    isExcluded: (path) => Boolean(findGroupByHomeWorkspace(workspaceGroups, path)),
+    isDirectory: (path) => {
+      try {
+        return statSync(resolve(path)).isDirectory();
+      } catch {
+        return false;
+      }
+    }
+  });
+  if (!picked) return agentDefaultWorkspace();
+  const resolved = resolve(picked);
+  return resolved.toLowerCase() === defaultWorkspacePath.toLowerCase()
+    ? agentDefaultWorkspace()
+    : resolved;
 }
 
 /** 获取带引用级记忆化的派单智能工作区快照，避免高频 roster_list 重复聚合。 */
@@ -6198,7 +6243,8 @@ function annotateRecentWorkspaces(): void {
 
 /** Record a workspace as recently opened and persist the list. */
 function touchRecentWorkspace(path: string): void {
-  // 分组级会话专用主目录不写入最近工作区（由分组头直接承接，不伪装成普通业务仓库）。
+  // 个人总控中性主目录与分组级会话专用主目录均不写入最近工作区（不伪装成普通业务仓库）。
+  if (isPersonalHomeWorkspace(path)) return;
   if (findGroupByHomeWorkspace(workspaceGroups, path)) return;
   recentWorkspaces = recordRecentWorkspace(recentWorkspaces, path);
   writeRecentWorkspaces(recentWorkspacesPath(), recentWorkspaces);
@@ -6207,11 +6253,13 @@ function touchRecentWorkspace(path: string): void {
 
 /** utility → main 的唯一持久化入口：激活成功后上报当前工作区/助手，main 只落盘不转发。 */
 function postRuntimeContext(): void {
-  if (!workspace && !currentAgent) return;
+  const persistWorkspace = workspace && !isPersonalHomeWorkspace(workspace) ? workspace : undefined;
+  const persistAgent = currentAgent && currentAgent.id !== PERSONAL_BUILTIN_AGENT_ID ? currentAgent : undefined;
+  if (!persistWorkspace && !persistAgent) return;
   post({
     type: "runtime-context",
-    ...(workspace ? { workspace } : {}),
-    ...(currentAgent ? { agentId: currentAgent.id, agentName: currentAgent.name } : {}),
+    ...(persistWorkspace ? { workspace: persistWorkspace } : {}),
+    ...(persistAgent ? { agentId: persistAgent.id, agentName: persistAgent.name } : {}),
     ...(activeRuntime ? { sessionId: activeRuntime.session.sessionId } : {})
   });
 }
@@ -6291,7 +6339,7 @@ function isPersonalSessionTarget(
   if (summary && isPersonalSessionSummary(summary, settings?.personal?.mainSessionPath)) return true;
   if (ownerAgentId.toLowerCase() === PERSONAL_BUILTIN_AGENT_ID) return true;
   if (settings?.personal?.mainSessionPath && resolve(settings.personal.mainSessionPath).toLowerCase() === target.toLowerCase()) return true;
-  return normalizePersonalWorkspaceKey(recordWorkspace) === normalizePersonalWorkspaceKey(personalHomeDir());
+  return isPersonalHomeWorkspace(recordWorkspace);
 }
 
 /** 同步当前激活的 Personal 会话为主线指针，保证「返回总控」、重启恢复与外部单 Bot 指向最新切换的会话。 */
@@ -9115,6 +9163,12 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   refreshHooksConfig();
   refreshSubagents();
   recentWorkspaces = loadRecentWorkspaces(recentWorkspacesPath());
+  // 自愈清理：历史版本切换模式时可能把 personal-home 写进 recents，加载时剔除并回写。
+  const cleanedRecents = recentWorkspaces.filter((item) => !isPersonalHomeWorkspace(item.path));
+  if (cleanedRecents.length !== recentWorkspaces.length) {
+    recentWorkspaces = cleanedRecents;
+    writeRecentWorkspaces(recentWorkspacesPath(), recentWorkspaces);
+  }
   workspaceGroups = annotateWorkspaceGroups(loadWorkspaceGroups(workspaceGroupsFilePath(getAgentDir())), getAgentDir());
   // 一次性迁移：旧配置的 per-agent 工作区/legacy workspace 播种 recents，
   // 否则升级后首屏只剩新打开过的目录，历史工作区看不到（但仍可按路径找回）。
@@ -9145,20 +9199,38 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   // lastWorkspace 不会跳过仍有效的旧映射。默认档只有在真正落到它时才 mkdir。
   const legacyWorkspace = settings.workspace ? resolve(settings.workspace) : undefined;
   const defaultWorkspacePath = resolveDefaultWorkspace(getAgentDir(), settings.defaultWorkspace);
+  const lastWorkspaceWasPersonalHome = isPersonalHomeWorkspace(settings.lastWorkspace);
   const startup = resolveStartupWorkspace({
     ...(settings.lastWorkspace ? { lastWorkspace: settings.lastWorkspace } : {}),
     ...(settings.agentWorkspaces ? { agentWorkspaces: settings.agentWorkspaces } : {}),
     agentId: activeAgent().id,
     ...(legacyWorkspace ? { legacyWorkspace } : {}),
-    defaultWorkspace: defaultWorkspacePath
+    defaultWorkspace: defaultWorkspacePath,
+    excludeWorkspaces: [personalHomeDirPath()]
   });
-  if (startup && resolve(startup).toLowerCase() === defaultWorkspacePath.toLowerCase()) {
+  if (lastWorkspaceWasPersonalHome) {
+    const recentFallback = recentWorkspaces.map((item) => item.path).find((path) => {
+      if (isPersonalHomeWorkspace(path) || findGroupByHomeWorkspace(workspaceGroups, path)) return false;
+      try {
+        return statSync(path).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+    workspace = recentFallback
+      ?? (startup && resolve(startup).toLowerCase() === defaultWorkspacePath.toLowerCase()
+        ? agentDefaultWorkspace()
+        : startup);
+  } else if (startup && resolve(startup).toLowerCase() === defaultWorkspacePath.toLowerCase()) {
     workspace = agentDefaultWorkspace();
   } else {
     workspace = startup;
   }
   if (workspace) touchRecentWorkspace(workspace);
   currentAgent = activeAgent();
+  if (lastWorkspaceWasPersonalHome && workspace && !isPersonalHomeWorkspace(workspace)) {
+    postRuntimeContext();
+  }
   thinkingLevel = settings.thinkingLevel ?? "medium";
   accessMode = settings.accessMode ?? "ask";
   selectedModel = settings.model;
@@ -9278,6 +9350,14 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   // 分支徽章准实时：HEAD 监听 + 低频兜底轮询，随工作区切换重挂。
   startGitBranchPolling();
   if (settings.personal?.enabled) {
+    // 冷启动直入总控模式前先记住工作台上下文，避免 ensurePersonalMainSession 覆盖全局
+    // workspace 为 personal-home 后，切回工程模式时把 personal-home 当成工程工作区打开。
+    if (workspace && !isPersonalHomeWorkspace(workspace)) {
+      lastWorkbenchContext = {
+        workspace,
+        agentId: currentAgent?.id && currentAgent.id !== PERSONAL_BUILTIN_AGENT_ID ? currentAgent.id : activeAgent().id
+      };
+    }
     await ensurePersonalMainSession({ activate: true });
   } else if (workspace) {
     await createSession();
@@ -9828,7 +9908,7 @@ async function finishSessionDeletion(wasActive: boolean): Promise<void> {
   const recreateAsPersonal = Boolean(
     settings?.personal?.enabled
     || currentAgent?.id === PERSONAL_BUILTIN_AGENT_ID
-    || (workspace && normalizePersonalWorkspaceKey(workspace) === normalizePersonalWorkspaceKey(personalHomeDir()))
+    || isPersonalHomeWorkspace(workspace)
   );
   if (wasActive && recreateAsPersonal) {
     await ensurePersonalMainSession({ activate: true, fresh: true });
@@ -11732,9 +11812,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
             ? { provider: activeRuntime.session.model.provider, id: activeRuntime.session.model.id }
             : (currentAgent.defaultModel ?? settings.model);
         }
+        const persistWorkspace = workspace && !isPersonalHomeWorkspace(workspace) ? workspace : undefined;
         post({
           type: "runtime-context",
-          ...(workspace ? { workspace } : {}),
+          ...(persistWorkspace ? { workspace: persistWorkspace } : {}),
           agentId: command.agentId,
           ...(settings.agents.find((agent) => agent.id === command.agentId)?.name
             ? { agentName: settings.agents.find((agent) => agent.id === command.agentId)!.name }
@@ -12522,11 +12603,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         }
       }
       if (next?.enabled) {
-        if (!wasEnabled && activeRuntime && !activeRuntime.personalMode) {
+        if (!wasEnabled && activeRuntime && !activeRuntime.personalMode && !isPersonalHomeWorkspace(activeRuntime.workspace)) {
           lastWorkbenchContext = {
             workspace: activeRuntime.workspace,
             sessionId: activeRuntime.session.sessionId,
-            agentId: activeRuntime.agent.id
+            agentId: activeRuntime.agent.id !== PERSONAL_BUILTIN_AGENT_ID ? activeRuntime.agent.id : activeAgent().id
           };
         }
         if (profileChanged && livePersonal) {
@@ -12557,9 +12638,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           }
         }
         if (wasEnabled) {
-          // 若用户当前正在查看某个后台工作区会话，切回工作台直接留在该会话无缝接管；
-          // 只有当前还停留在个人总控主线时，才恢复切入前的工作台会话。
-          if (activeRuntime && !activeRuntime.personalMode) {
+          // 若用户当前正在查看某个后台工作区会话（且非 personal-home），切回工作台直接留在该会话无缝接管；
+          // 只有当前还停留在个人总控主线（或误落在 personal-home）时，才恢复工程工作台会话。
+          if (activeRuntime && !activeRuntime.personalMode && !isPersonalHomeWorkspace(activeRuntime.workspace)) {
             if (settings && !activeRuntime.agent.archived && activeRuntime.agent.id !== PERSONAL_BUILTIN_AGENT_ID) {
               settings.currentAgentId = activeRuntime.agent.id;
             }
@@ -12568,16 +12649,25 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
             emitState();
           } else {
             const previousLive = lastWorkbenchContext?.sessionId ? liveSessions.get(lastWorkbenchContext.sessionId) : undefined;
-            if (previousLive) {
+            if (previousLive && !previousLive.personalMode && !isPersonalHomeWorkspace(previousLive.workspace)) {
               activate(previousLive);
               emitState();
-            } else if (lastWorkbenchContext?.workspace && existsSync(lastWorkbenchContext.workspace)) {
-              workspace = lastWorkbenchContext.workspace;
-              await createSession(undefined, { reactivate: true, workspaceOverride: lastWorkbenchContext.workspace });
-            } else if (workspace) {
-              await createSession(undefined, { reactivate: true });
             } else {
-              emitState();
+              const restoreWorkspace = resolveWorkbenchRestoreWorkspace();
+              const restoreAgent = (
+                lastWorkbenchContext?.agentId && lastWorkbenchContext.agentId !== PERSONAL_BUILTIN_AGENT_ID
+                  ? settings?.agents.find((agent) => agent.id === lastWorkbenchContext?.agentId && !agent.archived)
+                  : undefined
+              ) ?? activeAgent();
+              if (restoreWorkspace) {
+                await createSession(undefined, {
+                  reactivate: true,
+                  workspaceOverride: restoreWorkspace,
+                  agentOverride: restoreAgent
+                });
+              } else {
+                emitState();
+              }
             }
           }
         } else {

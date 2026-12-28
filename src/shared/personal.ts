@@ -187,6 +187,49 @@ export function normalizePersonalWorkspaceKey(path: string): string {
   return (unified || "/").toLowerCase();
 }
 
+/** 判断候选路径是否指向个人总控中性主目录（`<agentDir>/personal-home`）。 */
+export function isPersonalHomePath(candidate: string | undefined, personalHomeDir: string): boolean {
+  if (!candidate || !candidate.trim() || !personalHomeDir.trim()) return false;
+  return normalizePersonalWorkspaceKey(candidate) === normalizePersonalWorkspaceKey(personalHomeDir);
+}
+
+/**
+ * 解析从 Personal 总控模式切回工程工作台时应恢复的工作区目录：
+ * 严格排除 `personalHomeDir`（绝不把总控中性主目录带回工程模式）。
+ * 优先级：切入前记录的 lastWorkbenchWorkspace → 当前非 personal-home 的 currentWorkspace
+ * → recentWorkspaces 中首个可用业务目录 → fallbackWorkspace（启动回退链/默认目录）。
+ */
+export function pickWorkbenchRestoreWorkspace(input: {
+  personalHomeDir: string;
+  lastWorkbenchWorkspace?: string;
+  currentWorkspace?: string;
+  recentWorkspaces?: readonly { path: string }[];
+  fallbackWorkspace?: string;
+  isExcluded?: (path: string) => boolean;
+  isDirectory: (path: string) => boolean;
+}): string | undefined {
+  const usable = (candidate: string | undefined): string | undefined => {
+    const trimmedPath = candidate?.trim();
+    if (!trimmedPath) return undefined;
+    if (isPersonalHomePath(trimmedPath, input.personalHomeDir)) return undefined;
+    if (input.isExcluded?.(trimmedPath)) return undefined;
+    return input.isDirectory(trimmedPath) ? trimmedPath : undefined;
+  };
+  const fromLast = usable(input.lastWorkbenchWorkspace);
+  if (fromLast) return fromLast;
+  const fromCurrent = usable(input.currentWorkspace);
+  if (fromCurrent) return fromCurrent;
+  for (const item of input.recentWorkspaces ?? []) {
+    const fromRecent = usable(item.path);
+    if (fromRecent) return fromRecent;
+  }
+  const fallback = input.fallbackWorkspace?.trim();
+  if (fallback && !isPersonalHomePath(fallback, input.personalHomeDir) && !input.isExcluded?.(fallback)) {
+    return fallback;
+  }
+  return undefined;
+}
+
 /**
  * 归一化 `settings.personal`（主进程持久化、migrateSettings、utility 镜像与渲染端共用）。
  * 缺省未配置时返回 undefined（不往 settings.json 落空壳）；只要显式配置了任一有效字段或 enabled=true 即保留。

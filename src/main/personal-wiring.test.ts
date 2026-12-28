@@ -340,6 +340,8 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("mergeRunDeliverables(");
     expect(runtime).toContain("function supersedePendingFailureRuns(");
     expect(runtime).toContain("function restoreSupersededFailureRuns(");
+    expect(runtime).toContain("function isPersonalHomeWorkspace(");
+    expect(runtime).toContain("function resolveWorkbenchRestoreWorkspace(");
   });
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {
@@ -369,6 +371,8 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(app).toContain("openRunFileDiff");
     expect(app).toContain("openRunReportPreview");
     expect(app).toContain("openDeliverableUrl");
+    expect(app).toContain("workbenchActiveWorkspace");
+    expect(app).toContain("sessions={workbenchSessions}");
     expect(drawer).toContain("personal-run-deliverables");
     expect(conversation).toContain("task-callback-deliverables-strip");
     expect(artifactPreview).toContain('type: "report"');

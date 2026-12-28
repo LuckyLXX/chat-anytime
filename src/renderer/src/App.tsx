@@ -2365,6 +2365,22 @@ export function App(): ReactNode {
   }, []);
   const visibleAgents = useMemo(() => settings.agents.filter((agent) => !agent.archived && `${agent.name} ${agent.description}`.toLowerCase().includes(sidebarQuery.trim().toLowerCase())), [settings.agents, sidebarQuery]);
   const agentNames = useMemo<Record<string, string>>(() => Object.fromEntries(settings.agents.map((agent) => [agent.id, agent.archived ? `${agent.name}（已归档）` : agent.name])), [settings.agents]);
+  // 总控切回工程模式的瞬间，主进程先推送 personal.settings(enabled=false)，utility 随后才切走
+  // personal-home 主线；在此交接窗口内屏蔽总控会话的 workspace，防止 personal-home 闪进侧栏或顶栏。
+  const activeSessionIsPersonal = useMemo(() => {
+    if (activeSessionSummary && isPersonalSessionSummary(activeSessionSummary, personalSettings?.mainSessionPath)) return true;
+    if (activeAgentId?.toLowerCase() === PERSONAL_BUILTIN_AGENT_ID) return true;
+    if (personalSettings?.mainSessionPath && activeSessionFile) {
+      return activeSessionFile.trim().replace(/\\/gu, "/").toLowerCase()
+        === personalSettings.mainSessionPath.trim().replace(/\\/gu, "/").toLowerCase();
+    }
+    return false;
+  }, [activeSessionSummary, activeAgentId, activeSessionFile, personalSettings?.mainSessionPath]);
+  const workbenchActiveWorkspace = activeSessionIsPersonal ? undefined : activeWorkspace;
+  const workbenchSessions = useMemo(
+    () => sessionSummaries.filter((session) => !isPersonalSessionSummary(session, personalSettings?.mainSessionPath)),
+    [sessionSummaries, personalSettings?.mainSessionPath]
+  );
   // tab 计数与顶栏菜单都必须基于**全量**工作区，不能被 sidebarQuery / 归档视图过滤后的
   // sessionGroups 影响；空工作区来自 recents，当前工作区再做一次兜底。
   const workspacePaths = useMemo(() => {
@@ -2390,9 +2406,9 @@ export function App(): ReactNode {
       if (isPersonalSessionSummary(session, personalSettings?.mainSessionPath)) continue;
       add(session.workspace);
     }
-    add(activeWorkspace);
+    add(workbenchActiveWorkspace);
     return [...paths.values()];
-  }, [workspaceGroups, recentWorkspaces, sessionSummaries, activeWorkspace, showAutomationSessions, personalSettings?.mainSessionPath]);
+  }, [workspaceGroups, recentWorkspaces, sessionSummaries, workbenchActiveWorkspace, showAutomationSessions, personalSettings?.mainSessionPath]);
   const workspaceCount = workspacePaths.length;
   const sessionsByWorkspaceKey = useMemo(() => {
     const map = new Map<string, SessionSummary[]>();
@@ -2507,7 +2523,7 @@ export function App(): ReactNode {
     () => collectRecentCompletedSessions(recentCompletedSessions, { query: sidebarQuery, agentNames, excludeSessionIds: onScreenSessionIds }),
     [recentCompletedSessions, sidebarQuery, agentNames, onScreenSessionIds]
   );
-  const sessionGroups = useMemo(() => groupSessionsByWorkspace(visibleSessions, sidebarQuery, recentWorkspaces, activeWorkspace, agentNames), [visibleSessions, recentWorkspaces, activeWorkspace, sidebarQuery, agentNames]);
+  const sessionGroups = useMemo(() => groupSessionsByWorkspace(visibleSessions, sidebarQuery, recentWorkspaces, workbenchActiveWorkspace, agentNames), [visibleSessions, recentWorkspaces, workbenchActiveWorkspace, sidebarQuery, agentNames]);
   const sidebarWorkspaceLayout = useMemo(
     () => organizeWorkspaceGroupsForSidebar(sessionGroups, workspaceGroups, visibleSessions, sidebarQuery, recentWorkspaces, agentNames),
     [sessionGroups, workspaceGroups, visibleSessions, sidebarQuery, recentWorkspaces, agentNames]
@@ -5334,11 +5350,11 @@ export function App(): ReactNode {
             <>
               <div className="topbar-left">
                 <WorkspaceMenu
-                  activeWorkspace={activeWorkspace}
+                  activeWorkspace={workbenchActiveWorkspace}
                   subtitle={activeAgentName}
                   recentWorkspaces={recentWorkspaces}
                   workspaceGroups={workspaceGroups}
-                  sessions={sessionSummaries}
+                  sessions={workbenchSessions}
                   onOpen={(path) => void window.piDesktop.send({ type: "workspace.open", path }).catch((error: unknown) => setMessageActionError(error instanceof Error ? error.message : "打开工作区失败"))}
                   onOpenGroupSession={(groupId) => void openGroupNewSession(groupId)}
                   onManageGroups={() => setGroupModalState({})}

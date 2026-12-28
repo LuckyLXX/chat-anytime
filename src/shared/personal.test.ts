@@ -13,6 +13,7 @@ import {
   filterPersonalDispatchAgents,
   findPersonalRouteByWorkspace,
   formatCallbackDurationSeconds,
+  isPersonalHomePath,
   isPersonalRunSupersededByTarget,
   isPersonalRunSupersededFailure,
   normalizePersonalSettings,
@@ -22,6 +23,7 @@ import {
   PERSONAL_DEFAULT_NAME,
   PERSONAL_DEFAULT_TAGLINE,
   PERSONAL_DEFAULT_WORKER_ACCESS_MODE,
+  pickWorkbenchRestoreWorkspace,
   resolvePersonalAvatar,
   resolvePersonalDisplayName,
   resolvePersonalPrimaryChannel,
@@ -550,5 +552,64 @@ describe("shared/personal", () => {
     expect(resolvePersonalTargetRun(runs, {})).toBeUndefined();
     expect(resolvePersonalTargetRun(runs, { fallbackLatest: true })?.id).toBe("run-real-2");
     expect(resolvePersonalTargetRun(runs, { fallbackLatest: true, excludeSkipped: false })?.id).toBe("run-skipped");
+  });
+
+  it("isPersonalHomePath & pickWorkbenchRestoreWorkspace never leak personal-home into workbench mode", () => {
+    const homeDir = "C:\\Users\\demo\\.pi\\agent\\personal-home";
+    expect(isPersonalHomePath("c:/users/demo/.pi/agent/personal-home/", homeDir)).toBe(true);
+    expect(isPersonalHomePath("C:\\Projects\\app", homeDir)).toBe(false);
+    expect(isPersonalHomePath(undefined, homeDir)).toBe(false);
+
+    const existing = new Set([
+      "c:/users/demo/.pi/agent/personal-home",
+      "d:/projects/last",
+      "d:/projects/recent-1",
+      "d:/projects/group-home",
+      "d:/projects/default"
+    ]);
+    const isDirectory = (path: string): boolean => existing.has(path.replaceAll("\\", "/").toLowerCase());
+
+    // 切入前记录了有效工作台目录：优先恢复它。
+    expect(pickWorkbenchRestoreWorkspace({
+      personalHomeDir: homeDir,
+      lastWorkbenchWorkspace: "D:\\Projects\\last",
+      currentWorkspace: homeDir,
+      recentWorkspaces: [{ path: "D:\\Projects\\recent-1" }],
+      fallbackWorkspace: "D:\\Projects\\default",
+      isDirectory
+    })).toBe("D:\\Projects\\last");
+
+    // 冷启动直入总控模式（无 lastWorkbenchWorkspace），全局 currentWorkspace 是 personal-home：
+    // 绝不回落到 personal-home，而是跳过它并取最近业务工作区（同时跳过分组主目录）。
+    expect(pickWorkbenchRestoreWorkspace({
+      personalHomeDir: homeDir,
+      currentWorkspace: homeDir,
+      recentWorkspaces: [
+        { path: homeDir },
+        { path: "D:\\Projects\\group-home" },
+        { path: "D:\\Projects\\recent-1" }
+      ],
+      fallbackWorkspace: "D:\\Projects\\default",
+      isExcluded: (path) => path.replaceAll("\\", "/").toLowerCase() === "d:/projects/group-home",
+      isDirectory
+    })).toBe("D:\\Projects\\recent-1");
+
+    // lastWorkbenchWorkspace 已删除且无可用 recents：回落到 fallbackWorkspace；若 fallback 也是 personal-home 则返回 undefined。
+    expect(pickWorkbenchRestoreWorkspace({
+      personalHomeDir: homeDir,
+      lastWorkbenchWorkspace: "D:\\Projects\\gone",
+      currentWorkspace: homeDir,
+      recentWorkspaces: [{ path: homeDir }],
+      fallbackWorkspace: "D:\\Projects\\default",
+      isDirectory
+    })).toBe("D:\\Projects\\default");
+    expect(pickWorkbenchRestoreWorkspace({
+      personalHomeDir: homeDir,
+      lastWorkbenchWorkspace: homeDir,
+      currentWorkspace: homeDir,
+      recentWorkspaces: [{ path: homeDir }],
+      fallbackWorkspace: homeDir,
+      isDirectory
+    })).toBeUndefined();
   });
 });

@@ -76,6 +76,16 @@ describe("workspace per-agent memory and default workspace (方案 B)", () => {
     expect(resolveStartupWorkspace({ agentId: "coder" }, () => false)).toBeUndefined();
     // 兼容旧入口：默认用真实 fs 判断，但语义与新函数一致。
     expect(resolveInitialWorkspace(undefined, "coder", undefined, "D:/Projects/default")).toBe(resolve("D:/Projects/default"));
+    // excludeWorkspaces：跳过被污染为 personal-home 的 lastWorkspace，继续走正常回退链。
+    const withPersonal = new Set([...existing, "d:/agent/personal-home"]);
+    const isDirWithPersonal = (path: string): boolean => withPersonal.has(path.replaceAll("\\", "/").toLowerCase());
+    expect(resolveStartupWorkspace({
+      lastWorkspace: "D:\\agent\\personal-home",
+      agentWorkspaces: map,
+      agentId: "default",
+      defaultWorkspace: "D:/Projects/default",
+      excludeWorkspaces: ["d:/agent/personal-home"]
+    }, isDirWithPersonal)).toBe(resolve("D:/Projects/a"));
   });
 
   it("records a per-agent workspace: overwrite same agent, keep others, resolve to absolute", () => {

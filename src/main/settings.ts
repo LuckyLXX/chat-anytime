@@ -629,9 +629,17 @@ export function resolveStartupWorkspace(
     agentId: string;
     legacyWorkspace?: string;
     defaultWorkspace?: string;
+    /** 需要跳过的内部保留目录（例如 Personal 总控的 `<agentDir>/personal-home`）。 */
+    excludeWorkspaces?: readonly string[];
   },
   isDirectory: (path: string) => boolean = defaultIsDirectory
 ): string | undefined {
+  const excluded = new Set(
+    (input.excludeWorkspaces ?? [])
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .map((item) => resolve(item).toLowerCase())
+  );
   const candidates = [
     input.lastWorkspace,
     input.agentWorkspaces?.[input.agentId],
@@ -641,6 +649,7 @@ export function resolveStartupWorkspace(
     const trimmed = typeof candidate === "string" ? candidate.trim() : "";
     if (!trimmed) continue;
     const resolved = resolve(trimmed);
+    if (excluded.has(resolved.toLowerCase())) continue;
     if (isDirectory(resolved)) return resolved;
   }
   return input.defaultWorkspace ? resolve(input.defaultWorkspace) : undefined;
