@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { SkillSummary } from "../shared/protocol.js";
 import { BUNDLED_SKILL_SOURCE, GLOBAL_SKILL_SOURCE, PROJECT_SKILL_SOURCE, SHARED_SKILL_SOURCE, buildSkillsSystemPromptBlock, discoverSkills, parseSkillFrontmatter, toSkillSummaries } from "./skill-catalog.js";
-import { buildRuntimeSkillBody, buildRuntimeSkillPrompt, collectAllKnownSkills, detectSkillMutationScope, resolveSkillsForWorkspace, skillPathsFor } from "./runtime-skills.js";
+import { activeSkillsFor, buildRuntimeSkillBody, buildRuntimeSkillPrompt, collectAllKnownSkills, detectSkillMutationScope, findActiveComputerSkill, resolveSkillsForWorkspace, skillPathsFor } from "./runtime-skills.js";
 import { parseSkillPrompt } from "./skill-prompt.js";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
@@ -296,5 +296,21 @@ describe("collectAllKnownSkills", () => {
     expect(all.find((s) => s.id === "skill:home-proj")?.workspacePath).toBe(resolve(activeWs));
     expect(all.find((s) => s.id === "skill:ca-release")?.workspacePath).toBe(resolve(repoPi));
     expect(all.find((s) => s.id === "skill:issue-watch")?.workspacePath).toBe(resolve(repoPi));
+  });
+});
+
+describe("computer-use skill linkage (activeSkillsFor / findActiveComputerSkill)", () => {
+  const webSkill: SkillSummary = { ...makeSummary("skill:web", "网页任务", "global"), slug: "web-tasks", filePath: "/skills/web-tasks/SKILL.md" };
+  const cuSkill: SkillSummary = { ...makeSummary("skill:cu", "电脑控制", "global"), slug: "computer-use", filePath: "/skills/computer-use/SKILL.md" };
+
+  it("omits computer-use from static prompt skills when includeComputerSkill is false while preserving it for linkage lookup", () => {
+    const staticList = activeSkillsFor([webSkill, cuSkill], undefined, { includeComputerSkill: false });
+    expect(staticList.map((s) => s.slug)).toEqual(["web-tasks"]);
+    expect(findActiveComputerSkill([webSkill, cuSkill], undefined)?.filePath).toBe("/skills/computer-use/SKILL.md");
+  });
+
+  it("respects global disable and per-agent skillOverrides when resolving the linked computer-use skill", () => {
+    expect(findActiveComputerSkill([{ ...cuSkill, enabled: false }], undefined)).toBeUndefined();
+    expect(findActiveComputerSkill([cuSkill], { skillOverrides: { "skill:cu": false } } as never)).toBeUndefined();
   });
 });

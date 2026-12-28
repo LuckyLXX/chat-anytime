@@ -8377,6 +8377,25 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       runtimePlanTools.createPlanModeExtension({
         state: () => recordBox?.planState
       }),
+      // 电脑控制技能联动注入（与 computerMode + 全局总闸绑定）：未开启电脑控制模式时
+      // 零前缀开销；中途开启 `/computer` 后下一轮自动把解析好的 computer-use/SKILL.md
+      // 路径逐字节稳定地挂到提示词尾部（排在 ui-theme / div-mode 之前，不扰动末尾顺序）。
+      ...(options.personalMode
+        ? []
+        : [
+            runtimeComputer.createComputerSkillExtension({
+              active: () =>
+                runtimeComputer.shouldActivateComputerTools({
+                  sessionEnabled: recordBox?.computerMode.enabled ?? false,
+                  globalEnabled: settings?.computer?.enabled !== false
+                }),
+              skill: () => {
+                const loaded = workspaceResources.load(recordWorkspace);
+                const found = runtimeSkills.findActiveComputerSkill(loaded.skillSummaries, recordAgent);
+                return found ? { name: found.name, filePath: found.filePath, description: found.description } : undefined;
+              }
+            })
+          ]),
       // 界面主题注入（第五个内联扩展）：Div 气泡的配色由模型自己写，模型看不到界面——
       // 每回合把「当前明暗 + 是否壁纸 + 主题色值」追到系统提示词尾部（主题不变时逐字节
       // 相同 ⇒ 前缀缓存照常命中）；divMode 为 off 时完全不注入。
@@ -8405,7 +8424,14 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     systemPromptOverride: (base) => [
       base,
       recordAgent.systemPrompt,
-      ...(options.personalMode ? [] : [buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(resources.skillSummaries, recordAgent)), TOOL_ORCHESTRATION_PROMPT_BLOCK]),
+      ...(options.personalMode
+        ? []
+        : [
+            buildSkillsSystemPromptBlock(
+              runtimeSkills.activeSkillsFor(resources.skillSummaries, recordAgent, { includeComputerSkill: false })
+            ),
+            TOOL_ORCHESTRATION_PROMPT_BLOCK
+          ]),
       OUTPUT_FORMAT_PROMPT_BLOCK,
       ...(options.personalMode ? [] : [buildSubagentPromptBlock(resources.subagents)]),
       groupContextBlock,
@@ -10110,7 +10136,10 @@ function currentPromptBlocks(record: SessionRuntimeRecord): contextInspection.Co
         })
       ].filter(Boolean).join("\n\n");
   return {
-    skills: buildSkillsSystemPromptBlock(runtimeSkills.activeSkillsFor(loaded.skillSummaries, record.agent)) ?? "",
+    skills:
+      buildSkillsSystemPromptBlock(
+        runtimeSkills.activeSkillsFor(loaded.skillSummaries, record.agent, { includeComputerSkill: false })
+      ) ?? "",
     orchestration: TOOL_ORCHESTRATION_PROMPT_BLOCK,
     output: OUTPUT_FORMAT_PROMPT_BLOCK,
     subagents: buildSubagentPromptBlock(loaded.subagents) ?? "",
@@ -10123,9 +10152,24 @@ function currentPromptBlocks(record: SessionRuntimeRecord): contextInspection.Co
 /** 每回合尾部注入：与扩展里调用的是同一组构建器，文案不会漂。 */
 function currentTurnInjections(record: SessionRuntimeRecord): { label: string; origin: string; text?: string }[] {
   const divMode = record.im ? "off" : record.agent.divMode;
+  const computerActive =
+    !record.personalMode &&
+    runtimeComputer.shouldActivateComputerTools({
+      sessionEnabled: record.computerMode.enabled,
+      globalEnabled: record.computerGlobalEnabled()
+    });
+  const computerSkill = computerActive
+    ? runtimeSkills.findActiveComputerSkill(workspaceResources.load(record.workspace).skillSummaries, record.agent)
+    : undefined;
+  const computerGuide = computerActive
+    ? runtimeComputer.buildComputerSkillReminder(
+        computerSkill ? { name: computerSkill.name, filePath: computerSkill.filePath, description: computerSkill.description } : undefined
+      )
+    : undefined;
   const theme = buildUiThemeContextBlock(divMode, uiThemeContext);
   const reminder = buildDivModeReminder(divMode);
   return [
+    { label: "电脑控制技能（联动模式）", origin: "runtime-computer · before_agent_start", ...(computerGuide ? { text: computerGuide } : {}) },
     { label: "界面主题（一行）", origin: "runtime-ui-theme · before_agent_start", ...(theme ? { text: theme } : {}) },
     { label: "Div 气泡合规重申", origin: "runtime-div-mode · always 档", ...(reminder ? { text: reminder } : {}) }
   ];
@@ -10621,7 +10665,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         const folded = contextInspection.foldSystemPromptSections(session.state.messages);
         const frozenSkills = (folded.preamble.match(/^- \/skill:/gmu) ?? []).length;
         const loaded = workspaceResources.load(record.workspace);
-        const currentSkills = runtimeSkills.activeSkillsFor(loaded.skillSummaries, record.agent).length;
+        const currentSkills = runtimeSkills.activeSkillsFor(loaded.skillSummaries, record.agent, { includeComputerSkill: false }).length;
         const model = session.model;
         let usage: { tokens: number | null; contextWindow: number; percent: number | null; cacheHitRate: number | null } | undefined;
         try {

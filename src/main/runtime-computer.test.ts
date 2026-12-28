@@ -1,8 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { permissionAction, toolRisk } from "./permissions.js";
 import { summarizeArgs } from "./runtime-permissions.js";
 import {
+  buildComputerSkillReminder,
   buildComputerTools,
+  createComputerSkillExtension,
   describeHelperFailure,
   describeWindowAmbiguity,
   formatExternalActivityNotice,
@@ -253,5 +256,40 @@ describe("computer_* tool execution", () => {
     const wt = await getTool(tools, "computer_wait").execute("3", { window: 99, query: "完成" }, undefined, undefined, undefined as never);
     expect((wt.content[0] as { text: string }).text).toContain("等待满足");
     expect((wt.content[0] as { text: string }).text).toContain("[@c1]");
+  });
+});
+
+describe("createComputerSkillExtension (computerMode linkage)", () => {
+  function runBeforeStart(
+    active: () => boolean,
+    skill: () => { name: string; filePath?: string; description?: string } | undefined,
+    systemPrompt = "BASE"
+  ) {
+    let handler: ((event: { systemPrompt: string }) => { systemPrompt: string } | undefined) | undefined;
+    const ext = createComputerSkillExtension({ active, skill });
+    const fakePi = {
+      on: (event: string, cb: typeof handler) => {
+        if (event === "before_agent_start") handler = cb;
+      }
+    } as unknown as ExtensionAPI;
+    if (typeof ext === "function") ext(fakePi);
+    else ext.factory(fakePi);
+    return handler?.({ systemPrompt });
+  }
+
+  it("emits zero bytes when computerMode is off or skill is disabled", () => {
+    const skill = { name: "电脑控制", filePath: "C:/app/resources/skills/computer-use/SKILL.md", description: "桌面操作指南" };
+    expect(runBeforeStart(() => false, () => skill)).toBeUndefined();
+    expect(runBeforeStart(() => true, () => undefined)).toBeUndefined();
+    expect(buildComputerSkillReminder({ name: "电脑控制" })).toBeUndefined();
+  });
+
+  it("appends a byte-stable skill pointer when computerMode is active and stays idempotent on retries", () => {
+    const skill = { name: "电脑控制", filePath: "C:/app/resources/skills/computer-use/SKILL.md", description: "桌面操作指南" };
+    const first = runBeforeStart(() => true, () => skill, "BASE");
+    expect(first?.systemPrompt).toContain("C:/app/resources/skills/computer-use/SKILL.md");
+    expect(first?.systemPrompt).toContain("先用 read 工具完整读取");
+    // Re-running with the already-augmented prompt is a no-op (prefix stays byte-stable)
+    expect(runBeforeStart(() => true, () => skill, first!.systemPrompt)).toBeUndefined();
   });
 });

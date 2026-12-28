@@ -65,13 +65,40 @@ export function scanSkills(paths: SkillPaths): { discovered: DiscoveredSkill[]; 
   return { discovered, summaries: toSkillSummaries(discovered, disabled) };
 }
 
+export const COMPUTER_USE_SKILL_SLUG = "computer-use";
+
+export interface ActiveSkillsOptions {
+  /**
+   * 是否包含内置 `computer-use` 技能。
+   * 设为 false 时从静态技能目录中剔除它（由会话级 `computerMode` 经 `createComputerSkillExtension` 动态联动披露），
+   * 让未开电脑控制模式的普通会话零前缀开销且不误触发。缺省 true（保持旧调用方与设置清单语义不变）。
+   */
+  includeComputerSkill?: boolean;
+}
+
 /** Skills active for the current agent (global state + per-agent overrides). */
-export function activeSkillsFor(summaries: readonly SkillSummary[], agent: AgentProfile | undefined): SkillSummary[] {
+export function activeSkillsFor(
+  summaries: readonly SkillSummary[],
+  agent: AgentProfile | undefined,
+  options?: ActiveSkillsOptions
+): SkillSummary[] {
+  const includeComputer = options?.includeComputerSkill !== false;
   return summaries.filter((skill) => {
     if (!skill.enabled) return false;
+    if (!includeComputer && skill.slug === COMPUTER_USE_SKILL_SLUG) return false;
     const override = agent?.skillOverrides?.[skill.id];
     return override !== false;
   });
+}
+
+/** Resolve the active `computer-use` skill summary for an agent (respecting global toggle and per-agent override). */
+export function findActiveComputerSkill(
+  summaries: readonly SkillSummary[],
+  agent: AgentProfile | undefined
+): SkillSummary | undefined {
+  return activeSkillsFor(summaries, agent, { includeComputerSkill: true }).find(
+    (skill) => skill.slug === COMPUTER_USE_SKILL_SLUG
+  );
 }
 
 /**

@@ -11,7 +11,7 @@
 // 5 compact, high-semantic tools (prefix-cache friendly, session-gated):
 //   computer_apps / computer_observe / computer_act / computer_window / computer_wait
 
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
+import { defineTool, type InlineExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
   callDesktopHelper,
@@ -55,6 +55,46 @@ export interface ComputerToolDeps {
  */
 export function shouldActivateComputerTools(input: { sessionEnabled: boolean; globalEnabled: boolean }): boolean {
   return input.sessionEnabled && input.globalEnabled;
+}
+
+export interface ComputerSkillRef {
+  name: string;
+  filePath?: string;
+  description?: string;
+}
+
+/**
+ * 构建与 `computerMode` 联动的单行逐字节稳定技能提示（仅在电脑控制模式开启时注入）。
+ * 相比把 `computer-use` 写死在所有会话的静态技能清单里：
+ * - 普通会话（computerMode=false）零前缀开销、模型不会误读无工具可用的桌面技能；
+ * - 会话内中途执行 `/computer` 开启后，下一轮立即可见且前缀逐字节稳定，关闭后立刻撤回。
+ */
+export function buildComputerSkillReminder(skill: ComputerSkillRef | undefined): string | undefined {
+  if (!skill?.filePath) return undefined;
+  const desc = skill.description?.trim() ? `（${skill.description.trim()}）` : "";
+  return `电脑控制模式已开启：首次调用 computer_* 操作桌面窗口前，先用 read 工具完整读取技能文件 ${skill.filePath}${desc}。`;
+}
+
+export interface ComputerSkillExtensionDeps {
+  active: () => boolean;
+  skill: () => ComputerSkillRef | undefined;
+}
+
+/** 与 `computerMode` 联动的技能披露扩展（排在 ui-theme / div-mode 之前，不扰动末尾顺序）。 */
+export function createComputerSkillExtension(deps: ComputerSkillExtensionDeps): InlineExtension {
+  return {
+    name: "pidesktop-computer-skill",
+    hidden: true,
+    factory(pi) {
+      pi.on("before_agent_start", (event) => {
+        if (!deps.active()) return undefined;
+        const reminder = buildComputerSkillReminder(deps.skill());
+        if (!reminder) return undefined;
+        if (event.systemPrompt.includes(reminder)) return undefined;
+        return { systemPrompt: `${event.systemPrompt}\n\n${reminder}` };
+      });
+    }
+  };
 }
 
 export function describeHelperFailure(error: unknown, missingExe: boolean): string {
