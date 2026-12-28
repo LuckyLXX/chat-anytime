@@ -130,15 +130,14 @@ describe("computeBrowserViewportPlan", () => {
     });
   });
 
-  it("自适应 + 真实水平溢出时启用桌面仿真缩小，收敛 100vh 高度畸变，且封顶 3840、下限 0.25", () => {
+  it("自适应 + 真实水平溢出时启用桌面仿真缩小，铺满整高不留空黑区，且封顶 3840、下限 0.25", () => {
     const fit1200 = computeBrowserViewportPlan({ width: 480, height: 700 }, { preset: "responsive", fit: true, manualZoom: 1 }, 1200);
     expect(fit1200.emulate).toBe(true);
     expect(fit1200.scale).toBeCloseTo(0.4);
     expect(fit1200.viewportWidth).toBe(1200);
-    // 1200×0.75=900 封顶逻辑高度，不再拉伸为 1750px 竖长条，并保持 frameHeight = viewportHeight * scale
-    expect(fit1200.viewportHeight).toBe(900);
-    expect(fit1200.frameHeight).toBe(360);
-    expect(fit1200.letterboxed).toBe(true);
+    expect(fit1200.viewportHeight).toBe(1750);
+    expect(fit1200.frameHeight).toBe(700);
+    expect(fit1200.letterboxed).toBe(false);
     expect(fit1200.inputScale).toBeCloseTo(0.4);
     expect(fit1200.overflowDetected).toBe(true);
     expect(fit1200.emulation?.screenPosition).toBe("desktop");
@@ -147,29 +146,31 @@ describe("computeBrowserViewportPlan", () => {
     const extreme = computeBrowserViewportPlan({ width: 400, height: 700 }, { preset: "responsive", fit: true, manualZoom: 1 }, 99999);
     expect(extreme.scale).toBe(0.25);
     expect(extreme.viewportWidth).toBe(1600);
-    expect(extreme.viewportHeight).toBe(1200);
-    expect(extreme.frameHeight).toBe(300);
+    expect(extreme.viewportHeight).toBe(2800);
+    expect(extreme.frameHeight).toBe(700);
     expect(Math.round(extreme.viewportWidth * extreme.scale)).toBeLessThanOrEqual(extreme.frameWidth);
     expect(Math.round(extreme.viewportHeight * extreme.scale)).toBeLessThanOrEqual(extreme.frameHeight);
   });
 
-  it("标准桌面 1280 与宽屏桌面 1440：窄栏按合理比例缩放不拉爆 100vh、宽栏居中原生展示", () => {
+  it("标准桌面 1280 与宽屏桌面 1440：窄栏按宽等比缩小并 100% 铺满高度、宽栏居中原生展示", () => {
     const narrow = computeBrowserViewportPlan({ width: 512, height: 700 }, { preset: "desktop-compact", fit: true, manualZoom: 1 });
     expect(narrow.emulate).toBe(true);
     expect(narrow.scale).toBeCloseTo(0.4);
     expect(narrow.viewportWidth).toBe(1280);
-    expect(narrow.viewportHeight).toBe(960);
+    expect(narrow.viewportHeight).toBe(1750);
     expect(narrow.frameWidth).toBe(512);
-    expect(narrow.frameHeight).toBe(384);
+    expect(narrow.frameHeight).toBe(700);
     expect(narrow.offsetX).toBe(0);
-    expect(narrow.letterboxed).toBe(true);
-    expect(narrow.emulation?.viewSize).toEqual({ width: 1280, height: 960 });
+    expect(narrow.letterboxed).toBe(false);
+    expect(narrow.emulation?.viewSize).toEqual({ width: 1280, height: 1750 });
 
-    // 容器较矮时（rawViewportHeight <= 960）铺满整高不留黑边
-    const shortPane = computeBrowserViewportPlan({ width: 512, height: 320 }, { preset: "desktop-compact", fit: true, manualZoom: 1 });
-    expect(shortPane.viewportHeight).toBe(800);
-    expect(shortPane.frameHeight).toBe(320);
-    expect(shortPane.letterboxed).toBe(false);
+    const medium = computeBrowserViewportPlan({ width: 980, height: 900 }, { preset: "desktop-compact", fit: true, manualZoom: 1 });
+    expect(medium.scale).toBeCloseTo(980 / 1280);
+    expect(medium.frameWidth).toBe(980);
+    expect(medium.frameHeight).toBe(900);
+    expect(medium.viewportWidth).toBe(1280);
+    expect(medium.viewportHeight).toBe(Math.round(900 / (980 / 1280)));
+    expect(medium.letterboxed).toBe(false);
 
     const wide = computeBrowserViewportPlan({ width: 1600, height: 900 }, { preset: "desktop-compact", fit: true, manualZoom: 1 });
     expect(wide.emulate).toBe(false);

@@ -130,6 +130,7 @@ vi.mock("electron", () => ({
 }));
 
 const { BrowserPreviewController } = await import("./browser-preview.js");
+const { buildOverflowMeasureScript } = await import("./browser-viewport.js");
 const {
   buildPopoutChromeHtml,
   computePopoutWindowSize,
@@ -576,16 +577,17 @@ describe("browser viewport & emulation controller", () => {
     controller.dispose();
   });
 
-  it("AI 自动化标签默认采用 1280 桌面画布，普通标签在未手动定制时经 ensureAutomationDesktop 自动升级且不覆盖用户定制", async () => {
+  it("AI 自动化标签默认采用 1280 桌面画布并铺满面板高度，普通标签在未手动定制时经 ensureAutomationDesktop 自动升级且不覆盖用户定制", async () => {
     const controller = makeController();
-    // 1. pi-browser-* 自动新建即默认 1280 桌面，且高度封顶 960（不拉爆 100vh）
+    // 1. pi-browser-* 自动新建即默认 1280 桌面，且 100% 铺满面板高度不留空黑区
     await controller.handle({ type: "bounds", tabId: "pi-browser-1", bounds: RECT });
     await controller.handle({ type: "visible", tabId: "pi-browser-1", visible: true });
     expect(controller.snapshot("pi-browser-1").viewport).toMatchObject({
       config: { preset: "desktop-compact", fit: true, manualZoom: 1 },
       viewportWidth: 1280,
-      viewportHeight: 960,
-      frameHeight: 360
+      viewportHeight: Math.round(RECT.height / (RECT.width / 1280)),
+      frameHeight: RECT.height,
+      letterboxed: false
     });
 
     // 2. 普通标签默认 responsive；AI 接管后自动升级为 1280 桌面
@@ -602,6 +604,16 @@ describe("browser viewport & emulation controller", () => {
     expect(controller.ensureAutomationDesktop("user-mob")).toBe(false);
     expect(controller.snapshot("user-mob").viewport?.config.preset).toBe("phone");
     controller.dispose();
+  });
+
+  it("溢出探测排除 overflow-x:hidden 与 fixed/pointer-events:none 水印层，且 1280 桌面预设不扫描内层局部容器", () => {
+    const desktopScript = buildOverflowMeasureScript(false);
+    expect(desktopScript).toContain("if (false && cw > 0)");
+    const responsiveScript = buildOverflowMeasureScript(true);
+    expect(responsiveScript).toContain("if (true && cw > 0)");
+    expect(responsiveScript).toContain("style.pointerEvents === 'none'");
+    expect(responsiveScript).toContain("style.position === 'fixed' || style.position === 'absolute'");
+    expect(responsiveScript).not.toContain("overlay|hidden");
   });
 
   it("SPA 异步宽内容首测无溢出时经延迟复测检出并自动缩放", async () => {

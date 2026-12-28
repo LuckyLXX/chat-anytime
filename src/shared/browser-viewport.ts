@@ -65,11 +65,6 @@ export const AI_DEFAULT_BROWSER_VIEWPORT: BrowserViewportConfig = {
   manualZoom: 1
 };
 
-/** 桌面缩放适应窗口时的逻辑高度上限（4:3 比例封顶且不超过 1200px，避免把 100vh 拉爆成 1800px+ 竖长条）。 */
-export const MAX_SCALED_DESKTOP_HEIGHT = 1200;
-export const MIN_SCALED_DESKTOP_HEIGHT = 800;
-export const MAX_SCALED_DESKTOP_ASPECT = 0.75;
-
 /** 判断标签页 ID 是否属于 AI 自动化创建的标签页（`pi-browser-*`）。 */
 export function isAutomationTabId(tabId: string | undefined): boolean {
   return typeof tabId === "string" && tabId.startsWith("pi-browser-");
@@ -312,20 +307,12 @@ export function computeBrowserViewportPlan(
     if (width < targetWidth) {
       const scale = Math.max(MIN_FIT_SCALE, Math.min(1, width / targetWidth));
       const viewportWidth = Math.max(1, Math.round(width / scale));
-      const rawViewportHeight = Math.max(1, Math.round(height / scale));
-      // 约束缩放后的桌面逻辑高度，避免 500px 窄栏把 1280px 桌面拉成 1280×1800+ 细长竖屏破坏 100vh 布局。
-      const maxDesktopHeight = Math.min(
-        MAX_SCALED_DESKTOP_HEIGHT,
-        Math.max(MIN_SCALED_DESKTOP_HEIGHT, Math.round(viewportWidth * MAX_SCALED_DESKTOP_ASPECT))
-      );
-      const viewportHeight = Math.min(rawViewportHeight, maxDesktopHeight);
-      const frameHeight = viewportHeight < rawViewportHeight
-        ? Math.min(height, Math.max(1, Math.round(viewportHeight * scale)))
-        : height;
+      // 始终 100% 铺满预览面板高度，把空间完整留给网页正文/长表格展示，不在底部留空黑区。
+      const viewportHeight = Math.max(1, Math.round(height / scale));
       return {
         offsetX: 0,
         frameWidth: width,
-        frameHeight,
+        frameHeight: height,
         viewportWidth,
         viewportHeight,
         scale,
@@ -340,7 +327,7 @@ export function computeBrowserViewportPlan(
         },
         useMobileUa: false,
         inputScale: scale,
-        letterboxed: frameHeight < height,
+        letterboxed: false,
         overflowDetected
       };
     }

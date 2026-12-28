@@ -508,14 +508,6 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
   const notice = state.downloadNotice && state.downloadNotice.at !== hiddenNoticeAt ? state.downloadNotice : undefined;
   const secondsLeft = pending ? Math.max(0, Math.ceil((pending.deadlineAt - Date.now()) / 1000)) : 0;
   const showDeviceFrame = Boolean(!state.poppedOut && activeViewport?.letterboxed && availableRect);
-  const showVerticalCanvasFoot = Boolean(
-    !state.poppedOut
-    && state.attached
-    && !error
-    && activeViewport
-    && availableRect
-    && activeViewport.frameHeight < availableRect.height - 28
-  );
   const currentOrigin = browserOriginKey(state.url);
   return (
     <div className="browser-preview">
@@ -656,12 +648,6 @@ export function BrowserPreview({ suspended = false, tabId = "default", focusAddr
         {!state.poppedOut && suspended && state.attached && !error && <div className="browser-preview-empty"><LoaderCircle className="spinning" size={24} /><strong>浏览器预览已临时暂停</strong></div>}
         {!state.poppedOut && !state.attached && <div className={`browser-preview-empty${error ? " error" : ""}`}>{state.loading ? <LoaderCircle className="spinning" size={24} /> : <Globe2 size={28} />}<strong>{error ?? "新标签页"}</strong></div>}
         {showDeviceFrame && activeViewport && availableRect && <div className="browser-device-frame" style={{ left: activeViewport.offsetX, top: menuOcclusionTop, width: activeViewport.frameWidth, height: activeViewport.frameHeight }} aria-hidden="true" />}
-        {showVerticalCanvasFoot && activeViewport && (
-          <div className="browser-viewport-foot" style={{ top: menuOcclusionTop + activeViewport.frameHeight + 8 }}>
-            <span>桌面画布 {activeViewport.viewportWidth}×{activeViewport.viewportHeight}（{Math.round(activeViewport.scale * 100)}%）</span>
-            <button type="button" onClick={() => void send({ type: "popout", open: true })}>弹出 1:1 窗口</button>
-          </div>
-        )}
       </div>
     </div>
   );

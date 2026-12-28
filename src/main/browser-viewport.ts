@@ -91,17 +91,19 @@ function toViewportState(config: BrowserViewportConfig, plan: BrowserViewportPla
 
 /**
  * 页面侧真实水平溢出探测脚本：
- * 1) 读 documentElement / body 的 scrollWidth；
- * 2) 扫描前 150 个可见的大尺寸主内容/表格容器，捕捉 `body { overflow: hidden }` +
- *    内部 `overflow-x: auto|scroll|hidden` 导致的真实水平裁切或溢出；
- * 3) 只返回 `[clientWidth, maxEffectiveWidth]`，由主进程做防自锁判据。
+ * - `includeInnerContainers = false`（1280/1440 桌面预设）：只检测顶层文档真实水平溢出，
+ *   避免内层局部可横向滚动表格或 `overflow-x: hidden` 斜向水印把 1280px 误撑大到 1760px；
+ * - `includeInnerContainers = true`（responsive 自适应模式）：额外扫描前 150 个可见的大尺寸
+ *   `overflow-x: auto|scroll|overlay` 业务容器，严格排除 `overflow-x: hidden`、
+ *   `pointer-events: none` 与 `position: fixed|absolute` 水印/装饰层。
  */
-const OVERFLOW_MEASURE_SCRIPT = `(() => {
+export function buildOverflowMeasureScript(includeInnerContainers: boolean): string {
+  return `(() => {
   const d = document.documentElement;
   const b = document.body;
   const cw = Math.max(d ? d.clientWidth : 0, window.innerWidth || 0);
   let sw = Math.max(d ? d.scrollWidth : 0, b ? b.scrollWidth : 0);
-  if (cw > 0) {
+  if (${includeInnerContainers ? "true" : "false"} && cw > 0) {
     const nodes = document.querySelectorAll('main,section,article,table,div,[role="main"],[role="grid"],[role="region"]');
     const limit = Math.min(nodes.length, 150);
     for (let i = 0; i < limit; i++) {
@@ -110,15 +112,16 @@ const OVERFLOW_MEASURE_SCRIPT = `(() => {
       const rect = el.getBoundingClientRect();
       if (rect.width < Math.min(220, cw * 0.4) || rect.height < 100) continue;
       const style = getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden') continue;
-      if (el.tagName !== 'TABLE' && !/(?:auto|scroll|overlay|hidden)/.test(style.overflowX)) continue;
-      // 计算该容器要完整展开不截断所需的整页逻辑宽度（当前视口宽 + 该容器溢出的差值）。
+      if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') continue;
+      if (style.position === 'fixed' || style.position === 'absolute') continue;
+      if (el.tagName !== 'TABLE' && !/(?:auto|scroll|overlay)/.test(style.overflowX)) continue;
       const needed = Math.ceil(cw + (el.scrollWidth - el.clientWidth));
       if (needed > sw) sw = needed;
     }
   }
   return [cw, sw];
 })()`;
+}
 
 export class BrowserViewportManager {
   private readonly runtimes = new Map<string, TabViewportRuntime>();
@@ -357,7 +360,8 @@ export class BrowserViewportManager {
     if (!runtime.config.fit || preset.mobile) return false;
 
     try {
-      const result = await contents.executeJavaScript(OVERFLOW_MEASURE_SCRIPT, false);
+      const includeInner = preset.id === "responsive";
+      const result = await contents.executeJavaScript(buildOverflowMeasureScript(includeInner), false);
       if (!Array.isArray(result) || result.length < 2) return false;
       const clientWidth = Number(result[0]);
       const scrollWidth = Number(result[1]);
