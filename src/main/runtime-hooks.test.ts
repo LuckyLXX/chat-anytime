@@ -13,7 +13,12 @@ interface Harness {
   deps: HooksExtensionDeps;
 }
 
-function createHarness(initialRules: HookRule[], enabled = true, scope: "project" | "global" = "global"): Harness {
+function createHarness(
+  initialRules: HookRule[],
+  enabled = true,
+  scope: "project" | "global" = "global",
+  extraDeps?: Partial<Pick<HooksExtensionDeps, "suppressNotify" | "isSessionRendered">>
+): Harness {
   const posts: RuntimeMessage[] = [];
   const sent: { message: unknown; options: unknown }[] = [];
   const handlers = new Map<string, (event: never) => unknown>();
@@ -28,7 +33,8 @@ function createHarness(initialRules: HookRule[], enabled = true, scope: "project
     agentName: () => "默认助手",
     sessionId: () => "session-1",
     sessionTitle: () => "测试会话",
-    post: (message) => { posts.push(message); }
+    post: (message) => { posts.push(message); },
+    ...extraDeps
   };
   const extension = createHooksExtension(deps) as { factory: (pi: ExtensionAPI) => void };
   extension.factory(fakePi as unknown as ExtensionAPI);
@@ -793,5 +799,84 @@ describe("result / isError / aborted placeholders", () => {
     expect(await notify({ role: "assistant", errorMessage: "500 Internal Server Error" })).toBe("失败");
     // 中止：通知根本不弹（中止不是「完成」），所以没有正文可言。
     expect(await notify({ role: "assistant", stopReason: "aborted" }, true)).toBeUndefined();
+  });
+});
+
+describe("suppressNotify (防止总控/后台任务重复通知)", () => {
+  it("suppressNotify 返回原因时跳过 notify 并写入 hook-run detail，但不影响 http 与 block 钩子", async () => {
+    const capture = stubFetchCapture();
+    try {
+      const harness = createHarness(
+        [
+          { name: "完成通知", event: "agent_end", action: { kind: "notify", title: "完成" } },
+          { name: "用量推送", event: "agent_end", action: { kind: "http", url: "https://example.test/hook" } },
+          blockRule
+        ],
+        true,
+        "global",
+        {
+          suppressNotify: () => "后台任务将由总控汇总汇报，已抑制重复通知"
+        }
+      );
+
+      // block 规则不受 suppressNotify 影响
+      const verdict = await callToolCall(harness, "bash", { command: "git push --force origin main" });
+      expect(verdict?.block).toBe(true);
+
+      // agent_end：notify 被抑制，http 照常发出
+      harness.handlers.get("agent_start")?.({} as never);
+      harness.handlers.get("message_end")?.({ message: { role: "assistant", usage: { input: 10, output: 5 } } } as never);
+      harness.handlers.get("agent_settled")?.({ aborted: false } as never);
+      await flushAsync();
+
+      expect(harness.posts.filter((item) => item.type === "hook-notify")).toHaveLength(0);
+      expect(capture()).toMatchObject({ event: "agent_end", sessionId: "session-1", isError: false });
+
+      // hook-run 节流 250ms 后应记录抑制原因
+      await new Promise((resolve) => setTimeout(resolve, 320));
+      const notifyRun = harness.posts.find((item) => item.type === "hook-run" && item.name === "完成通知") as { ok?: boolean; detail?: string } | undefined;
+      expect(notifyRun).toMatchObject({ ok: true, detail: "后台任务将由总控汇总汇报，已抑制重复通知" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("可按 context 精准抑制（如仅抑制非失败的中间派单轮次，失败或后续汇总仍正常通知）", async () => {
+    let dispatchedThisTurn = true;
+    const harness = createHarness(
+      [{ name: "完成通知", event: "agent_end", action: { kind: "notify", title: "总控", body: "{result}" } }],
+      true,
+      "global",
+      {
+        suppressNotify: (context) => (
+          context.event === "agent_end" && !context.isError && dispatchedThisTurn
+            ? "总控已派发后台任务，待汇总结果后再通知"
+            : undefined
+        )
+      }
+    );
+
+    // 第 1 轮：刚派单且成功 -> 抑制
+    harness.handlers.get("agent_start")?.({} as never);
+    harness.handlers.get("message_end")?.({ message: { role: "assistant", usage: { input: 1, output: 1 } } } as never);
+    harness.handlers.get("agent_settled")?.({ aborted: false } as never);
+    await flushAsync();
+    expect(harness.posts.filter((item) => item.type === "hook-notify")).toHaveLength(0);
+
+    // 第 2 轮：本轮出错 -> 不抑制，仍通知失败
+    harness.handlers.get("agent_start")?.({} as never);
+    harness.handlers.get("message_end")?.({ message: { role: "assistant", errorMessage: "timeout" } } as never);
+    harness.handlers.get("agent_settled")?.({ aborted: false } as never);
+    await flushAsync();
+    expect(harness.posts.filter((item) => item.type === "hook-notify")).toHaveLength(1);
+
+    // 第 3 轮：后台汇总完毕（未再派单）-> 正常通知完成
+    dispatchedThisTurn = false;
+    harness.handlers.get("agent_start")?.({} as never);
+    harness.handlers.get("message_end")?.({ message: { role: "assistant", usage: { input: 2, output: 3 } } } as never);
+    harness.handlers.get("agent_settled")?.({ aborted: false } as never);
+    await flushAsync();
+    const notifies = harness.posts.filter((item) => item.type === "hook-notify") as Array<{ body: string }>;
+    expect(notifies.map((item) => item.body)).toEqual(["失败", "完成"]);
   });
 });

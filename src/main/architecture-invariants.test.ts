@@ -196,6 +196,26 @@ describe("§4–§8 工具接口、代码高亮、安全与单 Composer 不变�
     expect(mainIndex).toContain('message.type === "webhook.delivery.outcome"');
     expect(mainIndex).toContain("webhookGateway?.updateDeliveryOutcome(");
   });
+
+  it("钩子桌面通知点击保活并经 session.focus / session.focused 跳回目标会话，且总控后台任务链路抑制重复通知", () => {
+    const mainIndex = stripComments(read("src/main/index.ts"));
+    expect(mainIndex).toContain("activeHookNotifications.add(notification)");
+    expect(mainIndex).toContain('type: "session.focus"');
+
+    const runtime = stripComments(read("src/main/pi-runtime.ts"));
+    expect(runtime).toContain('case "session.focus":');
+    expect(runtime).toContain('type: "session.focused"');
+    expect(runtime).toContain("suppressNotify:");
+    expect(runtime).toContain("hookNotifySuppressedReason");
+    expect(runtime).toContain("personalDispatchedInTurn");
+
+    const store = stripComments(read("src/renderer/src/store.ts"));
+    expect(store).toContain('case "session.focused":');
+    expect(store).toContain("sessionFocusSignal");
+
+    const app = stripComments(read("src/renderer/src/App.tsx"));
+    expect(app).toContain("sessionFocusSignal");
+  });
 });
 
 describe("§9 & §11 版本同步与内置 Skill 三处一致性", () => {

@@ -868,6 +868,7 @@ export function App(): ReactNode {
   const automationQueue = useDesktopStore((state) => state.automationQueue);
   const automationSeenAttentionAt = useDesktopStore((state) => state.automationSeenAttentionAt);
   const automationOpenSignal = useDesktopStore((state) => state.automationOpenSignal);
+  const sessionFocusSignal = useDesktopStore((state) => state.sessionFocusSignal);
   const sshBatchOpenSignal = useDesktopStore((state) => state.sshBatchOpenSignal);
   const sshBatchPromptSignal = useDesktopStore((state) => state.sshBatchPromptSignal);
   const imStatus = useDesktopStore((state) => state.imStatus);
@@ -3592,6 +3593,38 @@ export function App(): ReactNode {
     if (!targetId) return;
     composerBridge.current.get(targetId)?.insertText(prompt);
   }, [focusedPaneId, activeSessionId]);
+
+  // 点击桌面通知等外部入口聚焦会话：收起全屏/弹窗遮罩，并在分屏模式下将焦点或焦点格切到目标会话。
+  useEffect(() => {
+    if (!sessionFocusSignal) return;
+    const targetId = sessionFocusSignal.sessionId;
+    dismissSettings();
+    setAutomationCenterOpen(false);
+    setMemoryCenterOpen(false);
+    setContextCenterOpen(false);
+    setGalleryWallOpen(false);
+    setPaletteOpen(false);
+    setSidebarFlyoutOpen(false);
+    setPreviewFullscreen(false);
+    if (splitTree) {
+      const leaves = leafIds(splitTree);
+      if (leaves.includes(targetId)) {
+        setSplitState((current) => (current.tree ? { tree: current.tree, focusedPane: targetId } : current));
+      } else {
+        const replaceTarget = focusedPaneId && leaves.includes(focusedPaneId) ? focusedPaneId : leaves[0];
+        if (replaceTarget) {
+          protectSplitPane(targetId);
+          setSplitState((current) => (
+            current.tree
+              ? { tree: replaceLeaf(current.tree, replaceTarget, { kind: "leaf", sessionId: targetId }), focusedPane: targetId }
+              : current
+          ));
+        }
+      }
+      setMaximizedPaneId((current) => (current !== undefined && current !== targetId ? undefined : current));
+    }
+    useDesktopStore.setState({ sessionFocusSignal: undefined });
+  }, [sessionFocusSignal, dismissSettings, splitTree, focusedPaneId]);
 
   // 聊天里的 ssh_batch 卡片「在右侧打开 / 全页差异对比」：直达独立批量控制台标签。
   useEffect(() => {

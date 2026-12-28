@@ -1698,6 +1698,10 @@ function enrichGalleryMarketCommand(command: RuntimeCommand): RuntimeCommand {
   }
 }
 
+// 保留活跃的桌面通知实例引用，避免在用户延迟点击前被 V8 GC 回收导致 click 事件丢失。
+const activeHookNotifications = new Set<Notification>();
+const MAX_ACTIVE_HOOK_NOTIFICATIONS = 20;
+
 // 桌面通知是主进程专属能力（utility 进程没有 Electron API），钩子的 notify
 // 动作经 hook-notify 推送到达这里；该消息不转发渲染器。聊天软件同款免打扰
 // 语义：通知关于用户正在查看的会话（激活或分屏格子中可见，由 utility 端以
@@ -1717,7 +1721,26 @@ function showHookNotification(title: string, body: string, sessionId?: string, v
     return;
   }
   const notification = new Notification({ title, body });
-  notification.on("click", () => showMainWindow());
+  activeHookNotifications.add(notification);
+  if (activeHookNotifications.size > MAX_ACTIVE_HOOK_NOTIFICATIONS) {
+    const oldest = activeHookNotifications.values().next().value;
+    if (oldest) activeHookNotifications.delete(oldest);
+  }
+  const release = (): void => { activeHookNotifications.delete(notification); };
+  notification.on("close", release);
+  notification.on("failed", release);
+  notification.on("click", () => {
+    release();
+    showMainWindow();
+    const targetSessionId = sessionId?.trim();
+    if (targetSessionId && targetSessionId !== "test-session" && runtimeProcess) {
+      try {
+        sendToRuntime({ type: "session.focus", sessionId: targetSessionId, silent: true });
+      } catch {
+        // 运行时正在重启时忽略跳转，避免未捕获异常
+      }
+    }
+  });
   notification.show();
 }
 function startRuntime(): void {

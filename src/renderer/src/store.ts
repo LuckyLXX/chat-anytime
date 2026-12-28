@@ -1059,6 +1059,8 @@ interface DesktopState {
   automationRunsSignal?: { runId: string; at: number };
   /** 聊天里「打开定时任务」信号：App 监听后打开任务工作台。 */
   automationOpenSignal?: number;
+  /** 点击桌面通知等外部入口聚焦会话信号：App 监听后收起遮罩并同步分屏焦点。 */
+  sessionFocusSignal?: { sessionId: string; path?: string; workspace?: string; at: number };
   /** 聊天里 ssh_batch 卡片「在右侧打开 / 全页差异对比」信号：App 监听后打开批量控制台标签。 */
   sshBatchOpenSignal?: {
     batchId?: string;
@@ -1607,6 +1609,16 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
       }
       case "session.opening":
         set({ openingSession: { path: message.path, ...(message.sessionId ? { sessionId: message.sessionId } : {}), at: Date.now() } });
+        break;
+      case "session.focused":
+        set({
+          sessionFocusSignal: {
+            sessionId: message.sessionId,
+            ...(message.path ? { path: message.path } : {}),
+            ...(message.workspace ? { workspace: message.workspace } : {}),
+            at: Date.now()
+          }
+        });
         break;
       case "state.patch": {
         const state = get();

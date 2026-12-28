@@ -561,6 +561,10 @@ interface SessionRuntimeRecord {
   personalMode?: boolean;
   /** Personal 总控在当前回合连发多个 task_dispatch 时共享的隐式批次 id（回合结束清零）。 */
   personalDispatchTurnBatchId?: string;
+  /** Personal 总控本轮是否已实际派发至少一个向本会话回调的立即执行后台任务（下一回合 beginTurn 清零）。 */
+  personalDispatchedInTurn?: boolean;
+  /** 本会话桌面通知钩子的抑制原因（如向总控汇报的后台任务或 Webhook 静默分诊会话，防重复弹通知）。 */
+  hookNotifySuppressedReason?: string;
   /** 任务级访问权限覆盖（可变绑定：后台会话被续跑或复用时同步至最新任务权限，避免锁死在首次创建时的旧模式）。 */
   accessModeOverride?: AccessMode;
   /** Personal 后台派发任务的权限转发元信息（带 replyTo 的后台工作区会话持有）。 */
@@ -1577,6 +1581,7 @@ function hooksDepsFor(refs: {
   agentName: () => string;
   sessionId: () => string;
   sessionTitle: () => string;
+  suppressNotify?: (context: runtimeHooks.HookContext) => string | undefined;
 }): runtimeHooks.HooksExtensionDeps {
   return {
     rules: () => workspaceResources.load(refs.workspace()).hooks,
@@ -1588,6 +1593,7 @@ function hooksDepsFor(refs: {
     // 通知免打扰：该会话当前是否正被渲染（激活或分屏格子）——可见时主进程在窗口
     // 聚焦的情况下抑制系统通知。
     isSessionRendered: (sessionId) => Boolean(sessionId && (sessionId === activeRuntime?.session.sessionId || renderedSessions.has(sessionId))),
+    ...(refs.suppressNotify ? { suppressNotify: refs.suppressNotify } : {}),
     trust: (entry) => evaluateHookTrust({ scope: entry.scope, workspace: refs.workspace(), rule: entry.rule, data: hookTrustData }) === "trusted",
     post
   };
@@ -2810,6 +2816,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
     const isTransientContinuation = Boolean(record);
 
     try {
+      const suppressHookNotify = effectiveReplyTo ? "后台任务将由总控汇总汇报，已抑制重复通知" : undefined;
       if (!record && rework?.sessionId && attempt === 1) {
         try {
           record = await reopenAutomationSessionById(rework.sessionId, { ...task, id: recordTaskId }, runAgent, runWorkspace, sessionDir, modelRef, dispatchPermission, dispatchPermissionTimeoutMs, onWorkerReport);
@@ -2842,7 +2849,8 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
           inheritTeamMode: task.teamMode === true,
           ...(dispatchPermission ? { dispatchPermission } : {}),
           ...(dispatchPermissionTimeoutMs !== undefined ? { permissionTimeoutMs: dispatchPermissionTimeoutMs } : {}),
-          ...(onWorkerReport ? { onWorkerReport } : {})
+          ...(onWorkerReport ? { onWorkerReport } : {}),
+          ...(suppressHookNotify ? { suppressHookNotify } : {})
         });
         record = liveSessions.get(sessionId);
         if (!record) throw new Error("自动化会话创建失败");
@@ -2859,6 +2867,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         if (onWorkerReport) record.onWorkerReport = onWorkerReport;
         if (task.teamMode === true && !record.teamMode.enabled) setTeamMode(record, true);
       }
+      record.hookNotifySuppressedReason = suppressHookNotify;
 
       record.isolatedWorktree = isolatedWorktree;
       finalSessionId = sessionId;
@@ -3503,13 +3512,20 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
     });
   }
   if (delaySeconds === 0) {
+    let dispatchedImmediately = false;
     if (automationScheduler) {
       const enqueued = automationScheduler.enqueue(task, "dispatch");
       if (!enqueued.accepted) restoreSupersededFailureRuns(task.id);
+      else dispatchedImmediately = true;
     } else {
+      dispatchedImmediately = true;
       void runAutomationTask(task, "dispatch").catch((error: unknown) => {
         post({ type: "automation-run", id: task.id, status: "error", taskName: task.name, message: errorText(error) });
       });
+    }
+    if (dispatchedImmediately && task.replyTo?.sessionId) {
+      const replyOwner = liveSessions.get(task.replyTo.sessionId);
+      if (replyOwner?.personalMode) replyOwner.personalDispatchedInTurn = true;
     }
   }
   return { task, queue: buildAutomationQueueState() };
@@ -4818,6 +4834,7 @@ async function ensurePersonalWebhookTriageSession(): Promise<SessionRuntimeRecor
     personalMode: true,
     unattended: true,
     noGenerationGuard: true,
+    suppressHookNotify: "Webhook 静默分诊会话，已抑制桌面通知",
     sessionOrigin: { kind: "automation", taskId: "webhook-triage", taskName: "Webhook 静默分诊" }
   });
   const created = liveSessions.get(newSessionId);
@@ -6868,6 +6885,7 @@ function beginTurn(record: SessionRuntimeRecord): void {
   record.turnTiming = { startedAt: Date.now() };
   record.speedStats = speedStats.beginSpeedTurn(record.speedStats);
   record.personalDispatchTurnBatchId = undefined;
+  record.personalDispatchedInTurn = false;
 }
 
 function markAnswerStarted(record: SessionRuntimeRecord): void {
@@ -8055,7 +8073,7 @@ function isUnstartedRecord(record: SessionRuntimeRecord): boolean {
  * - otherwise (explicit sessionManager, or agent.save's config-apply rebuild)
  *   the record is rebuilt over the same history.
  */
-async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; onWorkerReport?: SessionRuntimeRecord["onWorkerReport"]; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
+async function createSession(sessionManager?: SessionManager, options: { reactivate?: boolean; skipActivate?: boolean; modelOverride?: { provider: string; id: string }; accessModeOverride?: AccessMode; unattended?: boolean; noGenerationGuard?: boolean; agentOverride?: AgentProfile; workspaceOverride?: string; inheritComputerMode?: boolean; inheritTeamMode?: boolean; sessionOrigin?: SessionOrigin; im?: { approvalTimeoutMs?: number; sessionKey?: string }; personalMode?: boolean; permissionTimeoutMs?: number; dispatchPermission?: ExecutionPrincipal["dispatch"]; onWorkerReport?: SessionRuntimeRecord["onWorkerReport"]; suppressHookNotify?: string; isCancelled?: () => boolean; onAbandoned?: (stage: "prepared" | "built") => void } = {}): Promise<void> {
   if (!modelRuntime || options.isCancelled?.()) return;
   // noGenerationGuard（后台自动化会话）：不参与全局代际竞争，避免与用户
   // 的新建/切会话管线互相作废（reviewer P1-2）；它捕获自己的 record 上下文。
@@ -8237,6 +8255,20 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     sessionTitle: () => {
       const sessionId = sessionHolder.session?.sessionId ?? activeSessionManager.getSessionId();
       return hookSessionTitle(sessionId, () => recordBox?.session.sessionManager.getSessionName());
+    },
+    suppressNotify: (context) => {
+      if (webhookTriageSessionIds.has(context.sessionId)) {
+        return "Webhook 静默分诊会话，已抑制桌面通知";
+      }
+      if (recordBox?.hookNotifySuppressedReason) {
+        return recordBox.hookNotifySuppressedReason;
+      }
+      // 总控主线本轮派发了会向自己回调的后台任务时，这轮仅是「已派单」中间态，
+      // 真正完成通知留到后台任务回报总控汇总后统一发一次，避免连续重复弹窗。
+      if (context.event === "agent_end" && !context.isError && recordBox?.personalMode && recordBox.personalDispatchedInTurn) {
+        return "总控已派发后台任务，待汇总结果后再通知";
+      }
+      return undefined;
     }
   });
   // IM 会话（飞书等）不注入 Div 气泡：飞书卡片正文是受限 markdown，不渲染 HTML——
@@ -8802,6 +8834,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       ...(options.accessModeOverride ? { accessModeOverride: options.accessModeOverride } : {}),
       ...(options.dispatchPermission ? { dispatchPermission: options.dispatchPermission } : {}),
       ...(options.onWorkerReport ? { onWorkerReport: options.onWorkerReport } : {}),
+      ...(options.suppressHookNotify ? { hookNotifySuppressedReason: options.suppressHookNotify } : {}),
       readOnlyReason: readOnlyReasonFor(recordWorkspace),
       agent: recordAgent,
       busy: false,
@@ -10473,6 +10506,81 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       pendingOpeningHintPath = undefined;
       break;
     }
+    case "session.focus": {
+      const targetId = command.sessionId.trim();
+      if (!targetId) break;
+      const live = liveSessions.get(targetId);
+      if (live) {
+        activate(live);
+        if (live.personalMode) {
+          syncPersonalMainSessionPointer(live.session.sessionManager.getSessionFile(), live.session.sessionId);
+        }
+        emitState();
+        const livePath = live.session.sessionManager.getSessionFile();
+        post({
+          type: "session.focused",
+          sessionId: live.session.sessionId,
+          ...(livePath ? { path: livePath } : {}),
+          workspace: live.workspace
+        });
+        break;
+      }
+      let targetPath: string | undefined;
+      let targetWorkspace: string | undefined;
+      let targetAgentId: string | undefined;
+      const summary = currentSessions.find((item) => item.id === targetId);
+      if (summary) {
+        targetPath = summary.path;
+        targetWorkspace = summary.workspace && summary.workspace !== "未知工作区" ? summary.workspace : undefined;
+        targetAgentId = summary.agentId;
+      } else {
+        const run = automationRuns.find((entry) => entry.sessionId === targetId);
+        if (run?.agentId) {
+          targetPath = await findSessionFileById(await agentSessionDirectories(run.agentId), targetId);
+          if (targetPath) {
+            targetWorkspace = run.workspace;
+            targetAgentId = run.agentId;
+          }
+        }
+        if (!targetPath) {
+          const scopes = await allSessionScopes();
+          for (const scope of scopes) {
+            const found = await findSessionFileById(scope.dirs, targetId);
+            if (found) {
+              targetPath = found;
+              targetAgentId = scope.agentId;
+              break;
+            }
+          }
+        }
+      }
+      if (!targetPath) {
+        if (!command.silent) post({ type: "error", message: "对应会话不存在（可能尚未持久化或已被删除）" });
+        else post({ type: "log", level: "info", message: `点击通知跳转失败：未找到会话 ${targetId}` });
+        break;
+      }
+      try {
+        await handleCommand({
+          type: "session.open",
+          path: targetPath,
+          ...(targetWorkspace ? { workspace: targetWorkspace } : {}),
+          ...(targetAgentId ? { agentId: targetAgentId } : {})
+        });
+        const focusedRecord = liveSessions.get(targetId) ?? activeRuntime;
+        if (focusedRecord && focusedRecord.session.sessionId === targetId) {
+          post({
+            type: "session.focused",
+            sessionId: targetId,
+            path: focusedRecord.session.sessionManager.getSessionFile() ?? targetPath,
+            workspace: focusedRecord.workspace
+          });
+        }
+      } catch (error) {
+        if (!command.silent) throw error;
+        post({ type: "log", level: "warn", message: `点击通知跳转会话失败：${errorText(error)}` });
+      }
+      break;
+    }
     case "session.search": {
       const requestId = command.requestId;
       latestSessionSearchRequest = requestId;
@@ -10745,6 +10853,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       // 回合悬挂误导「本轮在做什么」。排队注入（followUp/steering，同一 agent
       // run 的延续）与 regenerate（重跑当前任务）不算边界、不清。
       if (record.todoStore.list().length > 0) record.todoStore.replaceAll([]);
+      // 用户在聊天窗手动发消息接管会话时，清除后台上报任务的通知抑制标记，恢复正常通知。
+      record.hookNotifySuppressedReason = undefined;
       record.busy = true;
       record.status = "CA 正在工作";
       record.abortRequested = false;

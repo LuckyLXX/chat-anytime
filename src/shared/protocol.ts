@@ -4008,6 +4008,8 @@ export type RuntimeCommand =
   /** activate=false（分屏启动恢复的背景格）：创建 record 但不激活——全局镜像
    * 与 state 通道保持焦点格，格子数据走 session.state（watch 已先行排队）。 */
   | { type: "session.open"; path: string; workspace?: string; agentId?: string; activate?: boolean }
+  /** 点击桌面通知等外部入口按 sessionId 聚焦会话（live 优先，未命中则按 id 查找磁盘会话并打开）。 */
+  | { type: "session.focus"; sessionId: string; silent?: boolean }
   /** 会话全文检索（全助手会话，user/assistant 正文）。结果经
    *  session.search-result 推送；requestId 用于丢弃过期查询。 */
   | { type: "session.search"; requestId: string; query: string; /** 是否把自动化运行会话纳入检索；缺省 false（与话题列表默认隐藏同口径）。 */ showAutomation?: boolean }
@@ -4426,6 +4428,8 @@ export type RuntimeMessage =
   /** 渲染端点开一个冷会话：utility 在同步解析 JSONL 之前先发这一帧，让它立刻显示
    *  「正在打开…」而不是几百毫秒毫无反馈（大会话实测 open 需要 200–300ms）。 */
   | { type: "session.opening"; path: string; sessionId?: string }
+  /** 运行时已完成按 sessionId 聚焦会话（如点击桌面通知跳转），告知渲染端收起遮罩并同步分屏焦点。 */
+  | { type: "session.focused"; sessionId: string; path?: string; workspace?: string }
   /** 仅对带 requestId 的 session.new 回应；sessionId 是实际创建成功的会话。 */
   | { type: "session.new-result"; requestId: string; ok: true; sessionId: string }
   | { type: "session.new-result"; requestId: string; ok: false; error: string }

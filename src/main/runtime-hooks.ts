@@ -68,6 +68,12 @@ export interface HooksExtensionDeps {
   trust: (entry: ConfiguredHook) => boolean;
   /** 分屏/激活可见性：通知动作据此携带 visible，主进程在“用户正盯着看”时免打扰。 */
   isSessionRendered?: (sessionId: string | undefined) => boolean;
+  /**
+   * 可选的通知抑制判定：返回非空原因时跳过本次 notify 桌面通知（不发 hook-notify，
+   * 将原因记入 hook-run detail），不影响 http / command / block 动作。
+   * 用于总控模式下抑制向总控汇报的后台任务、静默分诊会话或刚派单尚未收口轮次的重复通知。
+   */
+  suppressNotify?: (context: HookContext) => string | undefined;
 }
 
 export interface CommandRunResult {
@@ -471,13 +477,17 @@ function blockingCommandVerdict(result: CommandRunResult): { blocked: boolean; r
 }
 
 /** 执行单条钩子动作（block 除外——它只在 tool_call 路径做纯评估）。 */
-export async function executeHookAction(rule: HookRule, context: HookContext, deps: Pick<HooksExtensionDeps, "post" | "isSessionRendered">): Promise<HookActionOutcome> {
+export async function executeHookAction(rule: HookRule, context: HookContext, deps: Pick<HooksExtensionDeps, "post" | "isSessionRendered" | "suppressNotify">): Promise<HookActionOutcome> {
   const action = rule.action;
   if (action.kind === "notify") {
     // 中止（用户点停止）不弹通知：中止不是「完成」，弹「任务完成」是谎报。
     // http / command 动作不受影响——它们是数据通路，用户自己判断怎么处理。
     if (context.aborted === true) {
       return { ok: true, detail: "已中止，未发送通知", durationMs: 0 };
+    }
+    const suppressedReason = deps.suppressNotify?.(context);
+    if (suppressedReason) {
+      return { ok: true, detail: suppressedReason, durationMs: 0 };
     }
     const title = fillTemplate(action.title?.trim() || `CA：${context.event}`, context);
     const body = fillTemplate(action.body?.trim() || `${context.sessionTitle}${context.toolName ? ` · ${context.toolName}` : ""}`, context);
