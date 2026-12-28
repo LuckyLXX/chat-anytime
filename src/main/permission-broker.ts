@@ -1,13 +1,14 @@
 import type {
   AccessMode,
+  ComputerAppSubject,
   ExecutionPrincipal,
   PermissionDecision,
   PermissionRequest
 } from "../shared/protocol.js";
-import { permissionActionWithCap, permissionScope } from "./permissions.js";
+import { permissionActionWithCap, permissionScope, type PermissionAction } from "./permissions.js";
 
-/** 一次权限请求是怎么收场的：mode = 访问模式直接放行/拦截；grant = 复用「本次会话允许」；user = 用户点击；timeout = 无人值守超时；cancel = 中止/停止时按身份取消。 */
-export type PermissionSettleCause = "user" | "mode" | "grant" | "timeout" | "cancel";
+/** 一次权限请求是怎么收场的：mode = 访问模式直接放行/拦截；grant = 复用会话/应用持久化授权；app-deny = 应用已被永久禁止；user = 用户点击；timeout = 无人值守超时；cancel = 中止/停止时按身份取消。 */
+export type PermissionSettleCause = "user" | "mode" | "grant" | "app-deny" | "timeout" | "cancel";
 
 export interface PermissionSettlement {
   /** 待决请求 id（团队按 id 精确摘除卡片登记；模式/授权直通时为空串）。 */
@@ -25,6 +26,12 @@ export interface PermissionBrokerRequest {
   args: Record<string, unknown>;
   risk: PermissionRequest["risk"];
   principal: ExecutionPrincipal;
+  /** 桌面应用级授权卡携带的目标应用身份（图标 / 名称 / 路径）。 */
+  desktopApp?: ComputerAppSubject;
+  /** 覆盖会话级授权复用键（如 `desktop-app:<appId>`，让「本会话允许」按应用隔离而非全局解锁所有窗口）。 */
+  scopeOverride?: string;
+  /** 覆盖模式判定结果（例如桌面只读观察在 read-only 下仍允许弹应用授权卡）。 */
+  actionOverride?: PermissionAction;
   /**
    * 自动拒绝的超时（毫秒；IM 会话与团队成员缺省 10 分钟）。
    *
@@ -41,6 +48,7 @@ export interface PermissionBrokerRequest {
 
 interface PendingPermission {
   request: PermissionRequest;
+  scope: string;
   resolve: (decision: PermissionDecision) => void;
   timer?: ReturnType<typeof setTimeout>;
   onSettled?: (settlement: PermissionSettlement) => void;
@@ -48,6 +56,7 @@ interface PendingPermission {
 
 interface SessionGrant {
   sessionId: string;
+  scope: string;
   /** 团队成员的长期授权按成员隔离（成员子会话 id 不可复用）；主会话/同步子代理没有这一项。 */
   memberId?: string;
 }
@@ -63,11 +72,12 @@ export class PermissionBroker {
   ) {}
 
   request(input: PermissionBrokerRequest): Promise<PermissionDecision> {
-    const action = permissionActionWithCap(input.accessMode, input.accessModeCap, input.toolName, input.risk);
+    const action = input.actionOverride ?? permissionActionWithCap(input.accessMode, input.accessModeCap, input.toolName, input.risk);
     if (action === "allow") return this.settled(input, "allow-once", "mode");
     if (action === "deny") return this.settled(input, "deny", "mode");
 
-    const grantKey = this.grantKey(input.principal, input.toolName, input.risk);
+    const scope = input.scopeOverride ?? permissionScope(input.toolName, input.risk);
+    const grantKey = this.grantKey(input.principal, scope);
     if (this.sessionGrants.has(grantKey)) return this.settled(input, "allow-session", "grant");
 
     const id = `permission-${++this.sequence}`;
@@ -77,12 +87,13 @@ export class PermissionBroker {
       summary: input.summary,
       args: input.args,
       risk: input.risk,
-      principal: input.principal
+      principal: input.principal,
+      ...(input.desktopApp ? { desktopApp: input.desktopApp } : {})
     };
     this.emit(request);
 
     return new Promise((resolve) => {
-      const pending: PendingPermission = { request, resolve, ...(input.onSettled ? { onSettled: input.onSettled } : {}) };
+      const pending: PendingPermission = { request, scope, resolve, ...(input.onSettled ? { onSettled: input.onSettled } : {}) };
       const timeoutMs = input.timeoutMs;
       if (typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0) {
         pending.timer = setTimeout(() => {
@@ -102,15 +113,30 @@ export class PermissionBroker {
   resolve(id: string, decision: PermissionDecision): boolean {
     const pending = this.pending.get(id);
     if (!pending) return false;
-    this.settle(pending, id, decision, "user");
-    if (decision === "allow-session") {
-      const { principal, toolName, risk } = pending.request;
-      this.sessionGrants.set(this.grantKey(principal, toolName, risk), {
+    this.settle(pending, id, decision, decision === "deny-always" ? "app-deny" : "user");
+    if (decision === "allow-session" || decision === "allow-always") {
+      const { principal } = pending.request;
+      this.sessionGrants.set(this.grantKey(principal, pending.scope), {
         sessionId: principal.sessionId,
+        scope: pending.scope,
         ...(principal.team ? { memberId: principal.team.memberId } : {})
       });
     }
     return true;
+  }
+
+  /** 撤销所有会话中匹配该作用域的会话级授权（用户在设置页撤销桌面应用授权时即时生效）。 */
+  revokeScope(scope: string): void {
+    for (const [key, grant] of this.sessionGrants) {
+      if (grant.scope === scope) this.sessionGrants.delete(key);
+    }
+  }
+
+  /** 清除所有会话中的桌面应用级会话授权（对应设置页「全部清除」）。 */
+  clearDesktopAppSessionGrants(): void {
+    for (const [key, grant] of this.sessionGrants) {
+      if (grant.scope.startsWith("desktop-app:")) this.sessionGrants.delete(key);
+    }
   }
 
   reset(sessionId?: string): void {
@@ -170,7 +196,7 @@ export class PermissionBroker {
     return Promise.resolve(decision);
   }
 
-  private grantKey(principal: ExecutionPrincipal, toolName: string, risk: PermissionRequest["risk"]): string {
-    return JSON.stringify([principal.sessionId, principal.team?.memberId ?? null, permissionScope(toolName, risk)]);
+  private grantKey(principal: ExecutionPrincipal, scope: string): string {
+    return JSON.stringify([principal.sessionId, principal.team?.memberId ?? null, scope]);
   }
 }

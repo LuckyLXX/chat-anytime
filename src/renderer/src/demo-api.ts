@@ -2210,6 +2210,11 @@ export function createDemoApi(): DesktopApi {
         case "personal.intel.reset":
           emit({ type: "personal.intel", workspaces: [] });
           break;
+        case "computer.appGrants.get":
+        case "computer.appGrants.revoke":
+        case "computer.appGrants.clear":
+          emit({ type: "computer.appGrants", grants: [] });
+          break;
         case "memory.overview": {
           emit({ type: "memory.overview", overview: { libraries: [], at: Date.now() } });
           break;

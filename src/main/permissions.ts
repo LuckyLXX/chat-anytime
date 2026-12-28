@@ -1,5 +1,5 @@
 import { isAbsolute, relative, resolve } from "node:path";
-import type { AccessMode, PermissionRequest } from "../shared/protocol.js";
+import type { AccessMode, PermissionDecision, PermissionRequest } from "../shared/protocol.js";
 
 export function toolPath(args: Record<string, unknown>): unknown {
   return args.path ?? args.file_path ?? args.filePath;
@@ -58,9 +58,11 @@ export function toolRisk(
   if (toolName === "browser_eval") return args.mode === "write" ? "browse" : undefined;
   if (toolName === "browser_tabs") return args.action === "close" ? "browse" : undefined;
   // 电脑控制（原生 C# Helper）：
-  // - 只读观察（computer_observe / computer_wait / computer_apps list|find / release_inputs）免门；
+  // - 只读发现（computer_apps list|find / release_inputs）免门；
+  // - 面向具体窗口的观察（computer_observe / computer_wait）不属写入风险（read-only 不硬拦截），
+  //   但接入按应用持久化授权门（未授权应用首次触达弹一次应用授权卡，已永久允许免弹、永久禁止硬拦）；
   // - 产生桌面副作用（computer_act / computer_window / computer_apps launch）走 desktop 风险门：
-  //   read-only 拒绝、ask 逐次确认（权限卡标明目标窗口与打扰级别）、workspace 以上自动放行。
+  //   read-only 拒绝、ask / workspace 按应用授权确认（点「始终允许」后跨会话免弹）、full 自动放行（仍服从永久禁止）。
   if (toolName === "computer_act") return "desktop";
   if (toolName === "computer_window") return args.action === "release_inputs" ? undefined : "desktop";
   if (toolName === "computer_apps") return args.action === "launch" ? "desktop" : undefined;
@@ -73,6 +75,54 @@ export function toolRisk(
   return undefined;
 }
 
+export interface ComputerAppTargetSpec {
+  kind: "window" | "app";
+  selector: string | number;
+  mutating: boolean;
+}
+
+/** 识别面向具体桌面应用的 computer_* 调用（供应用级持久化授权门解析目标应用身份）。 */
+export function computerAppTarget(toolName: string, args: Record<string, unknown>): ComputerAppTargetSpec | undefined {
+  if (toolName === "computer_act") {
+    if (args.window !== undefined && args.window !== null && String(args.window).trim() !== "") {
+      return { kind: "window", selector: args.window as string | number, mutating: true };
+    }
+    return undefined;
+  }
+  if (toolName === "computer_window") {
+    if (args.action === "release_inputs") return undefined;
+    if (args.window !== undefined && args.window !== null && String(args.window).trim() !== "") {
+      return { kind: "window", selector: args.window as string | number, mutating: true };
+    }
+    return undefined;
+  }
+  if (toolName === "computer_apps") {
+    if (args.action !== "launch") return undefined;
+    const target = args.app ?? args.appId ?? args.query;
+    if (typeof target === "string" && target.trim()) {
+      return { kind: "app", selector: target.trim(), mutating: true };
+    }
+    return undefined;
+  }
+  if (toolName === "computer_observe" || toolName === "computer_wait") {
+    if (args.window !== undefined && args.window !== null && String(args.window).trim() !== "") {
+      return { kind: "window", selector: args.window as string | number, mutating: false };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+export function computerAppPermissionScope(appId: string): string {
+  const trimmed = appId.trim();
+  const isWinPath = /^[a-zA-Z]:[/\\]/u.test(trimmed) || /^\\\\/u.test(trimmed);
+  return `desktop-app:${(isWinPath ? trimmed.replaceAll("/", "\\") : trimmed).toLowerCase()}`;
+}
+
+export function isPermissionDenied(decision: PermissionDecision): boolean {
+  return decision === "deny" || decision === "deny-always";
+}
+
 export function permissionScope(toolName: string, risk: PermissionRequest["risk"]): string {
   return `${toolName}:${risk}`;
 }
@@ -82,9 +132,9 @@ export type PermissionAction = "allow" | "ask" | "deny";
 export function permissionAction(mode: AccessMode, toolName: string, risk: PermissionRequest["risk"] | undefined): PermissionAction {
   if (mode === "full" || !risk) return "allow";
   if (mode === "read-only" && (risk === "command" || risk === "write" || risk === "browse" || risk === "desktop" || risk === "ssh")) return "deny";
-  if (mode === "workspace" && (risk === "write" || risk === "desktop")) return "allow";
-  // ssh 在 workspace 模式下不自动放行（远端命令无本地文件边界），逐次确认；
-  // command / browse / ssh 落到 ask。
+  if (mode === "workspace" && risk === "write") return "allow";
+  // desktop / ssh / command / browse / outside-workspace 在 workspace 模式下不静默放行
+  // （桌面应用在工作区之外；首次点「始终允许此应用」后由应用级持久化授权库免弹放行）。
   return "ask";
 }
 

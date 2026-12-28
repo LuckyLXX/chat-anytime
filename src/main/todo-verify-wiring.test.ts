@@ -18,7 +18,7 @@ describe("todo verify wiring contract", () => {
     expect(runtime).toContain("buildTodoTools(recordTodoStore, recordTodoPace, todoVerifyContext)");
     expect(runtime).toContain("runVerifyCommand(command, {");
     expect(runtime).toContain("cwd: session.workspace");
-    expect(runtime).toContain("return decision !== \"deny\"");
+    expect(runtime).toContain("return !isPermissionDenied(decision)");
   });
 
   it("验收命令走与 bash 相同的权限门与用户 block 钩子", () => {

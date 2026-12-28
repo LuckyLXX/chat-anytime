@@ -709,7 +709,13 @@ export class ImGateway {
     this.sendCommand({ type: "permission.resolve", id: approval.requestId, decision }, conversation);
     const channel = conversation ? this.channels.get(conversation.channelId) : undefined;
     if (channel && approval.messageId) {
-      const label = decision === "deny" ? "❌ 已拒绝" : decision === "allow-session" ? "✅ 本会话已信任" : "✅ 已允许一次";
+      const label = decision === "deny" || decision === "deny-always"
+        ? (decision === "deny-always" ? "🚫 已永久禁止此应用" : "❌ 已拒绝")
+        : decision === "allow-always"
+          ? "✅ 已始终允许此应用"
+          : decision === "allow-session"
+            ? "✅ 本会话已信任"
+            : "✅ 已允许一次";
       void this.patchApprovalCard(channel, approval, label);
     }
     return true;
@@ -887,7 +893,7 @@ export class ImGateway {
     }
     const ok = this.resolveApproval(action.code, action.decision);
     return ok
-      ? { toast: { type: action.decision === "deny" ? "info" : "success", content: action.decision === "deny" ? "已拒绝" : "已放行" } }
+      ? { toast: { type: action.decision === "deny" || action.decision === "deny-always" ? "info" : "success", content: action.decision === "deny" || action.decision === "deny-always" ? "已拒绝" : "已放行" } }
       : { toast: { type: "info", content: "这个审批已处理" } };
   }
 

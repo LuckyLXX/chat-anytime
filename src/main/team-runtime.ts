@@ -1692,7 +1692,7 @@ export class TeamRuntime implements TeamService {
     const turn = member.turn;
     // 按请求 id 精确摘除：同一命令并发两次审批时，收场一条不能把另一条也抹掉。
     if (turn && settlement.id) turn.pending.delete(settlement.id);
-    if (settlement.decision !== "deny") return;
+    if (settlement.decision !== "deny" && settlement.decision !== "deny-always") return;
     // 取消 = 成员/团队被停止：结局是「中止」，不记成卡点（否则结算会误导 Lead 去补授权）。
     if (settlement.cause === "cancel") return;
     const kind = settlement.cause === "timeout"

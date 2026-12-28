@@ -80,7 +80,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
         description: "默认模型与权限、默认工作区、能力总闸、快捷键与视觉兜底",
         keywords: [
           "通用", "默认模型", "思考等级", "访问模式", "权限", "默认工作区", "工作区",
-          "能力总闸", "浏览器自动化", "ssh", "指纹", "密码", "电脑控制",
+          "能力总闸", "浏览器自动化", "ssh", "指纹", "密码", "电脑控制", "应用授权",
           "视觉识别", "图片兜底", "jev", "快速决策", "思考过程", "作品墙", "快捷键",
           "general", "shortcuts", "vision", "workspace"
         ]

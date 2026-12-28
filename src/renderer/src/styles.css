@@ -2523,6 +2523,29 @@ html[data-ui-motion="off"] .general-settings .general-switch, html[data-ui-motio
    上一行的**中线**接下去（上一行 34px 中线 = 17px + 行间 9px = 26px），否则会浮在
    上一行底部、看着像断开的独立折角。 */
 .general-settings .general-switch-row.general-subswitch + .general-switch-row.general-subswitch::before { top: -26px; }
+/* 电脑控制「已记忆的桌面应用授权」子面板：复用与 SSH 子开关一致的缩进与折角连线几何 */
+.general-settings .general-subpanel { position: relative; margin-left: 33px; border-radius: 6px; }
+.general-settings .general-subpanel::before { content: ""; position: absolute; left: -13px; top: -9px; height: 26px; width: 1px; background: var(--border); }
+.general-settings .general-subpanel::after { content: ""; position: absolute; left: -13px; top: 17px; width: 17px; height: 1px; background: var(--border); }
+.general-settings .general-subpanel-toggle { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; min-height: 34px; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.general-settings .general-subpanel-toggle:hover { background: var(--surface-button-hover); }
+.general-settings .general-subpanel-toggle .general-switch-icon { width: 20px; height: 20px; color: var(--text-muted); background: transparent; border: 1px solid var(--border); }
+.general-settings .general-subpanel-toggle .chevron { flex: 0 0 auto; color: var(--text-muted); transition: transform .15s ease; }
+.general-settings .general-subpanel-toggle .chevron.collapsed { transform: rotate(-90deg); }
+html[data-ui-motion="off"] .general-settings .general-subpanel-toggle .chevron { transition: none; }
+.general-settings .general-subpanel-body { margin: 6px 0 4px 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-muted); }
+.general-settings .general-app-grants-empty { margin: 0; color: var(--text-muted); font-size: 10.5px; line-height: 1.5; }
+.general-settings .general-app-grants-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.general-settings .general-app-grant-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 6px; border-radius: 6px; background: var(--surface); border: 1px solid var(--border); }
+.general-settings .general-app-grant-icon { display: grid; place-items: center; flex: 0 0 auto; width: 24px; height: 24px; border-radius: 5px; background: var(--surface-raised); color: var(--text-muted); overflow: hidden; }
+.general-settings .general-app-grant-icon img { display: block; width: 20px; height: 20px; object-fit: contain; }
+.general-settings .general-app-grant-copy { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
+.general-settings .general-app-grant-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11px; font-weight: 600; }
+.general-settings .general-app-grant-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font: 10px/1.35 "Cascadia Code", Consolas, monospace; }
+.general-settings .general-app-grant-revoke { min-height: 24px; padding: 0 8px; font-size: 10.5px; }
+.general-settings .general-app-grants-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--border); }
+.general-settings .general-app-grants-foot small { color: var(--text-muted); font-size: 10px; line-height: 1.4; }
+.general-settings .general-app-grants-foot .compact-button { min-height: 24px; padding: 0 8px; font-size: 10.5px; }
 
 /* 可折叠扩展卡（视觉识别兜底 & Jev 快速决策）：头部一行 = 展开钮 + 标题 + 状态徽标 + 右侧启用开关；
    收起时不渲染 body（低频/实验性能力不占首屏）。 */
@@ -3180,6 +3203,19 @@ html[data-ui-motion="off"] .resource-split-page .resource-switch input, html[dat
 .settings-dialog .access-mode-hint { margin: -5px 18px 13px; color: var(--text-muted); font-size: 11px; line-height: 1.45; }
 .settings-dialog footer, .permission-dialog footer { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 18px; border-top: 1px solid var(--border); background: var(--surface-footer); }
 .permission-dialog header { display: flex; justify-content: flex-start; }.permission-dialog > pre { max-height: 260px; margin: 15px 18px; overflow: auto; padding: 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-detail); font-size: 10px; white-space: pre-wrap; }
+.permission-dialog-desktop-app { width: min(520px, calc(100vw - 32px)); }
+.permission-header-copy { min-width: 0; flex: 1 1 auto; }
+.risk-icon.has-app-icon { background: var(--surface-raised); border: 1px solid var(--border); padding: 3px; }
+.permission-app-icon { display: block; width: 30px; height: 30px; object-fit: contain; border-radius: 4px; }
+.permission-app-meta { display: grid; gap: 5px; margin: 12px 18px 0; padding: 9px 11px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-muted); font-size: 11px; }
+.permission-app-meta-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.permission-app-meta-label { flex: 0 0 auto; color: var(--text-muted); font-size: 10.5px; }
+.permission-app-meta-path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: 10.5px/1.4 "Cascadia Code", Consolas, monospace; }
+.permission-app-meta-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.permission-app-meta-hint { margin: 2px 0 0; color: var(--text-muted); font-size: 10.5px; line-height: 1.45; }
+.permission-dialog footer.permission-desktop-footer { justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.permission-desktop-footer-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.permission-deny-always { padding: 0 8px; }
 .preview-selection-popover { position: fixed; z-index: 47; color: var(--text); font-size: 12px; }
 .preview-selection-trigger { height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--accent-text); background: var(--surface-raised); box-shadow: var(--shadow-md); font-size: 11px; font-weight: 650; cursor: pointer; }
 .preview-selection-trigger:hover { background: var(--accent-soft); }
@@ -11593,10 +11629,59 @@ html[data-ui-motion="off"] .review-locate-pulse {
 .workbench-decision-foot.wrap {
   flex-wrap: wrap;
 }
+.workbench-decision-foot-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
 .workbench-decision-foot-right {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+.workbench-desktop-app-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-muted);
+}
+.workbench-desktop-app-icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+  color: var(--text-muted);
+}
+.workbench-desktop-app-icon img {
+  display: block;
+  width: 26px;
+  height: 26px;
+  object-fit: contain;
+}
+.workbench-desktop-app-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.workbench-desktop-app-copy strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+}
+.workbench-desktop-app-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font: 10.5px/1.35 "Cascadia Code", Consolas, monospace;
 }
 
 /* === 内置日历与个人 Todo === */

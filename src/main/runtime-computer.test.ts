@@ -1,7 +1,18 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { permissionAction, toolRisk } from "./permissions.js";
-import { summarizeArgs } from "./runtime-permissions.js";
+import type { AccessMode, ComputerAppSubject, PermissionRequest } from "../shared/protocol.js";
+import {
+  ComputerAppGrantStore,
+  isPersistableComputerAppId,
+  normalizeComputerAppId,
+  sanitizeIconDataUrl
+} from "./computer-app-grants.js";
+import { PermissionBroker } from "./permission-broker.js";
+import { computerAppTarget, permissionAction, toolRisk } from "./permissions.js";
+import { createPermissionExtension, requestPermission, summarizeArgs } from "./runtime-permissions.js";
 import {
   buildComputerSkillReminder,
   buildComputerTools,
@@ -10,6 +21,7 @@ import {
   describeWindowAmbiguity,
   formatExternalActivityNotice,
   formatHeldInputsNotice,
+  resolveComputerAppSubject,
   type ComputerOverlaySignal,
   type ComputerToolDeps
 } from "./runtime-computer.js";
@@ -43,8 +55,16 @@ describe("computer_* permissions & summaries (v2 native helper)", () => {
 
     expect(permissionAction("read-only", "computer_act", "desktop")).toBe("deny");
     expect(permissionAction("ask", "computer_act", "desktop")).toBe("ask");
-    expect(permissionAction("workspace", "computer_act", "desktop")).toBe("allow");
+    expect(permissionAction("workspace", "computer_act", "desktop")).toBe("ask");
     expect(permissionAction("full", "computer_act", "desktop")).toBe("allow");
+
+    expect(computerAppTarget("computer_observe", { window: 123 })).toEqual({ kind: "window", selector: 123, mutating: false });
+    expect(computerAppTarget("computer_wait", { window: "记事本" })).toEqual({ kind: "window", selector: "记事本", mutating: false });
+    expect(computerAppTarget("computer_act", { window: 123, action: "invoke" })).toEqual({ kind: "window", selector: 123, mutating: true });
+    expect(computerAppTarget("computer_window", { window: 123, action: "show" })).toEqual({ kind: "window", selector: 123, mutating: true });
+    expect(computerAppTarget("computer_window", { action: "release_inputs" })).toBeUndefined();
+    expect(computerAppTarget("computer_apps", { action: "launch", app: "notepad.exe" })).toEqual({ kind: "app", selector: "notepad.exe", mutating: true });
+    expect(computerAppTarget("computer_apps", { action: "list" })).toBeUndefined();
   });
 
   it("summarizes L4 background vs L1 systemInput actions clearly for permission cards", () => {
@@ -56,6 +76,8 @@ describe("computer_* permissions & summaries (v2 native helper)", () => {
     })).toContain("set_value → invoke");
     expect(summarizeArgs("computer_apps", { action: "launch", app: "记事本" })).toContain("启动桌面应用");
     expect(summarizeArgs("computer_window", { action: "activate", window: "微信" })).toContain("activate");
+    expect(summarizeArgs("computer_observe", { window: "记事本", screenshot: true })).toContain("后台观察窗口");
+    expect(summarizeArgs("computer_wait", { window: "记事本", query: "保存" })).toContain("等待窗口");
   });
 });
 
@@ -291,5 +313,174 @@ describe("createComputerSkillExtension (computerMode linkage)", () => {
     expect(first?.systemPrompt).toContain("先用 read 工具完整读取");
     // Re-running with the already-augmented prompt is a no-op (prefix stays byte-stable)
     expect(runBeforeStart(() => true, () => skill, first!.systemPrompt)).toBeUndefined();
+  });
+});
+
+describe("per-app persistent consent store & permission gate (M2)", () => {
+  const NOTEPAD: ComputerAppSubject = {
+    appId: "c:\\windows\\system32\\notepad.exe",
+    appName: "记事本",
+    exePath: "C:\\Windows\\System32\\notepad.exe",
+    windowTitle: "无标题 - 记事本",
+    iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+    persistable: true
+  };
+  const WECHAT: ComputerAppSubject = {
+    appId: "c:\\program files\\wechat\\wechat.exe",
+    appName: "微信",
+    exePath: "C:\\Program Files\\WeChat\\WeChat.exe",
+    windowTitle: "微信",
+    persistable: true
+  };
+
+  it("normalizes appIds, rejects ephemeral pid: keys, sanitizes icons, and persists atomically", () => {
+    expect(normalizeComputerAppId(" C:/Windows/System32/Notepad.EXE ")).toBe("c:\\windows\\system32\\notepad.exe");
+    expect(isPersistableComputerAppId("pid:1234")).toBe(false);
+    expect(isPersistableComputerAppId("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")).toBe(true);
+    expect(sanitizeIconDataUrl("data:image/png;base64,AAAA")).toBe("data:image/png;base64,AAAA");
+    expect(sanitizeIconDataUrl("https://evil.example/icon.png")).toBeUndefined();
+
+    const dir = mkdtempSync(join(tmpdir(), "pidesktop-app-grants-"));
+    try {
+      const file = join(dir, "computer-app-grants.json");
+      const store = new ComputerAppGrantStore(file);
+      store.set(NOTEPAD, "allow", 100);
+      store.set(WECHAT, "deny", 200);
+      // Ephemeral pid app is ignored for disk persistence
+      store.set({ appId: "pid:999", appName: "Temp", persistable: false }, "allow", 300);
+
+      // Reload from disk verifies persistence & ordering (latest first)
+      const reloaded = new ComputerAppGrantStore(file);
+      expect(reloaded.list().map((g) => `${g.appName}:${g.decision}`)).toEqual(["微信:deny", "记事本:allow"]);
+      expect(reloaded.get("C:/WINDOWS/system32/NOTEPAD.EXE")?.decision).toBe("allow");
+
+      const revoked = reloaded.revoke(NOTEPAD.appId);
+      expect(revoked.changed).toBe(true);
+      expect(reloaded.get(NOTEPAD.appId)).toBeUndefined();
+
+      const cleared = reloaded.clear();
+      expect(cleared.changed).toBe(true);
+      expect(new ComputerAppGrantStore(file).list()).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resolveComputerAppSubject calls resolve_app and normalizes returned metadata", async () => {
+    const caller: DesktopHelperCaller = vi.fn(async () => ({
+      ok: true,
+      data: {
+        found: true,
+        appId: "C:/Windows/System32/notepad.exe",
+        appName: "记事本",
+        exePath: "C:\\Windows\\System32\\notepad.exe",
+        windowTitle: "notes.txt - 记事本",
+        persistable: true,
+        iconDataUrl: "data:image/png;base64,iVBORw0KGgo="
+      }
+    }));
+    const subject = await resolveComputerAppSubject({ kind: "window", selector: 123, mutating: false }, {
+      enabled: () => true,
+      callHelper: caller
+    });
+    expect(subject).toEqual({
+      appId: "c:\\windows\\system32\\notepad.exe",
+      appName: "记事本",
+      exePath: "C:\\Windows\\System32\\notepad.exe",
+      windowTitle: "notes.txt - 记事本",
+      iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+      persistable: true
+    });
+    // Disabled global switch skips helper completely
+    const skipped = await resolveComputerAppSubject({ kind: "window", selector: 123, mutating: false }, {
+      enabled: () => false,
+      callHelper: caller
+    });
+    expect(skipped).toBeUndefined();
+    expect(caller).toHaveBeenCalledTimes(1);
+  });
+
+  it("enforces first-touch per-app consent, persistent allow/deny, per-app session isolation, and mode boundaries", async () => {
+    const store = new ComputerAppGrantStore();
+    const emitted: PermissionRequest[] = [];
+    const broker = new PermissionBroker((req) => emitted.push(req));
+    let mode: AccessMode = "workspace";
+
+    const deps = {
+      broker,
+      workspace: () => "/ws",
+      accessMode: () => mode,
+      session: () => ({ sessionId: "sess-1" } as never),
+      agent: () => ({ id: "default" } as never),
+      computerAppAccess: {
+        resolveApp: async (target: { selector: string | number }) =>
+          String(target.selector).includes("微信") ? WECHAT : NOTEPAD,
+        getGrant: (id: string) => store.get(id),
+        saveGrant: (app: ComputerAppSubject, dec: "allow" | "deny") => { store.set(app, dec); }
+      }
+    };
+
+    // 1) First touch on Notepad (even observe) in workspace mode prompts with desktopApp metadata
+    const p1 = requestPermission(deps, "computer_observe", { window: "记事本" }, "call-1");
+    await vi.waitFor(() => expect(emitted).toHaveLength(1));
+    expect(emitted[0]!.desktopApp?.appName).toBe("记事本");
+    expect(emitted[0]!.desktopApp?.iconDataUrl).toBe("data:image/png;base64,iVBORw0KGgo=");
+    broker.resolve(emitted[0]!.id, "allow-session");
+    await expect(p1).resolves.toBe("allow-session");
+
+    // 2) Subsequent computer_act on SAME app reuses per-app session grant (no second prompt)
+    await expect(requestPermission(deps, "computer_act", { window: "记事本", action: "invoke" }, "call-2"))
+      .resolves.toBe("allow-session");
+    expect(emitted).toHaveLength(1);
+
+    // 3) Touching a DIFFERENT app (WeChat) MUST prompt independently (per-app isolation!)
+    const p3 = requestPermission(deps, "computer_observe", { window: "微信" }, "call-3");
+    await vi.waitFor(() => expect(emitted).toHaveLength(2));
+    expect(emitted[1]!.desktopApp?.appName).toBe("微信");
+    broker.resolve(emitted[1]!.id, "deny-always");
+    await expect(p3).resolves.toBe("deny-always");
+    expect(store.get(WECHAT.appId)?.decision).toBe("deny");
+
+    // 4) Permanently denied app stays blocked EVEN in full mode (zero popups)
+    mode = "full";
+    const causes: string[] = [];
+    await expect(requestPermission(deps, "computer_act", { window: "微信", action: "invoke" }, "call-4", "root-agent", {
+      onSettled: (s) => causes.push(`${s.decision}:${s.cause}`)
+    })).resolves.toBe("deny-always");
+    expect(emitted).toHaveLength(2);
+    expect(causes).toEqual(["deny-always:app-deny"]);
+
+    // 5) Persistent allow-always bypasses future sessions in ask/workspace mode
+    mode = "ask";
+    broker.reset("sess-1");
+    const p5 = requestPermission(deps, "computer_act", { window: "记事本", action: "invoke" }, "call-5");
+    await vi.waitFor(() => expect(emitted).toHaveLength(3));
+    broker.resolve(emitted[2]!.id, "allow-always");
+    await expect(p5).resolves.toBe("allow-always");
+    expect(store.get(NOTEPAD.appId)?.decision).toBe("allow");
+
+    broker.reset("sess-1");
+    await expect(requestPermission(deps, "computer_act", { window: "记事本", action: "invoke" }, "call-6"))
+      .resolves.toBe("allow-always");
+    expect(emitted).toHaveLength(3);
+
+    // 6) In read-only mode, mutating act is STILL hard-blocked by mode even if app is allow-always,
+    //    while read-only observe on the permanently allowed app succeeds!
+    mode = "read-only";
+    let toolCallHandler: ((event: { toolName: string; input: Record<string, unknown>; toolCallId: string }) => Promise<unknown>) | undefined;
+    const ext = createPermissionExtension(deps, () => undefined);
+    const fakePi = { on: (ev: string, cb: typeof toolCallHandler) => { if (ev === "tool_call") toolCallHandler = cb; } } as unknown as ExtensionAPI;
+    if (typeof ext === "function") ext(fakePi); else ext.factory(fakePi);
+
+    const blockedAct = await toolCallHandler!({ toolName: "computer_act", input: { window: "记事本", action: "invoke" }, toolCallId: "c-ro-1" }) as { block?: boolean; reason?: string } | undefined;
+    expect(blockedAct?.block).toBe(true);
+    expect(blockedAct?.reason).toContain("read-only");
+
+    const allowedObs = await toolCallHandler!({ toolName: "computer_observe", input: { window: "记事本" }, toolCallId: "c-ro-2" });
+    expect(allowedObs).toBeUndefined();
+
+    const blockedObsWechat = await toolCallHandler!({ toolName: "computer_observe", input: { window: "微信" }, toolCallId: "c-ro-3" }) as { block?: boolean; reason?: string } | undefined;
+    expect(blockedObsWechat?.block).toBe(true);
+    expect(blockedObsWechat?.reason).toContain("永久禁止");
   });
 });

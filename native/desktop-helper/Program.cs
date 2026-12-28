@@ -136,6 +136,8 @@ namespace PiDesktop.Helper
                     return BuildCapabilities();
                 case "apps":
                     return OpApps(args);
+                case "resolve_app":
+                    return Apps.ResolveAppTarget(args);
                 case "observe":
                     return OpObserve(args);
                 case "act":

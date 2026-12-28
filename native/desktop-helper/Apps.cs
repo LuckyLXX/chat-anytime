@@ -349,6 +349,150 @@ namespace PiDesktop.Helper
             };
         }
 
+        private static string FindExecutableOnPath(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            string name = raw.Trim().Trim('"');
+            if (name.Contains("\\") || name.Contains("/"))
+            {
+                try { return File.Exists(name) ? Path.GetFullPath(name) : null; }
+                catch { return null; }
+            }
+            var candidates = new List<string> { name };
+            if (!name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            {
+                candidates.Add(name + ".exe");
+            }
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            var dirs = new List<string>();
+            string sys32 = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            if (!string.IsNullOrEmpty(sys32)) dirs.Add(sys32);
+            foreach (var part in pathEnv.Split(';'))
+            {
+                string d = (part ?? "").Trim();
+                if (!string.IsNullOrEmpty(d)) dirs.Add(d);
+            }
+            foreach (var dir in dirs)
+            {
+                foreach (var file in candidates)
+                {
+                    try
+                    {
+                        string full = Path.Combine(dir, file);
+                        if (File.Exists(full)) return Path.GetFullPath(full);
+                    }
+                    catch { }
+                }
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// Resolves a window selector OR launch target into canonical application identity + optional icon PNG data URL.
+        /// Used by PiDesktop's per-app consent gate before observation or input.
+        /// </summary>
+        public static Dictionary<string, object> ResolveAppTarget(Dictionary<string, object> args)
+        {
+            bool includeIcon = Args.Bool(args, "includeIcon", true);
+            object winSel;
+            if (args.TryGetValue("window", out winSel) && winSel != null && !string.IsNullOrWhiteSpace(Convert.ToString(winSel)))
+            {
+                try
+                {
+                    var matches = ResolveWindowMatches(winSel, 1);
+                    if (matches.Count > 0)
+                    {
+                        var win = matches[0];
+                        bool persistable = !string.IsNullOrEmpty(win.AppId)
+                            && !win.AppId.StartsWith("pid:", StringComparison.OrdinalIgnoreCase);
+                        string icon = includeIcon ? AppIcons.ExtractIconDataUrl(win.ExePath, win.AppId) : null;
+                        var res = new Dictionary<string, object>
+                        {
+                            { "ok", true },
+                            { "found", true },
+                            { "hwnd", win.Hwnd.ToInt64() },
+                            { "appId", win.AppId },
+                            { "appName", win.AppName },
+                            { "exePath", win.ExePath ?? "" },
+                            { "windowTitle", win.Title ?? "" },
+                            { "persistable", persistable }
+                        };
+                        if (!string.IsNullOrEmpty(icon)) res["iconDataUrl"] = icon;
+                        return res;
+                    }
+                }
+                catch (HelperFailure)
+                {
+                    return new Dictionary<string, object> { { "ok", true }, { "found", false } };
+                }
+            }
+
+            string appQuery = Args.Str(args, "app") ?? Args.Str(args, "appId") ?? Args.Str(args, "query");
+            if (!string.IsNullOrWhiteSpace(appQuery))
+            {
+                string trimmed = appQuery.Trim();
+                string appId = null;
+                string appName = null;
+                string exePath = "";
+
+                if (File.Exists(trimmed))
+                {
+                    string full = Path.GetFullPath(trimmed);
+                    appId = full;
+                    exePath = full;
+                    appName = Win32.ExeDisplayName(full);
+                }
+                else
+                {
+                    var found = FindInstalledApps(trimmed, 10);
+                    var list = found["apps"] as List<Dictionary<string, object>>;
+                    if (list != null && list.Count > 0)
+                    {
+                        var exact = list.FirstOrDefault(a =>
+                            string.Equals(Convert.ToString(a["appName"]), trimmed, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(Convert.ToString(a["appId"]), trimmed, StringComparison.OrdinalIgnoreCase));
+                        var picked = exact ?? list[0];
+                        appId = Convert.ToString(picked["appId"]);
+                        appName = Convert.ToString(picked["appName"]);
+                        exePath = Convert.ToString(picked["exePath"]) ?? "";
+                    }
+                    else
+                    {
+                        string onPath = FindExecutableOnPath(trimmed);
+                        if (!string.IsNullOrEmpty(onPath))
+                        {
+                            appId = onPath;
+                            exePath = onPath;
+                            appName = Win32.ExeDisplayName(onPath);
+                        }
+                        else if (trimmed.Contains("!") || trimmed.Contains("{"))
+                        {
+                            appId = trimmed;
+                            appName = trimmed;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(appId))
+                {
+                    string icon = includeIcon ? AppIcons.ExtractIconDataUrl(exePath, appId) : null;
+                    var res = new Dictionary<string, object>
+                    {
+                        { "ok", true },
+                        { "found", true },
+                        { "appId", appId },
+                        { "appName", string.IsNullOrWhiteSpace(appName) ? appId : appName },
+                        { "exePath", exePath ?? "" },
+                        { "persistable", !appId.StartsWith("pid:", StringComparison.OrdinalIgnoreCase) }
+                    };
+                    if (!string.IsNullOrEmpty(icon)) res["iconDataUrl"] = icon;
+                    return res;
+                }
+            }
+
+            return new Dictionary<string, object> { { "ok", true }, { "found", false } };
+        }
+
         public static Dictionary<string, object> LaunchApp(string appIdOrName, string arguments, int waitMs, ActivityMonitor activity)
         {
             if (string.IsNullOrWhiteSpace(appIdOrName))

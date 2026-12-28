@@ -6,6 +6,7 @@ import type { DesktopSettings, ModelOption, ProviderOption } from "../../shared/
 import { PALETTE_HOTKEY } from "../../shared/shortcuts";
 import { APP_SHORTCUT_LABELS } from "./lib/keyboard-shortcuts";
 import { GeneralSettings } from "./GeneralSettings";
+import { PermissionDialog } from "./components/RuntimeDialogs";
 import { useDesktopStore } from "./store";
 
 /**
@@ -481,5 +482,102 @@ describe("保存与取消", () => {
       charThreshold: 300,
       lineThreshold: 8
     });
+  });
+
+  it("电脑控制「已记忆的桌面应用授权」子面板默认折叠、展开拉取、支持单项撤销与全部清除", async () => {
+    useDesktopStore.setState({ computerAppGrants: undefined });
+    const handlers = render();
+    const toggleBtn = container.querySelector('[data-control="computer-app-grants-toggle"]') as HTMLButtonElement;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(handlers.sends.some((cmd) => cmd.type === "computer.appGrants.get")).toBe(false);
+
+    // 展开时按需拉取
+    await act(async () => { toggleBtn.click(); });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(handlers.sends).toContainEqual({ type: "computer.appGrants.get" });
+
+    // 收到主进程推送后展示应用图标、策略徽章与撤销/全部清除按钮
+    await act(async () => {
+      useDesktopStore.getState().handleRuntimeMessage({
+        type: "computer.appGrants",
+        grants: [
+          {
+            appId: "c:\\windows\\system32\\notepad.exe",
+            appName: "记事本",
+            exePath: "C:\\Windows\\System32\\notepad.exe",
+            decision: "allow",
+            iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+            updatedAt: 200
+          },
+          {
+            appId: "c:\\program files\\wechat\\wechat.exe",
+            appName: "微信",
+            exePath: "C:\\Program Files\\WeChat\\WeChat.exe",
+            decision: "deny",
+            updatedAt: 100
+          }
+        ]
+      });
+    });
+
+    const rows = [...container.querySelectorAll(".general-app-grant-row")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("记事本");
+    expect(rows[0]!.textContent).toContain("始终允许");
+    expect(rows[0]!.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    expect(rows[1]!.textContent).toContain("微信");
+    expect(rows[1]!.textContent).toContain("始终禁止");
+
+    // 撤销单项
+    await act(async () => {
+      (rows[0]!.querySelector('[data-control="computer-app-grant-revoke"]') as HTMLButtonElement).click();
+    });
+    expect(handlers.sends).toContainEqual({
+      type: "computer.appGrants.revoke",
+      appId: "c:\\windows\\system32\\notepad.exe"
+    });
+
+    // 全部清除
+    await act(async () => {
+      (container.querySelector('[data-control="computer-app-grants-clear"]') as HTMLButtonElement).click();
+    });
+    expect(handlers.sends).toContainEqual({ type: "computer.appGrants.clear" });
+  });
+
+  it("PermissionDialog 收到 desktopApp 信息时展示应用图标并支持始终允许/始终禁止", async () => {
+    const sends: unknown[] = [];
+    (window as unknown as { piDesktop: { send: (cmd: unknown) => Promise<void> } }).piDesktop = {
+      send: async (cmd) => { sends.push(cmd); }
+    };
+    const request = {
+      id: "perm-app-1",
+      toolName: "computer_observe",
+      summary: "后台观察窗口「无标题 - 记事本」（控件树）",
+      args: { window: "记事本" },
+      risk: "desktop" as const,
+      principal: { kind: "root-agent" as const, sessionId: "s1", toolCallId: "tc1" },
+      desktopApp: {
+        appId: "c:\\windows\\system32\\notepad.exe",
+        appName: "记事本",
+        exePath: "C:\\Windows\\System32\\notepad.exe",
+        windowTitle: "无标题 - 记事本",
+        iconDataUrl: "data:image/png;base64,iVBORw0KGgo=",
+        persistable: true
+      }
+    };
+    act(() => {
+      root.render(<PermissionDialog request={request} sessionTitle="测试会话" />);
+    });
+    expect(container.querySelector("h2")?.textContent).toContain("记事本");
+    expect(container.querySelector("img.permission-app-icon")?.getAttribute("src")).toBe("data:image/png;base64,iVBORw0KGgo=");
+    const buttons = [...container.querySelectorAll("footer button")] as HTMLButtonElement[];
+    const allowAlways = buttons.find((b) => b.textContent?.includes("始终允许"));
+    const denyAlways = buttons.find((b) => b.textContent?.includes("始终禁止"));
+    expect(allowAlways).toBeDefined();
+    expect(denyAlways).toBeDefined();
+
+    await act(async () => { allowAlways!.click(); });
+    expect(sends).toContainEqual({ type: "permission.resolve", id: "perm-app-1", decision: "allow-always" });
   });
 });

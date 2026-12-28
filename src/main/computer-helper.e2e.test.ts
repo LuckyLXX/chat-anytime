@@ -173,5 +173,19 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     });
     expect(waitRes.ok).toBe(true);
     expect(waitRes.data?.satisfied).toBe(true);
+
+    // M2: resolve_app on live probe window AND executable returns canonical identity + real PNG icon
+    const resolvedWin = await callDesktopHelper(exe, "resolve_app", { window: hwnd, includeIcon: true });
+    expect(resolvedWin.ok).toBe(true);
+    expect(resolvedWin.data?.found).toBe(true);
+    expect(String(resolvedWin.data?.appId ?? "").toLowerCase()).toContain("powershell.exe");
+    expect(resolvedWin.data?.persistable).toBe(true);
+    expect(String(resolvedWin.data?.iconDataUrl ?? "")).toMatch(/^data:image\/png;base64,/u);
+
+    const resolvedExe = await callDesktopHelper(exe, "resolve_app", { app: "notepad.exe", includeIcon: true });
+    expect(resolvedExe.ok).toBe(true);
+    expect(resolvedExe.data?.found).toBe(true);
+    expect(String(resolvedExe.data?.appId ?? "").toLowerCase()).toContain("notepad.exe");
+    expect(String(resolvedExe.data?.iconDataUrl ?? "")).toMatch(/^data:image\/png;base64,/u);
   }, 25_000);
 });

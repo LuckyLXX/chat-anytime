@@ -230,7 +230,7 @@ export function createChildPermissionExtension(
       pi.on("tool_call", async (event) => {
         const args = (event.input ?? {}) as Record<string, unknown>;
         const decision = await requestPermission(event.toolName, args, event.toolCallId);
-        if (decision === "deny") return { block: true, reason: denyReason };
+        if (decision === "deny" || decision === "deny-always") return { block: true, reason: denyReason };
         return undefined;
       });
     }

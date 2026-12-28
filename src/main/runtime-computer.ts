@@ -13,6 +13,9 @@
 
 import { defineTool, type InlineExtension, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import type { ComputerAppSubject } from "../shared/protocol.js";
+import { isPersistableComputerAppId, normalizeComputerAppId, sanitizeIconDataUrl } from "./computer-app-grants.js";
+import type { ComputerAppTargetSpec } from "./permissions.js";
 import {
   callDesktopHelper,
   disposeComputerWorkers,
@@ -94,6 +97,47 @@ export function createComputerSkillExtension(deps: ComputerSkillExtensionDeps): 
         return { systemPrompt: `${event.systemPrompt}\n\n${reminder}` };
       });
     }
+  };
+}
+
+/**
+ * 调用原生 `desktop-helper.exe` 的 `resolve_app` 操作，把窗口句柄/标题或启动目标解析为
+ * 规范化应用身份（含 48×48 PNG 真实应用图标），供按应用持久化授权门在首次触达前校验。
+ */
+export async function resolveComputerAppSubject(
+  target: ComputerAppTargetSpec,
+  deps: Pick<ComputerToolDeps, "enabled" | "locateHelperExe" | "callHelper">
+): Promise<ComputerAppSubject | undefined> {
+  if (!deps.enabled()) return undefined;
+  const payload = target.kind === "window"
+    ? { window: target.selector, includeIcon: true }
+    : { app: target.selector, includeIcon: true };
+  let outcome: DesktopHelperOutcome;
+  if (deps.callHelper) {
+    outcome = await deps.callHelper("resolve_app", payload, { timeoutMs: 4000 });
+  } else {
+    if (process.platform !== "win32") return undefined;
+    const exePath = deps.locateHelperExe ? deps.locateHelperExe() : locateDesktopHelperExe();
+    if (!exePath) return undefined;
+    outcome = await callDesktopHelper(exePath, "resolve_app", payload, { timeoutMs: 4000 });
+  }
+  if (!outcome.ok || !outcome.data || outcome.data.found !== true) return undefined;
+  const d = outcome.data;
+  const rawId = typeof d.appId === "string" ? d.appId : "";
+  const appId = normalizeComputerAppId(rawId);
+  if (!appId) return undefined;
+  const appName = typeof d.appName === "string" && d.appName.trim() ? d.appName.trim() : rawId;
+  const exePath = typeof d.exePath === "string" && d.exePath.trim() ? d.exePath.trim() : undefined;
+  const windowTitle = typeof d.windowTitle === "string" && d.windowTitle.trim() ? d.windowTitle.trim() : undefined;
+  const iconDataUrl = sanitizeIconDataUrl(d.iconDataUrl);
+  const persistable = d.persistable !== false && isPersistableComputerAppId(appId);
+  return {
+    appId,
+    appName,
+    ...(exePath ? { exePath } : {}),
+    ...(windowTitle ? { windowTitle } : {}),
+    ...(iconDataUrl ? { iconDataUrl } : {}),
+    persistable
   };
 }
 

@@ -301,4 +301,54 @@ describe("团队成员权限隔离（2026-11-23 团队协作）", () => {
       onSettled: () => undefined
     })).toBeInstanceOf(Promise);
   });
+
+  it("supports per-app scopeOverride, allow-always/deny-always, and immediate revokeScope", async () => {
+    const emitted: PermissionRequest[] = [];
+    const broker = new PermissionBroker((request) => emitted.push(request));
+    const principal = { kind: "root-agent" as const, sessionId: "sess-desktop", toolCallId: "t1" };
+
+    // App A granted for session via scopeOverride
+    const reqA = broker.request({
+      accessMode: "workspace",
+      toolName: "computer_observe",
+      summary: "观察记事本",
+      args: { window: "记事本" },
+      risk: "desktop",
+      principal,
+      scopeOverride: "desktop-app:notepad.exe",
+      actionOverride: "ask"
+    });
+    expect(emitted).toHaveLength(1);
+    broker.resolve(emitted[0]!.id, "allow-session");
+    await expect(reqA).resolves.toBe("allow-session");
+
+    // Different tool (computer_act) on SAME app reuses scopeOverride grant
+    await expect(broker.request({
+      accessMode: "workspace",
+      toolName: "computer_act",
+      summary: "操作记事本",
+      args: { window: "记事本" },
+      risk: "desktop",
+      principal,
+      scopeOverride: "desktop-app:notepad.exe",
+      actionOverride: "ask"
+    })).resolves.toBe("allow-session");
+    expect(emitted).toHaveLength(1);
+
+    // Revoking scope takes effect immediately in open sessions
+    broker.revokeScope("desktop-app:notepad.exe");
+    const reqAfterRevoke = broker.request({
+      accessMode: "workspace",
+      toolName: "computer_act",
+      summary: "操作记事本",
+      args: { window: "记事本" },
+      risk: "desktop",
+      principal,
+      scopeOverride: "desktop-app:notepad.exe",
+      actionOverride: "ask"
+    });
+    expect(emitted).toHaveLength(2);
+    broker.resolve(emitted[1]!.id, "deny-always");
+    await expect(reqAfterRevoke).resolves.toBe("deny-always");
+  });
 });

@@ -358,6 +358,8 @@ import { createDivModeExtension } from "./runtime-div-mode.js";
 import * as runtimeShellKill from "./runtime-shell-kill.js";
 import { planHeading, readPlanMode, saveApprovedPlan, writePlanMode } from "./plan-store.js";
 import { readComputerMode, writeComputerMode } from "./computer-mode-store.js";
+import { ComputerAppGrantStore } from "./computer-app-grants.js";
+import { computerAppPermissionScope, isPermissionDenied } from "./permissions.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
 import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabled, upsertHookConfig, validateHookRule, type ConfiguredHook } from "./hooks-config.js";
@@ -1482,7 +1484,7 @@ function buildSubagentTools(
           },
           timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
         });
-        return decision !== "deny";
+        return !isPermissionDenied(decision);
       }
     }),
     // 单次子智能体委派走 Antigravity CLI：复用受监管进程桥、逐轮访问模式与共享权限卡。
@@ -1515,7 +1517,7 @@ function buildSubagentTools(
           },
           timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
         });
-        return decision !== "deny";
+        return !isPermissionDenied(decision);
       }
     }),
     isDelegationChild
@@ -5227,7 +5229,7 @@ function buildTodoTools(
       shellEnabled: () => session.agent.tools?.bash !== false || session.agent.tools?.powershell === true,
       requestPermission: async (command, toolCallId) => {
         const decision = await runtimePermissions.requestPermission(session.permissionDeps, "bash", { command }, toolCallId);
-        return decision !== "deny";
+        return !isPermissionDenied(decision);
       },
       ...(session.checkBlock ? { checkBlock: session.checkBlock } : {})
     }
@@ -5989,6 +5991,19 @@ function rememberSessionCompletion(record: SessionRuntimeRecord, outcome: Termin
 }
 
 // —— 作品（Gallery）：清单在全局 agentDir，跨工作区共用一份池子 ——
+
+let computerAppGrantStore: ComputerAppGrantStore | undefined;
+
+function ensureComputerAppGrantStore(): ComputerAppGrantStore {
+  if (!computerAppGrantStore) {
+    computerAppGrantStore = new ComputerAppGrantStore(join(getAgentDir(), "computer-app-grants.json"));
+  }
+  return computerAppGrantStore;
+}
+
+function emitComputerAppGrants(): void {
+  post({ type: "computer.appGrants", grants: ensureComputerAppGrantStore().list() });
+}
 
 function galleryFilePath(): string {
   return galleryPathFor(getAgentDir());
@@ -6910,6 +6925,17 @@ function permissionDepsFor(holder: { session: AgentSession | undefined }, record
     accessMode: () => accessModeOverride?.() ?? accessMode,
     session: () => holder.session,
     agent: () => recordAgent,
+    computerAppAccess: {
+      resolveApp: (target) => runtimeComputer.resolveComputerAppSubject(target, {
+        enabled: () => settings?.computer?.enabled !== false,
+        locateHelperExe: () => runtimeComputer.locateDesktopHelperExe()
+      }),
+      getGrant: (appId) => ensureComputerAppGrantStore().get(appId),
+      saveGrant: (app, decision) => {
+        const grants = ensureComputerAppGrantStore().set(app, decision);
+        post({ type: "computer.appGrants", grants });
+      }
+    },
     ...(permissionTimeoutMs ? { permissionTimeoutMs } : {}),
     ...(dispatch ? { dispatch } : {})
   };
@@ -9034,7 +9060,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
             // 无人值守时不能把回合永久挂在卡上：超时按拒绝收场（与团队审批同口径）。
             timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
           });
-          return decision !== "deny";
+          return !isPermissionDenied(decision);
         },
         log: (level, message) => post({ type: "log", level, message: `Codex：${message}` })
       }),
@@ -9075,7 +9101,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
             },
             timeoutMs: TEAM_PERMISSION_TIMEOUT_MS
           });
-          return decision !== "deny";
+          return !isPermissionDenied(decision);
         },
         log: (level, message) => post({ type: "log", level, message: `Antigravity：${message}` })
       }),
@@ -12972,6 +12998,24 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     }
     case "permission.resolve": {
       permissionBroker.resolve(command.id, command.decision);
+      break;
+    }
+    case "computer.appGrants.get": {
+      emitComputerAppGrants();
+      break;
+    }
+    case "computer.appGrants.revoke": {
+      const store = ensureComputerAppGrantStore();
+      const res = store.revoke(command.appId);
+      permissionBroker.revokeScope(computerAppPermissionScope(command.appId));
+      post({ type: "computer.appGrants", grants: res.grants });
+      break;
+    }
+    case "computer.appGrants.clear": {
+      const store = ensureComputerAppGrantStore();
+      const res = store.clear();
+      permissionBroker.clearDesktopAppSessionGrants();
+      post({ type: "computer.appGrants", grants: res.grants });
       break;
     }
     case "question.resolve": {

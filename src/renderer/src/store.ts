@@ -10,6 +10,7 @@ import type {
   AutomationTask,
   ChatMessage,
   CheckpointRollbackResult,
+  ComputerAppGrant,
   ContextInspection,
   CustomProviderModel,
   CustomThemeDefinition,
@@ -1042,6 +1043,8 @@ interface DesktopState {
   personalStatus: PersonalRuntimeStatus;
   /** 个人总控已学习的派单偏好（响应 personal.intel.get / reset；undefined 表示尚未拉取）。 */
   personalIntel?: PersonalDispatchIntelWorkspace[];
+  /** 电脑控制按应用持久化授权清单（响应 computer.appGrants.get / revoke / clear 与实时变更广播）。 */
+  computerAppGrants?: ComputerAppGrant[];
   /** 工作台内就地预览的运行转写缓存：key = runId 或 sessionId。 */
   automationTranscripts: Record<string, { messages: ChatMessage[]; live?: boolean }>;
   /** 运行转写读取错误：key = runId 或 sessionId。 */
@@ -2138,6 +2141,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "personal.intel":
         set({ personalIntel: message.workspaces });
+        break;
+      case "computer.appGrants":
+        set({ computerAppGrants: message.grants });
         break;
       case "im.save-result": {
         const channel = message.channel;

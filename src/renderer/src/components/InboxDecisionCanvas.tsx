@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Folder,
   Loader2,
+  Monitor,
   Send,
   ShieldAlert,
   Users,
@@ -101,6 +102,23 @@ export function PermissionDecisionCanvas({
       </header>
 
       <div className="workbench-decision-body">
+        {request.desktopApp && (
+          <div className="workbench-desktop-app-card">
+            <div className="workbench-desktop-app-icon">
+              {request.desktopApp.iconDataUrl ? (
+                <img src={request.desktopApp.iconDataUrl} alt="" width={28} height={28} />
+              ) : (
+                <Monitor size={18} />
+              )}
+            </div>
+            <div className="workbench-desktop-app-copy">
+              <strong>{request.desktopApp.appName}</strong>
+              <span title={request.desktopApp.exePath || request.desktopApp.appId}>
+                {request.desktopApp.exePath || request.desktopApp.appId}
+              </span>
+            </div>
+          </div>
+        )}
         <div className="workbench-decision-callout warning">
           <AlertTriangle size={14} />
           <div>
@@ -116,17 +134,29 @@ export function PermissionDecisionCanvas({
         )}
       </div>
 
-      <footer className="workbench-decision-foot">
-        <button type="button" className="automation-center-action danger" onClick={() => onResolve(request.id, "deny")}>
-          拒绝
-        </button>
+      <footer className="workbench-decision-foot wrap">
+        <div className="workbench-decision-foot-left">
+          <button type="button" className="automation-center-action danger" onClick={() => onResolve(request.id, "deny")}>
+            拒绝
+          </button>
+          {request.desktopApp?.persistable && (
+            <button type="button" className="automation-center-action" onClick={() => onResolve(request.id, "deny-always")}>
+              始终禁止
+            </button>
+          )}
+        </div>
         <div className="workbench-decision-foot-right">
           <button type="button" className="automation-center-action" onClick={() => onResolve(request.id, "allow-session")}>
-            本会话允许
+            {request.desktopApp ? "本会话允许此应用" : "本会话允许"}
           </button>
-          <button type="button" className="automation-center-action primary" onClick={() => onResolve(request.id, "allow-once")}>
+          <button type="button" className={request.desktopApp?.persistable ? "automation-center-action" : "automation-center-action primary"} onClick={() => onResolve(request.id, "allow-once")}>
             <Check size={12} />仅本次允许 (A)
           </button>
+          {request.desktopApp?.persistable && (
+            <button type="button" className="automation-center-action primary" onClick={() => onResolve(request.id, "allow-always")}>
+              <Check size={12} />始终允许此应用
+            </button>
+          )}
         </div>
       </footer>
     </div>

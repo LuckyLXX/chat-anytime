@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronDown, Computer, FileText, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Plus, RotateCcw, Search, Settings, ShieldCheck, Sun, Terminal } from "lucide-react";
+import { Bot, Check, ChevronDown, Computer, FileText, FolderOpen, Globe, KeyRound, Keyboard, LayoutGrid, Minimize2, Monitor, Plus, RotateCcw, Search, Settings, ShieldCheck, Sun, Terminal, Trash2 } from "lucide-react";
 import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { AccessMode, CompactionMode, CompactionSettings, DesktopSettings, JevSettings, ModelOption, PastedTextFoldSettings, ProviderOption, ThinkingLevel } from "../../shared/protocol";
 import {
@@ -121,6 +121,8 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
   const configuredModels = selectableCatalogModels(models).filter((model) => model.configured);
   const [visionExpanded, setVisionExpanded] = useState(settings.vision?.enabled === true);
   const [jevExpanded, setJevExpanded] = useState(false);
+  const [appGrantsExpanded, setAppGrantsExpanded] = useState(false);
+  const computerAppGrants = useDesktopStore((state) => state.computerAppGrants);
   const [activeAnchor, setActiveAnchor] = useState<"basics" | "interface" | "capabilities" | "extensions">("basics");
   const basicsSectionRef = useRef<HTMLDivElement | null>(null);
   const interfaceSectionRef = useRef<HTMLDivElement | null>(null);
@@ -387,6 +389,22 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
    */
   function toggleAllowAiPassword(enabled: boolean): void {
     patchSettings({ ssh: { ...settings.ssh, allowAiPassword: enabled } });
+  }
+
+  function toggleAppGrantsPanel(): void {
+    const next = !appGrantsExpanded;
+    setAppGrantsExpanded(next);
+    if (next) {
+      void window.piDesktop.send({ type: "computer.appGrants.get" });
+    }
+  }
+
+  function revokeAppGrant(appId: string): void {
+    void window.piDesktop.send({ type: "computer.appGrants.revoke", appId });
+  }
+
+  function clearAllAppGrants(): void {
+    void window.piDesktop.send({ type: "computer.appGrants.clear" });
   }
 
   async function saveJev(): Promise<void> {
@@ -747,6 +765,83 @@ export function GeneralSettings({ settings, models, providers, jevKeyConfigured,
                     <span className="general-switch-copy"><strong>允许 AI 输入密码</strong><small>ssh_connect 可直接带密码（等同替你填密码卡）；密码会留在会话记录里</small></span>
                     <input type="checkbox" className="general-switch" data-control="ssh-ai-password" checked={settings.ssh?.allowAiPassword === true} onChange={(event) => toggleAllowAiPassword(event.target.checked)} />
                   </label>
+                )}
+                {/* 电脑控制按应用持久化授权子面板：紧跟在「电脑控制」总闸行下方，默认折叠按需拉取，
+                    独立于「保存通用设置」，撤销立即生效并同步作用于当前打开的会话。 */}
+                {key === "computer" && (
+                  <div className={appGrantsExpanded ? "general-subpanel expanded" : "general-subpanel"}>
+                    <button
+                      type="button"
+                      className="general-subpanel-toggle"
+                      data-control="computer-app-grants-toggle"
+                      aria-expanded={appGrantsExpanded}
+                      onClick={toggleAppGrantsPanel}
+                    >
+                      <span className="general-switch-icon"><ShieldCheck size={13} /></span>
+                      <span className="general-switch-copy">
+                        <strong>已记忆的桌面应用授权</strong>
+                        <small>首次访问应用点「始终允许 / 始终禁止」后会记在这里，可随时撤销</small>
+                      </span>
+                      {computerAppGrants && computerAppGrants.length > 0 && (
+                        <em className="general-jev-badge ok">{computerAppGrants.length} 个</em>
+                      )}
+                      <ChevronDown size={13} className={appGrantsExpanded ? "chevron" : "chevron collapsed"} />
+                    </button>
+                    {appGrantsExpanded && (
+                      <div className="general-subpanel-body">
+                        {computerAppGrants === undefined ? (
+                          <p className="general-app-grants-empty">正在读取已保存的应用授权…</p>
+                        ) : computerAppGrants.length === 0 ? (
+                          <p className="general-app-grants-empty">
+                            暂无已记住的桌面应用授权。AI 首次尝试观察或操作某个窗口时会弹出授权卡，选择「始终允许」或「始终禁止」后将出现在此处。
+                          </p>
+                        ) : (
+                          <>
+                            <ul className="general-app-grants-list">
+                              {computerAppGrants.map((grant) => (
+                                <li key={grant.appId} className="general-app-grant-row">
+                                  <span className="general-app-grant-icon">
+                                    {grant.iconDataUrl ? (
+                                      <img src={grant.iconDataUrl} alt="" width={20} height={20} />
+                                    ) : (
+                                      <Monitor size={13} />
+                                    )}
+                                  </span>
+                                  <span className="general-app-grant-copy">
+                                    <strong>{grant.appName}</strong>
+                                    <small title={grant.exePath || grant.appId}>{grant.exePath || grant.appId}</small>
+                                  </span>
+                                  <em className={grant.decision === "allow" ? "general-jev-badge ok" : "general-jev-badge warn"}>
+                                    {grant.decision === "allow" ? "始终允许" : "始终禁止"}
+                                  </em>
+                                  <button
+                                    type="button"
+                                    className="ghost-button compact-button general-app-grant-revoke"
+                                    data-control="computer-app-grant-revoke"
+                                    title="移除记录，下次访问此应用将重新询问"
+                                    onClick={() => revokeAppGrant(grant.appId)}
+                                  >
+                                    撤销
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                            <div className="general-app-grants-foot">
+                              <small>撤销后立即生效（含已打开的会话），下次访问重新弹出授权卡</small>
+                              <button
+                                type="button"
+                                className="ghost-button danger compact-button"
+                                data-control="computer-app-grants-clear"
+                                onClick={clearAllAppGrants}
+                              >
+                                <Trash2 size={12} />全部清除
+                              </button>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </Fragment>
             ))}

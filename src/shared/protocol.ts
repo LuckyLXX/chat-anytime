@@ -1971,6 +1971,34 @@ export interface ComputerSettings {
   enabled: boolean;
 }
 
+/** 桌面控制权限卡携带的目标应用身份（由原生 desktop-helper `resolve_app` 解析）。 */
+export interface ComputerAppSubject {
+  /** 规范化应用键（AUMID 或小写 exe 路径；`pid:` 临时键不可持久化）。 */
+  appId: string;
+  /** 应用展示名（如「记事本」「微信」「计算器」）。 */
+  appName: string;
+  /** 可执行文件路径（Win32 应用有值；UWP/MSIX 应用可能为空）。 */
+  exePath?: string;
+  /** 当前目标窗口标题（可选，便于用户核对具体窗口）。 */
+  windowTitle?: string;
+  /** 应用图标（48×48 PNG data URL，提取失败时省略）。 */
+  iconDataUrl?: string;
+  /** 是否允许跨会话持久化授权（`pid:` 等临时标识为 false）。 */
+  persistable: boolean;
+}
+
+export type ComputerAppGrantDecision = "allow" | "deny";
+
+/** 持久化在 `<agentDir>/computer-app-grants.json` 的单条应用级授权记录。 */
+export interface ComputerAppGrant {
+  appId: string;
+  appName: string;
+  exePath?: string;
+  decision: ComputerAppGrantDecision;
+  iconDataUrl?: string;
+  updatedAt: number;
+}
+
 // —— 作品（Gallery）——
 // 作品清单是**全局跨工作区**的（一份池子，换工作区也在），落
 // `<agentDir>/pidesktop-gallery/gallery.json`，缩略图在同目录 thumbs/。
@@ -3917,9 +3945,11 @@ export interface PermissionRequest {
   args: unknown;
   risk: "write" | "command" | "outside-workspace" | "browse" | "desktop" | "ssh";
   principal: ExecutionPrincipal;
+  /** 桌面控制（computer_*）目标应用元信息；存在时审批卡展示真实应用图标并提供「始终允许 / 始终禁止」选项。 */
+  desktopApp?: ComputerAppSubject;
 }
 
-export type PermissionDecision = "allow-once" | "allow-session" | "deny";
+export type PermissionDecision = "allow-once" | "allow-session" | "allow-always" | "deny" | "deny-always";
 
 /** ask_question 的单个问题；type=single/multiple 时附带选项，渲染端另提供自定义输入。 */
 export interface QuestionItem {
@@ -4292,6 +4322,10 @@ export type RuntimeCommand =
   /** 打开某条任务（或活跃后台执行队列条目）关联的会话：优先直连 live 会话，未命中再按磁盘恢复。 */
   | { type: "automation.session.open"; taskId: string; sessionId?: string; agentId?: string }
   | { type: "permission.resolve"; id: string; decision: PermissionDecision }
+  /** 查询/撤销持久化桌面应用授权清单（落 `<agentDir>/computer-app-grants.json`，不进 settings.json）。 */
+  | { type: "computer.appGrants.get" }
+  | { type: "computer.appGrants.revoke"; appId: string }
+  | { type: "computer.appGrants.clear" }
   /**
    * —— IM 通道（2026-11-12 飞书长连接 P1）——
    * 会话侧命令（main → utility）：网关只管路由与绑定，真正开/复用会话、投递
@@ -4554,6 +4588,8 @@ export type RuntimeMessage =
   | { type: "webhook.delivery.outcome"; deliveryIds: string[]; status: "accepted" | "filtered" | "error"; reason?: string }
   | { type: "permission"; request: PermissionRequest }
   | { type: "permission.dismiss"; id: string }
+  /** 持久化桌面应用授权清单推送（响应 computer.appGrants.get / revoke / clear，以及用户点击始终允许/始终禁止后主动广播）。 */
+  | { type: "computer.appGrants"; grants: ComputerAppGrant[] }
   | { type: "question"; request: QuestionRequest }
   | { type: "question.dismiss"; id: string }
   | { type: "hook-notify"; title: string; body: string; /** 触发钩子的会话；主进程据此在“正在查看且窗口聚焦”时免打扰。 */
