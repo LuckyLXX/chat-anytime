@@ -142,6 +142,10 @@ export function buildOverlayHtml(): string {
 </html>`;
 }
 
+export function sameOverlayBounds(a: OverlayPlacement | undefined, b: OverlayPlacement): boolean {
+  return Boolean(a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
 /**
  * Owns the lazily-created click-through overlay window.
  * Supports both compact fallback banner (`show("...")`) and target-window highlight border
@@ -150,6 +154,7 @@ export function buildOverlayHtml(): string {
 export class ComputerOverlayController {
   private win: BrowserWindow | undefined;
   private hideTimer: NodeJS.Timeout | undefined;
+  private lastBounds: OverlayPlacement | undefined;
 
   constructor(private readonly autoHideMs: number = OVERLAY_AUTO_HIDE_MS) {}
 
@@ -205,9 +210,11 @@ export class ComputerOverlayController {
       }
 
       const win = this.win;
-      win.setBounds(targetRect);
+      if (!sameOverlayBounds(this.lastBounds, targetRect)) {
+        win.setBounds(targetRect);
+        this.lastBounds = targetRect;
+      }
       const layout = hasHighlight ? "highlight" : "banner";
-      const escapedLabel = escapeOverlayText(label);
       const script = `(function(){
         document.body.dataset.layout = ${JSON.stringify(layout)};
         var bar = document.getElementById('bar');
@@ -216,8 +223,8 @@ export class ComputerOverlayController {
         if (frame) frame.dataset.mode = ${JSON.stringify(mode)};
         var t = document.getElementById('t');
         var pt = document.getElementById('pt');
-        if (t) t.textContent = ${JSON.stringify(escapedLabel)};
-        if (pt) pt.textContent = ${JSON.stringify(escapedLabel)};
+        if (t) t.textContent = ${JSON.stringify(label)};
+        if (pt) pt.textContent = ${JSON.stringify(label)};
         var r = document.getElementById('ripple');
         if (r) {
           r.classList.remove('active');
@@ -237,6 +244,7 @@ export class ComputerOverlayController {
 
       if (this.hideTimer) clearTimeout(this.hideTimer);
       this.hideTimer = setTimeout(() => {
+        this.lastBounds = undefined;
         if (this.win && !this.win.isDestroyed()) this.win.hide();
       }, this.autoHideMs);
       if (typeof this.hideTimer.unref === "function") this.hideTimer.unref();
@@ -247,11 +255,13 @@ export class ComputerOverlayController {
 
   hide(): void {
     if (this.hideTimer) clearTimeout(this.hideTimer);
-    if (this.win && !this.win.isDestroyed()) this.win.hide();
+    this.lastBounds = undefined;
+    if (this.win && !this.win.isDestroyed() && this.win.isVisible()) this.win.hide();
   }
 
   dispose(): void {
     if (this.hideTimer) clearTimeout(this.hideTimer);
+    this.lastBounds = undefined;
     if (this.win && !this.win.isDestroyed()) this.win.destroy();
     this.win = undefined;
   }

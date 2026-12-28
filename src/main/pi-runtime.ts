@@ -7206,6 +7206,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       break;
     case "agent_settled":
       computerPreviewCast.onTurnEnd(record.session.sessionId);
+      post({ type: "computer-overlay.request", kind: "hide" });
       record.busy = false;
       record.status = "就绪";
       // 回合在这里才定稿（含中止时没有 agent_end 的情况）；重试 / 压缩恢复 /

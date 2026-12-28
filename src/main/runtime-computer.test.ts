@@ -188,14 +188,19 @@ describe("computer_* tool execution", () => {
     expect(res.content[1]).toEqual({ type: "image", data: "AAAA", mimeType: "image/jpeg" });
   });
 
-  it("computer_act executes batch steps, pushes window highlight bounds + click point to overlay, and attaches observeAfter", async () => {
+  it("computer_act suppresses global desktop border on L4 background windows, and emits single smooth highlight when foreground or L1", async () => {
     const signals: ComputerOverlaySignal[] = [];
+    const activities: Array<{ hwnd: number; actionLabel?: string }> = [];
+    let isForeground = false;
     const caller: DesktopHelperCaller = vi.fn(async () => ({
       ok: true,
       data: {
         hwnd: 777,
         title: "表单窗口",
+        foreground: isForeground,
         bounds: { x: 120, y: 80, width: 640, height: 480 },
+        clientBounds: { x: 128, y: 110, width: 624, height: 440 },
+        lastClientPoint: [172, 150],
         lastScreenPoint: [300, 260],
         steps: [
           { action: "set_value", mode: "uia_pattern", disruptionLevel: 4, pattern: "Value.SetValue", ref: "@c1", control: "姓名" },
@@ -215,7 +220,10 @@ describe("computer_* tool execution", () => {
       }
     }));
 
-    const tools = buildComputerTools(makeDeps(caller, { notify: (s) => signals.push(s) }));
+    const tools = buildComputerTools(makeDeps(caller, {
+      notify: (s) => signals.push(s),
+      onWindowActivity: (ev) => activities.push({ hwnd: ev.hwnd, actionLabel: ev.actionLabel })
+    }));
     const res = await getTool(tools, "computer_act").execute(
       "1",
       {
@@ -237,9 +245,22 @@ describe("computer_* tool execution", () => {
     expect(text).toContain("[操作后观察]");
     expect(text).toContain("提交成功");
 
-    // Pre-call banner + post-call window highlight frame with point ripple
-    expect(signals.length).toBe(2);
-    expect(signals[1]).toMatchObject({
+    // Background L4 window: NO global blue border flashing on screen, while PiP activity still fires!
+    expect(signals).toHaveLength(0);
+    expect(activities).toHaveLength(1);
+    expect(activities[0]!.hwnd).toBe(777);
+
+    // Foreground window: single smooth highlight call with bounds + point (no pre-call 300x44 banner strobe)
+    isForeground = true;
+    await getTool(tools, "computer_act").execute(
+      "2",
+      { window: 777, action: "invoke", ref: "@c2" },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({
       kind: "show",
       bounds: { x: 120, y: 80, width: 640, height: 480 },
       point: { x: 300, y: 260 },

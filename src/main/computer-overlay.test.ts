@@ -6,7 +6,8 @@ import {
   buildOverlayHtml,
   computeHighlightBounds,
   computeOverlayPlacement,
-  escapeOverlayText
+  escapeOverlayText,
+  sameOverlayBounds
 } from "./computer-overlay.js";
 
 describe("escapeOverlayText", () => {
@@ -54,6 +55,9 @@ describe("computeHighlightBounds", () => {
       width: 80,
       height: 60
     });
+    expect(sameOverlayBounds({ x: 1, y: 2, width: 100, height: 80 }, { x: 1, y: 2, width: 100, height: 80 })).toBe(true);
+    expect(sameOverlayBounds({ x: 1, y: 2, width: 100, height: 80 }, { x: 2, y: 2, width: 100, height: 80 })).toBe(false);
+    expect(sameOverlayBounds(undefined, { x: 1, y: 2, width: 100, height: 80 })).toBe(false);
   });
 });
 

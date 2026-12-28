@@ -32,6 +32,7 @@ export interface ComputerCodeActivityEvent {
   title?: string;
   appName?: string;
   mode: "background" | "system";
+  foreground?: boolean;
   actionLabel?: string;
   point?: [number, number];
   bounds?: { x: number; y: number; width: number; height: number };
@@ -276,6 +277,7 @@ export class ComputerCodeRunner {
             title: typeof data.title === "string" ? data.title : undefined,
             appName: typeof data.appName === "string" ? data.appName : undefined,
             mode: usedSystem ? "system" : "background",
+            foreground: data.foreground === true,
             actionLabel: `代码执行 ${stepList.length || 1} 步`,
             point: computeNormPoint(data.lastClientPoint, data.clientBounds),
             bounds: readBounds(data.bounds),
@@ -297,6 +299,7 @@ export class ComputerCodeRunner {
             hwnd,
             title: typeof data.title === "string" ? data.title : undefined,
             mode: action === "activate" ? "system" : "background",
+            foreground: action === "activate" || data.foreground === true,
             actionLabel: `窗口 ${action}`,
             bounds: readBounds(data.bounds)
           });

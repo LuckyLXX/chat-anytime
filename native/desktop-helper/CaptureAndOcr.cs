@@ -227,7 +227,9 @@ namespace PiDesktop.Helper
 
         /// <summary>
         /// Strictly non-intrusive background-only capture for live PiP preview streaming:
-        /// uses WGC GPU frame or PrintWindow only; NEVER restores minimized windows or steals foreground focus.
+        /// prefers PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT) first so polling never creates
+        /// D3D11/WGC session churn or Windows DWM capture-border flicker, falling back to WGC only
+        /// when PrintWindow yields a blank surface (e.g. DirectComposition/UWP). NEVER steals focus.
         /// </summary>
         public static CaptureResult CaptureWindowBackgroundOnly(IntPtr hwnd, WindowGeometry geom)
         {
@@ -235,6 +237,22 @@ namespace PiDesktop.Helper
             {
                 return null;
             }
+            try
+            {
+                Bitmap pwBmp = TryCapturePrintWindow(hwnd, geom.ClientWidth, geom.ClientHeight);
+                if (pwBmp != null && !IsBlankBitmap(pwBmp))
+                {
+                    return new CaptureResult
+                    {
+                        FullClientBitmap = pwBmp,
+                        Mode = "printwindow",
+                        Restored = false,
+                        FgOk = true
+                    };
+                }
+                if (pwBmp != null) pwBmp.Dispose();
+            }
+            catch { }
             if (IsWgcSupported())
             {
                 try
@@ -254,22 +272,6 @@ namespace PiDesktop.Helper
                 }
                 catch { }
             }
-            try
-            {
-                Bitmap pwBmp = TryCapturePrintWindow(hwnd, geom.ClientWidth, geom.ClientHeight);
-                if (pwBmp != null && !IsBlankBitmap(pwBmp))
-                {
-                    return new CaptureResult
-                    {
-                        FullClientBitmap = pwBmp,
-                        Mode = "printwindow",
-                        Restored = false,
-                        FgOk = true
-                    };
-                }
-                if (pwBmp != null) pwBmp.Dispose();
-            }
-            catch { }
             return null;
         }
 

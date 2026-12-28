@@ -510,10 +510,6 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }),
     async execute(_id, params, signal) {
       const mode: "background" | "system" = params?.systemInput ? "system" : "background";
-      if (deps.notify && params?.window !== undefined) {
-        const modeTag = mode === "system" ? "前台键鼠" : "后台操作";
-        deps.notify({ kind: "show", text: `AI 正在${modeTag}「${String(params.window)}」`, mode });
-      }
 
       // M3-3: Resolve optional natural-language visual `target` via 3-tier cascade (UIA -> OCR -> Grounding VLM)
       const groundingNotes: string[] = [];
@@ -576,11 +572,14 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
           ...(normPt ? { point: normPt } : {})
         });
       }
-      if (deps.notify && winBounds) {
+      // 仅当目标窗口真的在前台或显式走 L1 前台物理键鼠时，才在系统桌面绘制外框高亮；
+      // 后台 L4 操作非前台窗口时绝不向屏幕最顶层闪烁蓝框（由应用内 M3-1 画中画安静预览）。
+      const shouldHighlightOnDesktop = usedSystem || data.foreground === true;
+      if (deps.notify && winBounds && shouldHighlightOnDesktop) {
         const title = String(data.title ?? params?.window ?? "");
         deps.notify({
           kind: "show",
-          text: `AI 正在${usedSystem ? "操控" : "后台操作"}「${title.slice(0, 36)}」`,
+          text: `AI 正在${usedSystem ? "操控" : "操作"}「${title.slice(0, 36)}」`,
           bounds: winBounds,
           ...(screenPt ? { point: screenPt } : {}),
           mode: usedSystem ? "system" : "background"
@@ -660,18 +659,14 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     }),
     async execute(_id, params) {
       const action = params?.action ?? "show";
-      if (deps.notify && action !== "release_inputs" && params?.window !== undefined) {
-        deps.notify({
-          kind: "show",
-          text: `AI 正在调整窗口「${String(params.window)}」(${action})`,
-          mode: action === "activate" ? "system" : "background"
-        });
-      }
       const outcome = await invokeHelper("window", { ...(params as Record<string, unknown>) });
       if (!outcome.ok) throw new Error(formatErrorWithCode(outcome));
       const data = outcome.data ?? {};
       const bounds = readBounds(data.bounds);
       const winHwnd = Number(data.hwnd);
+      if (action === "minimize" || action === "close") {
+        deps.notify?.({ kind: "hide" });
+      }
       if (deps.onWindowActivity && Number.isFinite(winHwnd) && winHwnd > 0 && action !== "minimize" && action !== "close" && action !== "release_inputs") {
         deps.onWindowActivity({
           hwnd: winHwnd,
@@ -680,7 +675,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
           actionLabel: `窗口 ${action}`
         });
       }
-      if (deps.notify && bounds && action !== "minimize" && action !== "close") {
+      const shouldHighlightOnDesktop = action === "activate" || data.foreground === true;
+      if (deps.notify && bounds && shouldHighlightOnDesktop && action !== "minimize" && action !== "close") {
         deps.notify({
           kind: "show",
           text: `窗口「${String(data.title ?? params?.window ?? "").slice(0, 36)}」(${action})`,
@@ -809,10 +805,10 @@ export function buildComputerCodeTool(
               actionLabel: event.actionLabel,
               point: event.point
             });
-            if (deps.notify && event.bounds) {
+            if (deps.notify && event.bounds && (event.mode === "system" || event.foreground === true)) {
               deps.notify({
                 kind: "show",
-                text: `AI 正在${event.mode === "system" ? "操控" : "后台编排"}「${(event.title ?? "").slice(0, 36)}」`,
+                text: `AI 正在${event.mode === "system" ? "操控" : "编排"}「${(event.title ?? "").slice(0, 36)}」`,
                 bounds: event.bounds,
                 ...(event.screenPoint ? { point: event.screenPoint } : {}),
                 mode: event.mode

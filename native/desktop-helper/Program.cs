@@ -200,6 +200,8 @@ namespace PiDesktop.Helper
             var matches = Apps.ResolveWindowMatches(winSel);
             var target = matches[0];
             var res = Apps.ControlWindow(target, action, args, _activity);
+            IntPtr fgWin = Win32.GetForegroundWindow();
+            res["foreground"] = fgWin == target.Hwnd || Win32.SameApp(fgWin, target.Hwnd);
             AttachMatches(res, matches);
             _activity.WatchWindow(target.Hwnd, target.Title);
             return res;
@@ -483,6 +485,8 @@ namespace PiDesktop.Helper
             }
 
             _activity.WatchWindow(win.Hwnd, win.Title);
+            IntPtr fgNow = Win32.GetForegroundWindow();
+            bool isForeground = fgNow == win.Hwnd || Win32.SameApp(fgNow, win.Hwnd);
 
             var outData = new Dictionary<string, object>
             {
@@ -491,6 +495,7 @@ namespace PiDesktop.Helper
                 { "title", Win32.SafeWindowTitle(win.Hwnd) },
                 { "appId", win.AppId },
                 { "appName", win.AppName },
+                { "foreground", isForeground },
                 { "bounds", Win32.ReadGeometry(win.Hwnd).ToBoundsDict() },
                 { "clientBounds", Win32.ReadGeometry(win.Hwnd).ToClientBoundsDict() },
                 { "lastClientPoint", lastClientPoint },
