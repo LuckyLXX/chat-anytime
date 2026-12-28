@@ -58,3 +58,7 @@ resources/drawio/
 # 独立运行时扩展包构建缓存与可选内置目录（不入库）
 .cache/
 resources/runtime/
+
+# 原生桌面自动化引擎（由 scripts/build-desktop-helper.mjs 从 native/desktop-helper/*.cs 自动编译）
+native/desktop-helper/.build-stamp
+resources/tools/desktop-helper.exe

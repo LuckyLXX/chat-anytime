@@ -16,6 +16,7 @@ import {
   type RuntimeToolProbe
 } from "../shared/intranet-update.js";
 import { computeFileSha256 } from "./pkgstore-client.js";
+import { locateDesktopHelperExe } from "./computer-worker.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -1117,47 +1118,27 @@ export async function probeRuntimeEnvironment(options: {
       };
     }
 
-    const cuCheckScript = [
-      "import json",
-      "mods = {}",
-      "for m in ('win32gui', 'PIL', 'uiautomation'):",
-      "    try:",
-      "        __import__(m); mods[m] = True",
-      "    except Exception:",
-      "        mods[m] = False",
-      "print(json.dumps(mods))"
-    ].join("\n");
-
-    const candidates: string[] = [];
-    if (pathPython) candidates.push(pathPython);
-    if (bundledPython && normalizePathCompareKey(bundledPython, platform) !== normalizePathCompareKey(pathPython ?? "", platform)) {
-      candidates.push(bundledPython);
-    }
-
-    let computerUseDeps: RuntimeToolProbe = { source: "missing", detail: "缺少 Python 环境" };
-    for (const candidate of candidates) {
-      const res = await run(candidate, ["-X", "utf8", "-c", cuCheckScript], env);
-      if (!res.ok) continue;
-      try {
-        const parsed = JSON.parse(res.stdout) as Record<string, boolean>;
-        const hasCore = parsed.win32gui === true && parsed.PIL === true;
-        const hasUia = parsed.uiautomation === true;
-        if (hasCore) {
-          computerUseDeps = {
-            source: classifyPathSource(candidate, activeDirs, platform),
-            path: candidate,
-            version: hasUia ? "pywin32 + Pillow + UIA" : "pywin32 + Pillow",
-            detail: hasUia ? "桌面控制与 UIA 控件定位已就绪" : "基础桌面控制已就绪（未装 uiautomation）"
-          };
-          break;
+    let computerUseDeps: RuntimeToolProbe = { source: "missing", detail: "原生桌面引擎 desktop-helper.exe 未构建" };
+    if (platform === "win32") {
+      const helperExe = locateDesktopHelperExe();
+      if (helperExe) {
+        const res = await run(helperExe, ["--capabilities"], env);
+        if (res.ok) {
+          try {
+            const parsed = JSON.parse(res.stdout) as { ok?: boolean; wgcSupported?: boolean; ocrLanguages?: string[] };
+            if (parsed.ok) {
+              const caps = ["UIA", ...(parsed.wgcSupported ? ["WGC"] : []), ...(Array.isArray(parsed.ocrLanguages) && parsed.ocrLanguages.length > 0 ? ["系统OCR"] : [])];
+              computerUseDeps = {
+                source: "system",
+                path: helperExe,
+                version: `原生引擎 (${caps.join(" + ")})`,
+                detail: "原生 .NET 4.8 桌面控制引擎已就绪（免 Python 依赖）"
+              };
+            }
+          } catch {
+            // ignore malformed probe output
+          }
         }
-        computerUseDeps = {
-          source: "missing",
-          path: candidate,
-          detail: `缺少依赖：${["win32gui", "PIL", "uiautomation"].filter((k) => !parsed[k]).join(" / ")}`
-        };
-      } catch {
-        // try next candidate
       }
     }
 

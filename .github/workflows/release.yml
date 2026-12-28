@@ -99,6 +99,9 @@ jobs:
       - name: 断言 pi 依赖版本（node_modules）
         run: node .github/scripts/verify-package.cjs --preinstall
 
+      - name: 编译原生桌面控制引擎（desktop-helper.exe）
+        run: npm run build:helper
+
       - name: 全量测试（unit + integration）
         run: npm run test:all
 

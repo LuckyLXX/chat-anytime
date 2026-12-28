@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  HIGHLIGHT_PAD,
   OVERLAY_MARGIN,
   OVERLAY_SIZE,
   buildOverlayHtml,
+  computeHighlightBounds,
   computeOverlayPlacement,
   escapeOverlayText
 } from "./computer-overlay.js";
@@ -40,11 +42,29 @@ describe("computeOverlayPlacement", () => {
   });
 });
 
+describe("computeHighlightBounds", () => {
+  it("pads window rect evenly for the outer glow border and clamps tiny dimensions", () => {
+    expect(computeHighlightBounds({ x: 200, y: 100, width: 800, height: 600 })).toEqual({
+      x: 200 - HIGHLIGHT_PAD,
+      y: 100 - HIGHLIGHT_PAD,
+      width: 800 + HIGHLIGHT_PAD * 2,
+      height: 600 + HIGHLIGHT_PAD * 2
+    });
+    expect(computeHighlightBounds({ x: 10, y: 10, width: 20, height: 20 })).toMatchObject({
+      width: 80,
+      height: 60
+    });
+  });
+});
+
 describe("buildOverlayHtml", () => {
-  it("produces a self-contained document with the label node and no template text", () => {
+  it("produces a self-contained document with banner, highlight border, and click ripple", () => {
     const html = buildOverlayHtml();
     expect(html).toContain(`id="t"`);
+    expect(html).toContain(`id="pt"`);
+    expect(html).toContain(`id="ripple"`);
     expect(html).toContain(".bar");
+    expect(html).toContain(".border");
     expect(html).not.toContain("undefined");
     // the html is loaded via a data: URL — no remote resources
     expect(html).not.toMatch(/src\s*=|href\s*=/u);

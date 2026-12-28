@@ -346,6 +346,41 @@ export function toolCallTargetSummary(name: string, args: unknown): string | und
     const target = str("query") ?? str("title") ?? str("id");
     return target ? truncateInlineSummary(target, 56) : undefined;
   }
+  if (name === "computer_apps") {
+    const act = str("action") ?? "list";
+    const target = str("app") ?? str("query");
+    return target ? `${act} · ${truncateInlineSummary(target, 48)}` : act;
+  }
+  if (name === "computer_observe") {
+    const win = record.window !== undefined ? String(record.window) : "";
+    const parts = [win ? truncateInlineSummary(win, 36) : ""];
+    if (record.showDiff === true) parts.push("diff");
+    else if (record.tree !== false) parts.push("UIA");
+    if (record.annotate === true) parts.push("SoM");
+    else if (record.screenshot === true) parts.push("截图");
+    return parts.filter(Boolean).join(" · ") || undefined;
+  }
+  if (name === "computer_act") {
+    const win = record.window !== undefined ? truncateInlineSummary(String(record.window), 30) : "";
+    const steps = Array.isArray(record.steps) ? (record.steps as Record<string, unknown>[]) : undefined;
+    const mode = record.systemInput === true ? "前台" : "后台";
+    if (steps && steps.length > 0) {
+      return `${win ? `${win} · ` : ""}${steps.length} 步 [${mode}]`;
+    }
+    const act = str("action") ?? "act";
+    const ref = str("ref");
+    return `${win ? `${win} · ` : ""}${act}${ref ? ` ${ref}` : ""} [${mode}]`;
+  }
+  if (name === "computer_window") {
+    const act = str("action") ?? "show";
+    const win = record.window !== undefined ? truncateInlineSummary(String(record.window), 40) : "";
+    return win ? `${act} · ${win}` : act;
+  }
+  if (name === "computer_wait") {
+    const win = record.window !== undefined ? truncateInlineSummary(String(record.window), 32) : "";
+    const q = str("query");
+    return [win, q ? truncateInlineSummary(q, 28) : ""].filter(Boolean).join(" · ") || undefined;
+  }
   if (name === "automation_create") {
     const title = str("name");
     return title ? truncateInlineSummary(title, 56) : undefined;

@@ -50,9 +50,9 @@ describe("bundled skill assets (repo contract)", () => {
     for (const slug of bundledSlugs) {
       expect(existsSync(join(skillsRoot, slug, "SKILL.md")), `${slug}/SKILL.md 缺失`).toBe(true);
     }
-    for (const asset of ["cu_worker.py", "ljqCtrl.py", "uia.py", "ui_detect.py", "test/selfcheck.py"]) {
-      expect(existsSync(join(skillsRoot, "computer-use", asset)), `computer-use/${asset} 缺失`).toBe(true);
-    }
+    // 电脑控制已迁移到零 Python 依赖的原生 C# .NET 4.8 Helper（native/desktop-helper/*.cs -> resources/tools/desktop-helper.exe）
+    expect(existsSync(join(repoRoot, "native", "desktop-helper", "Program.cs")), "native/desktop-helper/Program.cs 缺失").toBe(true);
+    expect(existsSync(join(repoRoot, "scripts", "build-desktop-helper.mjs")), "scripts/build-desktop-helper.mjs 缺失").toBe(true);
     // 主题创建 skill 的校验器是它的可用性前提（SKILL.md 工作流第 4 步），
     // 跟 ljqCtrl.py 同理：skill 与它依赖的脚本必须同源同包。
     for (const asset of [

@@ -1953,10 +1953,17 @@ function startRuntime(): void {
       return;
     }
     if (message.type === "computer-overlay.request") {
-      // 电脑控制操作提示条：在屏幕右下角显示「AI 正在操作 XX」（用户焦点在目标窗口，
-      // 应用内 toast 看不到；悬浮条 click-through、自动淡出，纯提示不拦截输入）。
-      if (message.kind === "hide") computerOverlayController?.hide();
-      else computerOverlayController?.show(message.text ?? "");
+      // 电脑控制共驾覆盖层：目标窗口发光边框 + 点击波纹 + 状态胶囊（click-through 且对截图隐形）。
+      if (message.kind === "hide") {
+        computerOverlayController?.hide();
+      } else {
+        computerOverlayController?.show({
+          text: message.text ?? "",
+          ...(message.bounds ? { bounds: message.bounds } : {}),
+          ...(message.point ? { point: message.point } : {}),
+          ...(message.mode ? { mode: message.mode } : {})
+        });
+      }
       return;
     }
     if (message.type === "browser-automation.session-disposed") {

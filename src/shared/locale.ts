@@ -116,13 +116,11 @@ const toolLabels: Record<string, string> = {
   ssh_download: "SSH 下载文件",
   ssh_batch: "SSH 批量执行",
   ssh_manage: "SSH 主机与指纹管理",
-  computer_windows: "枚举桌面窗口",
-  computer_inspect: "探测窗口控件",
-  computer_screenshot: "窗口截图",
-  computer_click: "桌面点击",
-  computer_type: "桌面输入文本",
-  computer_press: "桌面按键",
-  computer_mouse: "桌面滚轮/悬停/拖拽",
+  computer_apps: "桌面应用与窗口",
+  computer_observe: "观察桌面窗口",
+  computer_act: "操控桌面窗口",
+  computer_window: "桌面窗口管理",
+  computer_wait: "等待桌面控件",
   gallery_publish: "发布作品"
 };
 

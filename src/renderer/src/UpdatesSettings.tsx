@@ -140,7 +140,7 @@ export function UpdatesSettings(): ReactNode {
       title: RUNTIME_COMPONENT_LABELS.python,
       rows: [
         { key: "python", label: "Python 3", desc: "脚本执行、主题/技能自检与作品墙 venv", probe: env?.tools.python },
-        { key: "cu", label: "电脑控制依赖", desc: "pywin32 / Pillow / uiautomation（桌面操控）", probe: env?.tools.computerUseDeps }
+        { key: "cu", label: "桌面控制引擎", desc: "原生 .NET 4.8（UIA + WGC + 系统 OCR，免 Python）", probe: env?.tools.computerUseDeps }
       ]
     },
     {

@@ -28,25 +28,23 @@ describe("shouldActivateComputerTools", () => {
 /**
  * 前缀成本与系统提示词可见性守门：
  * 1. 所有 computer_* 工具都必须带 promptSnippet，才能出现在 Pi 默认 Available tools 列表里；
- * 2. 7 个工具合计定义保持精炼（教学落回执/SKILL.md，不写进 description）。
+ * 2. 5 个高语义原生工具合计定义保持在紧凑 token 预算内（教学落回执/SKILL.md，不写进 description）。
  */
 describe("computer 工具前缀成本与 promptSnippet", () => {
-  it("七个定义全部带 promptSnippet 且合计仍在紧凑 token 预算内", () => {
-    const tools = buildComputerTools({ workspace: () => "/ws", enabled: () => true, locateScriptDir: () => "/skill-dir" });
+  it("五个定义全部带 promptSnippet 且合计仍在紧凑 token 预算内", () => {
+    const tools = buildComputerTools({ workspace: () => "/ws", enabled: () => true });
     expect(tools.map((tool) => tool.name)).toEqual([
-      "computer_windows",
-      "computer_screenshot",
-      "computer_click",
-      "computer_type",
-      "computer_press",
-      "computer_inspect",
-      "computer_mouse"
+      "computer_apps",
+      "computer_observe",
+      "computer_act",
+      "computer_window",
+      "computer_wait"
     ]);
     for (const tool of tools) {
       expect(typeof tool.promptSnippet === "string" && tool.promptSnippet.trim().length > 0, `${tool.name} missing promptSnippet`).toBe(true);
     }
     const tokens = estimateToolTokens(tools.map((tool) => ({ name: tool.name, description: tool.description, parameters: tool.parameters })));
-    expect(tokens).toBeGreaterThan(400);
-    expect(tokens).toBeLessThan(1100);
+    expect(tokens).toBeGreaterThan(300);
+    expect(tokens).toBeLessThan(1200);
   });
 });

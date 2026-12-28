@@ -4594,8 +4594,15 @@ export type RuntimeMessage =
   | { type: "browser-automation.cancel-session"; sessionKey: string }
   /** utility 进程请求渲染设计导出缩略图；main 完成后以 design-snapshot.result 命令回传。 */
   | { type: "design-snapshot.request"; requestId: string; request: DesignSnapshotRequest }
-  /** utility 进程请求显示/隐藏电脑控制悬浮提示条（computer_* 操作期间告知用户「AI 正在操作 XX」）。 */
-  | { type: "computer-overlay.request"; kind: "show" | "hide"; text?: string }
+  /** utility 进程请求显示/隐藏电脑控制共驾视觉覆盖层（目标窗口高亮边框 + 点击涟漪 + 状态胶囊）。 */
+  | {
+      type: "computer-overlay.request";
+      kind: "show" | "hide";
+      text?: string;
+      bounds?: { x: number; y: number; width: number; height: number };
+      point?: { x: number; y: number };
+      mode?: "background" | "system";
+    }
   /** utility 进程请求 main 拉起一条受监管的 Codex 子进程（成员级；main 负责进程树回收）。 */
   | { type: "codex.process.start"; requestId: string; handle: string; options: CodexProcessStartOptions }
   /** 向 Codex 子进程的 stdin 写一帧（JSONL 文本；单帧上限由 main 再校验）。 */

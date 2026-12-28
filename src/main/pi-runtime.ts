@@ -439,8 +439,7 @@ function applyUtilityRuntimeEnv(runtimeEnv: import("../shared/protocol.js").Runt
   const bridge = runtimeEnv ?? { pathEntries: [], extraEnv: {} };
   appliedRuntimeEnvRecord = applyRuntimeBridgeToEnv(process.env, bridge, appliedRuntimeEnvRecord);
   setRuntimeFallbackBashPath(bridge.fallbackBashPath);
-  runtimeComputer.setBundledComputerPython(bridge.bundledPythonPath);
-  runtimeComputer.resetComputerPythonDetector();
+  // 原生桌面控制（desktop-helper.exe）零 Python 依赖，不再绑定便携 Python 路径。
 }
 /** 随安装包分发的内置作品目录（安装目录 gallery，dev 下为仓库 resources/gallery）。 */
 let bundledGalleryDir: string | undefined;
@@ -8666,21 +8665,17 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const workerReportTools: ToolDefinition[] = options.onWorkerReport
     ? [runtimePersonal.buildPersonalWorkerReportTool((payload) => recordBox?.onWorkerReport?.(payload))]
     : [];
-  // 电脑控制工具：高频「感知→行动」循环结构化（computer_windows/screenshot/
-  // click/type/press），执行层 spawn Python 复用 computer-use skill 的
-  // ljqCtrl.py（工具与 skill 共享同一份实现；skill 保留长尾操作如 UIA/找图）。
-  // 权限：click/type/press 走 desktop 风险门（read-only 拒/ask 逐次确认/
-  // workspace+ 放行）；enabled 实时读总闸是第二道防线（总闸刚关、活动集尚未
-  // 重算时的在途调用不得落盘）；是否进活动工具集由 shouldActivateComputerTools
-  // 判定（会话级 computerMode + 总闸），注册常驻（注册 ≠ 激活）。
+  // 电脑控制工具（原生 Windows C# .NET 4.8 desktop-helper.exe，零 Python 依赖）：
+  // 5 个高语义工具（computer_apps / computer_observe / computer_act / computer_window /
+  // computer_wait），默认 L4 后台 UIA Pattern / WGC 截图 / 系统离线 OCR，显式 systemInput
+  // 走 L1 物理键鼠并由 Raw Input Input Gap 礼让用户输入。
   const computerTools = runtimeComputer.buildComputerTools({
     enabled: () => settings?.computer?.enabled !== false,
     workspace: () => recordWorkspace || undefined,
-    locateScriptDir: () => runtimeComputer.locateLjqCtrlDir(getAgentDir(), recordWorkspace || undefined, bundledSkillsDir),
+    locateHelperExe: () => runtimeComputer.locateDesktopHelperExe(),
     saveScreenshot: (data, mimeType) => saveBrowserScreenshot(recordWorkspace, data, mimeType, "computer"),
-    // 屏幕悬浮提示条（main 进程 ComputerOverlayController）：操作前告知用户
-    // 「AI 正在操作 XX」；fire-and-forget，失败静默（纯增益不阻塞工具）。
-    notify: (text) => post({ type: "computer-overlay.request", kind: "show", text })
+    // 桌面共驾视觉覆盖层（main 进程 ComputerOverlayController）：目标窗口高亮边框 + 点击涟漪 + 状态胶囊
+    notify: (signal) => post({ type: "computer-overlay.request", ...signal })
   });
   // 作品发布工具（每会话注册，无条件激活）：把完成的成果登记到全局作品墙。
   // 发布是写入动作，权限走 write 风险轴（已加进 toolRisk 白名单）。
@@ -11112,6 +11107,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       permissionBroker.cancelPendingNonTeam(record.session.sessionId);
       post({ type: "browser-automation.cancel-session", sessionKey: record.session.sessionId });
       cancelPendingBrowserRequests(record.session.sessionId);
+      // 中止会话时同步释放原生桌面控制可能按住的键鼠输入并收起桌面高亮边框。
+      void runtimeComputer.releaseComputerInputs();
+      post({ type: "computer-overlay.request", kind: "hide" });
       // Make the task panel reflect the abort immediately: mark every running
       // tool execution as aborted so its card disappears without waiting for
       // the SDK's tool_execution_end (which may be delayed or never arrive

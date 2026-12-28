@@ -250,7 +250,9 @@ describe("installRuntimePackFromZip / resolve / bridge / cleanup", () => {
         if (args.includes("--version") && file.endsWith("git.exe")) return { ok: true, stdout: "git version 2.47.0", stderr: "" };
         if (args.includes("--version") && file.endsWith("bash.exe")) return { ok: true, stdout: "GNU bash 5.2", stderr: "" };
         if (args.includes("--version") && file.endsWith("python.exe")) return { ok: true, stdout: "Python 3.12.10", stderr: "" };
-        if (args.includes("-c")) return { ok: true, stdout: JSON.stringify({ win32gui: true, PIL: true, uiautomation: true }), stderr: "" };
+        if (args.includes("--capabilities") && file.endsWith("desktop-helper.exe")) {
+          return { ok: true, stdout: JSON.stringify({ ok: true, wgcSupported: true, ocrLanguages: ["en-US", "zh-Hans-CN"] }), stderr: "" };
+        }
         if (args.includes("-v")) return { ok: true, stdout: "v22.19.0", stderr: "" };
         return { ok: false, stdout: "", stderr: "" };
       }
@@ -259,8 +261,8 @@ describe("installRuntimePackFromZip / resolve / bridge / cleanup", () => {
     expect(report.tools.git.source).toBe("system");
     expect(report.tools.bash.source).toBe("runtime-pack");
     expect(report.tools.python.source).toBe("runtime-pack");
-    expect(report.tools.computerUseDeps.source).toBe("runtime-pack");
-    expect(report.tools.computerUseDeps.version).toContain("pywin32");
+    expect(report.tools.computerUseDeps.source).toBe("system");
+    expect(report.tools.computerUseDeps.version).toContain("原生引擎");
     expect(report.tools.node.source).toBe("runtime-pack");
   });
 

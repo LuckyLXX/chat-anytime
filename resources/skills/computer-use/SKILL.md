@@ -1,96 +1,70 @@
 ---
 name: 电脑控制
-description: 当用户想让你操作桌面上的其他应用窗口（打开/切换程序、点击按钮、填写输入框、敲键盘快捷键、滚动页面、读取屏幕内容、对屏幕截图识别）时使用。通过 Windows 原生 Win32 + UIA + OCR 控制本机任意窗口：常驻低延迟 Worker、@cN 控件定位、后台截图/局部放大/编号标注、复合点击输入提交与安全守卫。当前任务只涉及内置浏览器标签页时优先用 browser_* 工具，不要用本 skill。
+description: 当用户想让你操作桌面上的其他应用窗口（发现/启动程序、后台读取界面控件、点击按钮、填写表单、发送快捷键、滚动/拖拽、等待弹窗出现）时使用。基于零 Python 依赖的 Windows 原生 .NET 4.8 桌面引擎（UIA CacheRequest 极速控件树 + showDiff 增量订阅 + WGC GPU 后台截图 + 系统离线中英文 OCR + 四级打扰分级 + Raw Input 人类优先让路）。当前任务只涉及内置浏览器标签页时优先用 browser_* 工具，不要用本 skill。
 ---
 
-# 电脑控制（computer use）
+# 电脑控制（Native Windows CUA v2）
 
-> 本目录随应用分发（安装目录 `resources/skills/computer-use/`），是**内置资产**；所有工作区和角色可见。
-> 如需自定义，把整个 `computer-use/` 复制到全局 `~/.pi/agent/pidesktop-skills/computer-use/` 或项目 `<工作区>/.pidesktop-skills/computer-use/`。
-> 仅在怀疑环境缺失或修改脚本后跑回归自检：`python <skill目录>/test/selfcheck.py --all`（**日常任务无需先跑自检**，会弹自建窗口并耗时数秒）。
-
-控制本机任意桌面窗口，追求**低延迟 + 高准确率**。能力分两层，**优先用内置 7 个 `computer_*` 工具（走常驻 Python Worker，<5ms 调度）**，长尾场景再写脚本调 `ljqCtrl.py`：
-
-1. **内置 `computer_*` 工具（推荐，常驻 Worker + 权限门 + 截图直返图片）**：
-   - `computer_windows`：枚举可见窗口（hwnd / 类名 / 标题 / 客户区尺寸 / 最小化 / 前台）。
-   - `computer_inspect`：**原生/办公应用首选定位**——走 UIA 控件树（节点不足自动降级常驻 RapidOCR），返回带 `@c1/@c2...` 引用的客户区坐标清单。拿到 `@cN` 后可**免估坐标**直传给点击/输入工具。
-   - `computer_screenshot`：后台渲染截图（不抢焦点、不受遮挡；默认 JPEG q85、长边 1600，快且远离 1.5MB 二次压缩红线）。支持：
-     - `region: [x, y, w, h]`：局部 1:1 高清放大裁剪（密集小按钮/表格用，点击直接传局部图坐标，工具自动加偏移）；
-     - `annotate: true`：在截图上叠画 `@cN` 编号框（Set-of-Mark），视觉看编号直接 `ref: "@c3"` 点击，无需肉眼猜像素！
-   - `computer_click`：支持 `ref: "@cN"`（UIA 优先免坐标 `Invoke/Select/Toggle`，无模式自动回退精确中心坐标）或截图 `(x, y)`；支持 `left / double / right / middle` + `modifiers`（如 `['ctrl']`）+ `screenshotAfter: true`（一步返回点击后新画面）。
-   - `computer_type`：**高频表单一步到位**——支持同时传 `ref` 或 `(x, y)` 先聚焦、`clear: true` 清空、`pressAfter: "enter" | "ctrl+enter" | "tab"` 提交、`screenshotAfter: true` 附回执截图！短单行文本默认走 Win32 `SendInput(KEYEVENTF_UNICODE)`（0 剪贴板污染、快 ~400ms、终端/xterm 也吃）；长文/含换行走剪贴板粘贴并自动恢复。
-   - `computer_press`：组合键（`SendInput` + `KEYEVENTF_EXTENDEDKEY`，支持 `up/down/left/right`、`ctrl++`、`win+r` 等）+ 前台守卫 + 可选 `screenshotAfter`。
-   - `computer_mouse`：滚轮滚动（`scroll`: `up/down/left/right`）、悬停（`hover`）、拖拽（`drag`），带命中守卫与可选 `screenshotAfter`。
-2. **长尾 Python 脚本（`ljqCtrl.py` / `uia.py` / `ui_detect.py`）**：仅在需要自定义循环、批量读取大量控件值、模板找图等内置工具未覆盖的场景再用 `bash`/`powershell` 调用。
+> 本引擎由原生单体程序 `desktop-helper.exe` 驱动，**无需安装 Python 或任何第三方依赖**，常驻低延迟运行。
+> 能用 API / CLI / 文件编辑 / `browser_*` 完成的任务，**优先走无界面路由**；仅在目标应用无 CLI/API 时使用桌面控制。
 
 ---
 
-## 0. 低延迟高准确率黄金工作流（省轮次 + 少估坐标）
+## 1. 五个内置 `computer_*` 工具
 
-**定位优先级（从最准到兜底）**：
-1. **`computer_inspect` 拿 `@cN`（最快最准）** → 原生 Win32/WPF/Qt/带无障碍树的桌面应用直接 `computer_click { window, ref: "@c3" }` 或 `computer_type { window, ref: "@c2", text, clear: true, pressAfter: "enter" }`，**零像素误差**；
-2. **`computer_screenshot(annotate=true)` 看图选编号** → 不确定哪个按钮叫什么、或 UIA 节点少但有文字图标时，看图上 `c1/c2...` 红/蓝框直接用 `ref` 点；
-3. **`computer_screenshot(region=[x,y,w,h])` 局部 1:1 放大再点** → 纯自绘/游戏/极小图标，先全窗看大概区域，再切局部高清图点（工具自动加回 `region` 偏移）；
-4. 都不可靠时停下来问用户，绝不盲目重试。
-
-**省轮次（降端到端延迟 40–60%）**：
-- **填表/搜索/发消息用复合调用**：把「点输入框 + 清空 + 输入 + 回车 + 看结果」合并成**一次** `computer_type { window, ref/x/y, text, clear: true, pressAfter: "enter", screenshotAfter: true }`，省 3 轮 LLM 往返，也彻底消除 LLM 思考间隙焦点被抢；
-- **连续翻页/导航用 `screenshotAfter: true`**：点击标签、点开菜单、滚轮翻屏后必然要看新画面，直接带 `screenshotAfter: true` 一步拿新图，省一整轮 `computer_screenshot`；
-- **探索未知界面仍坚持「先看清再点」**，但**同一确定表单的已知步骤不必机械地每小步多截一次图**；
-- **不可逆发送/提交动作**（发消息、下单、删文件）必须确认结果出现在目标位置（消息出现在列表、弹窗关闭、或读回比对），操作前如有风险先问用户。
+| 工具 | 职责 | 是否需权限确认 |
+|---|---|---|
+| `computer_apps` | 枚举运行中应用与窗口（`list`）、搜索本机已安装应用（`find`）、按需启动应用（`launch`） | `list`/`find` 只读免门；`launch` 过门 |
+| `computer_observe` | 后台读取窗口 UIA 树（支持 `showDiff: true` 增量变更）、系统离线 OCR（`ocr: "auto"\|"always"`）、WGC 后台截图（`screenshot: true`）与 Set-of-Mark `@cN` 编号标注（`annotate: true`） | 只读免门 |
+| `computer_act` | 在窗口内执行单步或 **`steps[]` 批量动作**；默认 **Level 4 后台执行**（UIA Pattern / 窗口消息，不抢焦点不动鼠标），仅在必须时显式传 `systemInput: true`；支持 `observeAfter: "diff"\|"tree"\|"screenshot"` 一步拿回执 | 过 `desktop` 权限门 |
+| `computer_window` | 窗口控制：后台还原（`show`, L3）、切前台（`activate`, L2）、最小化/最大化/移动/缩放/关闭，以及释放按住的键鼠（`release_inputs`） | `release_inputs` 免门；其余过门 |
+| `computer_wait` | 在原生引擎内轮询等待窗口或 UIA/OCR 控件出现/消失（`timeoutMs` 上限 30s），免多轮空等 | 只读免门 |
 
 ---
 
-## 1. 环境与自检（排查问题时用）
+## 2. 核心原则：四级打扰分级（最小打扰优先）
 
-基础依赖：`pip install pywin32 pillow`（**严禁安装/导入 `pyautogui`**）。
-推荐增强：
-- `pip install uiautomation`（解锁 `computer_inspect` UIA 免坐标定位）
-- `pip install rapidocr-onnxruntime`（解锁 `computer_inspect` 自动 OCR 降级与 `annotate` 文字标注）
+假设用户正坐在电脑前处理其他工作，始终从最低打扰级别开始：
 
-修改脚本或排查异常时运行自检（自造独立进程 Tk 窗口，跑完自动收拾并恢复用户前台）：
-
-```bash
-python <本目录>/test/selfcheck.py --all
-# 分档：--printwindow / --bg / --click / --guard / --find / --screenshot / --unicode / --mouse / --worker / --ocr / --uia
-```
+1. **Level 4（零打扰，默认首选）**：
+   - `computer_observe` 后台读 UIA 树 / WGC 截屏，完全不切焦点；
+   - `computer_act` 优先使用 UIA Pattern 动作：`invoke`（触发按钮/链接）、`set_value`（直接写输入框）、`toggle`（切换复选框）、`select`（选中列表/选项卡）、`expand`/`collapse`、`scroll_item`、`select_text`、`pattern`；
+   - 未传 `systemInput: true` 的 `click` / `hover` / `drag` / 单键 `press` 走后台 `PostMessage`（Win32/Chromium/Electron 可用；不抢焦点、不移物理鼠标）。
+2. **Level 3（低打扰）**：目标窗口被最小化时，用 `computer_window(action="show")` 后台恢复而不抢焦点。
+3. **Level 2（中打扰）**：仅当后台方式明确不生效且必须前台焦点时，才用 `computer_window(action="activate")` 切前台（引擎内置 **Input Gap**：若用户正在打字会自动礼让，超时返回 `USER_ACTIVE`）。
+4. **Level 1（最高打扰，兜底）**：仅当目标属于 UWP/WPF/WinUI 后台消息无效、或需物理键鼠/滚轮/全局快捷键时，才在 `computer_act` 传 `systemInput: true`。输入默认走 `SendInput(KEYEVENTF_UNICODE)`（0 剪贴板污染、终端可用）；多行/长文自动走剪贴板粘贴并恢复原文本。
 
 ---
 
-## 2. 长尾脚本 API 速查
+## 3. 低延迟高准确率工作流
 
-把本 SKILL.md 所在目录加入 `sys.path` 即可直接 `import ljqCtrl` / `import uia` / `import ui_detect`（推荐脚本覆盖写进 `<工作区>/.pidesktop/cu-run.py`）：
-
-**坐标语义**：所有坐标均为**屏幕物理像素**；模块启动已启用 Per-Monitor DPI Aware v2（多屏异缩放同样直接物理像素），`ljqCtrl.dpi_scale` 在本进程恒 1.0，**不要拿它除截图坐标**。
-
-| 模块 / API | 说明 |
-|---|---|
-| `ljqCtrl.ListWindows()` / `FindWindowMatches(name)` | 枚举顶层窗口 / 返回全部候选（**精确同名优先**） |
-| `ljqCtrl.Activate(hwnd)` / `ForegroundGuard(hwnd)` | 前台已命中时 **0ms 短路**；切前台 15ms 步进轮询；键盘前必过 `ForegroundGuard` |
-| `ljqCtrl.GrabWindowBest(hwnd)` / `GrabWindowBg(hwnd)` | 后台优先截图（`PrintWindow` flags=3：`PW_CLIENTONLY\|PW_RENDERFULLCONTENT`，DWM/Chromium/Electron 可截，最小化自动恢复，全黑回退前台） |
-| `ljqCtrl.ClientOrigin(hwnd)` / `ClientSize(hwnd)` | 客户区物理原点与尺寸（**坐标换算唯一基准，禁 `GetWindowRect`**） |
-| `ljqCtrl.Click(x, y, hwnd=..., button='left'\|'right'\|'middle', double=False, modifiers=None, fast_check=False)` | 命中守卫（放行同进程弹窗 `SameApp`）+ 局部抓图 + 1/4 缩略图 diff + 焦点/光标早停 + PrintWindow 后台复核 |
-| `ljqCtrl.Scroll(x, y, delta, horizontal=False, hwnd=...)` / `Hover` / `Drag` | 滚轮滚动 / 悬停 / 平滑拖拽（均带命中守卫） |
-| `ljqCtrl.Press(cmd)` | `SendInput` + `KEYEVENTF_EXTENDEDKEY`；支持 `up/down/left/right`、`ctrl++`、`win+r` 等 |
-| `ljqCtrl.SendUnicodeText(text)` / `type_text(text, method='auto')` | 短单行默认 `SendInput(KEYEVENTF_UNICODE)`（0 剪贴板污染、终端可用）；长文/含换行走粘贴 + `SendMessageTimeout` 等消化 |
-| `uia.Snapshot(window, interactive_only=True)` | 过滤不可见/纯布局壳节点，返回客户区坐标清单与活控件列表 |
-| `uia.ClickEl` / `SetTextEl` / `GetValue` | 免坐标触发（坐标回退自动带 `hwnd` 守卫）；支持 `--name`/`--type`/`--exact` CLI 参数 |
-| `ui_detect.detect(img)` | 懒加载 RapidOCR（常驻 Worker 内只初始化一次），可选 OmniParser YOLO 权重 |
-
----
-
-## 3. 核心避坑清单（真实踩坑沉淀）
-
-1. **只用客户区坐标，不用 `GetWindowRect`**：窗口矩形含标题栏与阴影，换算必偏；内置工具已自动记住缩放比例与 `region` 偏移（按 `hwnd` 索引，切用 `hwnd` 也不丢比例）。
-2. **后台截图看 flags（=3）与全黑判定，不看窗口类**：`PrintWindow` 返回 1 不代表成功，全黑帧才是真不支持。
-3. **点击回执先看「命中」和「前台」，最后才看「变化」**：「无变化」≠ 点歪（静态控件正常无变化），命中别的进程或前台被抢才要修正重试，禁止盲目连点。
-4. **终端/xterm/密码框输入**：优先用默认 `method="auto"` 或显式 `method="unicode"`（`SendInput` Unicode），不要强行 `Ctrl+V`；含换行的多行消息在聊天软件里走默认 `auto`（粘贴），防止 `\n` 被拆成 Enter 误发送。
-5. **同进程弹窗/下拉菜单**：下拉选项和对话框常是独立顶层窗口，命中守卫与前台校验已按 `SameApp` 放行同进程窗口；原生下拉框仍优先用 `computer_inspect` / UIA Select。
-6. **同名多窗口与会话恢复类应用**：回执提示「匹配到 N 个候选」时改传精确 `hwnd`；记事本/浏览器打开可能带未保存旧内容，写入前先看清标题与内容。
-7. **不要操作 CA/ChatAnyTime 自身窗口**（除非用户明确要求），**高危不可逆动作先确认**。
+1. **先文字树，后截图**：先调用 `computer_observe { window }` 拿紧凑 UIA 树（不带 `screenshot`，极快且极省 Token）。
+2. **用 `steps[]` 批处理 + `observeAfter: "diff"` 压轮次**：
+   - 填表/勾选项/点按钮合并成**一次** `computer_act`：
+     ```json
+     {
+       "window": 123456,
+       "steps": [
+         { "action": "set_value", "ref": "@c2", "text": "搜索关键词" },
+         { "action": "toggle", "ref": "@c4" },
+         { "action": "invoke", "ref": "@c5" }
+       ],
+       "observeAfter": "diff"
+     }
+     ```
+   - 连续操作同一窗口时，用 `showDiff: true` / `observeAfter: "diff"` 只看变更控件，省 70%+ Token。
+3. **无 UIA 树 / 自绘界面自动降级链**：
+   - UIA 节点 `< 3` 时，`computer_observe` 自动触发 **Windows 原生离线中英文 OCR** 分配 `@cN`；
+   - 需要视觉确认布局或无文字图标时，调 `computer_observe { window, screenshot: true, annotate: true }` 看图选 `@cN` 或用 **`0..999` 窗口千分比归一化坐标**（默认 `normalized: true`）；
+   - 密集小按钮可用 `region: [x, y, w, h]` 局部高清放大（坐标仍按当前图 `0..999`）。
+4. **等待弹窗/加载用 `computer_wait`**：启动应用或点击加载后，直接 `computer_wait { window, query: "完成", timeoutMs: 8000 }`，不要反复空轮询。
 
 ---
 
-## 4. 来源与许可
+## 4. 错误码处理与安全护栏
 
-`ljqCtrl.py` 与 `ui_detect.py` 源自 [GenericAgent](https://github.com/)（MIT License, Copyright (c) 2025 lsdefine），经 CA 裁剪与持续重构（常驻 Worker、Per-Monitor DPI v2、SendInput Unicode/扩展键、UIA Snapshot/@cN 体系、局部裁剪与 Set-of-Mark 标注、自检套件）。
+- **`USER_ACTIVE`**：用户正在敲键盘或动鼠标，引擎已礼让并取消本次干扰动作。先做后台任务，或等用户停手后再试，**绝不强抢焦点**。
+- **`WINDOW_CHANGED` / `STALE_SNAPSHOT`**：窗口缩放/DPI 变化或旧 `@cN` 失效——先重新 `computer_observe` 再操作，禁止盲目重放。
+- **`WINDOW_OBSCURED` / `FOREGROUND_REQUIRED`**：目标点被遮挡或需要前台——先看能否改用 L4 UIA Pattern；确实需要前台再走 L2/L1。
+- **用户外部活动提醒**：若回执提示「检测到用户在你上次观察后手动操作了窗口」，必须尊重用户的修改并重新 `computer_observe`，不要把用户的改动覆盖回去。
+- **隐私与高危动作**：密码框内容已由引擎自动脱敏为 `(password redacted)`，禁止尝试读取或绕过；涉及发消息给他人、删除文件、下单付款、修改安全设置等不可逆操作，动手前先向用户确认，且完成后必须核验实际结果。

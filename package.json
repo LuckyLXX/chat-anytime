@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "node scripts/build.mjs",
+    "build:helper": "node scripts/build-desktop-helper.mjs",
     "typecheck": "node scripts/build.mjs --typecheck-only",
     "preview": "electron-vite preview",
     "demo": "vite --config .vite.demo.config.mjs",

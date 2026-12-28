@@ -308,11 +308,6 @@ const REQUIRED_SKILLS = [
   'chatanytime-skill-creator/agents/comparator.md',
   'chatanytime-skill-creator/agents/analyzer.md',
   'computer-use/SKILL.md',
-  'computer-use/cu_worker.py',
-  'computer-use/ljqCtrl.py',
-  'computer-use/uia.py',
-  'computer-use/ui_detect.py',
-  'computer-use/test/selfcheck.py',
   'drawio/SKILL.md',
   'drawio/scripts/validate_drawio.mjs',
   'gallery-app-builder/SKILL.md',
@@ -351,7 +346,7 @@ check('内置 skill / subagent 资产齐备', () => {
   return `skills ${REQUIRED_SKILLS.length} 个关键文件 + subagents ${REQUIRED_SUBAGENTS.length} 份`
 })
 
-const REQUIRED_TOOLS = ['fd.exe', 'rg.exe']
+const REQUIRED_TOOLS = ['fd.exe', 'rg.exe', 'desktop-helper.exe']
 
 // 随包内置的 fd / rg：Pi 的 find / grep 只认 <agentDir>/bin 与系统 PATH，内网机器下载不到，
 // 所以这两个二进制必须在包里（主进程 → utility 启动时同步到用户目录，见 bundled-tools.ts）。

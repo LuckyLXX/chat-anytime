@@ -57,10 +57,13 @@ export function toolRisk(
   if (toolName === "browser_jev_run") return "browse";
   if (toolName === "browser_eval") return args.mode === "write" ? "browse" : undefined;
   if (toolName === "browser_tabs") return args.action === "close" ? "browse" : undefined;
-  // 电脑控制：全局键鼠注入是比命令执行更做作的风险面——read-only 拒绝、
-  // ask 逐次确认（权限卡显示目标窗口与坐标）、workspace 以上自动放行。
-  // computer_windows / computer_inspect / computer_screenshot 是只读观察，免门。
-  if (toolName === "computer_click" || toolName === "computer_type" || toolName === "computer_press" || toolName === "computer_mouse") return "desktop";
+  // 电脑控制（原生 C# Helper）：
+  // - 只读观察（computer_observe / computer_wait / computer_apps list|find / release_inputs）免门；
+  // - 产生桌面副作用（computer_act / computer_window / computer_apps launch）走 desktop 风险门：
+  //   read-only 拒绝、ask 逐次确认（权限卡标明目标窗口与打扰级别）、workspace 以上自动放行。
+  if (toolName === "computer_act") return "desktop";
+  if (toolName === "computer_window") return args.action === "release_inputs" ? undefined : "desktop";
+  if (toolName === "computer_apps") return args.action === "launch" ? "desktop" : undefined;
   // SSH 远程操作：云服务器命令不可回滚（无 checkpoint），风险高于本地 bash。
   // read-only 拒绝；workspace 逐次确认（权限卡可选「本会话允许」）；full 放行。
   // 只读观察（ssh_hosts / ssh_read / ssh_batch action="status"）免门；

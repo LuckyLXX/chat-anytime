@@ -10,6 +10,9 @@ const typecheckOnly = process.argv.includes("--typecheck-only");
 const tasks = [
   { name: "tsc:node", args: [tscBin, "--noEmit", "-p", "tsconfig.node.json"] },
   { name: "tsc:web", args: [tscBin, "--noEmit", "-p", "tsconfig.web.json"] },
+  ...(process.platform === "win32" && !typecheckOnly
+    ? [{ name: "desktop-helper", args: [resolve(root, "scripts/build-desktop-helper.mjs")] }]
+    : []),
   ...(typecheckOnly ? [] : [{ name: "electron-vite", args: [electronViteBin, "build"] }])
 ];
 
