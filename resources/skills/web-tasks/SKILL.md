@@ -8,15 +8,22 @@ description: 当用户想在网页上完成一件事——登录后生成内容�
 > 本目录随应用分发（安装目录 `resources/skills/web-tasks/`），是**内置资产**：所有工作区、所有角色可见，随应用升级。
 > 要自定义就把本目录复制到全局技能目录 `~/.pi/agent/pidesktop-skills/web-tasks/`（同名覆盖内置）或项目技能目录 `<工作区>/.pidesktop-skills/web-tasks/`。
 
-内置浏览器是**可见的**：用户能实时看到你在页面上做什么。它和用户自己打开的预览标签页共用一套标签与登录状态。
+内置浏览器是**可见的**：用户能实时看到你在页面上的操作与虚拟光标轨迹（后台/总控子任务默认在独立离屏 `1280×800` 宿主静默执行，不打扰主窗口）。自动化标签页默认以 **1280 宽桌面画布**运行，并与用户手动浏览共用持久 Cookie。
 
-## 需要登录的站点
+## 需要登录 / 扫码 / 验证码的站点
 
 Cookie 跨重启持久（与用户手动浏览共用同一浏览器分区）。
 
-- 用户没登录过 → **请用户先在内置浏览器里手动登录一次**，然后继续。不要把用户的账号密码填进页面（一是账号安全，二是登录站点常有验证码/二次验证，代填会卡住）。
 - 已经登录过 → 直接 `browser_navigate` 打开目标页即可，会话通常还在。
-- 页面显示未登录（跳转到登录页）→ 停下来告诉用户「需要你在内置浏览器里登录一次」，不要反复重试。
+- 页面显示未登录、弹出扫码框、验证码或二次验证 → **直接调用 `browser_handoff`**（写清 `reason`，登录成功后会跳往固定路由时传 `resumeUrl` 如 `https://example.com/dashboard*`）。应用会自动弹出独立的 `1280×800` 清晰窗口（不遮盖工作区或总控主界面），等用户扫完/点「已完成，交回 AI」或命中 `resumeUrl` 后自动收回窗口并带回最新快照继续执行。
+- **严禁代填用户账号密码**，也不要尝试绕过验证码/真人验证/付费墙。
+
+## 减少无效滚动与高效定位
+
+- **先看 `【视口】` 态势再决定滚不滚**：`browser_snapshot` 顶部会报告当前视口宽高、纵/横向滚动进度与溢出量，元素行尾的 `[视口上/下/左/右]` 表示相对位置。
+- **能直接操作 `@eN` 就不要先 `browser_scroll`**：`browser_click`、`browser_type`、`browser_select` 会自动将目标滚到可见并避让 `position: fixed/sticky` 顶栏/底栏。
+- **真正需要滚动时一次滚到位**：只有无限加载列表、虚拟滚动表格、或宽表横向溢出时才调用 `browser_scroll`（支持 `up / down / left / right`，自动适配 SPA 内部纵/横向滚动容器，回执会报百分比进度）。
+- **正文截断时定向读取**：快照正文上限 3000 字，需看某区块全文直接用 `browser_get`（`what: "text"` + `selector` / `ref`），不必整页反复滚动截图。
 
 ## 生成类站点的标准流程（网页生图、文案生成等）
 
@@ -46,17 +53,18 @@ Cookie 跨重启持久（与用户手动浏览共用同一浏览器分区）。
 
 | 想做什么 | 用什么 |
 |---|---|
-| 打开页面 / 本地 HTML 文件 | `browser_navigate`（传 `snapshot: true` 可一步拿首帧快照） |
-| 看页面结构、拿 `@eN` 引用 | `browser_snapshot`（支持 `scope: "viewport"`、`selector`、`diff: true`） |
-| 点击 | `browser_click`（内置 5 点防遮挡采样；跳转/异常附在回执尾部） |
-| 输入文字 | `browser_type`（`mode: fill` / `append`，`submit: true` 可直接回车提交） |
+| 打开页面 / 本地 HTML 文件 | `browser_navigate`（`snapshot: true` 一步拿首帧快照；`reuse: true` 优先复用同址标签） |
+| 看页面结构、拿 `@eN` 引用 | `browser_snapshot`（含 `【视口】` 与纵/横向滚动态势；支持 `scope: "viewport"`、`selector`、`diff: true`） |
+| 点击 | `browser_click`（支持 `ref` 或 `selector`/`text`；自动滚达、避让固定顶栏、5 点防遮挡采样） |
+| 输入文字 | `browser_type`（支持 `ref` 或 `selector`/`label`；`mode: fill`/`append`，`submit: true` 可回车提交） |
 | 按键 / 组合键 | `browser_press`（支持 Enter、Escape、Control+a、Shift+Enter 等） |
-| 下拉选择 | `browser_select`（支持传 option value 或唯一显示文本） |
-| 滚动页面或内部列表 | `browser_scroll`（自动适配主文档与 SPA 内部主滚动容器） |
-| 上传工作区文件 | `browser_upload` |
+| 下拉选择 | `browser_select`（支持 `ref` 或 `selector`/`label`；支持 option value 或唯一显示文本） |
+| 纵/横向滚动页面或内部容器 | `browser_scroll`（支持 `up`/`down`/`left`/`right`，自动适配主文档与 SPA 内部纵/横向滚动容器，回执带进度） |
+| 请求人工接管（扫码/登录/验证码） | `browser_handoff`（自动弹出独立 `1280×800` 窗口不遮盖主界面；支持 `resumeUrl` 自动恢复并带最新快照） |
+| 上传工作区文件 | `browser_upload`（支持 `ref` 或 `selector`，含隐藏 file input） |
 | 等加载/元素/文本/静默 | `browser_wait`（`load` / `selector` / `hidden` / `text` / `url` / `networkIdle` / `time`） |
 | 读 URL/标题/文本/HTML/链接 | `browser_get`（支持 `ref` / `selector` 限定范围） |
 | 页面内执行 JS（抓数据、调联动） | `browser_eval`（`read` 内置只读守卫放行常见 DOM 查询、`write` 需授权） |
-| 截图（屏幕所见/整页/元素） | `browser_screenshot`（支持 `fullPage`、`format: "jpeg"`、`maxWidth`） / `browser_screenshot_full` |
+| 截图（屏幕所见/整页/元素） | `browser_screenshot`（窄栏缩放自动按逻辑视口高清出图并隐身 AI 光标；支持 `fullPage`、`format: "jpeg"`、`maxWidth`） / `browser_screenshot_full` |
 | 保存页面图片原图 | `browser_save_image` |
 | 切换/新建/关闭标签页 | `browser_tabs` |
