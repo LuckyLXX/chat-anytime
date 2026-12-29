@@ -23,11 +23,12 @@ import {
   disposeComputerWorkers,
   locateDesktopHelperExe,
   releaseComputerInputs,
+  restoreComputerForeground,
   type DesktopHelperCaller,
   type DesktopHelperOutcome
 } from "./computer-worker.js";
 
-export { ComputerCodeRunner, disposeComputerWorkers, locateDesktopHelperExe, releaseComputerInputs };
+export { ComputerCodeRunner, disposeComputerWorkers, locateDesktopHelperExe, releaseComputerInputs, restoreComputerForeground };
 
 const REQUEST_IMAGE_B64_LIMIT_BYTES = 1.5 * 1024 * 1024;
 const DISABLED_TEXT = "电脑控制已在设置中停用（settings.computer.enabled），请在设置中开启后再试。";
@@ -342,7 +343,7 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
             : "";
           const pTitle = typeof p.title === "string" && p.title ? `「${p.title}」` : "";
           return `hwnd=${String(p.hwnd ?? "?")}${pTitle}${nb}`;
-        }).join("；")}，可直接点击或对其 hwnd 单独 observe。`
+        }).join("；")}。优先直接对当前主窗用合成截图坐标点击（避免激活浮层导致收起）；仅需读取浮层内文本时才对浮层 hwnd 单独 observe。`
       : "";
     const inputHintLine = typeof data.inputHint === "string" && data.inputHint.trim()
       ? `\n[输入提示] ${data.inputHint.trim()}`
@@ -598,9 +599,12 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       const shouldHighlightOnDesktop = usedSystem || data.foreground === true;
       if (deps.notify && winBounds && shouldHighlightOnDesktop) {
         const title = String(data.title ?? params?.window ?? "");
+        const pillText = usedSystem && data.borrowedFocus === true
+          ? `「${title.slice(0, 26)}」需前台输入 · 临时借用焦点（完成后自动切回）`
+          : `AI 正在${usedSystem ? "操控" : "操作"}「${title.slice(0, 36)}」`;
         deps.notify({
           kind: "show",
-          text: `AI 正在${usedSystem ? "操控" : "操作"}「${title.slice(0, 36)}」`,
+          text: pillText,
           bounds: winBounds,
           ...(screenPt ? { point: screenPt } : {}),
           mode: usedSystem ? "system" : "background"
@@ -643,7 +647,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
         : undefined;
       if (after) {
         const formatted = await formatObservePayload(after);
-        text = `${text}\n\n[操作后观察]\n${formatted.text}`;
+        const ownerNote = data.popupClosedFallbackToOwner === true ? "（原弹出浮层已关闭，已自动回落观察主窗）" : "";
+        text = `${text}\n\n[操作后观察]${ownerNote}\n${formatted.text}`;
         return {
           content: [
             { type: "text" as const, text },

@@ -515,6 +515,61 @@ namespace PiDesktop.Helper
                 result.Add(topDown[i]);
             return result;
         }
+
+        /// <summary>
+        /// Returns true if hwnd is an owned floating popup / dropdown / menu / toolwindow
+        /// (such as WeChat's Qt search dropdown or emoji panel, #32768 context menu, ComboLBox).
+        /// </summary>
+        public static bool IsOwnedOrPopupWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+            IntPtr owner = GetWindow(hwnd, GW_OWNER);
+            if (owner != IntPtr.Zero) return true;
+            long style = GetWindowLongPtr(hwnd, GWL_STYLE).ToInt64();
+            long exStyle = GetWindowLongPtr(hwnd, GWL_EXSTYLE).ToInt64();
+            if ((exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) != 0) return true;
+            if ((style & WS_POPUP) != 0)
+            {
+                string cls = SafeClassName(hwnd);
+                if (cls == "#32768" || cls == "ComboLBox"
+                    || cls.IndexOf("Popup", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cls.IndexOf("Menu", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cls.IndexOf("DropShadow", StringComparison.OrdinalIgnoreCase) >= 0
+                    || string.IsNullOrWhiteSpace(SafeWindowTitle(hwnd)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Resolves the main owner window of a transient popup (via GW_OWNER or largest visible non-popup window of same PID).
+        /// </summary>
+        public static IntPtr ResolvePopupOwnerRoot(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return IntPtr.Zero;
+            IntPtr owner = GetWindow(hwnd, GW_OWNER);
+            if (owner != IntPtr.Zero && IsWindow(owner)) return RootWindow(owner);
+            uint pid = WindowPid(hwnd);
+            if (pid == 0) return IntPtr.Zero;
+            IntPtr best = IntPtr.Zero;
+            long bestArea = 0;
+            EnumWindows((h, _) =>
+            {
+                if (h == hwnd || !IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) return true;
+                if (WindowPid(h) != pid) return true;
+                if (IsOwnedOrPopupWindow(h)) return true;
+                RECT r;
+                if (GetWindowRect(h, out r))
+                {
+                    long area = (long)Math.Max(0, r.Width) * Math.Max(0, r.Height);
+                    if (area > bestArea) { bestArea = area; best = h; }
+                }
+                return true;
+            }, IntPtr.Zero);
+            return best;
+        }
     }
 
     internal sealed class PopupWindowEntry

@@ -276,6 +276,12 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     const popShot = popObs.data?.screenshot as Record<string, unknown> | undefined;
     expect(typeof popShot?.imageB64).toBe("string");
 
+    // restore_focus op succeeds cleanly (no-op when no L1 foreground focus was borrowed)
+    const rf = await callDesktopHelper(exe, "restore_focus", {});
+    expect(rf.ok).toBe(true);
+    expect(rf.data?.restored).toBe(false);
+    expect(rf.data?.reason).toBe("none");
+
     // M2: resolve_app on live probe window AND executable returns canonical identity + real PNG icon
     const resolvedWin = await callDesktopHelper(exe, "resolve_app", { window: hwnd, includeIcon: true });
     expect(resolvedWin.ok).toBe(true);

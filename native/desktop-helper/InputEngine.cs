@@ -254,14 +254,28 @@ namespace PiDesktop.Helper
 
         private static void RequireHitTarget(IntPtr hwnd, int screenX, int screenY, string actionLabel)
         {
+            if (!Win32.IsWindow(hwnd) || !Win32.IsWindowVisible(hwnd))
+            {
+                throw new HelperFailure(
+                    "WINDOW_CHANGED",
+                    string.Format("未{0}：目标窗口 (hwnd={1}) 已关闭或隐藏，已拒绝穿透点击背后窗口——请重新 computer_observe 主窗口。",
+                        actionLabel, hwnd.ToInt64()));
+            }
             IntPtr hit = Win32.WindowAt(screenX, screenY);
-            if (!Win32.SameApp(hit, hwnd))
+            bool isPopup = Win32.IsOwnedOrPopupWindow(hwnd);
+            // If targeting a specific owned popup (e.g. search dropdown), NEVER allow click-through onto
+            // a different window of the same PID (like the main chat list behind it!) if the popup moved/closed.
+            bool ok = isPopup
+                ? (hit == hwnd || Win32.IsChild(hwnd, hit))
+                : Win32.SameApp(hit, hwnd);
+            if (!ok)
             {
                 string hitTitle = Win32.SafeWindowTitle(hit);
                 throw new HelperFailure(
-                    "WINDOW_OBSCURED",
-                    string.Format("未{0}：屏幕坐标 ({1}, {2}) 顶层窗口是「{3}」(hwnd={4})，不是目标窗口「{5}」(hwnd={6})——可能被其他窗口遮挡或坐标偏移。请先重新 computer_observe 确认。",
-                        actionLabel, screenX, screenY, hitTitle, hit.ToInt64(), Win32.SafeWindowTitle(hwnd), hwnd.ToInt64()),
+                    isPopup ? "WINDOW_CHANGED" : "WINDOW_OBSCURED",
+                    string.Format("未{0}：屏幕坐标 ({1}, {2}) 顶层窗口是「{3}」(hwnd={4})，不是目标窗口「{5}」(hwnd={6})——{7}。请先重新 computer_observe 确认。",
+                        actionLabel, screenX, screenY, hitTitle, hit.ToInt64(), Win32.SafeWindowTitle(hwnd), hwnd.ToInt64(),
+                        isPopup ? "目标浮层已关闭或位置偏移，已阻止穿透点击背后主窗" : "可能被其他窗口遮挡或坐标偏移"),
                     new Dictionary<string, object>
                     {
                         { "hitHwnd", hit.ToInt64() },

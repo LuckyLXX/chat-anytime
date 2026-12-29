@@ -627,6 +627,71 @@ namespace PiDesktop.Helper
             return bmp;
         }
 
+        private static unsafe double ComputeAverageLuma(Bitmap bmp)
+        {
+            try
+            {
+                var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+                try
+                {
+                    int stepX = Math.Max(1, bmp.Width / 32);
+                    int stepY = Math.Max(1, bmp.Height / 32);
+                    byte* basePtr = (byte*)data.Scan0;
+                    double sum = 0;
+                    int count = 0;
+                    for (int y = 0; y < bmp.Height; y += stepY)
+                    {
+                        byte* row = basePtr + y * data.Stride;
+                        for (int x = 0; x < bmp.Width; x += stepX)
+                        {
+                            int off = x * 4;
+                            // BGRA -> Rec.601 luma
+                            sum += 0.114 * row[off] + 0.587 * row[off + 1] + 0.299 * row[off + 2];
+                            count++;
+                        }
+                    }
+                    return count > 0 ? sum / count : 255.0;
+                }
+                finally { bmp.UnlockBits(data); }
+            }
+            catch { return 255.0; }
+        }
+
+        private static unsafe void InvertForDarkModeOcr(Bitmap bmp)
+        {
+            try
+            {
+                var data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                try
+                {
+                    byte* basePtr = (byte*)data.Scan0;
+                    int w = bmp.Width;
+                    int h = bmp.Height;
+                    for (int y = 0; y < h; y++)
+                    {
+                        byte* row = basePtr + y * data.Stride;
+                        for (int x = 0; x < w; x++)
+                        {
+                            int off = x * 4;
+                            // Invert dark UI (light text on dark bg -> dark text on white bg) + gentle contrast boost
+                            int b = 255 - row[off];
+                            int g = 255 - row[off + 1];
+                            int r = 255 - row[off + 2];
+                            b = Math.Max(0, Math.Min(255, (int)((b - 128) * 1.15 + 128)));
+                            g = Math.Max(0, Math.Min(255, (int)((g - 128) * 1.15 + 128)));
+                            r = Math.Max(0, Math.Min(255, (int)((r - 128) * 1.15 + 128)));
+                            row[off] = (byte)b;
+                            row[off + 1] = (byte)g;
+                            row[off + 2] = (byte)r;
+                            row[off + 3] = 255;
+                        }
+                    }
+                }
+                finally { bmp.UnlockBits(data); }
+            }
+            catch { }
+        }
+
         private static unsafe bool IsBlankBitmap(Bitmap bmp)
         {
             try
@@ -665,17 +730,31 @@ namespace PiDesktop.Helper
             if (engine == null || clientBmp == null) return items;
 
             string q = string.IsNullOrWhiteSpace(query) ? null : query.Trim().ToLowerInvariant();
-            double scale = Math.Max(clientBmp.Width, clientBmp.Height) < 1000 ? 2.0 : 1.0;
+            int maxDim = Math.Max(clientBmp.Width, clientBmp.Height);
+            double desiredScale = maxDim < 1000 ? 2.0 : (maxDim < 2000 ? 1.5 : 1.0);
+            uint maxOcrDim = 2600;
+            try { maxOcrDim = Math.Max(1600u, OcrEngine.MaxImageDimension); } catch { }
+            double scale = desiredScale;
+            if (maxDim * scale > maxOcrDim)
+                scale = Math.Max(1.0, (maxOcrDim - 4) / (double)maxDim);
+
+            bool darkUi = ComputeAverageLuma(clientBmp) < 115.0;
             Bitmap ocrBmp = clientBmp;
             bool disposeOcrBmp = false;
-            if (scale > 1.0)
+            if (scale > 1.01 || darkUi)
             {
-                ocrBmp = new Bitmap((int)(clientBmp.Width * scale), (int)(clientBmp.Height * scale), PixelFormat.Format32bppArgb);
+                int nw = Math.Max(1, (int)Math.Round(clientBmp.Width * scale));
+                int nh = Math.Max(1, (int)Math.Round(clientBmp.Height * scale));
+                ocrBmp = new Bitmap(nw, nh, PixelFormat.Format32bppArgb);
                 disposeOcrBmp = true;
                 using (var g = Graphics.FromImage(ocrBmp))
                 {
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.DrawImage(clientBmp, 0, 0, ocrBmp.Width, ocrBmp.Height);
+                    g.DrawImage(clientBmp, 0, 0, nw, nh);
+                }
+                if (darkUi)
+                {
+                    InvertForDarkModeOcr(ocrBmp);
                 }
             }
             try

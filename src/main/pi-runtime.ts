@@ -7207,6 +7207,7 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
     case "agent_settled":
       computerPreviewCast.onTurnEnd(record.session.sessionId);
       post({ type: "computer-overlay.request", kind: "hide" });
+      void runtimeComputer.restoreComputerForeground();
       record.busy = false;
       record.status = "就绪";
       // 回合在这里才定稿（含中止时没有 agent_end 的情况）；重试 / 压缩恢复 /
@@ -11252,8 +11253,9 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       permissionBroker.cancelPendingNonTeam(record.session.sessionId);
       post({ type: "browser-automation.cancel-session", sessionKey: record.session.sessionId });
       cancelPendingBrowserRequests(record.session.sessionId);
-      // 中止会话时同步释放原生桌面控制可能按住的键鼠输入并收起桌面高亮边框。
+      // 中止会话时同步释放原生桌面控制可能按住的键鼠输入、归还借用的前台焦点并收起桌面高亮边框。
       void runtimeComputer.releaseComputerInputs();
+      void runtimeComputer.restoreComputerForeground();
       post({ type: "computer-overlay.request", kind: "hide" });
       computerPreviewCast.closeSession(record.session.sessionId);
       // Make the task panel reflect the abort immediately: mark every running

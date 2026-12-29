@@ -718,7 +718,15 @@ namespace PiDesktop.Helper
         public static bool ActivateForeground(IntPtr hwnd, ActivityMonitor activity, bool checkGap = true)
         {
             bool minimized = Win32.IsIconic(hwnd);
-            if (!minimized && Win32.GetForegroundWindow() == hwnd) return true;
+            IntPtr fgNow = Win32.GetForegroundWindow();
+            if (!minimized && fgNow == hwnd) return true;
+
+            // CRITICAL: Never send synthetic Alt-up or SetForegroundWindow to an owned/popup window
+            // (e.g. Qt search dropdown, emoji panel, context menu) while its same-process main window
+            // is ALREADY foreground — doing so immediately dismisses transient popups!
+            bool isPopup = Win32.IsOwnedOrPopupWindow(hwnd);
+            if (!minimized && isPopup && Win32.SameApp(fgNow, hwnd)) return true;
+
             if (checkGap && activity != null)
             {
                 activity.WaitForInputGap(600, 2500, keyboardOnly: true, actionLabel: "切换前台窗口");
@@ -730,18 +738,35 @@ namespace PiDesktop.Helper
             }
             if (Win32.GetForegroundWindow() != hwnd)
             {
-                // Synthetic Alt-up bypasses Windows foreground lock safely
-                Win32.keybd_event(0x12, 0, 2, new UIntPtr(ActivityMonitor.AgentInputTag));
-                Thread.Sleep(10);
-                if (!Win32.SetForegroundWindow(hwnd))
+                if (isPopup)
                 {
-                    Win32.BringWindowToTop(hwnd);
-                    Win32.SetFocus(hwnd);
+                    IntPtr owner = Win32.ResolvePopupOwnerRoot(hwnd);
+                    if (owner != IntPtr.Zero && Win32.IsWindow(owner))
+                    {
+                        Win32.SetForegroundWindow(owner);
+                        Thread.Sleep(25);
+                    }
+                    else
+                    {
+                        Win32.SetForegroundWindow(hwnd);
+                    }
+                }
+                else
+                {
+                    // Synthetic Alt-up bypasses Windows foreground lock safely for top-level main windows
+                    Win32.keybd_event(0x12, 0, 2, new UIntPtr(ActivityMonitor.AgentInputTag));
+                    Thread.Sleep(10);
+                    if (!Win32.SetForegroundWindow(hwnd))
+                    {
+                        Win32.BringWindowToTop(hwnd);
+                        Win32.SetFocus(hwnd);
+                    }
                 }
                 long deadline = Win32.GetTickCount64() + 180;
                 while (Win32.GetTickCount64() < deadline)
                 {
-                    if (Win32.GetForegroundWindow() == hwnd) break;
+                    IntPtr curFg = Win32.GetForegroundWindow();
+                    if (curFg == hwnd || (isPopup && Win32.SameApp(curFg, hwnd))) break;
                     Thread.Sleep(15);
                 }
             }

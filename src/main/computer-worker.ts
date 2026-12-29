@@ -90,6 +90,16 @@ class NativeHelperInstance {
     }
   }
 
+  /** Best-effort return of foreground focus to the user window borrowed during L1 systemInput. */
+  async restoreFocus(): Promise<void> {
+    if (this.disposed || !this.proc || this.proc.killed || this.proc.exitCode !== null) return;
+    try {
+      await this.call("restore_focus", {}, 2500);
+    } catch {
+      // Best-effort only; never block turn settlement.
+    }
+  }
+
   private ensureStarted(): Promise<DesktopHelperCapabilities> {
     if (this.proc && !this.proc.killed && this.proc.exitCode === null && this.startPromise) {
       return this.startPromise;
@@ -377,6 +387,11 @@ export function probeDesktopHelper(exePath: string, timeoutMs = 4000): Promise<D
 /** Release any held keys/mouse buttons across all active desktop helper instances. */
 export async function releaseComputerInputs(): Promise<void> {
   await Promise.all([...helperPool.values()].map((instance) => instance.releaseInputs()));
+}
+
+/** Return foreground focus to the window (e.g. PiDesktop) temporarily borrowed by L1 systemInput. */
+export async function restoreComputerForeground(): Promise<void> {
+  await Promise.all([...helperPool.values()].map((instance) => instance.restoreFocus()));
 }
 
 /** Dispose all pooled native desktop helper processes (called on shutdown / tests). */

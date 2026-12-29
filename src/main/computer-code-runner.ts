@@ -171,30 +171,45 @@ export class ComputerCodeRunner {
       logs.push(`${prefix}${line.slice(0, 600)}`);
     };
 
+    const isPlainObj = (v: unknown): v is Record<string, unknown> =>
+      Boolean(v && typeof v === "object" && !Array.isArray(v));
+
     const desktopApi = Object.freeze({
-      listApps: async (query?: string) => {
+      listApps: async (queryOrObj?: string | Record<string, unknown>) => {
+        const query = isPlainObj(queryOrObj)
+          ? (typeof queryOrObj.query === "string" ? queryOrObj.query : undefined)
+          : queryOrObj;
         await guardOp("computer_apps", { action: "list", ...(query ? { query } : {}) });
         const out = await deps.invokeHelper("apps", { action: "list", ...(query ? { query } : {}) });
         if (!out.ok) throw new Error(out.error || "列出窗口失败");
         return out.data ?? {};
       },
 
-      findApps: async (query: string, limit = 30) => {
-        await guardOp("computer_apps", { action: "find", query, limit });
-        const out = await deps.invokeHelper("apps", { action: "find", query, limit });
+      findApps: async (queryOrObj: string | Record<string, unknown>, limit = 30) => {
+        const query = isPlainObj(queryOrObj) ? String(queryOrObj.query ?? "") : String(queryOrObj ?? "");
+        const lim = isPlainObj(queryOrObj) && typeof queryOrObj.limit === "number" ? queryOrObj.limit : limit;
+        await guardOp("computer_apps", { action: "find", query, limit: lim });
+        const out = await deps.invokeHelper("apps", { action: "find", query, limit: lim });
         if (!out.ok) throw new Error(out.error || "搜索应用失败");
         return out.data ?? {};
       },
 
-      launch: async (app: string, args?: string) => {
-        await guardOp("computer_apps", { action: "launch", app, ...(args ? { arguments: args } : {}) });
-        const out = await deps.invokeHelper("apps", { action: "launch", app, ...(args ? { arguments: args } : {}) });
+      launch: async (appOrObj: string | Record<string, unknown>, args?: string) => {
+        const app = isPlainObj(appOrObj) ? String(appOrObj.app ?? appOrObj.appId ?? "") : String(appOrObj ?? "");
+        const argStr = isPlainObj(appOrObj)
+          ? (typeof appOrObj.arguments === "string" ? appOrObj.arguments : undefined)
+          : args;
+        await guardOp("computer_apps", { action: "launch", app, ...(argStr ? { arguments: argStr } : {}) });
+        const out = await deps.invokeHelper("apps", { action: "launch", app, ...(argStr ? { arguments: argStr } : {}) });
         if (!out.ok) throw new Error(out.error || "启动应用失败");
         return out.data ?? {};
       },
 
-      observe: async (window: string | number, opts: Record<string, unknown> = {}) => {
-        const payload = { window, ...opts };
+      observe: async (windowOrObj: string | number | Record<string, unknown>, opts: Record<string, unknown> = {}) => {
+        const payload = isPlainObj(windowOrObj)
+          ? { ...windowOrObj, ...opts }
+          : { window: windowOrObj, ...opts };
+        if (payload.window === undefined) throw new Error("desktop.observe 缺少 window 参数。");
         await guardOp("computer_observe", payload);
         const out = await deps.invokeHelper("observe", payload);
         if (!out.ok) throw new Error(out.error || "观察窗口失败");
@@ -217,11 +232,14 @@ export class ComputerCodeRunner {
         };
       },
 
-      locate: async (window: string | number, target: string): Promise<CascadeLocateResult> => {
-        await guardOp("computer_observe", { window, query: target });
+      locate: async (windowOrObj: string | number | Record<string, unknown>, target?: string): Promise<CascadeLocateResult> => {
+        const win = isPlainObj(windowOrObj) ? (windowOrObj.window as string | number) : windowOrObj;
+        const tgt = isPlainObj(windowOrObj) ? String(windowOrObj.target ?? target ?? "") : String(target ?? "");
+        if (win === undefined || !tgt) throw new Error("desktop.locate 需要 window 与 target 参数。");
+        await guardOp("computer_observe", { window: win, query: tgt });
         return locateVisualTargetCascade({
-          window,
-          target,
+          window: win,
+          target: tgt,
           invokeHelper: deps.invokeHelper,
           grounding: deps.grounding,
           signal: options.signal
@@ -229,11 +247,40 @@ export class ComputerCodeRunner {
       },
 
       act: async (
-        window: string | number,
-        stepOrSteps: Record<string, unknown> | Array<Record<string, unknown>>,
+        windowOrObj: string | number | Record<string, unknown>,
+        stepOrSteps?: Record<string, unknown> | Array<Record<string, unknown>>,
         opts: Record<string, unknown> = {}
       ) => {
-        const rawSteps = Array.isArray(stepOrSteps) ? stepOrSteps : [stepOrSteps];
+        let window: string | number;
+        let rawSteps: Array<Record<string, unknown>>;
+        let mergedOpts: Record<string, unknown>;
+        let singleStepMode = false;
+
+        if (isPlainObj(windowOrObj)) {
+          // Support object-style calling matching computer_act schema: desktop.act({ window, action, ... }) or { window, steps: [...] }
+          const { window: w, steps, observeAfter, systemInput, normalized, ...rest } = windowOrObj;
+          if (w === undefined) throw new Error("desktop.act 缺少 window 参数。");
+          window = w as string | number;
+          mergedOpts = {
+            ...(observeAfter !== undefined ? { observeAfter } : {}),
+            ...(systemInput !== undefined ? { systemInput } : {}),
+            ...(normalized !== undefined ? { normalized } : {}),
+            ...opts
+          };
+          if (Array.isArray(steps)) {
+            rawSteps = steps as Array<Record<string, unknown>>;
+          } else {
+            rawSteps = [rest];
+            singleStepMode = true;
+          }
+        } else {
+          window = windowOrObj;
+          mergedOpts = opts;
+          if (!stepOrSteps) throw new Error("desktop.act 至少需要 1 个动作步骤。");
+          rawSteps = Array.isArray(stepOrSteps) ? stepOrSteps : [stepOrSteps];
+          singleStepMode = !Array.isArray(stepOrSteps);
+        }
+
         if (rawSteps.length === 0) throw new Error("desktop.act 至少需要 1 个动作步骤。");
 
         // Resolve optional natural-language visual `target` fields via M3-3 cascade before helper execution
@@ -260,9 +307,9 @@ export class ComputerCodeRunner {
           resolvedSteps.push(copy);
         }
 
-        const payload: Record<string, unknown> = resolvedSteps.length === 1 && !Array.isArray(stepOrSteps)
-          ? { window, ...opts, ...resolvedSteps[0] }
-          : { window, ...opts, steps: resolvedSteps };
+        const payload: Record<string, unknown> = resolvedSteps.length === 1 && singleStepMode
+          ? { window, ...mergedOpts, ...resolvedSteps[0] }
+          : { window, ...mergedOpts, steps: resolvedSteps };
 
         await guardOp("computer_act", payload);
         const out = await deps.invokeHelper("act", payload);
@@ -287,30 +334,39 @@ export class ComputerCodeRunner {
         return data;
       },
 
-      window: async (window: string | number | undefined, action: string, opts: Record<string, unknown> = {}) => {
-        const payload: Record<string, unknown> = { action, ...(window !== undefined ? { window } : {}), ...opts };
+      window: async (
+        windowOrObj: string | number | Record<string, unknown> | undefined,
+        action?: string,
+        opts: Record<string, unknown> = {}
+      ) => {
+        const payload: Record<string, unknown> = isPlainObj(windowOrObj)
+          ? { ...windowOrObj, ...opts }
+          : { action, ...(windowOrObj !== undefined ? { window: windowOrObj } : {}), ...opts };
+        const effectiveAction = String(payload.action ?? "");
         await guardOp("computer_window", payload);
         const out = await deps.invokeHelper("window", payload);
         if (!out.ok) throw new Error(out.error || "窗口管理失败");
         const data = out.data ?? {};
         const hwnd = Number(data.hwnd);
-        if (Number.isFinite(hwnd) && hwnd > 0 && action !== "minimize" && action !== "close" && action !== "release_inputs") {
+        if (Number.isFinite(hwnd) && hwnd > 0 && effectiveAction !== "minimize" && effectiveAction !== "close" && effectiveAction !== "release_inputs") {
           deps.onActivity?.({
             hwnd,
             title: typeof data.title === "string" ? data.title : undefined,
-            mode: action === "activate" ? "system" : "background",
-            foreground: action === "activate" || data.foreground === true,
-            actionLabel: `窗口 ${action}`,
+            mode: effectiveAction === "activate" ? "system" : "background",
+            foreground: effectiveAction === "activate" || data.foreground === true,
+            actionLabel: `窗口 ${effectiveAction}`,
             bounds: readBounds(data.bounds)
           });
         }
         return data;
       },
 
-      wait: async (window: string | number, opts: Record<string, unknown> = {}) => {
-        const payload = { window, ...opts };
+      wait: async (windowOrObj: string | number | Record<string, unknown>, opts: Record<string, unknown> = {}) => {
+        const payload: Record<string, unknown> = isPlainObj(windowOrObj)
+          ? { ...windowOrObj, ...opts }
+          : { window: windowOrObj, ...opts };
         await guardOp("computer_wait", payload);
-        const t = typeof opts.timeoutMs === "number" ? opts.timeoutMs : 5000;
+        const t = typeof payload.timeoutMs === "number" ? payload.timeoutMs : 5000;
         const out = await deps.invokeHelper("wait", payload, { timeoutMs: t + 5000 });
         if (!out.ok) throw new Error(out.error || "等待窗口超时或失败");
         return out.data ?? {};

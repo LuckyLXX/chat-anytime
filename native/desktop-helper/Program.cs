@@ -15,6 +15,8 @@ namespace PiDesktop.Helper
         private static ActivityMonitor _activity;
         private static AccessibilityEngine _ax;
         private static InputEngine _input;
+        private static IntPtr _borrowedFromHwnd = IntPtr.Zero;
+        private static IntPtr _lastL1TargetHwnd = IntPtr.Zero;
 
         [MTAThread]
         public static int Main(string[] args)
@@ -160,9 +162,42 @@ namespace PiDesktop.Helper
                         { "ok", true },
                         { "released", _input.Held.ReleaseAll() }
                     };
+                case "restore_focus":
+                    return OpRestoreFocus();
                 default:
                     throw new HelperFailure("UNKNOWN_OP", "未知操作: " + op);
             }
+        }
+
+        private static Dictionary<string, object> OpRestoreFocus()
+        {
+            IntPtr from = _borrowedFromHwnd;
+            IntPtr target = _lastL1TargetHwnd;
+            _borrowedFromHwnd = IntPtr.Zero;
+            _lastL1TargetHwnd = IntPtr.Zero;
+
+            if (from == IntPtr.Zero || !Win32.IsWindow(from) || !Win32.IsWindowVisible(from) || Win32.IsIconic(from))
+                return new Dictionary<string, object> { { "ok", true }, { "restored", false }, { "reason", "none" } };
+
+            IntPtr fgNow = Win32.GetForegroundWindow();
+            if (fgNow == from || Win32.SameApp(fgNow, from))
+                return new Dictionary<string, object> { { "ok", true }, { "restored", false }, { "reason", "already_foreground" } };
+
+            // Only return focus when the foreground is still the app L1 pulled to front; never fight manual user switches!
+            if (fgNow != IntPtr.Zero && target != IntPtr.Zero && !Win32.SameApp(fgNow, target))
+                return new Dictionary<string, object> { { "ok", true }, { "restored", false }, { "reason", "user_switched_window" } };
+
+            if (_activity != null && _activity.Available && _activity.HumanIdleMs(false) < 400)
+                return new Dictionary<string, object> { { "ok", true }, { "restored", false }, { "reason", "user_active" } };
+
+            bool ok = Apps.ActivateForeground(from, null, checkGap: false);
+            return new Dictionary<string, object>
+            {
+                { "ok", true },
+                { "restored", ok },
+                { "hwnd", from.ToInt64() },
+                { "title", Win32.SafeWindowTitle(from) }
+            };
         }
 
         private static Dictionary<string, object> OpApps(Dictionary<string, object> args)
@@ -527,6 +562,8 @@ namespace PiDesktop.Helper
             var matches = Apps.ResolveWindowMatches(winSel);
             var win = matches[0];
             var geomBefore = Win32.ReadGeometry(win.Hwnd);
+            bool wasPopup = Win32.IsOwnedOrPopupWindow(win.Hwnd);
+            IntPtr popupOwner = wasPopup ? Win32.ResolvePopupOwnerRoot(win.Hwnd) : IntPtr.Zero;
 
             // Build steps list (supports both single action and batch steps[])
             var stepsList = new List<Dictionary<string, object>>();
@@ -563,6 +600,14 @@ namespace PiDesktop.Helper
                 bool norm = step.ContainsKey("normalized") ? Args.Bool(step, "normalized", true) : defaultNormalized;
                 var curGeom = Win32.ReadGeometry(win.Hwnd);
 
+                if (sysIn)
+                {
+                    IntPtr fgBefore = Win32.GetForegroundWindow();
+                    if (_borrowedFromHwnd == IntPtr.Zero && fgBefore != IntPtr.Zero && !Win32.SameApp(fgBefore, win.Hwnd))
+                        _borrowedFromHwnd = fgBefore;
+                    _lastL1TargetHwnd = wasPopup && popupOwner != IntPtr.Zero ? popupOwner : win.Hwnd;
+                }
+
                 Dictionary<string, object> stepRes = ExecuteSingleAction(win, curGeom, step, act, sysIn, norm);
                 stepRes["stepIndex"] = idx;
                 stepRes["action"] = act;
@@ -586,6 +631,7 @@ namespace PiDesktop.Helper
                 { "appId", win.AppId },
                 { "appName", win.AppName },
                 { "foreground", isForeground },
+                { "borrowedFocus", _borrowedFromHwnd != IntPtr.Zero },
                 { "bounds", Win32.ReadGeometry(win.Hwnd).ToBoundsDict() },
                 { "clientBounds", Win32.ReadGeometry(win.Hwnd).ToClientBoundsDict() },
                 { "lastClientPoint", lastClientPoint },
@@ -600,9 +646,15 @@ namespace PiDesktop.Helper
             if (obsAfter != "none" && !string.IsNullOrEmpty(obsAfter))
             {
                 Thread.Sleep(90);
+                IntPtr obsHwnd = win.Hwnd;
+                if ((!Win32.IsWindow(obsHwnd) || !Win32.IsWindowVisible(obsHwnd)) && wasPopup && popupOwner != IntPtr.Zero && Win32.IsWindow(popupOwner))
+                {
+                    obsHwnd = popupOwner;
+                    outData["popupClosedFallbackToOwner"] = true;
+                }
                 var obsArgs = new Dictionary<string, object>
                 {
-                    { "window", win.Hwnd.ToInt64() },
+                    { "window", obsHwnd.ToInt64() },
                     { "tree", obsAfter == "tree" || obsAfter == "diff" || obsAfter == "both" },
                     { "showDiff", obsAfter == "diff" },
                     { "screenshot", obsAfter == "screenshot" || obsAfter == "both" },

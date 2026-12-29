@@ -273,6 +273,33 @@ describe("computer_* tool execution", () => {
       point: { x: 300, y: 260 },
       mode: "background"
     });
+
+    // L1 borrowedFocus surfaces clear temporary-handoff pill text + popup close fallback note
+    const borrowedCaller: DesktopHelperCaller = vi.fn(async () => ({
+      ok: true,
+      data: {
+        hwnd: 888,
+        title: "微信",
+        foreground: true,
+        borrowedFocus: true,
+        popupClosedFallbackToOwner: true,
+        bounds: { x: 100, y: 50, width: 900, height: 700 },
+        clientBounds: { x: 100, y: 50, width: 900, height: 700 },
+        steps: [{ action: "click", mode: "system_input", disruptionLevel: 1, client: [450, 350] }],
+        afterObserve: { hwnd: 555, title: "微信", clientBounds: { x: 100, y: 50, width: 900, height: 700 }, source: "screenshot", itemCount: 0 }
+      }
+    }));
+    const borrowedSignals: ComputerOverlaySignal[] = [];
+    const borrowedTools = buildComputerTools(makeDeps(borrowedCaller, { notify: (s) => borrowedSignals.push(s) }));
+    const borrowedRes = await getTool(borrowedTools, "computer_act").execute(
+      "3",
+      { window: 888, action: "click", x: 500, y: 500, systemInput: true, observeAfter: "screenshot" },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(borrowedSignals[0]?.text).toContain("临时借用焦点（完成后自动切回）");
+    expect((borrowedRes.content[0] as { text: string }).text).toContain("原弹出浮层已关闭，已自动回落观察主窗");
   });
 
   it("surfaces structured USER_ACTIVE / WINDOW_CHANGED / SESSION_LOCKED error codes cleanly", async () => {
@@ -694,9 +721,17 @@ describe("M3: live preview cast, Grounding VLM routing, and computer_run_code RE
     expect(text1).toContain('"hasProcess": false');
     expect(text1).toContain('"hasRequire": false');
 
-    // Turn 2: persistent `state.lastCount` survives across turns; reset clears it
-    const r2 = await codeTool.execute("2", { code: "return state.lastCount;" }, undefined, undefined, undefined as never);
-    expect((r2.content[0] as { text: string }).text).toContain("2");
+    // Turn 2: persistent `state.lastCount` survives across turns; object-style calling works too
+    const r2 = await codeTool.execute("2", {
+      code: `
+        const obs2 = await desktop.observe({ window: 88 });
+        await desktop.act({ window: 88, action: "click", ref: "@c1", systemInput: true, observeAfter: "screenshot" });
+        return { count: state.lastCount, itemCount: obs2.items.length };
+      `
+    }, undefined, undefined, undefined as never);
+    expect((r2.content[0] as { text: string }).text).toContain('"count": 2');
+    const lastActCall = helperCalls.filter((c) => c.op === "act").at(-1);
+    expect(lastActCall?.args).toMatchObject({ window: 88, action: "click", ref: "@c1", systemInput: true, observeAfter: "screenshot" });
 
     const rReset = await codeTool.execute("3", { reset: true, code: "return state.lastCount ?? -1;" }, undefined, undefined, undefined as never);
     expect((rReset.content[0] as { text: string }).text).toContain("-1");

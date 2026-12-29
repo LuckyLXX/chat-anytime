@@ -56,6 +56,8 @@ namespace PiDesktop.Helper
         private struct RAWPAYLOAD
         {
             [FieldOffset(4)] public RawMouseButtons usButtonFlags;
+            [FieldOffset(12)] public int lLastX;
+            [FieldOffset(16)] public int lLastY;
             [FieldOffset(20)] public uint ulMouseExtraInformation;
             [FieldOffset(12)] public uint ulKeyboardExtraInformation;
         }
@@ -178,7 +180,13 @@ namespace PiDesktop.Helper
                         if (pkt.header.dwType == RIM_TYPEMOUSE)
                         {
                             // Real hardware devices have non-zero hDevice; synthetic SendInput has hDevice == 0 and our AgentInputTag.
-                            isHuman = pkt.header.hDevice != IntPtr.Zero || pkt.data.ulMouseExtraInformation != AgentInputTag;
+                            bool hasButtonsOrWheel = pkt.data.usButtonFlags != 0;
+                            int motion = Math.Abs(pkt.data.lLastX) + Math.Abs(pkt.data.lLastY);
+                            // Filter zero-delta / 1px optical-sensor micro-jitter packets with no button activity
+                            if (hasButtonsOrWheel || motion >= 2)
+                            {
+                                isHuman = pkt.header.hDevice != IntPtr.Zero || pkt.data.ulMouseExtraInformation != AgentInputTag;
+                            }
                         }
                         else if (pkt.header.dwType == RIM_TYPEKEYBOARD)
                         {
