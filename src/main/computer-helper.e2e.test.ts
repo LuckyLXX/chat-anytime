@@ -77,6 +77,32 @@ $btn.Size = New-Object System.Drawing.Size(140, 36)
 $btn.Add_Click({ $lbl.Text = "DONE:" + $tb.Text + ":" + $chk.Checked })
 $form.Controls.Add($btn)
 
+$popBtn = New-Object System.Windows.Forms.Button
+$popBtn.Text = "打开浮层"
+$popBtn.Location = New-Object System.Drawing.Point(170, 190)
+$popBtn.Size = New-Object System.Drawing.Size(120, 36)
+$script:popupForm = $null
+$popBtn.Add_Click({
+  if ($script:popupForm -eq $null -or $script:popupForm.IsDisposed) {
+    $p = New-Object System.Windows.Forms.Form
+    $p.FormBorderStyle = "None"
+    $p.ShowInTaskbar = $false
+    $p.StartPosition = "Manual"
+    $p.BackColor = [System.Drawing.Color]::Gold
+    $p.Size = New-Object System.Drawing.Size(180, 90)
+    $p.Location = New-Object System.Drawing.Point(($form.Location.X + 180), ($form.Location.Y + 90))
+    $pl = New-Object System.Windows.Forms.Label
+    $pl.Text = "POPUP_PANEL_OK"
+    $pl.Location = New-Object System.Drawing.Point(12, 24)
+    $pl.Size = New-Object System.Drawing.Size(160, 32)
+    $pl.Font = New-Object System.Drawing.Font("Microsoft YaHei", 11)
+    $p.Controls.Add($pl)
+    $p.Show($form)
+    $script:popupForm = $p
+  }
+})
+$form.Controls.Add($popBtn)
+
 $form.Add_Shown({
   [Console]::WriteLine("HWND=" + $form.Handle.ToInt64())
   [Console]::Out.Flush()
@@ -175,11 +201,18 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     expect(waitRes.data?.satisfied).toBe(true);
 
     // Background type + scroll + press MUST stay at disruptionLevel 4 and NEVER steal foreground!
+    // Verify PostMessageW Unicode delivery: Chinese characters MUST NOT turn into CP936 mojibake!
+    const inputLine = tree.split("\n").find((l) => l.includes("输入栏")) ?? "";
+    const coordMatch = /@\((\d+),(\d+)\)/u.exec(inputLine);
+    expect(coordMatch).not.toBeNull();
+    const inputNx = Number(coordMatch![1]);
+    const inputNy = Number(coordMatch![2]);
+
     const bgOps = await callDesktopHelper(exe, "act", {
       window: hwnd,
       steps: [
         { action: "scroll", direction: "down", amount: 2 },
-        { action: "type", x: 120, y: 78, text: "bg-ok" },
+        { action: "type", x: inputNx, y: inputNy, clear: true, text: "中文后台测试OK" },
         { action: "press", key: "ctrl+a" }
       ]
     });
@@ -187,6 +220,61 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     const bgSteps = bgOps.data?.steps as Record<string, unknown>[];
     expect(bgSteps).toHaveLength(3);
     expect(bgSteps.every((s) => s.disruptionLevel === 4)).toBe(true);
+
+    // Observe back to confirm Chinese characters arrived intact via PostMessageW (not mojibake)
+    const afterChinese = await callDesktopHelper(exe, "observe", { window: hwnd, tree: true });
+    expect(afterChinese.ok).toBe(true);
+    expect(String(afterChinese.data?.tree ?? "")).toContain("中文后台测试OK");
+
+    // ValuePattern + pressAfter stays in L4 background fast-path
+    const afterRef = (substr: string): string => {
+      const line = String(afterChinese.data?.tree ?? "").split("\n").find((l) => l.includes(substr));
+      const m = /\[(@c\d+)\]/u.exec(line ?? "");
+      if (!m) throw new Error(`missing ref for ${substr}`);
+      return m[1]!;
+    };
+    const vpEnter = await callDesktopHelper(exe, "act", {
+      window: hwnd,
+      action: "type",
+      ref: afterRef("输入栏"),
+      text: "vp-press-ok",
+      pressAfter: "enter"
+    });
+    expect(vpEnter.ok).toBe(true);
+    const vpSteps = vpEnter.data?.steps as Record<string, unknown>[];
+    expect(vpSteps[0]?.disruptionLevel).toBe(4);
+    expect(vpSteps[0]?.mode).toBe("uia_pattern");
+    expect(vpSteps[0]?.pressedAfter).toBe("enter");
+
+    // Out-of-range normalized coordinate (>1000) MUST reject loudly instead of silently clamping to edge 999
+    const badCoord = await callDesktopHelper(exe, "act", {
+      window: hwnd,
+      action: "click",
+      x: 1280,
+      y: 720
+    });
+    expect(badCoord.ok).toBe(false);
+    expect(badCoord.code).toBe("INVALID_ARGUMENT");
+    expect(String(badCoord.error ?? "")).toContain("0..999");
+
+    // Owned popup overlay (like WeChat emoji panel / context menu) is detected and composited into screenshot
+    const openPop = await callDesktopHelper(exe, "act", {
+      window: hwnd,
+      action: "invoke",
+      ref: afterRef("打开浮层")
+    });
+    expect(openPop.ok).toBe(true);
+    const popObs = await callDesktopHelper(exe, "observe", {
+      window: hwnd,
+      tree: true,
+      screenshot: true
+    });
+    expect(popObs.ok).toBe(true);
+    const detectedPopups = popObs.data?.popups as Record<string, unknown>[] | undefined;
+    expect(Array.isArray(detectedPopups)).toBe(true);
+    expect((detectedPopups ?? []).length).toBeGreaterThanOrEqual(1);
+    const popShot = popObs.data?.screenshot as Record<string, unknown> | undefined;
+    expect(typeof popShot?.imageB64).toBe("string");
 
     // M2: resolve_app on live probe window AND executable returns canonical identity + real PNG icon
     const resolvedWin = await callDesktopHelper(exe, "resolve_app", { window: hwnd, includeIcon: true });

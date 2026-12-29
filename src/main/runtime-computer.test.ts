@@ -165,6 +165,8 @@ describe("computer_* tool execution", () => {
           captureMode: "wgc",
           fgOk: true
         },
+        popups: [{ hwnd: 888, title: "", normBounds: [200, 500, 450, 900] }],
+        inputHint: "检测到 Qt 自绘框架窗口：探测一次无效后可直接传 systemInput=true。",
         activity: [{ hwnd: 555, title: "记事本", kind: "keyboard" }]
       }
     }));
@@ -182,6 +184,11 @@ describe("computer_* tool execution", () => {
     expect(res.content).toHaveLength(2);
     const text = (res.content[0] as { text: string }).text;
     expect(text).toContain("WGC 后台 GPU 截帧");
+    expect(text).toContain("坐标=@(0..999) 优先传ref");
+    expect(text).toContain("优先传 ref=\"@cN\"");
+    expect(text).toContain("[弹出浮层]");
+    expect(text).toContain("hwnd=888");
+    expect(text).toContain("[输入提示]");
     expect(text).toContain(".pidesktop/computer/shot.jpg");
     expect(text).toContain("[@c2] Button");
     expect(text).toContain("手动操作了窗口");

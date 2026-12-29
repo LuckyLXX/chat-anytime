@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Text;
@@ -55,8 +57,11 @@ namespace PiDesktop.Helper
         public List<RefEntry> Items = new List<RefEntry>();
         public string TreeText = "";
         public string Source = "none";
+        public string FrameworkId = "";
         public bool Truncated;
+        public bool TimedOut;
         public bool HasUnreadable;
+        public bool IsRegionCrop;
         public int ShotWidth;
         public int ShotHeight;
         public int OffsetX;
@@ -193,6 +198,8 @@ namespace PiDesktop.Helper
     {
         private static readonly AutomationProperty[] CachedProperties = new AutomationProperty[]
         {
+            AutomationElement.RuntimeIdProperty,
+            AutomationElement.FrameworkIdProperty,
             AutomationElement.ControlTypeProperty,
             AutomationElement.NameProperty,
             AutomationElement.HelpTextProperty,
@@ -249,29 +256,106 @@ namespace PiDesktop.Helper
             "List", "Tree", "Tab", "Table", "Header", "Other"
         };
 
+        private static readonly HashSet<string> LargeCollectionRoles = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "List", "Tree", "Table", "DataGrid"
+        };
+
+        private sealed class TreeRowNode
+        {
+            public string Text;
+            public List<TreeRowNode> Children = new List<TreeRowNode>();
+        }
+
+        private sealed class WalkItem
+        {
+            public AutomationElement Element;
+            public int Depth;
+            public TreeRowNode ParentRow;
+        }
+
+        private readonly object _stateLock = new object();
         private readonly Dictionary<long, WindowSnapshot> _snapshots = new Dictionary<long, WindowSnapshot>();
         private readonly LinkedList<long> _lru = new LinkedList<long>();
         private const int MaxCachedWindows = 16;
+        private const int DefaultCollectionChildCap = 25;
         private WindowDiffWatcher _watcher;
 
         public WindowSnapshot GetSnapshot(IntPtr hwnd)
         {
-            WindowSnapshot snap;
-            return _snapshots.TryGetValue(hwnd.ToInt64(), out snap) ? snap : null;
+            lock (_stateLock)
+            {
+                WindowSnapshot snap;
+                return _snapshots.TryGetValue(hwnd.ToInt64(), out snap) ? snap : null;
+            }
         }
 
         public void StoreSnapshot(WindowSnapshot snap)
         {
-            long key = snap.Hwnd.ToInt64();
-            _snapshots[key] = snap;
-            _lru.Remove(key);
-            _lru.AddLast(key);
-            while (_lru.Count > MaxCachedWindows)
+            lock (_stateLock)
             {
-                long oldest = _lru.First.Value;
-                _lru.RemoveFirst();
-                _snapshots.Remove(oldest);
+                long key = snap.Hwnd.ToInt64();
+                _snapshots[key] = snap;
+                _lru.Remove(key);
+                _lru.AddLast(key);
+                while (_lru.Count > MaxCachedWindows)
+                {
+                    long oldest = _lru.First.Value;
+                    _lru.RemoveFirst();
+                    _snapshots.Remove(oldest);
+                }
             }
+        }
+
+        public WindowSnapshot ObserveUiaWithTimeout(
+            IntPtr hwnd,
+            WindowGeometry geom,
+            string query,
+            int maxNodes,
+            int maxDepth,
+            bool interactiveOnly,
+            bool includeMenus,
+            bool includeBounds,
+            bool showDiff,
+            int timeBudgetMs = 3500,
+            int hardTimeoutMs = 6000)
+        {
+            int softBudget = Math.Max(400, Math.Min(15000, timeBudgetMs));
+            int hardLimit = Math.Max(softBudget + 1500, Math.Min(20000, hardTimeoutMs));
+            WindowSnapshot result = null;
+            Exception caught = null;
+            int cancelled = 0;
+            var done = new ManualResetEventSlim(false);
+
+            var worker = new Thread((ThreadStart)delegate
+            {
+                try
+                {
+                    result = ObserveUia(
+                        hwnd, geom, query, maxNodes, maxDepth,
+                        interactiveOnly, includeMenus, includeBounds, showDiff,
+                        softBudget, delegate { return Thread.VolatileRead(ref cancelled) != 0; });
+                }
+                catch (Exception ex)
+                {
+                    caught = ex;
+                }
+                finally
+                {
+                    try { done.Set(); } catch { }
+                }
+            });
+            worker.IsBackground = true;
+            try { worker.SetApartmentState(ApartmentState.MTA); } catch { }
+            worker.Start();
+
+            if (!done.Wait(hardLimit))
+            {
+                Thread.VolatileWrite(ref cancelled, 1);
+                throw new TimeoutException("UIA 树读取超过 " + Math.Round(hardLimit / 1000.0, 1).ToString(CultureInfo.InvariantCulture) + "s，已跳过 UIA 自动降级为 OCR/截图（既有快照已保留）");
+            }
+            if (caught != null) throw caught;
+            return result;
         }
 
         public RefEntry LookupRef(IntPtr hwnd, string rawRef)
@@ -314,8 +398,11 @@ namespace PiDesktop.Helper
             bool interactiveOnly,
             bool includeMenus,
             bool includeBounds,
-            bool showDiff)
+            bool showDiff,
+            int timeBudgetMs = 3500,
+            Func<bool> isCancelled = null)
         {
+            var sw = Stopwatch.StartNew();
             var previous = GetSnapshot(hwnd);
             var snap = new WindowSnapshot
             {
@@ -346,67 +433,101 @@ namespace PiDesktop.Helper
                 throw new HelperFailure("STALE_SNAPSHOT", "目标窗口 UIA 根元素不可用，请重新枚举窗口");
             }
 
-            // Setup or drain UIA diff watcher
+            // Drain existing UIA diff watcher if matching; defer installing a new watcher until walk completes within budget
             List<UiaNotice> diffNotices = null;
             bool diffOverflowed = false;
             bool comparableDiff = false;
-            if (showDiff)
+            bool needNewWatcher = false;
+            lock (_stateLock)
             {
-                if (_watcher != null && _watcher.Hwnd == hwnd && previous != null && _watcher.LastSnapshotId == previous.SnapshotId)
+                if (showDiff)
                 {
-                    diffNotices = _watcher.Drain(out diffOverflowed);
-                    comparableDiff = true;
+                    if (_watcher != null && _watcher.Hwnd == hwnd && previous != null && _watcher.LastSnapshotId == previous.SnapshotId)
+                    {
+                        diffNotices = _watcher.Drain(out diffOverflowed);
+                        comparableDiff = true;
+                    }
+                    else
+                    {
+                        StopWatcherLocked();
+                        needNewWatcher = true;
+                    }
                 }
                 else
                 {
-                    StopWatcher();
-                    try
-                    {
-                        _watcher = new WindowDiffWatcher(hwnd, root, DiffWatchedProperties);
-                    }
-                    catch { _watcher = null; }
+                    StopWatcherLocked();
                 }
-            }
-            else
-            {
-                StopWatcher();
             }
 
             string q = string.IsNullOrWhiteSpace(query) ? null : query.Trim().ToLowerInvariant();
-            var rows = new List<string>();
+            var rootRow = new TreeRowNode();
             var rowByRuntimeId = new Dictionary<string, string>(StringComparer.Ordinal);
             var visitedIds = new HashSet<string>(StringComparer.Ordinal);
             int visitedCount = 0;
-            int maxVisits = Math.Max(1200, maxNodes * 12);
+            int maxVisits = Math.Max(900, maxNodes * 8);
 
-            Action<AutomationElement, int, int> walk = null;
-            walk = (el, depth, indent) =>
+            // Breadth-First Search ensures top-level dialog controls (Filename Edit, Save/Cancel buttons)
+            // are captured BEFORE deep File Lists / Navigation Trees can exhaust maxNodes or timeBudgetMs.
+            var queue = new Queue<WalkItem>();
+            queue.Enqueue(new WalkItem { Element = root, Depth = 0, ParentRow = rootRow });
+
+            while (queue.Count > 0)
             {
-                if (snap.Items.Count >= maxNodes || depth > maxDepth || visitedCount >= maxVisits)
+                if (isCancelled != null && isCancelled()) return snap;
+                if (sw.ElapsedMilliseconds >= timeBudgetMs)
                 {
                     snap.Truncated = true;
-                    return;
+                    snap.TimedOut = true;
+                    break;
+                }
+                if (snap.Items.Count >= maxNodes || visitedCount >= maxVisits)
+                {
+                    snap.Truncated = true;
+                    break;
+                }
+
+                var cur = queue.Dequeue();
+                var el = cur.Element;
+                int depth = cur.Depth;
+                if (depth > maxDepth)
+                {
+                    snap.Truncated = true;
+                    continue;
                 }
                 visitedCount++;
 
-                string rid = null;
-                try { rid = WindowDiffWatcher.FormatRuntimeId(el.GetRuntimeId()); }
-                catch (ElementNotAvailableException)
+                string rid = WindowDiffWatcher.FormatRuntimeId(CachedProp(el, AutomationElement.RuntimeIdProperty) as int[]);
+                if (rid == null)
                 {
-                    if (depth > 0)
+                    try { rid = WindowDiffWatcher.FormatRuntimeId(el.GetRuntimeId()); }
+                    catch (ElementNotAvailableException)
                     {
-                        snap.HasUnreadable = true;
-                        rows.Add(new string(' ', indent * 2) + "[element unavailable]");
+                        if (depth > 0)
+                        {
+                            snap.HasUnreadable = true;
+                            cur.ParentRow.Children.Add(new TreeRowNode { Text = "[element unavailable]" });
+                        }
+                        continue;
                     }
-                    return;
+                    catch { }
                 }
-                catch { }
 
-                if (rid != null && !visitedIds.Add(rid)) return;
+                if (rid != null && !visitedIds.Add(rid)) continue;
+
+                string fwId = (CachedProp(el, AutomationElement.FrameworkIdProperty) as string ?? "").Trim();
+                if (!string.IsNullOrEmpty(fwId))
+                {
+                    if (string.IsNullOrEmpty(snap.FrameworkId) ||
+                        (string.Equals(snap.FrameworkId, "Win32", StringComparison.OrdinalIgnoreCase) &&
+                         !string.Equals(fwId, "Win32", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        snap.FrameworkId = fwId;
+                    }
+                }
 
                 string role = ControlTypeName(CachedProp(el, AutomationElement.ControlTypeProperty) as ControlType);
                 bool offscreen = CachedFlag(el, AutomationElement.IsOffscreenProperty);
-                if (depth > 0 && offscreen) return;
+                if (depth > 0 && offscreen) continue;
 
                 string name = (CachedProp(el, AutomationElement.NameProperty) as string ?? "").Trim();
                 string helpText = (CachedProp(el, AutomationElement.HelpTextProperty) as string ?? "").Trim();
@@ -486,7 +607,7 @@ namespace PiDesktop.Helper
                     }
                 }
 
-                int childIndent = indent;
+                TreeRowNode childParent = cur.ParentRow;
                 if (retain)
                 {
                     string refId = "@c" + (snap.Items.Count + 1);
@@ -515,29 +636,50 @@ namespace PiDesktop.Helper
                     if (rid != null && !snap.ByRuntimeId.ContainsKey(rid)) snap.ByRuntimeId[rid] = entry;
 
                     string formatted = FormatRow(entry, focused, selected, expanded, valueWritable, helpText, includeBounds, geom);
-                    rows.Add(new string(' ', indent * 2) + formatted);
+                    var nodeRow = new TreeRowNode { Text = formatted };
+                    cur.ParentRow.Children.Add(nodeRow);
                     if (rid != null && !rowByRuntimeId.ContainsKey(rid)) rowByRuntimeId[rid] = formatted;
-                    childIndent = indent + 1;
+                    childParent = nodeRow;
                 }
 
                 if (!includeMenus && role == "Menu")
                 {
-                    rows.Add(new string(' ', (childIndent + 1) * 2) + "[menu omitted; pass includeMenus:true]");
-                    return;
+                    childParent.Children.Add(new TreeRowNode { Text = "[menu omitted; pass includeMenus:true]" });
+                    continue;
                 }
+
+                if (depth >= maxDepth) continue;
 
                 AutomationElement child = null;
                 try { child = TreeWalker.ControlViewWalker.GetFirstChild(el, cache); }
                 catch (ElementNotAvailableException)
                 {
                     snap.HasUnreadable = true;
-                    return;
+                    continue;
                 }
-                catch { return; }
+                catch { continue; }
+
+                bool capCollection = q == null && depth > 0 && LargeCollectionRoles.Contains(role);
+                int childCap = capCollection ? DefaultCollectionChildCap : maxVisits;
+                int enqueuedChildren = 0;
 
                 while (child != null && snap.Items.Count < maxNodes && visitedCount < maxVisits)
                 {
-                    walk(child, depth + 1, childIndent);
+                    if (isCancelled != null && isCancelled()) return snap;
+                    if (sw.ElapsedMilliseconds >= timeBudgetMs)
+                    {
+                        snap.Truncated = true;
+                        snap.TimedOut = true;
+                        break;
+                    }
+                    if (enqueuedChildren >= childCap)
+                    {
+                        snap.Truncated = true;
+                        childParent.Children.Add(new TreeRowNode { Text = "[" + role + " items capped at " + childCap + "; pass query=\"...\" to search all]" });
+                        break;
+                    }
+                    queue.Enqueue(new WalkItem { Element = child, Depth = depth + 1, ParentRow = childParent });
+                    enqueuedChildren++;
                     try { child = TreeWalker.ControlViewWalker.GetNextSibling(child, cache); }
                     catch (ElementNotAvailableException)
                     {
@@ -546,12 +688,16 @@ namespace PiDesktop.Helper
                     }
                     catch { break; }
                 }
-            };
+            }
 
-            walk(root, 0, 0);
+            var rows = new List<string>();
+            FlattenRows(rootRow, 0, rows);
 
             string fullTree = string.Join("\n", rows);
-            if (snap.Truncated) fullTree += "\n[truncated: maxNodes=" + maxNodes + ", maxDepth=" + maxDepth + "]";
+            if (snap.TimedOut)
+                fullTree += (fullTree.Length > 0 ? "\n" : "") + "[truncated: UIA time budget " + timeBudgetMs + "ms reached; partial tree preserved]";
+            else if (snap.Truncated)
+                fullTree += (fullTree.Length > 0 ? "\n" : "") + "[truncated: maxNodes=" + maxNodes + ", maxDepth=" + maxDepth + "]";
 
             if (comparableDiff && !diffOverflowed && !snap.Truncated && !snap.HasUnreadable && diffNotices != null)
             {
@@ -591,11 +737,33 @@ namespace PiDesktop.Helper
                 snap.TreeText = fullTree;
             }
 
-            if (showDiff && _watcher != null && !snap.Truncated && !snap.HasUnreadable)
-                _watcher.LastSnapshotId = snap.SnapshotId;
+            if (showDiff && !snap.Truncated && !snap.HasUnreadable && !snap.TimedOut && (isCancelled == null || !isCancelled()))
+            {
+                lock (_stateLock)
+                {
+                    if (needNewWatcher)
+                    {
+                        try { _watcher = new WindowDiffWatcher(hwnd, root, DiffWatchedProperties); }
+                        catch { _watcher = null; }
+                    }
+                    if (_watcher != null && _watcher.Hwnd == hwnd)
+                        _watcher.LastSnapshotId = snap.SnapshotId;
+                }
+            }
 
             if (snap.Items.Count == 0) snap.Source = "none";
             return snap;
+        }
+
+        private static void FlattenRows(TreeRowNode node, int indent, List<string> output)
+        {
+            if (node == null) return;
+            foreach (var child in node.Children)
+            {
+                if (!string.IsNullOrEmpty(child.Text))
+                    output.Add(new string(' ', indent * 2) + child.Text);
+                FlattenRows(child, indent + 1, output);
+            }
         }
 
         public Dictionary<string, object> ExecutePatternAction(
@@ -891,12 +1059,20 @@ namespace PiDesktop.Helper
             return "Other";
         }
 
-        private void StopWatcher()
+        private void StopWatcherLocked()
         {
             if (_watcher != null)
             {
                 try { _watcher.Dispose(); } catch { }
                 _watcher = null;
+            }
+        }
+
+        private void StopWatcher()
+        {
+            lock (_stateLock)
+            {
+                StopWatcherLocked();
             }
         }
 

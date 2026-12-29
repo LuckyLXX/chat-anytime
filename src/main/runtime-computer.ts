@@ -324,9 +324,29 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       const oversizeWarn = b64Bytes > REQUEST_IMAGE_B64_LIMIT_BYTES
         ? `⚠️ 截图 base64 约 ${(b64Bytes / 1024 / 1024).toFixed(1)}MB 超过单图预算，请调小 maxWidth 或用 format="jpeg"。\n`
         : "";
-      shotText = `\n${fgWarn}${oversizeWarn}[截图] ${String(shot.width ?? "?")}×${String(shot.height ?? "?")} ${mimeType === "image/png" ? "PNG" : "JPEG"}（${modeLabel}）${savedPath ? `，已保存 ${savedPath}` : ""}。坐标支持 0..999 归一化（默认）或截图像素（normalized=false）。`;
+      const isRegionCrop = shot.isRegionCrop === true;
+      const regionNorm = Array.isArray(shot.regionNormBounds) && shot.regionNormBounds.length === 4
+        ? `@(${String(shot.regionNormBounds[0])},${String(shot.regionNormBounds[1])})~@(${String(shot.regionNormBounds[2])},${String(shot.regionNormBounds[3])})`
+        : "";
+      const coordGuide = isRegionCrop
+        ? `覆盖窗口 ${regionNorm}；看本图给坐标用 0..999（自动映射局部区域）或截图像素（normalized=false），点树节点请直接传 ref="@cN"。`
+        : `优先传 ref="@cN"；传坐标默认 0..999 窗口归一化（与树中 @(x,y) 同系），仅传截图像素时设 normalized=false。`;
+      shotText = `\n${fgWarn}${oversizeWarn}[${isRegionCrop ? "局部放大截图" : "截图"}] ${String(shot.width ?? "?")}×${String(shot.height ?? "?")} ${mimeType === "image/png" ? "PNG" : "JPEG"}（${modeLabel}）${savedPath ? `，已保存 ${savedPath}` : ""}。${coordGuide}`;
     }
 
+    const popupsRaw = Array.isArray(data.popups) ? (data.popups as Record<string, unknown>[]) : [];
+    const popupLine = popupsRaw.length > 0
+      ? `\n[弹出浮层] 检测到 ${popupsRaw.length} 个同进程弹出浮层${shot ? "（已合成到截图）" : ""}：${popupsRaw.map((p) => {
+          const nb = Array.isArray(p.normBounds) && p.normBounds.length === 4
+            ? ` @(${String(p.normBounds[0])},${String(p.normBounds[1])})~@(${String(p.normBounds[2])},${String(p.normBounds[3])})`
+            : "";
+          const pTitle = typeof p.title === "string" && p.title ? `「${p.title}」` : "";
+          return `hwnd=${String(p.hwnd ?? "?")}${pTitle}${nb}`;
+        }).join("；")}，可直接点击或对其 hwnd 单独 observe。`
+      : "";
+    const inputHintLine = typeof data.inputHint === "string" && data.inputHint.trim()
+      ? `\n[输入提示] ${data.inputHint.trim()}`
+      : "";
     const warnings = [
       typeof data.uiaError === "string" && data.uiaError ? `UIA: ${data.uiaError}` : "",
       typeof data.ocrError === "string" && data.ocrError ? `OCR: ${data.ocrError}` : ""
@@ -339,8 +359,9 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
         : "";
     const ambiguity = describeWindowAmbiguity(data);
     const activity = formatExternalActivityNotice(data.activity);
-    const header = `窗口「${title}」${appName && appName !== title ? `（${appName}）` : ""} hwnd=${String(hwnd ?? "?")} 客户区 ${sizeText}${dpi}${restoredNote} | 来源=${source}${ocrLang} 节点=${itemCount}`;
-    const text = `${header}${body}${shotText}${warnLine}${ambiguity ? `\n${ambiguity}` : ""}${activity}`;
+    const coordTag = itemCount > 0 ? " | 坐标=@(0..999) 优先传ref" : "";
+    const header = `窗口「${title}」${appName && appName !== title ? `（${appName}）` : ""} hwnd=${String(hwnd ?? "?")} 客户区 ${sizeText}${dpi}${restoredNote} | 来源=${source}${ocrLang} 节点=${itemCount}${coordTag}`;
+    const text = `${header}${body}${shotText}${popupLine}${inputHintLine}${warnLine}${ambiguity ? `\n${ambiguity}` : ""}${activity}`;
 
     return {
       text,
@@ -485,8 +506,8 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       steps: Type.Optional(Type.Array(Type.Record(Type.String(), Type.Unknown()), { minItems: 1, maxItems: 20, description: "批量步骤（每项同顶层动作字段）" })),
       ref: Type.Optional(Type.String()),
       target: Type.Optional(Type.String({ description: "自然语言视觉定位(需开Grounding)" })),
-      x: Type.Optional(Type.Number()),
-      y: Type.Optional(Type.Number()),
+      x: Type.Optional(Type.Number({ description: "0..999归一化X(normalized=false为截图像素)" })),
+      y: Type.Optional(Type.Number({ description: "0..999归一化Y(normalized=false为截图像素)" })),
       toRef: Type.Optional(Type.String()),
       toX: Type.Optional(Type.Number()),
       toY: Type.Optional(Type.Number()),
@@ -505,7 +526,7 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
       argument: Type.Optional(Type.Unknown()),
       ms: Type.Optional(Type.Number({ minimum: 10, maximum: 10000 })),
       systemInput: Type.Optional(Type.Boolean()),
-      normalized: Type.Optional(Type.Boolean()),
+      normalized: Type.Optional(Type.Boolean({ description: "默认true(0..999);false=截图像素" })),
       observeAfter: Type.Optional(Type.Union([Type.Literal("none"), Type.Literal("diff"), Type.Literal("tree"), Type.Literal("screenshot"), Type.Literal("both")]))
     }),
     async execute(_id, params, signal) {
@@ -601,7 +622,11 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
               : s.direction && actName === "scroll"
                 ? `向 ${String(s.direction)} 滚 ${String(s.amount ?? 3)} 格`
                 : s.client
-                  ? `客户区 (${(s.client as number[]).join(", ")})`
+                  ? (() => {
+                      const np = readNormPoint(s.client, data.clientBounds);
+                      const px = (s.client as number[]).join(",");
+                      return np ? `@(${np[0]},${np[1]}) [客户区 ${px}px]` : `客户区 (${px})`;
+                    })()
                   : "完成";
         const hint = typeof s.hint === "string" && s.hint ? ` — ${s.hint}` : "";
         return `${idx + 1}. [${actName}${lvl ? `/${lvl}` : ""}${m ? `:${m}` : ""}] ${detail}${hint}`;

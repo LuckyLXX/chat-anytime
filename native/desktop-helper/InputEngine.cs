@@ -288,6 +288,25 @@ namespace PiDesktop.Helper
             }
         }
 
+        private static IntPtr ResolvePopupOrChildRecipient(IntPtr rootHwnd, WindowGeometry geom, int screenX, int screenY)
+        {
+            // Check visible same-process owned popups (e.g. WeChat emoji panel, context menus) in top-to-bottom Z-order first
+            try
+            {
+                var popups = Win32.FindOwnedPopups(rootHwnd, geom);
+                for (int i = popups.Count - 1; i >= 0; i--)
+                {
+                    var r = popups[i].Rect;
+                    if (screenX >= r.Left && screenX < r.Right && screenY >= r.Top && screenY < r.Bottom)
+                    {
+                        return ResolveChildRecipient(popups[i].Hwnd, screenX, screenY);
+                    }
+                }
+            }
+            catch { }
+            return ResolveChildRecipient(rootHwnd, screenX, screenY);
+        }
+
         private static IntPtr ResolveChildRecipient(IntPtr rootHwnd, int screenX, int screenY)
         {
             IntPtr cur = rootHwnd;
@@ -340,8 +359,8 @@ namespace PiDesktop.Helper
 
             if (!systemInput)
             {
-                // Level 4: Window-directed PostMessage (works cleanly for Win32 / Chromium / Electron without stealing focus)
-                IntPtr recipient = ResolveChildRecipient(hwnd, screenX, screenY);
+                // Level 4: Window-directed PostMessage (routes to owned popup if coordinates land inside an open popup/menu)
+                IntPtr recipient = ResolvePopupOrChildRecipient(hwnd, geom, screenX, screenY);
                 IntPtr lParam = MakeLParamForRecipient(recipient, screenX, screenY);
                 uint mask = btn == "right" ? Win32.MK_RBUTTON : (btn == "middle" ? Win32.MK_MBUTTON : Win32.MK_LBUTTON);
                 uint msgDown = btn == "right" ? Win32.WM_RBUTTONDOWN : (btn == "middle" ? Win32.WM_MBUTTONDOWN : Win32.WM_LBUTTONDOWN);
@@ -449,7 +468,7 @@ namespace PiDesktop.Helper
             int screenY = geom.ClientTop + clientY;
             if (!systemInput)
             {
-                IntPtr recipient = ResolveChildRecipient(hwnd, screenX, screenY);
+                IntPtr recipient = ResolvePopupOrChildRecipient(hwnd, geom, screenX, screenY);
                 IntPtr lParam = MakeLParamForRecipient(recipient, screenX, screenY);
                 Win32.PostMessage(recipient, Win32.WM_MOUSEMOVE, UIntPtr.Zero, lParam);
                 return new Dictionary<string, object>
@@ -483,7 +502,7 @@ namespace PiDesktop.Helper
             if (!systemInput)
             {
                 // Level 4: Background WM_MOUSEWHEEL / WM_MOUSEHWHEEL (zero focus steal, zero cursor hijack)
-                IntPtr recipient = ResolveChildRecipient(hwnd, screenX, screenY);
+                IntPtr recipient = ResolvePopupOrChildRecipient(hwnd, geom, screenX, screenY);
                 uint wParam = unchecked((uint)((delta * 120) << 16));
                 // Per Win32 specification, WM_MOUSEWHEEL / WM_MOUSEHWHEEL lParam carries screen coordinates.
                 IntPtr lParam = new IntPtr((screenY << 16) | (screenX & 0xFFFF));
@@ -530,7 +549,7 @@ namespace PiDesktop.Helper
 
             if (!systemInput)
             {
-                IntPtr recipient = ResolveChildRecipient(hwnd, sx1, sy1);
+                IntPtr recipient = ResolvePopupOrChildRecipient(hwnd, geom, sx1, sy1);
                 uint mask = btn == "right" ? Win32.MK_RBUTTON : (btn == "middle" ? Win32.MK_MBUTTON : Win32.MK_LBUTTON);
                 uint msgDown = btn == "right" ? Win32.WM_RBUTTONDOWN : (btn == "middle" ? Win32.WM_MBUTTONDOWN : Win32.WM_LBUTTONDOWN);
                 uint msgUp = btn == "right" ? Win32.WM_RBUTTONUP : (btn == "middle" ? Win32.WM_MBUTTONUP : Win32.WM_LBUTTONUP);
@@ -777,7 +796,7 @@ namespace PiDesktop.Helper
 
         public IntPtr ResolveRecipientAt(IntPtr hwnd, WindowGeometry geom, int clientX, int clientY)
         {
-            return ResolveChildRecipient(hwnd, geom.ClientLeft + clientX, geom.ClientTop + clientY);
+            return ResolvePopupOrChildRecipient(hwnd, geom, geom.ClientLeft + clientX, geom.ClientTop + clientY);
         }
 
         public Dictionary<string, object> TypeText(

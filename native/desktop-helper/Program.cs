@@ -306,11 +306,16 @@ namespace PiDesktop.Helper
 
             WindowSnapshot snap = null;
             string uiaError = null;
+            int uiaBudgetMs = Math.Max(400, Math.Min(15000, Args.Int(args, "uiaTimeoutMs", 3500)));
+            int uiaHardMs = Math.Max(uiaBudgetMs + 2500, Math.Min(20000, uiaBudgetMs + 2500));
             if (wantTree || annotate)
             {
                 try
                 {
-                    snap = _ax.ObserveUia(win.Hwnd, geom, query, maxNodes, maxDepth, interactiveOnly, includeMenus, includeBounds, showDiff);
+                    snap = _ax.ObserveUiaWithTimeout(
+                        win.Hwnd, geom, query, maxNodes, maxDepth,
+                        interactiveOnly, includeMenus, includeBounds, showDiff,
+                        uiaBudgetMs, uiaHardMs);
                 }
                 catch (Exception ex)
                 {
@@ -321,6 +326,7 @@ namespace PiDesktop.Helper
                         Hwnd = win.Hwnd,
                         Geometry = geom,
                         Source = "none",
+                        TimedOut = ex is TimeoutException,
                         RegionW = geom.ClientWidth,
                         RegionH = geom.ClientHeight
                     };
@@ -344,6 +350,7 @@ namespace PiDesktop.Helper
             string ocrLang = "";
             string ocrError = null;
             Dictionary<string, object> shotPayload = null;
+            List<Dictionary<string, object>> popupsPayload = new List<Dictionary<string, object>>();
 
             if (wantScreenshot || needOcr)
             {
@@ -351,6 +358,11 @@ namespace PiDesktop.Helper
                 if (captured.Restored) restored = true;
                 geom = Win32.ReadGeometry(win.Hwnd);
                 snap.Geometry = geom;
+
+                if (captured.CompositedPopups != null && captured.CompositedPopups.Count > 0)
+                {
+                    foreach (var p in captured.CompositedPopups) popupsPayload.Add(p.ToDict());
+                }
 
                 try
                 {
@@ -385,6 +397,7 @@ namespace PiDesktop.Helper
                         int maxWidth = Args.NullableInt(args, "maxWidth") ?? -1;
                         string fmt = Args.Str(args, "format", "jpeg");
                         int quality = Args.Int(args, "quality", 85);
+                        snap.IsRegionCrop = regionArg != null && regionArg.Count == 4;
                         shotPayload = CaptureAndOcr.EncodeScreenshot(
                             captured.FullClientBitmap, snap, regionArg, regionNormalized, maxWidth, fmt, quality, annotate, snap.Items);
                         shotPayload["captureMode"] = captured.Mode;
@@ -397,9 +410,38 @@ namespace PiDesktop.Helper
                     if (captured.FullClientBitmap != null) captured.FullClientBitmap.Dispose();
                 }
             }
+            else
+            {
+                // Even on tree-only observe, surface active same-process popups so the model knows a popover/menu is open
+                try
+                {
+                    var popups = Win32.FindOwnedPopups(win.Hwnd, geom);
+                    foreach (var p in popups)
+                    {
+                        int x1 = Math.Max(0, Math.Min(geom.ClientWidth, p.Rect.Left - geom.ClientLeft));
+                        int y1 = Math.Max(0, Math.Min(geom.ClientHeight, p.Rect.Top - geom.ClientTop));
+                        int x2 = Math.Max(0, Math.Min(geom.ClientWidth, p.Rect.Right - geom.ClientLeft));
+                        int y2 = Math.Max(0, Math.Min(geom.ClientHeight, p.Rect.Bottom - geom.ClientTop));
+                        int nx1 = geom.ClientWidth > 0 ? Math.Max(0, Math.Min(999, (int)Math.Round(x1 * 1000.0 / geom.ClientWidth))) : 0;
+                        int ny1 = geom.ClientHeight > 0 ? Math.Max(0, Math.Min(999, (int)Math.Round(y1 * 1000.0 / geom.ClientHeight))) : 0;
+                        int nx2 = geom.ClientWidth > 0 ? Math.Max(0, Math.Min(999, (int)Math.Round(x2 * 1000.0 / geom.ClientWidth))) : 0;
+                        int ny2 = geom.ClientHeight > 0 ? Math.Max(0, Math.Min(999, (int)Math.Round(y2 * 1000.0 / geom.ClientHeight))) : 0;
+                        popupsPayload.Add(new Dictionary<string, object>
+                        {
+                            { "hwnd", p.Hwnd.ToInt64() },
+                            { "title", p.Title ?? "" },
+                            { "class", p.ClassName ?? "" },
+                            { "rect", new int[] { x1, y1, x2, y2 } },
+                            { "normBounds", new int[] { nx1, ny1, nx2, ny2 } }
+                        });
+                    }
+                }
+                catch { }
+            }
 
             _ax.StoreSnapshot(snap);
             _activity.WatchWindow(win.Hwnd, win.Title);
+            string inputHint = ComputeInputHint(win, snap);
 
             var result = new Dictionary<string, object>
             {
@@ -407,6 +449,8 @@ namespace PiDesktop.Helper
                 { "snapshotId", snap.SnapshotId },
                 { "hwnd", win.Hwnd.ToInt64() },
                 { "title", Win32.SafeWindowTitle(win.Hwnd) },
+                { "windowClass", win.ClassName ?? "" },
+                { "frameworkId", snap.FrameworkId ?? "" },
                 { "appId", win.AppId },
                 { "appName", win.AppName },
                 { "exePath", win.ExePath },
@@ -418,15 +462,61 @@ namespace PiDesktop.Helper
                 { "itemCount", snap.Items.Count },
                 { "tree", snap.TreeText },
                 { "truncated", snap.Truncated },
+                { "uiaTimedOut", snap.TimedOut },
                 { "hasUnreadable", snap.HasUnreadable },
                 { "uiaError", uiaError },
                 { "ocrLanguage", ocrLang },
                 { "ocrError", ocrError },
+                { "popups", popupsPayload },
+                { "inputHint", inputHint },
                 { "screenshot", shotPayload },
                 { "activity", _activity.TakeWindowActivity() }
             };
             AttachMatches(result, matches);
             return result;
+        }
+
+        private static string ComputeInputHint(WindowEntry win, WindowSnapshot snap)
+        {
+            if (win == null || snap == null) return null;
+            string fw = (snap.FrameworkId ?? "").Trim();
+            string cls = (win.ClassName ?? "").Trim();
+            string exe = "";
+            try { exe = string.IsNullOrEmpty(win.ExePath) ? "" : Path.GetFileName(win.ExePath).ToLowerInvariant(); }
+            catch { }
+
+            string detected = null;
+            if (exe == "wps.exe" || exe == "et.exe" || exe == "wpp.exe" || exe == "wpsoffice.exe" ||
+                string.Equals(cls, "OpusApp", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cls, "XLMAIN", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cls, "PPTFrameClass", StringComparison.OrdinalIgnoreCase))
+            {
+                detected = "WPS/Office 自绘编辑区";
+            }
+            else if (string.Equals(fw, "Qt", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("Qt", StringComparison.OrdinalIgnoreCase) ||
+                cls.IndexOf("QWindow", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                cls.StartsWith("mmui::", StringComparison.OrdinalIgnoreCase))
+            {
+                detected = "Qt 自绘框架";
+            }
+            else if (string.Equals(fw, "XAML", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(cls, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+            {
+                detected = "UWP/WinUI (XAML)";
+            }
+            else if (string.Equals(fw, "WPF", StringComparison.OrdinalIgnoreCase) ||
+                cls.StartsWith("HwndWrapper[", StringComparison.OrdinalIgnoreCase))
+            {
+                detected = "WPF";
+            }
+            else if (snap.Source == "ocr")
+            {
+                detected = "无 UIA 自绘界面（已走 OCR）";
+            }
+
+            if (detected == null) return null;
+            return "检测到 " + detected + " 窗口：若某控件探测一次 L4 后台输入/Invoke 无效，该窗口及子弹窗后续动作可直接传 systemInput=true（无需每步重复试错）。";
         }
 
         private static Dictionary<string, object> OpAct(Dictionary<string, object> args)
@@ -607,13 +697,24 @@ namespace PiDesktop.Helper
                 bool clear = Args.Bool(step, "clear", false);
                 string pressAfter = Args.Str(step, "pressAfter");
 
-                // Background fast-path: if ref is UIA Edit supporting ValuePattern, no pressAfter, and not forcing systemInput
-                if (!string.IsNullOrEmpty(refStr) && !systemInput && string.IsNullOrEmpty(pressAfter))
+                // Background fast-path: if ref is UIA Edit supporting ValuePattern and not forcing systemInput
+                // (also supports pressAfter by sending background Press immediately after ValuePattern.SetValue)
+                if (!string.IsNullOrEmpty(refStr) && !systemInput)
                 {
                     var entry = _ax.LookupRef(win.Hwnd, refStr);
                     if (entry.LiveElement != null && entry.Patterns != null && entry.Patterns.Contains("Value"))
                     {
-                        try { return _ax.ExecutePatternAction(win.Hwnd, entry, "set_value", text); }
+                        try
+                        {
+                            var patRes = _ax.ExecutePatternAction(win.Hwnd, entry, "set_value", text);
+                            if (!string.IsNullOrWhiteSpace(pressAfter))
+                            {
+                                Thread.Sleep(30);
+                                _input.Press(win.Hwnd, pressAfter.Trim(), null, false);
+                                patRes["pressedAfter"] = pressAfter.Trim();
+                            }
+                            return patRes;
+                        }
                         catch { /* fall back to click + keyboard input */ }
                     }
                 }
@@ -701,12 +802,19 @@ namespace PiDesktop.Helper
                 }
                 if (normalized)
                 {
+                    if (xVal.Value < -1.0 || xVal.Value > 1000.0 || yVal.Value < -1.0 || yVal.Value > 1000.0)
+                    {
+                        throw new HelperFailure(
+                            "INVALID_ARGUMENT",
+                            string.Format("坐标 ({0}, {1}) 超出 0..999 归一化范围：默认 normalized=true 使用 0..999 窗口千分比；如要传截图像素请显式传 normalized=false，或直接传控件 ref=\"@cN\"。",
+                                Math.Round(xVal.Value, 1), Math.Round(yVal.Value, 1)));
+                    }
                     double nx = Math.Max(0.0, Math.Min(999.0, xVal.Value));
                     double ny = Math.Max(0.0, Math.Min(999.0, yVal.Value));
-                    int ox = snap != null ? snap.OffsetX : 0;
-                    int oy = snap != null ? snap.OffsetY : 0;
-                    int rw = snap != null && snap.RegionW > 0 ? snap.RegionW : curGeom.ClientWidth;
-                    int rh = snap != null && snap.RegionH > 0 ? snap.RegionH : curGeom.ClientHeight;
+                    int ox = snap != null && snap.IsRegionCrop ? snap.OffsetX : 0;
+                    int oy = snap != null && snap.IsRegionCrop ? snap.OffsetY : 0;
+                    int rw = snap != null && snap.IsRegionCrop && snap.RegionW > 0 ? snap.RegionW : curGeom.ClientWidth;
+                    int rh = snap != null && snap.IsRegionCrop && snap.RegionH > 0 ? snap.RegionH : curGeom.ClientHeight;
                     clientX = ox + (int)Math.Round(nx * rw / 1000.0);
                     clientY = oy + (int)Math.Round(ny * rh / 1000.0);
                     return;
@@ -762,7 +870,7 @@ namespace PiDesktop.Helper
                         var ms = Apps.ResolveWindowMatches(winSel, 1);
                         var w = ms[0];
                         var geom = Win32.ReadGeometry(w.Hwnd);
-                        var snap = _ax.ObserveUia(w.Hwnd, geom, query, 20, 12, false, false, true, false);
+                        var snap = _ax.ObserveUiaWithTimeout(w.Hwnd, geom, query, 20, 12, false, false, true, false, 1800, 3500);
                         if (snap.Items.Count > 0)
                         {
                             _ax.StoreSnapshot(snap);

@@ -19,6 +19,27 @@ using Windows.Storage.Streams;
 
 namespace PiDesktop.Helper
 {
+    internal sealed class PopupOverlayInfo
+    {
+        public IntPtr Hwnd;
+        public string Title;
+        public string ClassName;
+        public int[] ClientRect; // [x1, y1, x2, y2] in main window client coordinates
+        public int[] NormBounds; // [nx1, ny1, nx2, ny2] in 0..999 main window client normalized coordinates
+
+        public Dictionary<string, object> ToDict()
+        {
+            return new Dictionary<string, object>
+            {
+                { "hwnd", Hwnd.ToInt64() },
+                { "title", Title ?? "" },
+                { "class", ClassName ?? "" },
+                { "rect", ClientRect },
+                { "normBounds", NormBounds }
+            };
+        }
+    }
+
     internal sealed class CaptureResult
     {
         public Bitmap FullClientBitmap;
@@ -26,6 +47,7 @@ namespace PiDesktop.Helper
         public bool Restored;
         public bool FgOk = true;
         public string FgTitle = "";
+        public List<PopupOverlayInfo> CompositedPopups = new List<PopupOverlayInfo>();
     }
 
     internal static class CaptureAndOcr
@@ -174,12 +196,14 @@ namespace PiDesktop.Helper
                     Bitmap wgcBmp = TryCaptureWgcClient(hwnd, geom);
                     if (wgcBmp != null && !IsBlankBitmap(wgcBmp))
                     {
+                        var popups = CompositeOwnedPopups(hwnd, geom, wgcBmp, true);
                         return new CaptureResult
                         {
                             FullClientBitmap = wgcBmp,
                             Mode = "wgc",
                             Restored = restored,
-                            FgOk = true
+                            FgOk = true,
+                            CompositedPopups = popups
                         };
                     }
                     if (wgcBmp != null) wgcBmp.Dispose();
@@ -193,12 +217,14 @@ namespace PiDesktop.Helper
                 Bitmap pwBmp = TryCapturePrintWindow(hwnd, geom.ClientWidth, geom.ClientHeight);
                 if (pwBmp != null && !IsBlankBitmap(pwBmp))
                 {
+                    var popups = CompositeOwnedPopups(hwnd, geom, pwBmp, true);
                     return new CaptureResult
                     {
                         FullClientBitmap = pwBmp,
                         Mode = "printwindow",
                         Restored = restored,
-                        FgOk = true
+                        FgOk = true,
+                        CompositedPopups = popups
                     };
                 }
                 if (pwBmp != null) pwBmp.Dispose();
@@ -218,13 +244,15 @@ namespace PiDesktop.Helper
                 g.CopyFromScreen(geom.ClientLeft, geom.ClientTop, 0, 0, new System.Drawing.Size(geom.ClientWidth, geom.ClientHeight), CopyPixelOperation.SourceCopy);
             }
             IntPtr fg = Win32.GetForegroundWindow();
+            var fgPopups = CompositeOwnedPopups(hwnd, geom, screenBmp, false);
             return new CaptureResult
             {
                 FullClientBitmap = screenBmp,
                 Mode = "foreground",
                 Restored = restored,
                 FgOk = fg == hwnd || Win32.SameApp(fg, hwnd),
-                FgTitle = Win32.SafeWindowTitle(fg)
+                FgTitle = Win32.SafeWindowTitle(fg),
+                CompositedPopups = fgPopups
             };
         }
 
@@ -245,12 +273,14 @@ namespace PiDesktop.Helper
                 Bitmap pwBmp = TryCapturePrintWindow(hwnd, geom.ClientWidth, geom.ClientHeight);
                 if (pwBmp != null && !IsBlankBitmap(pwBmp))
                 {
+                    var popups = CompositeOwnedPopups(hwnd, geom, pwBmp, true);
                     return new CaptureResult
                     {
                         FullClientBitmap = pwBmp,
                         Mode = "printwindow",
                         Restored = false,
-                        FgOk = true
+                        FgOk = true,
+                        CompositedPopups = popups
                     };
                 }
                 if (pwBmp != null) pwBmp.Dispose();
@@ -263,12 +293,14 @@ namespace PiDesktop.Helper
                     Bitmap wgcBmp = TryCaptureWgcClient(hwnd, geom);
                     if (wgcBmp != null && !IsBlankBitmap(wgcBmp))
                     {
+                        var popups = CompositeOwnedPopups(hwnd, geom, wgcBmp, true);
                         return new CaptureResult
                         {
                             FullClientBitmap = wgcBmp,
                             Mode = "wgc",
                             Restored = false,
-                            FgOk = true
+                            FgOk = true,
+                            CompositedPopups = popups
                         };
                     }
                     if (wgcBmp != null) wgcBmp.Dispose();
@@ -276,6 +308,157 @@ namespace PiDesktop.Helper
                 catch { }
             }
             return null;
+        }
+
+        /// <summary>
+        /// Finds visible same-process owned popups / menus / emoji panels floating above mainHwnd and
+        /// optionally composites their rendered surfaces onto canvas at exact relative client offsets.
+        /// </summary>
+        private static List<PopupOverlayInfo> CompositeOwnedPopups(IntPtr mainHwnd, WindowGeometry geom, Bitmap canvas, bool paintOntoCanvas)
+        {
+            var infos = new List<PopupOverlayInfo>();
+            if (canvas == null || geom == null || geom.ClientWidth <= 0 || geom.ClientHeight <= 0) return infos;
+            List<PopupWindowEntry> popups;
+            try { popups = Win32.FindOwnedPopups(mainHwnd, geom); }
+            catch { return infos; }
+            if (popups == null || popups.Count == 0) return infos;
+
+            Graphics g = null;
+            try
+            {
+                if (paintOntoCanvas)
+                {
+                    g = Graphics.FromImage(canvas);
+                    g.CompositingMode = CompositingMode.SourceOver;
+                }
+                foreach (var pop in popups)
+                {
+                    int w = pop.Rect.Width;
+                    int h = pop.Rect.Height;
+                    if (w <= 0 || h <= 0) continue;
+                    int dx = pop.Rect.Left - geom.ClientLeft;
+                    int dy = pop.Rect.Top - geom.ClientTop;
+                    bool painted = !paintOntoCanvas;
+
+                    if (paintOntoCanvas && g != null)
+                    {
+                        Bitmap popBmp = null;
+                        try
+                        {
+                            popBmp = TryCapturePrintWindowFull(pop.Hwnd, w, h);
+                            if (popBmp != null && IsBlankBitmap(popBmp))
+                            {
+                                popBmp.Dispose();
+                                popBmp = null;
+                            }
+                            if (popBmp == null && IsWgcSupported())
+                            {
+                                popBmp = TryCaptureWgcFullWindow(pop.Hwnd);
+                                if (popBmp != null && IsBlankBitmap(popBmp))
+                                {
+                                    popBmp.Dispose();
+                                    popBmp = null;
+                                }
+                            }
+                            if (popBmp != null)
+                            {
+                                g.DrawImage(popBmp, dx, dy, popBmp.Width, popBmp.Height);
+                                painted = true;
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            if (popBmp != null) popBmp.Dispose();
+                        }
+                    }
+
+                    if (painted)
+                    {
+                        int x1 = Math.Max(0, Math.Min(geom.ClientWidth, dx));
+                        int y1 = Math.Max(0, Math.Min(geom.ClientHeight, dy));
+                        int x2 = Math.Max(0, Math.Min(geom.ClientWidth, dx + w));
+                        int y2 = Math.Max(0, Math.Min(geom.ClientHeight, dy + h));
+                        int nx1 = Math.Max(0, Math.Min(999, (int)Math.Round(x1 * 1000.0 / geom.ClientWidth)));
+                        int ny1 = Math.Max(0, Math.Min(999, (int)Math.Round(y1 * 1000.0 / geom.ClientHeight)));
+                        int nx2 = Math.Max(0, Math.Min(999, (int)Math.Round(x2 * 1000.0 / geom.ClientWidth)));
+                        int ny2 = Math.Max(0, Math.Min(999, (int)Math.Round(y2 * 1000.0 / geom.ClientHeight)));
+                        infos.Add(new PopupOverlayInfo
+                        {
+                            Hwnd = pop.Hwnd,
+                            Title = pop.Title,
+                            ClassName = pop.ClassName,
+                            ClientRect = new int[] { x1, y1, x2, y2 },
+                            NormBounds = new int[] { nx1, ny1, nx2, ny2 }
+                        });
+                    }
+                }
+            }
+            finally
+            {
+                if (g != null) g.Dispose();
+            }
+            return infos;
+        }
+
+        private static Bitmap TryCaptureWgcFullWindow(IntPtr hwnd)
+        {
+            IDirect3DDevice device = CreateCaptureDevice();
+            try
+            {
+                var item = CreateItemForWindow(hwnd);
+                if (item == null || item.Size.Width <= 0 || item.Size.Height <= 0) return null;
+                using (var pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
+                    device, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, item.Size))
+                using (var session = pool.CreateCaptureSession(item))
+                {
+                    try { session.IsCursorCaptureEnabled = false; } catch { }
+                    try { session.IsBorderRequired = false; } catch { }
+                    session.StartCapture();
+                    var sw = Stopwatch.StartNew();
+                    while (sw.ElapsedMilliseconds < 600)
+                    {
+                        if (!Win32.IsWindow(hwnd) || Win32.IsIconic(hwnd)) return null;
+                        using (var frame = pool.TryGetNextFrame())
+                        {
+                            if (frame != null)
+                            {
+                                using (var soft = AwaitWinRt(SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface), 1500))
+                                {
+                                    return SoftwareBitmapToDrawingBitmap(soft);
+                                }
+                            }
+                        }
+                        Thread.Sleep(15);
+                    }
+                }
+            }
+            finally
+            {
+                var disp = device as IDisposable;
+                if (disp != null) disp.Dispose();
+            }
+            return null;
+        }
+
+        private static Bitmap TryCapturePrintWindowFull(IntPtr hwnd, int w, int h)
+        {
+            var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                IntPtr hdc = g.GetHdc();
+                try
+                {
+                    bool ok = Win32.PrintWindow(hwnd, hdc, Win32.PW_RENDERFULLCONTENT);
+                    if (!ok)
+                    {
+                        bmp.Dispose();
+                        return null;
+                    }
+                }
+                finally { g.ReleaseHdc(hdc); }
+            }
+            return bmp;
         }
 
         private static Bitmap TryCaptureWgcClient(IntPtr hwnd, WindowGeometry geom)
@@ -709,6 +892,18 @@ namespace PiDesktop.Helper
                         raw = ms.ToArray();
                     }
                     string b64 = Convert.ToBase64String(raw);
+                    bool isRegionCrop = regionArg != null && regionArg.Count == 4;
+                    int[] regionNormBounds = null;
+                    if (isRegionCrop && clientW > 0 && clientH > 0)
+                    {
+                        regionNormBounds = new int[]
+                        {
+                            Math.Max(0, Math.Min(999, (int)Math.Round(ox * 1000.0 / clientW))),
+                            Math.Max(0, Math.Min(999, (int)Math.Round(oy * 1000.0 / clientH))),
+                            Math.Max(0, Math.Min(999, (int)Math.Round((ox + regW) * 1000.0 / clientW))),
+                            Math.Max(0, Math.Min(999, (int)Math.Round((oy + regH) * 1000.0 / clientH)))
+                        };
+                    }
                     return new Dictionary<string, object>
                     {
                         { "width", finalBmp.Width },
@@ -717,6 +912,8 @@ namespace PiDesktop.Helper
                         { "clientHeight", clientH },
                         { "offset", new int[] { ox, oy } },
                         { "regionSize", new int[] { regW, regH } },
+                        { "isRegionCrop", isRegionCrop },
+                        { "regionNormBounds", regionNormBounds },
                         { "scaleX", Math.Round(scaleX, 6) },
                         { "scaleY", Math.Round(scaleY, 6) },
                         { "mimeType", mimeType },

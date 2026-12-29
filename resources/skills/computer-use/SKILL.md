@@ -33,7 +33,8 @@ description: 调用任何 computer_* 工具操作桌面窗口前必读。定义�
    - 后台窗口消息：`click` / `double_click` / `right_click` / `hover` / `drag` / `scroll` / `type`（`WM_CHAR`）/ `press`（含组合键）在不传 `systemInput` 时**一律走 L4 后台消息投递，绝不把微信等后台窗口置顶到最前面**（用户在 PiDesktop 内已有实时画中画预览可见进度）。
 2. **Level 3（低打扰）**：目标窗口被最小化时，用 `computer_window(action="show")` 在后台恢复（不抢焦点）；用完若原本是最小化的，尽量再 `minimize` 复原。
 3. **Level 2（中打扰）**：**禁止无故调 `computer_window(action="activate")`**！仅当 L4 后台操作经 `observeAfter` 确认完全无效、且目标应用只在活跃前台响应时，才可激活前台（内置 Input Gap 礼让）。
-4. **Level 1（最高打扰，最后兜底）**：仅当 L4 后台投递经观察确认无效（如部分 UWP/WPF/WinUI 或需物理剪贴板粘贴/输入法）时，才显式传 `systemInput: true`。输入默认 `method="auto"`（短单行走 `KEYEVENTF_UNICODE`；多行或 >200 字走剪贴板粘贴并自动恢复原文本）。
+4. **Level 1（最高打扰，最后兜底）**：仅当 L4 后台投递经观察确认无效（如 WPS/部分 Qt/WPF/WinUI 自绘编辑区或无响应 UIA Invoke）时，才显式传 `systemInput: true`。输入默认 `method="auto"`（短单行走 `KEYEVENTF_UNICODE`；多行或 >200 字走剪贴板粘贴并自动恢复原文本）。
+5. **按窗口记住升级结论（避免重复试错）**：同一窗口（如 WPS 文档页或自绘客户端）一旦探测一次确认不吃 L4，**该窗口及其子对话框后续交互直接传 `systemInput: true`**，不要每个按钮/输入框都重复「试 L4→失败→再试 L1」浪费轮次。
 
 ---
 
@@ -62,13 +63,19 @@ description: 调用任何 computer_* 工具操作桌面窗口前必读。定义�
 
 1. **先文字树，再按需截图**：先调 `computer_observe { window }` 读紧凑 UIA 树（`screenshot` 默认关闭，省 Token）；连续操作同一窗口优先用 `observeAfter: "diff"` 或 `showDiff: true` 只看变化控件。
 2. **合并多步填表**：把「写输入框 + 勾选 + 点提交 + 看变化」压成**一次** `computer_act { window, steps: [...], observeAfter: "diff" }`。
-3. **微信 / 企业微信 / 云之家 / 自绘类应用配方**：
+3. **坐标统一铁律（杜绝点偏）**：
+   - `computer_observe` 树中所有 `@(x,y)` 与 `computer_act` 默认 `(x, y)` 均为 **0..999 窗口归一化坐标**；
+   - 凡是树/OCR 已分配 `@cN` 的目标，**永远优先直接传 `ref: "@cN"`**（零换算误差），不要手动抄写坐标；
+   - 仅当你直接读取截图宽高像素值作为坐标时才传 `normalized: false`；超出 `0..999` 的归一化坐标会被直接拒绝。
+4. **微信 / WPS / 企业微信 / 自绘类应用配方**：
    - UIA 节点 `< 3` 时 `computer_observe` 自动走 **Windows 原生离线中英文 OCR** 分配 `@cN`；若 UIA 只给了一个壳节点（≥3 个空壳）导致看不到文字，显式传 `ocr: "always", annotate: true` 直接拿带红蓝 `@cN` 编号的标注图；
+   - **弹出浮层自动合成**：微信表情面板、右键菜单、WPS 下拉框等同进程弹出浮层会自动合成到截图并由 OCR 识别，回执会附带 `[弹出浮层] hwnd=...`，可直接点击或对浮层 `hwnd` 单独 `observe`；
+   - **发 Emoji / 特殊符号**：直接用 `type` 传 Unicode 字符（如 `"😊"`，必要时配合 `systemInput: true`）比打开表情面板选图标更快更稳；
    - 聊天发多行消息走默认 `method: "auto"`（自动粘贴），避免 `\n` 被拆成回车提前发送；
    - 发送消息/提交审批属于不可逆动作：发送前需确认内容与收件人，发送后通过 `observeAfter: "diff"` 或截图**确认消息已出现在列表里**才算完成。
-4. **密集小按钮 / 表格 / 纯图标**：先 `computer_observe { window, screenshot: true, annotate: true }` 定位大区，再用 `region: [x, y, w, h]`（0..999）局部高清放大后精准点击；若用户开启了 **Grounding VLM 视觉坐标路由**，也可直接在 `computer_act` 传 `target: "左侧工具栏的裁剪图标"`（引擎先免费查 UIA/OCR，未命中再路由视觉模型返回 0..999 坐标）。
-5. **等待弹窗/启动/导出完成**：直接调 `computer_wait { window, query: "导出成功", timeoutMs: 10000 }`，不要空轮询。
-6. **长链路批量循环（若已激活 `computer_run_code`）**：面对需要过滤几十个 UIA 节点、循环填多行表单或带分支重试的任务，直接用一段 `async` JS 调 `desktop.observe`（自带结构化 `items[]`）、`desktop.act`、`desktop.wait`、`desktop.locate` 完成，并把中间变量挂在持久对象 `state` 上、只用 `return` / `inspect()` 回传精简结果或截图（严禁在脚本里返回整棵原始大树）。
+5. **密集小按钮 / 表格 / 纯图标**：先 `computer_observe { window, screenshot: true, annotate: true }` 定位大区，再用 `region: [x, y, w, h]`（0..999）局部高清放大后精准点击（局部放大图上的 0..999 坐标对应局部区域，点整窗控件仍直接传 `ref`）；若用户开启了 **Grounding VLM 视觉坐标路由**，也可直接在 `computer_act` 传 `target: "左侧工具栏的裁剪图标"`（引擎先免费查 UIA/OCR，未命中再路由视觉模型返回 0..999 坐标）。
+6. **等待弹窗/启动/导出完成**：直接调 `computer_wait { window, query: "导出成功", timeoutMs: 10000 }`，不要空轮询。
+7. **长链路批量循环（若已激活 `computer_run_code`）**：面对需要过滤几十个 UIA 节点、循环填多行表单或带分支重试的任务，直接用一段 `async` JS 调 `desktop.observe`（自带结构化 `items[]`）、`desktop.act`、`desktop.wait`、`desktop.locate` 完成，并把中间变量挂在持久对象 `state` 上、只用 `return` / `inspect()` 回传精简结果或截图（严禁在脚本里返回整棵原始大树）。
 
 ---
 

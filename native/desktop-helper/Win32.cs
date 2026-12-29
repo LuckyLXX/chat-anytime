@@ -9,6 +9,8 @@ namespace PiDesktop.Helper
     internal static class Win32
     {
         public const uint GA_ROOT = 2;
+        public const uint GW_HWNDPREV = 3;
+        public const uint GW_OWNER = 4;
         public const uint PW_CLIENTONLY = 0x00000001;
         public const uint PW_RENDERFULLCONTENT = 0x00000002;
         public const uint SMTO_ABORTIFHUNG = 0x0002;
@@ -78,7 +80,10 @@ namespace PiDesktop.Helper
         public const uint CWP_SKIPTRANSPARENT = 0x0004;
 
         public const int GCL_STYLE = -26;
+        public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
+        public const long WS_POPUP = 0x80000000L;
+        public const long WS_EX_TRANSPARENT = 0x00000020L;
         public const long WS_EX_TOOLWINDOW = 0x00000080L;
         public const long WS_EX_NOACTIVATE = 0x08000000L;
         public const uint CS_DBLCLKS = 0x0008;
@@ -207,6 +212,7 @@ namespace PiDesktop.Helper
         [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT pt);
         [DllImport("user32.dll")] public static extern IntPtr ChildWindowFromPointEx(IntPtr parent, POINT pt, uint flags);
         [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint uCmd);
         [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO info);
         [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
@@ -215,8 +221,8 @@ namespace PiDesktop.Helper
         [DllImport("user32.dll")] public static extern IntPtr GetKeyboardLayout(uint idThread);
         [DllImport("user32.dll")] public static extern uint MapVirtualKeyEx(uint uCode, uint uMapType, IntPtr dwhkl);
         [DllImport("user32.dll")] public static extern short VkKeyScanEx(char ch, IntPtr dwhkl);
-        [DllImport("user32.dll", SetLastError = true)] public static extern bool PostMessage(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
-        [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool PostMessage(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint msg, UIntPtr wParam, IntPtr lParam, uint flags, uint timeout, out UIntPtr result);
         [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
         [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT pt);
         [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -441,6 +447,82 @@ namespace PiDesktop.Helper
             UIntPtr res;
             return SendMessageTimeout(hwnd, WM_NULL, UIntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, (uint)timeoutMs, out res) != IntPtr.Zero;
         }
+
+        /// <summary>
+        /// Enumerates visible same-process popup / owned floating windows positioned ABOVE mainHwnd in Z-order
+        /// that overlap mainHwnd's client area (e.g. WeChat emoji panel, context menus, ComboBox dropdowns, WPS popovers).
+        /// Returned in bottom-to-top Z-order so callers can composite them cleanly.
+        /// </summary>
+        public static List<PopupWindowEntry> FindOwnedPopups(IntPtr mainHwnd, WindowGeometry mainGeom)
+        {
+            var result = new List<PopupWindowEntry>();
+            if (mainHwnd == IntPtr.Zero || mainGeom == null || mainGeom.ClientWidth <= 0 || mainGeom.ClientHeight <= 0)
+                return result;
+            uint mainPid = WindowPid(mainHwnd);
+            if (mainPid == 0) return result;
+            int cl = mainGeom.ClientLeft;
+            int ct = mainGeom.ClientTop;
+            int cr = cl + mainGeom.ClientWidth;
+            int cb = ct + mainGeom.ClientHeight;
+
+            var topDown = new List<PopupWindowEntry>();
+            EnumWindows((h, _) =>
+            {
+                if (h == mainHwnd) return false; // Reached mainHwnd in top-to-bottom Z-order; stop here
+                if (!IsWindowVisible(h) || IsIconic(h) || IsCloaked(h)) return true;
+                if (WindowPid(h) != mainPid) return true;
+
+                long exStyle = GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64();
+                if ((exStyle & WS_EX_TRANSPARENT) != 0) return true;
+
+                string cls = SafeClassName(h);
+                if (cls == "SysShadow" || cls == "Windows.UI.Core.CoreWindow" || cls == "IME" || cls == "MSCTFIME UI")
+                    return true;
+
+                RECT r;
+                if (!GetWindowRect(h, out r)) return true;
+                if (r.Width < 16 || r.Height < 16) return true;
+
+                // Must intersect the main window's client area (ignore unrelated off-monitor widgets)
+                if (r.Right <= cl || r.Left >= cr || r.Bottom <= ct || r.Top >= cb) return true;
+
+                IntPtr owner = GetWindow(h, GW_OWNER);
+                bool ownedByMain = owner == mainHwnd || (owner != IntPtr.Zero && GetAncestor(owner, GA_ROOT) == mainHwnd);
+                long style = GetWindowLongPtr(h, GWL_STYLE).ToInt64();
+                bool popupStyle = (style & WS_POPUP) != 0 || (exStyle & WS_EX_TOOLWINDOW) != 0 || (exStyle & WS_EX_NOACTIVATE) != 0;
+                bool menuOrPopupCls = cls == "#32768" || cls == "ComboLBox"
+                    || cls.IndexOf("Popup", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cls.IndexOf("Menu", StringComparison.OrdinalIgnoreCase) >= 0
+                    || cls.IndexOf("DropShadow", StringComparison.OrdinalIgnoreCase) >= 0;
+                string title = SafeWindowTitle(h);
+                bool untitledPopup = string.IsNullOrWhiteSpace(title) && popupStyle;
+
+                if (!ownedByMain && !(popupStyle && (menuOrPopupCls || untitledPopup)))
+                    return true;
+
+                topDown.Add(new PopupWindowEntry
+                {
+                    Hwnd = h,
+                    Title = title,
+                    ClassName = cls,
+                    Rect = r
+                });
+                return topDown.Count < 8;
+            }, IntPtr.Zero);
+
+            // Reverse to bottom-to-top Z-order for compositing
+            for (int i = topDown.Count - 1; i >= 0; i--)
+                result.Add(topDown[i]);
+            return result;
+        }
+    }
+
+    internal sealed class PopupWindowEntry
+    {
+        public IntPtr Hwnd;
+        public string Title;
+        public string ClassName;
+        public Win32.RECT Rect;
     }
 
     internal sealed class WindowGeometry

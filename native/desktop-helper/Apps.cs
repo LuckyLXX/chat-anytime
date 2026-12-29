@@ -493,6 +493,70 @@ namespace PiDesktop.Helper
             return new Dictionary<string, object> { { "ok", true }, { "found", false } };
         }
 
+        /// <summary>
+        /// Looks up a target in Windows shell:AppsFolder (StartApps) by exact Path (AppId), exact Name,
+        /// or partial Name/Path match without an arbitrary early cutoff.
+        /// Handles UWP AUMIDs (!), GUID-prefixed Win32 IDs ({...}), and custom Win32 AUMIDs
+        /// such as WPS (Kingsoft.WPS.Writer), Chrome, Postman, etc.
+        /// </summary>
+        private static bool TryResolveStartApp(string target, bool allowPartial, out string resolvedId, out string resolvedName)
+        {
+            resolvedId = null;
+            resolvedName = null;
+            if (string.IsNullOrWhiteSpace(target)) return false;
+            string trimmed = target.Trim();
+            string needle = trimmed.ToLowerInvariant();
+            string partialId = null;
+            string partialName = null;
+            try
+            {
+                var shellType = Type.GetTypeFromProgID("Shell.Application");
+                if (shellType == null) return false;
+                dynamic shell = Activator.CreateInstance(shellType);
+                try
+                {
+                    dynamic folder = shell.NameSpace("shell:AppsFolder");
+                    if (folder == null) return false;
+                    dynamic items = folder.Items();
+                    foreach (dynamic item in items)
+                    {
+                        string name = "";
+                        string path = "";
+                        try { name = Convert.ToString(item.Name) ?? ""; } catch { }
+                        try { path = Convert.ToString(item.Path) ?? ""; } catch { }
+                        if (string.IsNullOrWhiteSpace(path)) continue;
+
+                        if (string.Equals(path, trimmed, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(name, trimmed, StringComparison.OrdinalIgnoreCase))
+                        {
+                            resolvedId = path;
+                            resolvedName = name;
+                            return true;
+                        }
+                        if (allowPartial && partialId == null &&
+                            (name.ToLowerInvariant().Contains(needle) || path.ToLowerInvariant().Contains(needle)))
+                        {
+                            partialId = path;
+                            partialName = name;
+                        }
+                    }
+                }
+                finally
+                {
+                    try { Marshal.FinalReleaseComObject(shell); } catch { }
+                }
+            }
+            catch { }
+
+            if (partialId != null)
+            {
+                resolvedId = partialId;
+                resolvedName = partialName;
+                return true;
+            }
+            return false;
+        }
+
         public static Dictionary<string, object> LaunchApp(string appIdOrName, string arguments, int waitMs, ActivityMonitor activity)
         {
             if (string.IsNullOrWhiteSpace(appIdOrName))
@@ -504,19 +568,37 @@ namespace PiDesktop.Helper
             string target = appIdOrName.Trim();
             var beforeHwnds = new HashSet<long>(EnumerateWindows(true).Select(w => w.Hwnd.ToInt64()));
 
-            // Resolve friendly name via StartApps if not an existing path and doesn't look like an AUMID
+            // 1) Existing file path or executable on PATH / System32
             string launchTarget = target;
             bool isExeFile = File.Exists(target);
-            if (!isExeFile && !target.Contains("!") && !target.Contains("\\") && !target.Contains("/"))
+            bool isStartAppId = false;
+            if (!isExeFile)
             {
-                var found = FindInstalledApps(target, 10);
-                var apps = found["apps"] as List<Dictionary<string, object>>;
-                if (apps != null && apps.Count > 0)
+                string onPath = FindExecutableOnPath(target);
+                if (!string.IsNullOrEmpty(onPath))
                 {
-                    var exact = apps.FirstOrDefault(a => string.Equals(Convert.ToString(a["appName"]), target, StringComparison.OrdinalIgnoreCase));
-                    var picked = exact ?? apps[0];
-                    launchTarget = Convert.ToString(picked["appId"]);
-                    isExeFile = File.Exists(launchTarget);
+                    launchTarget = onPath;
+                    isExeFile = true;
+                }
+            }
+
+            // 2) Resolve via shell:AppsFolder (handles UWP AUMIDs, GUID IDs, AND Win32 custom AUMIDs like WPS/Chrome)
+            if (!isExeFile)
+            {
+                bool allowPartial = !target.Contains("\\") && !target.Contains("/") && !target.Contains("!");
+                string startId;
+                string startName;
+                if (TryResolveStartApp(target, allowPartial, out startId, out startName))
+                {
+                    launchTarget = startId;
+                    if (File.Exists(startId))
+                    {
+                        isExeFile = true;
+                    }
+                    else
+                    {
+                        isStartAppId = true;
+                    }
                 }
             }
 
@@ -532,12 +614,14 @@ namespace PiDesktop.Helper
                     };
                     Process.Start(psi);
                 }
-                else if (launchTarget.Contains("!") || launchTarget.Contains("{"))
+                else if (isStartAppId || launchTarget.Contains("!") || launchTarget.Contains("{"))
                 {
+                    string appsFolderArg = "shell:AppsFolder\\" + launchTarget;
+                    if (appsFolderArg.IndexOf(' ') >= 0) appsFolderArg = "\"" + appsFolderArg + "\"";
                     var psi = new ProcessStartInfo
                     {
                         FileName = "explorer.exe",
-                        Arguments = "shell:AppsFolder\\" + launchTarget,
+                        Arguments = appsFolderArg,
                         UseShellExecute = true
                     };
                     Process.Start(psi);
