@@ -919,6 +919,16 @@ export type MessageBlock =
   | { type: "tool-call"; id: string; name: string; arguments: unknown }
   | { type: "image"; mimeType: string; data: string };
 
+export interface ChatMessageDirectAgent {
+  id: string;
+  name: string;
+  avatar?: string;
+  taskId?: string;
+  runId?: string;
+  sessionId?: string;
+  workspace?: string;
+}
+
 export interface ChatMessage {
   id: string;
   /**
@@ -934,6 +944,8 @@ export interface ChatMessage {
   extension?: { customType: string; details?: unknown };
   /** Desktop-generated control messages are visible but not editable or regenerable. */
   control?: "compact";
+  /** Personal 主线 `@助手` 直呼时，该条回复归属的专职 Bot 署名元信息。 */
+  directAgent?: ChatMessageDirectAgent;
   /**
    * 本消息携带的斜杠调用（Skill / 自定义命令），按选择顺序排列——一条消息可挂
    * 多个、可混搭（composer 多次「空格 + /」挑选）。气泡按此渲染徽标、编辑重发
@@ -3055,6 +3067,8 @@ export interface AutomationReplyTarget {
   source?: "personal";
   /** 宿主自动分配的同轮派发批次 id（总控单回合连发多个任务时用于聚合汇总）。 */
   batchId?: string;
+  /** Personal 主线 `@助手` 确定性直呼的专职助手署名（回报直接以该专职助手气泡呈现）。 */
+  directAgent?: { id: string; name: string };
 }
 
 /**

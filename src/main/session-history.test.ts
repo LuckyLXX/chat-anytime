@@ -195,6 +195,32 @@ describe("persisted desktop control messages", () => {
     ]);
   });
 
+  it("P1.4: restores direct-mention-user and direct-mention-reply entries with directAgent attribution", () => {
+    const messages = restoreControlMessages([
+      { id: "dm-u", type: "custom", customType: PI_DESKTOP_CONTROL_ENTRY_TYPE, data: { kind: "direct-mention-user", text: "@离歌 补一段摘要", timestamp: 1000 } },
+      {
+        id: "dm-a",
+        type: "custom",
+        customType: PI_DESKTOP_CONTROL_ENTRY_TYPE,
+        data: {
+          kind: "direct-mention-reply",
+          text: "已完成补充。",
+          timestamp: 1001,
+          directAgent: { id: "lige", name: "离歌", taskId: "t1", runId: "r1", workspace: "D:/Work/daily" }
+        }
+      }
+    ]);
+    expect(messages).toMatchObject([
+      { role: "user", timestamp: 1000, blocks: [{ type: "text", text: "@离歌 补一段摘要" }] },
+      {
+        role: "assistant",
+        timestamp: 1001,
+        blocks: [{ type: "text", text: "已完成补充。" }],
+        directAgent: { id: "lige", name: "离歌", taskId: "t1", runId: "r1", workspace: "D:/Work/daily" }
+      }
+    ]);
+  });
+
   it("persists and restores live-detected execution artifacts outside model context", () => {
     const manager = SessionManager.inMemory("C:/work/demo");
     manager.appendCustomEntry(PI_DESKTOP_ARTIFACTS_ENTRY_TYPE, {

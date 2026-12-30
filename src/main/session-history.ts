@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ChatMessage, DelegationProgress, ToolExecution } from "../shared/protocol.js";
+import type { ChatMessage, ChatMessageDirectAgent, DelegationProgress, ToolExecution } from "../shared/protocol.js";
 import { isDelegationProgress } from "../shared/protocol.js";
 import { normalizeMessages } from "./message-normalize.js";
 import { isAbortedOutcome } from "./run-outcome.js";
@@ -23,6 +23,21 @@ type CompactControlEntryData = {
   kind: "compact-command" | "compact-result";
   text: string;
 };
+
+type DirectMentionControlEntryData =
+  | {
+      kind: "direct-mention-user";
+      text: string;
+      timestamp?: number;
+    }
+  | {
+      kind: "direct-mention-reply";
+      text: string;
+      timestamp?: number;
+      directAgent: ChatMessageDirectAgent;
+    };
+
+type DesktopControlEntryData = CompactControlEntryData | DirectMentionControlEntryData;
 
 export interface PersistedToolCallBlock {
   type: "toolCall";
@@ -51,16 +66,44 @@ export interface PersistedToolResultMessage {
 
 export type PersistedSessionMessage = PersistedAssistantMessage | PersistedToolResultMessage | { role: "user" | "bashExecution" | "custom" | "compactionSummary" | "branchSummary" };
 
-function isCompactControlEntryData(value: unknown): value is CompactControlEntryData {
+function isDesktopControlEntryData(value: unknown): value is DesktopControlEntryData {
   if (!value || typeof value !== "object") return false;
-  const data = value as Partial<CompactControlEntryData>;
-  return (data.kind === "compact-command" || data.kind === "compact-result") && typeof data.text === "string";
+  const data = value as Record<string, unknown>;
+  if (typeof data.text !== "string") return false;
+  if (data.kind === "compact-command" || data.kind === "compact-result" || data.kind === "direct-mention-user") {
+    return true;
+  }
+  if (data.kind === "direct-mention-reply") {
+    const da = data.directAgent as Record<string, unknown> | undefined;
+    return Boolean(da && typeof da === "object" && typeof da.id === "string" && da.id.trim() && typeof da.name === "string" && da.name.trim());
+  }
+  return false;
 }
 
-function controlMessageFromEntry(entry: PersistedSessionEntry, data: CompactControlEntryData): ChatMessage {
-  const timestamp = entry.timestamp ? Date.parse(entry.timestamp) : NaN;
-  const messageTimestamp = Number.isFinite(timestamp) ? timestamp : Date.now();
+function controlMessageFromEntry(entry: PersistedSessionEntry, data: DesktopControlEntryData): ChatMessage {
+  const customTs = "timestamp" in data && typeof data.timestamp === "number" && Number.isFinite(data.timestamp) ? data.timestamp : NaN;
+  const entryTs = entry.timestamp ? Date.parse(entry.timestamp) : NaN;
+  const messageTimestamp = Number.isFinite(customTs) ? customTs : Number.isFinite(entryTs) ? entryTs : Date.now();
   const id = `pidesktop-control-${entry.id}`;
+  if (data.kind === "direct-mention-user") {
+    return {
+      id,
+      uuid: id,
+      role: "user",
+      timestamp: messageTimestamp,
+      blocks: [{ type: "text", text: data.text }]
+    };
+  }
+  if (data.kind === "direct-mention-reply") {
+    return {
+      id,
+      uuid: id,
+      role: "assistant",
+      timestamp: messageTimestamp,
+      blocks: [{ type: "text", text: data.text }],
+      directAgent: data.directAgent
+    };
+  }
   return {
     id,
     uuid: id,
@@ -74,7 +117,7 @@ function controlMessageFromEntry(entry: PersistedSessionEntry, data: CompactCont
 export function restoreControlMessages(entries: readonly PersistedSessionEntry[]): ChatMessage[] {
   return entries.flatMap((entry) => {
     const isDesktopControl = entry.type === "custom" && entry.customType === PI_DESKTOP_CONTROL_ENTRY_TYPE;
-    if (!isDesktopControl || !isCompactControlEntryData(entry.data)) return [];
+    if (!isDesktopControl || !isDesktopControlEntryData(entry.data)) return [];
     return [controlMessageFromEntry(entry, entry.data)];
   });
 }

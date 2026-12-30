@@ -168,6 +168,12 @@ import {
   resolvePersonalDisplayName,
   type ParsedPersonalTaskCallback
 } from "../../shared/personal";
+import {
+  buildPersonalMentionMenuGroups,
+  detectLeadingDirectMentionAgent,
+  type PersonalMentionCandidates,
+  type PersonalMentionMenuItem
+} from "../../shared/personal-mention";
 import { isAutomationSessionSummary, isBackgroundAutomationRun } from "../../shared/session-origin";
 import { AgentAvatar } from "./components/AgentAvatar";
 import { selectableCatalogModels } from "./lib/model-list";
@@ -1651,7 +1657,7 @@ function ForkMenuButton({
   );
 }
 
-export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onOpenPastedText, onPreviewImage, onHtmlAction, onCopy, onEdit, onRegenerate, onFork, canSplitFork = false, turnIndex, forkChildren = EMPTY_FORK_CHILDREN, onOpenForkChild, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onOpenPastedText?(item: NormalizedPastedTextAttachment): void; onPreviewImage?(image: LightboxImage): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onFork?(message: ChatMessage, turnIndex: number, delivery: "split" | "switch"): void; canSplitFork?: boolean; turnIndex?: number; forkChildren?: readonly SessionSummary[]; onOpenForkChild?(child: SessionSummary, delivery: "split" | "switch"): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
+export const MessageView = memo(function MessageView({ message, executions, workspace, assistantName, assistantAvatar, onOpenArtifact, onOpenFile, onOpenDiff, onOpenFileDiff, onOpenRunReport, onOpenDeliverableUrl, onOpenPastedText, onPreviewImage, onHtmlAction, onCopy, onEdit, onRegenerate, onFork, canSplitFork = false, turnIndex, forkChildren = EMPTY_FORK_CHILDREN, onOpenForkChild, onShare, onRollback, rollbackStates, showThinking = true, hiddenThinkingLabel, busy = false, turnActive = false, timing, turnKey, revealed = false, onOpenTranscript, onOpenAutomationWorkbench, onOpenDirectSideChat, onOpenDirectRun, rootRef }: { message: ChatMessage; executions: ToolExecution[]; workspace?: string; assistantName?: string; assistantAvatar?: string; onOpenArtifact(artifact: Artifact): void; onOpenFile(relativePath: string, workspace?: string): void; onOpenDiff(execution: ToolExecution): void; onOpenFileDiff?(workspace: string, relativePath: string): void; onOpenRunReport?(run: AutomationRunRecord): void; onOpenDeliverableUrl?(url: string): void; onOpenPastedText?(item: NormalizedPastedTextAttachment): void; onPreviewImage?(image: LightboxImage): void; onHtmlAction(text: string): void; onCopy(message: ChatMessage): void; onEdit(message: ChatMessage): void; onRegenerate(message: ChatMessage): void; onFork?(message: ChatMessage, turnIndex: number, delivery: "split" | "switch"): void; canSplitFork?: boolean; turnIndex?: number; forkChildren?: readonly SessionSummary[]; onOpenForkChild?(child: SessionSummary, delivery: "split" | "switch"): void; onShare(message: ChatMessage, target: HTMLElement): Promise<void>; onRollback?(file: ReplyChangedFile): void; rollbackStates?: ReadonlyMap<string, "restored" | "deleted">; showThinking?: boolean; hiddenThinkingLabel?: string; busy?: boolean; turnActive?: boolean; timing?: TurnTiming; turnKey?: string; revealed?: boolean; onOpenTranscript?(delegation: DelegationProgress): void; onOpenAutomationWorkbench?(options?: { tab?: "overview" | "tasks" | "runs"; taskId?: string; highlight?: { runId: string; at: number } }): void; onOpenDirectSideChat?(agentId: string): void; onOpenDirectRun?(runId?: string, taskId?: string): void; /** 窗口化需要观察消息根元素（见 lib/timeline-window.ts）。 */ rootRef?: (element: HTMLElement | null) => void }): ReactNode {
   const text = messageText(message);
   const shareTargetRef = useRef<HTMLDivElement | null>(null);
   const [sharing, setSharing] = useState(false);
@@ -1988,10 +1994,47 @@ export const MessageView = memo(function MessageView({ message, executions, work
     );
   }
 
+  const effectiveAssistantName = message.directAgent?.name ?? assistantName;
+  const effectiveAssistantAvatar = message.directAgent?.avatar ?? assistantAvatar;
+  const directWorkspaceName = message.directAgent?.workspace
+    ? message.directAgent.workspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? message.directAgent.workspace
+    : undefined;
+
   return (
-    <article ref={rootRef} className="message message-assistant" data-role="assistant" data-turn-key={turnKey} data-revealed={revealed || undefined}>
-      <AgentAvatar name={assistantName} avatar={assistantAvatar} className="message-avatar pi-avatar" part="avatar" />
+    <article ref={rootRef} className={`message message-assistant${message.directAgent ? " is-direct-agent" : ""}`} data-role="assistant" data-turn-key={turnKey} data-revealed={revealed || undefined}>
+      <AgentAvatar name={effectiveAssistantName} avatar={effectiveAssistantAvatar} className="message-avatar pi-avatar" part="avatar" />
       <div className="message-body message-bubble" data-part="bubble">
+        {message.directAgent && (
+          <div className="direct-agent-header">
+            <span className="direct-agent-identity">
+              <strong className="direct-agent-name">{message.directAgent.name}</strong>
+              <span className="direct-agent-badge">专职助手</span>
+              {directWorkspaceName && <span className="direct-agent-ws" title={message.directAgent.workspace}>{directWorkspaceName}</span>}
+            </span>
+            <span className="direct-agent-actions">
+              {(message.directAgent.runId || message.directAgent.taskId) && onOpenDirectRun && (
+                <button
+                  type="button"
+                  className="direct-agent-action-btn"
+                  title="查看该专职助手本次执行的完整对话"
+                  onClick={() => onOpenDirectRun(message.directAgent!.runId, message.directAgent!.taskId)}
+                >
+                  进入完整对话
+                </button>
+              )}
+              {onOpenDirectSideChat && (
+                <button
+                  type="button"
+                  className="direct-agent-action-btn"
+                  title={`与「${message.directAgent.name}」开一条独立的专属深聊支线`}
+                  onClick={() => onOpenDirectSideChat(message.directAgent!.id)}
+                >
+                  拉进专属支线
+                </button>
+              )}
+            </span>
+          </div>
+        )}
         <div className="assistant-share-content" ref={shareTargetRef}>
           <ActionTimeline message={message} executions={executions} turnActive={turnActive} showThinking={showThinking} thinkingLabel={hiddenThinkingLabel} onOpenArtifact={onOpenArtifact} onHtmlAction={onHtmlAction} timing={timing} onOpenTranscript={onOpenTranscript} workspace={workspace} />
           {message.error && <p className="inline-error"><AlertCircle size={15} /><span>{message.error}</span></p>}
@@ -2127,6 +2170,11 @@ export interface ConversationPaneProps {
   onOpenForkChild?(child: SessionSummary, delivery: "split" | "switch"): void;
   /** 总控模式空态主页（今日驾驶舱）；缺省不改变既有空态行为。 */
   renderPersonalHome?(): ReactNode;
+  /** Personal 主线 `@助手` / `@项目` / `@规则:` 确定性直呼候选与专属支线回调。 */
+  personalMentionContext?: PersonalMentionCandidates & {
+    onOpenDirectSideChat?: (agentId: string) => void;
+    onOpenDirectRun?: (runId?: string, taskId?: string) => void;
+  };
   /** 工程模式空态顶部的极轻 32px 今日提示条；仅在无消息且非生成中显示。 */
   emptyTopBanner?: ReactNode;
   /**
@@ -2183,6 +2231,7 @@ export const ConversationPane = memo(function ConversationPane({
   onOpenForkParent,
   onOpenForkChild,
   renderPersonalHome,
+  personalMentionContext,
   emptyTopBanner,
   renderLanding
 }: ConversationPaneProps): ReactNode {
@@ -2569,24 +2618,43 @@ export const ConversationPane = memo(function ConversationPane({
     slashMenuRef.current?.querySelector<HTMLElement>(".slash-menu-item.active")?.scrollIntoView({ block: "nearest" });
   }, [slashOpen, activeSlashIndex]);
 
-  // —— @ 提及工作区文件 ——
+  // —— @ 提及（Personal 主线：@专职助手 / @项目路由 / @定时规则；普通工作区：@工作区文件）——
   const mentionToken = mention?.tokenKey ?? "";
-  const mentionOpen = Boolean(mention && data.workspace && mentionToken !== mentionDismissedToken && mentionResults.length > 0);
-  const activeMentionIndex = Math.min(mentionIndex, mentionResults.length - 1);
+  const personalMentionGroups = useMemo(
+    () => (personalMentionContext && mention && mentionToken !== mentionDismissedToken
+      ? buildPersonalMentionMenuGroups(mention.query, personalMentionContext)
+      : []),
+    [personalMentionContext, mention, mentionToken, mentionDismissedToken]
+  );
+  const personalMentionFlat = useMemo(
+    () => personalMentionGroups.flatMap((group) => group.items),
+    [personalMentionGroups]
+  );
+  const personalMentionOpen = Boolean(personalMentionContext && mention && mentionToken !== mentionDismissedToken && personalMentionFlat.length > 0);
+  const mentionOpen = personalMentionContext
+    ? false
+    : Boolean(mention && data.workspace && mentionToken !== mentionDismissedToken && mentionResults.length > 0);
+  const activeMentionTotal = personalMentionContext ? personalMentionFlat.length : mentionResults.length;
+  const activeMentionIndex = Math.min(mentionIndex, Math.max(0, activeMentionTotal - 1));
+  const leadingDirectMention = useMemo(() => {
+    if (!personalMentionContext) return undefined;
+    const rawDraft = composerSegments.map((seg) => (seg.type === "text" ? seg.text : "")).join("");
+    return detectLeadingDirectMentionAgent(rawDraft, personalMentionContext);
+  }, [personalMentionContext, composerSegments]);
 
   useEffect(() => {
-    if (mentionIndex > mentionResults.length - 1) setMentionIndex(Math.max(0, mentionResults.length - 1));
-  }, [mentionResults.length, mentionIndex]);
+    if (mentionIndex > activeMentionTotal - 1) setMentionIndex(Math.max(0, activeMentionTotal - 1));
+  }, [activeMentionTotal, mentionIndex]);
 
   // @ 提及菜单可滚动时的同一跟随逻辑（复用 slash-menu 骨架）。
   useEffect(() => {
-    if (!mentionOpen) return;
+    if (!mentionOpen && !personalMentionOpen) return;
     mentionMenuRef.current?.querySelector<HTMLElement>(".slash-menu-item.active")?.scrollIntoView({ block: "nearest" });
-  }, [mentionOpen, activeMentionIndex]);
+  }, [mentionOpen, personalMentionOpen, activeMentionIndex]);
 
   useEffect(() => {
     const workspace = data.workspace;
-    if (!mention || !workspace || mentionToken === mentionDismissedToken) return;
+    if (personalMentionContext || !mention || !workspace || mentionToken === mentionDismissedToken) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       void window.piDesktop.searchWorkspaceFiles(workspace, mention.query)
@@ -2594,7 +2662,7 @@ export const ConversationPane = memo(function ConversationPane({
         .catch(() => { if (!cancelled) setMentionResults([]); });
     }, 120);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [mention, mentionToken, mentionDismissedToken, data.workspace]);
+  }, [personalMentionContext, mention, mentionToken, mentionDismissedToken, data.workspace]);
 
   useEffect(() => {
     setMentionIndex(0);
@@ -3729,6 +3797,17 @@ export const ConversationPane = memo(function ConversationPane({
     editorRef.current?.replaceActiveTokenWithText("mention", `@${query}`);
   }
 
+  function applyPersonalMention(item: PersonalMentionMenuItem): void {
+    setMentionDismissedToken(undefined);
+    editorRef.current?.replaceActiveTokenWithText("mention", item.insertText);
+  }
+
+  function clearLeadingDirectMention(): void {
+    if (!leadingDirectMention) return;
+    const rest = leadingDirectMention.rest;
+    editorRef.current?.setSegments(rest ? [{ type: "text", text: rest }] : [], true);
+  }
+
   function applyMention(entry: WorkspaceFileSearchEntry): void {
     // 默认选择（点击行 / Enter / Tab）无论文件还是文件夹都直接就地转为行内芯片；
     // 若要继续进入目录挑子文件，可点右侧「进入」或按 → 键。
@@ -3739,6 +3818,29 @@ export const ConversationPane = memo(function ConversationPane({
   function handleComposerKey(event: React.KeyboardEvent<HTMLDivElement>): void {
     // IME 组合期（拼音候选、回车上屏）不劫持按键，避免选词被菜单吞掉。
     if (event.nativeEvent?.isComposing) return;
+    if (personalMentionOpen) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setMentionIndex((current) => (current + 1) % personalMentionFlat.length);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setMentionIndex((current) => (current - 1 + personalMentionFlat.length) % personalMentionFlat.length);
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        event.preventDefault();
+        const selected = personalMentionFlat[activeMentionIndex];
+        if (selected) applyPersonalMention(selected);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setMentionDismissedToken(mentionToken);
+        return;
+      }
+    }
     if (mentionOpen) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -4262,6 +4364,8 @@ export const ConversationPane = memo(function ConversationPane({
                   revealed={entryKey === revealedKey}
                   onOpenTranscript={onOpenTranscript}
                   onOpenAutomationWorkbench={onOpenAutomationWorkbench}
+                  onOpenDirectSideChat={personalMentionContext?.onOpenDirectSideChat}
+                  onOpenDirectRun={personalMentionContext?.onOpenDirectRun}
                 />
               </Fragment>;
             });
@@ -4406,6 +4510,46 @@ export const ConversationPane = memo(function ConversationPane({
           </div>
         )}
 
+        {personalMentionOpen && (() => {
+          let runningIndex = 0;
+          return (
+            <div className="slash-menu mention-menu personal-mention-menu" role="listbox" aria-label="直呼专职助手、项目路由或定时规则" data-composer-zone="popup" data-surface="popover" ref={mentionMenuRef}>
+              {personalMentionGroups.map((group) => (
+                <div className="composer-menu-group slash-menu-group" role="group" aria-label={group.title} key={group.key}>
+                  <small>{group.title}</small>
+                  {group.items.map((item) => {
+                    const flatIndex = runningIndex++;
+                    return (
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={flatIndex === activeMentionIndex}
+                        key={item.key}
+                        className={`slash-menu-item${flatIndex === activeMentionIndex ? " active" : ""}`}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setMentionIndex(flatIndex)}
+                        onClick={() => applyPersonalMention(item)}
+                      >
+                        <span className="slash-menu-icon">
+                          {item.kind === "agent"
+                            ? <AgentAvatar name={item.agent.name} avatar={item.agent.avatar} className="personal-mention-avatar" />
+                            : item.kind === "route"
+                              ? <Folder size={14} className="mention-folder-icon" />
+                              : <Clock size={14} />}
+                        </span>
+                        <span className="slash-menu-copy">
+                          <strong>@{item.label}</strong>
+                          <small>{item.description}</small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          );
+        })()}
+
         {mentionOpen && (
           <div className="slash-menu mention-menu" role="listbox" aria-label="引用工作区文件" data-composer-zone="popup" data-surface="popover" ref={mentionMenuRef}>
             {mentionResults.map((entry, index) => (
@@ -4447,8 +4591,30 @@ export const ConversationPane = memo(function ConversationPane({
         )}
 
         <div className="composer-input-row" data-composer-zone="input">
-          {(galleryContext || panelCapsules.length > 0) && (
+          {(galleryContext || panelCapsules.length > 0 || leadingDirectMention) && (
             <div className="composer-chips-tray">
+              {leadingDirectMention && (
+                <span className="composer-skill-chip composer-direct-mention-chip" title={`直连专职助手「${leadingDirectMention.agent.name}」隔离执行，不经过大管家路由猜测`}>
+                  <AgentAvatar name={leadingDirectMention.agent.name} avatar={leadingDirectMention.agent.avatar} className="personal-mention-chip-avatar" />
+                  <strong>直呼 @{leadingDirectMention.agent.name}</strong>
+                  {personalMentionContext?.onOpenDirectSideChat && (
+                    <button
+                      type="button"
+                      className="composer-direct-side-btn"
+                      title={`与「${leadingDirectMention.agent.name}」开启独立深聊支线`}
+                      onClick={() => personalMentionContext.onOpenDirectSideChat?.(leadingDirectMention.agent.id)}
+                    >
+                      拉进专属支线
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    title="切回大管家智能分发"
+                    aria-label="切回大管家分发"
+                    onClick={clearLeadingDirectMention}
+                  ><X size={12} /></button>
+                </span>
+              )}
               {galleryContext && (
                 <span
                   className="composer-skill-chip is-gallery"

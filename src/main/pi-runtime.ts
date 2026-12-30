@@ -217,7 +217,8 @@ import { automationPathFor, deleteAutomation, normalizeAutomation, readAllAutoma
 import { appendAutomationRun, isInterruptedDispatchAlreadyRecorded, readAutomationRuns, updateAutomationRun, updateAutomationRunsBatch } from "./automation-runs.js";
 import { diffWorkspaceDeliverables, mergeRunDeliverables, snapshotWorkspaceGitState } from "./automation-deliverables.js";
 import { createAutomationScheduler, type AutomationScheduler, type AutomationTrigger } from "./automation-scheduler.js";
-import { buildAutomationTools, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
+import { buildAutomationTools, enforcePersonalBackgroundGuard, type AutomationCreateInput, type AutomationSessionInfo, type AutomationToolContext, type AutomationUpdateInput } from "./automation-tools.js";
+import { parsePersonalDirectMention, resolveDirectMentionWorkspace } from "../shared/personal-mention.js";
 import { calendarTodosPathFor, createCalendarTodoStore, type CalendarTodoStore } from "./calendar-todo-store.js";
 import { buildCalendarTodoTools } from "./calendar-todo-tools.js";
 import { buildAutomationReminderText } from "./automation-delivery.js";
@@ -4785,6 +4786,229 @@ async function pumpPersonalCallbackOutbox(): Promise<void> {
   }
 }
 
+/** 往 Personal 主线追加 `@助手` 直呼气泡并向模型注入 2 行隐藏事实摘要（零额外 LLM 回合，下轮大管家仍可无缝衔接）。 */
+async function appendPersonalDirectMentionEntry(
+  record: SessionRuntimeRecord,
+  entry:
+    | { kind: "direct-mention-user"; text: string; timestamp?: number }
+    | { kind: "direct-mention-reply"; text: string; timestamp?: number; directAgent: import("../shared/protocol.js").ChatMessageDirectAgent },
+  contextNote?: string
+): Promise<void> {
+  record.session.sessionManager.appendCustomEntry(PI_DESKTOP_CONTROL_ENTRY_TYPE, entry);
+  if (contextNote && contextNote.trim()) {
+    try {
+      await record.session.sendCustomMessage(
+        {
+          customType: "pidesktop-direct-mention-context",
+          content: contextNote.trim(),
+          display: false,
+          details: entry.kind === "direct-mention-reply" ? { directAgentId: entry.directAgent.id } : undefined
+        },
+        { triggerTurn: false }
+      );
+    } catch {
+      /* 上下文补充失败不阻断直呼主流程 */
+    }
+  }
+  if (record === activeRuntime) emitState();
+  emitPaneStateFor(record);
+}
+
+/**
+ * 确定性 `@助手` / `@项目` / `@规则:` 拦截器（桌面 `session.prompt` 与飞书 `im.prompt` 共用）：
+ * - 命中合法专职助手且目标工作区唯一明确时，跳过大管家路由猜测，经 `enforcePersonalBackgroundGuard` 直接隔离派发；
+ * - 命中 `@规则:<定时名>` 时立即触发对应定时规则并回报主线；
+ * - 工作区多候选歧义或未命中合法前缀时返回 false，原样交回大管家自然对话处理（绝不盲猜乱改）。
+ */
+async function tryHandlePersonalDirectMention(
+  record: SessionRuntimeRecord,
+  rawText: string,
+  source: "desktop" | "im",
+  attachments?: PromptAttachment[]
+): Promise<boolean> {
+  if (!record.personalMode || !settings?.personal?.enabled) return false;
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith("@")) return false;
+  const allAgents = settings.agents ?? [];
+  const allRules = readAllAutomations(getAgentDir()).filter((task) => task.kind !== "dispatch");
+  const parsed = parsePersonalDirectMention(trimmed, {
+    agents: allAgents.map((agent) => ({
+      id: agent.id,
+      name: agent.name,
+      description: agent.description,
+      avatar: agent.avatar,
+      archived: agent.archived,
+      boundWorkspace: settings?.agentWorkspaces?.[agent.id]
+    })),
+    routes: (settings.personal.routes ?? []).map((route) => ({
+      id: route.id,
+      name: route.name,
+      aliases: route.aliases,
+      workspace: route.workspace,
+      agentId: route.agentId
+    })),
+    rules: allRules.map((rule) => ({
+      id: rule.id,
+      name: rule.name,
+      agentId: rule.agentId,
+      workspace: rule.workspace,
+      enabled: rule.enabled
+    })),
+    allowedAgentIds: settings.personal.allowedAgentIds,
+    personalAgentId: record.agent.id
+  });
+  if (!parsed) return false;
+
+  const baseTs = Date.now();
+  if (parsed.kind === "rule") {
+    const ruleTask = allRules.find((task) => task.id === parsed.rule.id);
+    if (!ruleTask) return false;
+    const ruleAgent = allAgents.find((a) => a.id === ruleTask.agentId);
+    const displayAgent = {
+      id: ruleAgent?.id ?? ruleTask.agentId,
+      name: ruleAgent?.name ?? ruleTask.agentId,
+      ...(ruleAgent?.avatar ? { avatar: ruleAgent.avatar } : {}),
+      taskId: ruleTask.id,
+      ...(ruleTask.workspace ? { workspace: ruleTask.workspace } : {})
+    };
+    let replyText = `已立即触发定时规则「${ruleTask.name}」（由 **${displayAgent.name}** 执行），完成后将回报结果。`;
+    if (automationScheduler) {
+      const queued = automationScheduler.enqueue(ruleTask, "manual");
+      if (!queued.accepted) {
+        replyText = queued.reason ?? `定时规则「${ruleTask.name}」已在队列中，无需重复触发。`;
+      }
+    } else {
+      void runAutomationTask(ruleTask, "manual").catch((error: unknown) => {
+        post({ type: "automation-run", id: ruleTask.id, status: "error", taskName: ruleTask.name, message: errorText(error) });
+      });
+    }
+    await appendPersonalDirectMentionEntry(record, { kind: "direct-mention-user", text: trimmed, timestamp: baseTs });
+    await appendPersonalDirectMentionEntry(
+      record,
+      { kind: "direct-mention-reply", text: replyText, timestamp: baseTs + 1, directAgent: displayAgent },
+      `[直呼记录] 用户通过 ${parsed.rawMention} 触发了定时规则「${ruleTask.name}」（${replyText}）。`
+    );
+    if (source === "im") {
+      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "start" });
+      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "ok", text: `[${displayAgent.name}] ${replyText}` });
+    }
+    scheduleSessionsRefresh();
+    return true;
+  }
+
+  const intelSnap = getPersonalDispatchIntelSnapshot();
+  const intelWorkspaces = [...intelSnap.entries()].map(([wsPath, info]) => ({
+    workspace: wsPath,
+    topAgents: info.topAgents
+  }));
+  const targetWorkspace = resolveDirectMentionWorkspace({
+    agentId: parsed.agent.id,
+    explicitRoute: parsed.route,
+    agentWorkspaces: settings.agentWorkspaces,
+    routes: settings.personal.routes,
+    intelWorkspaces,
+    personalHomeDir: personalHomeDir(),
+    isDirectory: (candidate) => {
+      try {
+        return statSync(resolve(candidate)).isDirectory();
+      } catch {
+        return false;
+      }
+    }
+  });
+  // 目标工作区不明确时绝不盲猜，交回大管家极速追问 1 句确认。
+  if (!targetWorkspace) return false;
+
+  const guard = {
+    homeDir: personalHomeDir(),
+    personalAgentId: record.agent.id,
+    ...(settings.personal.allowedAgentIds?.length ? { allowedAgentIds: settings.personal.allowedAgentIds } : {}),
+    routeAccessModeFor: (ws: string) =>
+      findPersonalRouteByWorkspace(settings?.personal?.routes, ws)?.accessMode
+      ?? resolveWorkspaceGroupContext(ws)?.group.accessMode,
+    routeWorktreeFor: (ws: string) => {
+      const route = findPersonalRouteByWorkspace(settings?.personal?.routes, ws);
+      if (route?.worktreeIsolation !== undefined) return route.worktreeIsolation;
+      return resolveWorkspaceGroupContext(ws)?.group.worktreeIsolation;
+    }
+  };
+  let guardResult: { ceilingMode: AccessMode; worktreeIsolation?: boolean };
+  try {
+    guardResult = enforcePersonalBackgroundGuard(
+      { workspace: targetWorkspace, agentId: parsed.agent.id },
+      guard,
+      effectivePersonalWorkerAccessMode(settings.personal)
+    );
+  } catch (error) {
+    const errMsg = errorText(error);
+    await appendPersonalDirectMentionEntry(record, { kind: "direct-mention-user", text: trimmed, timestamp: baseTs });
+    await appendPersonalDirectMentionEntry(
+      record,
+      {
+        kind: "direct-mention-reply",
+        text: `无法直连 **${parsed.agent.name}**：${errMsg}`,
+        timestamp: baseTs + 1,
+        directAgent: { id: parsed.agent.id, name: parsed.agent.name, ...(parsed.agent.avatar ? { avatar: parsed.agent.avatar } : {}) }
+      }
+    );
+    if (source === "im") {
+      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "start" });
+      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "ok", text: `[${parsed.agent.name}] 无法直连：${errMsg}` });
+    }
+    return true;
+  }
+
+  const wsLabel = parsed.route?.name || basename(targetWorkspace) || targetWorkspace;
+  const compactTaskTitle = parsed.prompt.replace(/\s+/gu, " ").trim().slice(0, 36);
+  const taskName = `${parsed.agent.name} · ${compactTaskTitle || wsLabel}`;
+  const sessionPath = record.session.sessionManager.getSessionFile();
+  const attachmentPaths = (attachments ?? [])
+    .filter((item): item is Extract<PromptAttachment, { kind: "file" }> => item.kind === "file" && Boolean(item.relativePath?.trim()))
+    .map((item) => item.relativePath.trim());
+  const dispatched = dispatchAutomationTask(
+    {
+      name: taskName,
+      prompt: parsed.prompt,
+      agentId: parsed.agent.id,
+      workspace: targetWorkspace,
+      accessMode: guardResult.ceilingMode,
+      ...(guardResult.worktreeIsolation ? { worktreeIsolation: true } : {}),
+      sourceWorkspace: record.workspace,
+      ...(attachmentPaths.length > 0 ? { attachments: attachmentPaths } : {}),
+      replyTo: {
+        sessionId: record.session.sessionId,
+        ...(sessionPath ? { sessionPath } : {}),
+        agentId: record.agent.id,
+        ...(record.im?.sessionKey ? { imSessionKey: record.im.sessionKey } : {}),
+        source: "personal",
+        directAgent: { id: parsed.agent.id, name: parsed.agent.name }
+      }
+    },
+    parsed.agent.id
+  );
+
+  const directAgentMeta = {
+    id: parsed.agent.id,
+    name: parsed.agent.name,
+    ...(parsed.agent.avatar ? { avatar: parsed.agent.avatar } : {}),
+    taskId: dispatched.task.id,
+    workspace: targetWorkspace
+  };
+  const ackText = `已直连 **${parsed.agent.name}** 在 **${wsLabel}** 隔离执行，完成后我会直接在这里汇报结果。`;
+  await appendPersonalDirectMentionEntry(record, { kind: "direct-mention-user", text: trimmed, timestamp: baseTs });
+  await appendPersonalDirectMentionEntry(
+    record,
+    { kind: "direct-mention-reply", text: ackText, timestamp: baseTs + 1, directAgent: directAgentMeta },
+    `[直呼派发] 用户通过 ${parsed.rawMention} 直接指派「${parsed.agent.name}」在「${wsLabel}」(${targetWorkspace}) 执行：${parsed.prompt.slice(0, 180)}`
+  );
+  if (source === "im") {
+    post({ type: "im.turn", sessionId: record.session.sessionId, phase: "start" });
+    post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "ok", text: `[${parsed.agent.name}] 已在「${wsLabel}」开始处理，完成后自动回报。` });
+  }
+  scheduleSessionsRefresh();
+  return true;
+}
+
 /**
  * 后台派发任务结算后的闭环回流：
  * - 优先把结构化 `[后台任务回报]` / `[后台任务批量回报]` / `[后台任务进度汇总]` 注入 Personal 主线会话，
@@ -4814,6 +5038,77 @@ async function deliverPersonalTaskCallback(
       sessionId: replyTo.sessionId,
       ...notice
     });
+    return;
+  }
+
+  // `@助手` 确定性直呼完成的回报：直接以该专职 Bot 署名气泡呈现于主线，并向大管家注入 2 行隐藏事实摘要保持多轮连续性。
+  if (!batch && replyTo.directAgent) {
+    const directProfile = (settings?.agents ?? []).find((item) => item.id === replyTo.directAgent!.id);
+    const wsName = basename(payload.workspace) || payload.workspace;
+    const statusText = payload.humanQuestion?.trim()
+      ? "待拍板"
+      : payload.workerOutcome === "handback"
+        ? "退单重路由"
+        : payload.workerOutcome === "partial"
+          ? "阶段进展"
+          : payload.status === "ok"
+            ? "已完成"
+            : payload.status === "aborted"
+              ? "已中止"
+              : "执行异常";
+    const bodyLines: string[] = [];
+    if (payload.humanQuestion?.trim()) {
+      bodyLines.push(`**需要你拍板**：${payload.humanQuestion.trim()}`);
+      if (payload.questionOptions && payload.questionOptions.length > 0) {
+        bodyLines.push(`可选方案：${payload.questionOptions.join(" / ")}`);
+      }
+    } else if (payload.error) {
+      bodyLines.push(`在 **${wsName}** 执行失败：${payload.error}`);
+    } else if (payload.preview?.trim()) {
+      bodyLines.push(payload.preview.trim());
+    } else {
+      bodyLines.push(`已在 **${wsName}** ${statusText}。`);
+    }
+    const metaBits: string[] = [`工作区：\`${wsName}\``];
+    if (payload.changedFiles && payload.changedFiles.length > 0) {
+      metaBits.push(`改动 ${payload.changedFiles.length} 个文件`);
+    }
+    if (payload.worktreeBranch) {
+      metaBits.push(`分支 \`${payload.worktreeBranch}\``);
+    }
+    bodyLines.push("", `> ${statusText} · ${metaBits.join(" · ")}`);
+    const replyBody = bodyLines.join("\n");
+    const summaryNote = [
+      `[专职助手直呼回报] ${replyTo.directAgent.name} 在「${wsName}」处理「${payload.taskName}」结果：${statusText}`,
+      `摘要：${(payload.humanQuestion || payload.error || payload.preview || "无正文").replace(/\s+/gu, " ").slice(0, 220)}`
+    ].join("\n");
+    await appendPersonalDirectMentionEntry(
+      target,
+      {
+        kind: "direct-mention-reply",
+        text: replyBody,
+        timestamp: Date.now(),
+        directAgent: {
+          id: replyTo.directAgent.id,
+          name: replyTo.directAgent.name,
+          ...(directProfile?.avatar ? { avatar: directProfile.avatar } : {}),
+          taskId: payload.taskId,
+          runId: payload.runId,
+          workspace: payload.workspace
+        }
+      },
+      summaryNote
+    );
+    if (settings?.personal?.enabled) {
+      post({
+        type: "im.proactive",
+        ...(replyTo.imSessionKey ? { sessionKey: replyTo.imSessionKey } : {}),
+        sessionId: target.session.sessionId,
+        title: `${replyTo.directAgent.name} · ${payload.taskName}`,
+        text: `[${replyTo.directAgent.name}] ${notice.text}`,
+        tone: notice.tone
+      });
+    }
     return;
   }
 
@@ -7225,6 +7520,26 @@ function drainImPromptQueue(record: SessionRuntimeRecord): void {
  * 推送、失败兜底），但目标可以是 parked 会话（用户没在看它，也要能干活）。
  */
 function startImTurn(record: SessionRuntimeRecord, text: string, options?: { onError?: (error: unknown) => boolean | void }): void {
+  if (!liveSessions.has(record.session.sessionId)) return;
+  if (record.personalMode && text.trimStart().startsWith("@")) {
+    void tryHandlePersonalDirectMention(record, text, "im").then((handled) => {
+      if (handled) {
+        if (record.im) record.im.imTurnActive = false;
+        drainImPromptQueue(record);
+        return;
+      }
+      startImTurnDirect(record, text, options);
+    }).catch((error) => {
+      if (!liveSessions.has(record.session.sessionId)) return;
+      if (options?.onError?.(error) === true) return;
+      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "error", error: errorText(error) });
+    });
+    return;
+  }
+  startImTurnDirect(record, text, options);
+}
+
+function startImTurnDirect(record: SessionRuntimeRecord, text: string, options?: { onError?: (error: unknown) => boolean | void }): void {
   if (!liveSessions.has(record.session.sessionId)) return;
   if (!record.session.model) {
     post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "error", error: "还没有可用模型，请先在桌面端配置并选择模型" });
@@ -11151,6 +11466,10 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
     case "session.prompt": {
       const record = resolveTargetRecord(command.sessionId);
       assertSessionWritable(record);
+      if (record.personalMode && command.text.trimStart().startsWith("@") && !runActive(record)) {
+        const handledDirect = await tryHandlePersonalDirectMention(record, command.text, "desktop", command.attachments);
+        if (handledDirect) break;
+      }
       if (!record.session.model) throw new Error("请先配置并选择模型，再发送消息");
       const prompt = await preparePromptPayload(command.text, command.attachments, record.workspace);
       if (runActive(record)) throw new Error(record.busy ? "当前话题正在执行，请等待完成或停止后再发送" : "上一回合仍在收尾（自动重试 / 压缩上下文），请稍候再发送");

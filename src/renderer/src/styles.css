@@ -7411,6 +7411,91 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
 .personal-session-section > button > .session-status-dot {
   justify-self: center;
 }
+.direct-agent-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.direct-agent-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.direct-agent-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.direct-agent-badge {
+  padding: 0 6px;
+  border: 1px solid var(--accent-border);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 17px;
+}
+.direct-agent-ws {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.direct-agent-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.direct-agent-action-btn {
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+.direct-agent-action-btn:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-button-hover);
+}
+.personal-mention-avatar {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  font-size: 10px;
+}
+.personal-mention-chip-avatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 9px;
+}
+.composer-direct-mention-chip {
+  gap: 6px;
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+.composer-direct-side-btn {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.composer-direct-side-btn:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-text);
+}
 .personal-mode-entry,
 .personal-topbar-btn {
   display: inline-flex;

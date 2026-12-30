@@ -157,4 +157,54 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
     const img = imageAvatar?.querySelector("img");
     expect(img?.getAttribute("src")).toBe(customAvatar);
   });
+
+  it("P1.4: 带 directAgent 署名的回复气泡使用专职助手头像、名牌，并支持进入完整对话与拉进专属支线", () => {
+    const directMsg: ChatMessage = {
+      id: "direct-1",
+      uuid: "direct-1",
+      role: "assistant",
+      timestamp: 3000,
+      blocks: [{ type: "text", text: "已补充 Meta Muse 更新章节。" }],
+      directAgent: {
+        id: "lige",
+        name: "离歌",
+        taskId: "task-99",
+        runId: "run-99",
+        workspace: "D:/Work/daily"
+      }
+    };
+    const onOpenDirectRun = vi.fn();
+    const onOpenDirectSideChat = vi.fn();
+    const root = createRoot(container);
+    act(() => {
+      root.render(
+        <MessageView
+          message={directMsg}
+          executions={[]}
+          assistantName="黄土豆大管家"
+          onOpenArtifact={noop}
+          onOpenFile={noop}
+          onOpenDiff={noop}
+          onHtmlAction={noop}
+          onCopy={noop}
+          onEdit={noop}
+          onRegenerate={noop}
+          onShare={asyncNoop}
+          onOpenDirectRun={onOpenDirectRun}
+          onOpenDirectSideChat={onOpenDirectSideChat}
+        />
+      );
+    });
+    expect(container.querySelector(".pi-avatar")?.textContent).toBe("离");
+    expect(container.querySelector(".direct-agent-name")?.textContent).toBe("离歌");
+    expect(container.querySelector(".direct-agent-badge")?.textContent).toBe("专职助手");
+    expect(container.querySelector(".direct-agent-ws")?.textContent).toBe("daily");
+
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>(".direct-agent-action-btn")];
+    expect(buttons.map((b) => b.textContent)).toEqual(["进入完整对话", "拉进专属支线"]);
+    act(() => { buttons[0]!.click(); });
+    expect(onOpenDirectRun).toHaveBeenCalledWith("run-99", "task-99");
+    act(() => { buttons[1]!.click(); });
+    expect(onOpenDirectSideChat).toHaveBeenCalledWith("lige");
+  });
 });

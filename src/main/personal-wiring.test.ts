@@ -347,6 +347,10 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("const fresh = command.freshMain === true;");
     expect(app).toContain("pidesktop.personalDrawerOpen");
     expect(app).toContain("classifyPersonalSessionRole(");
+    // P1.4: 桌面与飞书统一 `@助手` 确定性直呼 + 背景权限护栏接线
+    expect(runtime).toContain("async function tryHandlePersonalDirectMention(");
+    expect(runtime).toContain("enforcePersonalBackgroundGuard(");
+    expect(app).toContain("personalMentionContext={personalMentionContext}");
   });
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {

@@ -159,13 +159,19 @@ export function normalizeAutomation(raw: unknown): AutomationTask | undefined {
       const replyAgentId = typeof rawReply.agentId === "string" && rawReply.agentId.trim() ? rawReply.agentId.trim() : undefined;
       const replyImSessionKey = typeof rawReply.imSessionKey === "string" && rawReply.imSessionKey.trim() ? rawReply.imSessionKey.trim() : undefined;
       const replyBatchId = typeof rawReply.batchId === "string" && rawReply.batchId.trim() ? rawReply.batchId.trim() : undefined;
+      const rawDirect = rawReply.directAgent && typeof rawReply.directAgent === "object"
+        ? rawReply.directAgent as Record<string, unknown>
+        : undefined;
+      const directAgentId = rawDirect && typeof rawDirect.id === "string" && rawDirect.id.trim() ? rawDirect.id.trim() : undefined;
+      const directAgentName = rawDirect && typeof rawDirect.name === "string" && rawDirect.name.trim() ? rawDirect.name.trim() : undefined;
       replyTo = {
         sessionId: replySessionId,
         ...(replySessionPath ? { sessionPath: replySessionPath } : {}),
         ...(replyAgentId ? { agentId: replyAgentId } : {}),
         ...(replyImSessionKey ? { imSessionKey: replyImSessionKey } : {}),
         ...(rawReply.source === "personal" ? { source: "personal" as const } : {}),
-        ...(replyBatchId ? { batchId: replyBatchId } : {})
+        ...(replyBatchId ? { batchId: replyBatchId } : {}),
+        ...(directAgentId && directAgentName ? { directAgent: { id: directAgentId, name: directAgentName } } : {})
       };
     }
   }

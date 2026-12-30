@@ -2487,6 +2487,71 @@ export function App(): ReactNode {
       personalSettings.mainSessionPath
     );
   }, [personalModeActive, isViewingPersonalMain, personalSettings?.mainSessionPath, activeSessionSummary, activeSessionFile]);
+  const openPersonalDirectSideChat = useCallback((agentId: string): void => {
+    setAutomationCenterOpen(false);
+    setSidebarFlyoutOpen(false);
+    setSessionView("active");
+    void window.piDesktop.send({ type: "personal.newSession", kind: "side", directAgentId: agentId }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "开启专职助手支线失败");
+    });
+  }, []);
+  const openPersonalDirectRun = useCallback((runId?: string, taskId?: string): void => {
+    if (runId) {
+      void window.piDesktop.send({ type: "automation.run.open", runId }).catch((cause: unknown) => {
+        setMessageActionError(cause instanceof Error ? cause.message : "打开后台对话失败");
+      });
+      return;
+    }
+    if (taskId) {
+      void window.piDesktop.send({ type: "automation.session.open", taskId }).catch((cause: unknown) => {
+        setMessageActionError(cause instanceof Error ? cause.message : "打开后台对话失败");
+      });
+    }
+  }, []);
+  const personalMentionContext = useMemo(() => {
+    if (!personalModeActive || !isViewingPersonalMain) return undefined;
+    return {
+      agents: settings.agents.map((agent) => ({
+        id: agent.id,
+        name: agent.name,
+        description: agent.description,
+        avatar: agent.avatar,
+        archived: agent.archived,
+        boundWorkspace: settings.agentWorkspaces?.[agent.id]
+      })),
+      routes: (personalSettings?.routes ?? []).map((route) => ({
+        id: route.id,
+        name: route.name,
+        aliases: route.aliases,
+        workspace: route.workspace,
+        agentId: route.agentId
+      })),
+      rules: automation
+        .filter((task) => task.kind !== "dispatch")
+        .map((task) => ({
+          id: task.id,
+          name: task.name,
+          agentId: task.agentId,
+          workspace: task.workspace,
+          enabled: task.enabled
+        })),
+      allowedAgentIds: personalSettings?.allowedAgentIds,
+      personalAgentId: personalSettings?.agentId || PERSONAL_BUILTIN_AGENT_ID,
+      onOpenDirectSideChat: openPersonalDirectSideChat,
+      onOpenDirectRun: openPersonalDirectRun
+    };
+  }, [
+    personalModeActive,
+    isViewingPersonalMain,
+    settings.agents,
+    settings.agentWorkspaces,
+    personalSettings?.routes,
+    personalSettings?.allowedAgentIds,
+    personalSettings?.agentId,
+    automation,
+    openPersonalDirectSideChat,
+    openPersonalDirectRun
+  ]);
   const personalArchivedCount = useMemo(
     () => personalArchivedSessionCount(sessionSummaries, personalSettings?.mainSessionPath),
     [sessionSummaries, personalSettings?.mainSessionPath]
@@ -5790,6 +5855,7 @@ export function App(): ReactNode {
                   onOpenForkParent={handleOpenForkParent}
                   onOpenForkChild={handleOpenForkChild}
                   renderPersonalHome={isViewingPersonalMain ? renderPersonalDigestHome : undefined}
+                  personalMentionContext={personalMentionContext}
                 />
               </div>
               {previewVisible ? (

@@ -116,8 +116,8 @@ function parseExplicitAccessMode(raw: unknown): AccessMode | undefined {
   return ACCESS_MODES.includes(raw as AccessMode) ? (raw as AccessMode) : undefined;
 }
 
-/** 校验 Personal 模式下的工作区、助手白名单与权限上限（`task_dispatch` 与后台 `automation_create` 共用）。 */
-function enforcePersonalBackgroundGuard(
+/** 校验 Personal 模式下的工作区、助手白名单与权限上限（`task_dispatch`、后台 `automation_create` 与 `@助手` 确定性直呼共用）。 */
+export function enforcePersonalBackgroundGuard(
   raw: Record<string, unknown>,
   guard: NonNullable<ReturnType<NonNullable<AutomationToolContext["personalDispatchGuard"]>>>,
   defaultCeiling: AccessMode
