@@ -7497,22 +7497,33 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   border-radius: 50%;
   font-size: 9px;
 }
-.composer-direct-mention-chip {
+.composer-skill-chip.composer-direct-mention-chip {
+  max-width: min(360px, 100%);
   gap: 6px;
   border-color: var(--accent-border);
   background: var(--accent-soft);
 }
-.composer-direct-side-btn {
-  padding: 1px 6px;
+.composer-skill-chip.composer-direct-mention-chip .composer-direct-side-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: auto;
+  min-width: max-content;
+  height: 20px;
+  padding: 0 7px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--surface);
   color: var(--text);
   font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
 }
-.composer-direct-side-btn:hover {
+.composer-skill-chip.composer-direct-mention-chip .composer-direct-side-btn:hover {
   border-color: var(--accent-border);
+  background: var(--surface);
   color: var(--accent-text);
 }
 .personal-mode-entry,

@@ -169,6 +169,41 @@ describe("发送被运行时拒绝后的乐观待回复", () => {
     });
   });
 
+  it("个人总控 @助手 直呼落盘处理中卡片时（data.busy 保持 false），本地乐观待回复立即收起不留假转圈", async () => {
+    const { root } = render("session-a");
+
+    await sendPrompt("@勾勾 在干嘛呢");
+    expect(pendingRow()).not.toBeNull();
+
+    const now = Date.now();
+    act(() => {
+      useDesktopStore.setState({
+        snapshot: snapshot({
+          busy: false,
+          messages: [
+            message("u1", "user", "帮我看看这个仓库"),
+            { id: "u2", uuid: "u2", role: "user", timestamp: now, blocks: [{ type: "text", text: "@勾勾 在干嘛呢" }] },
+            {
+              id: "a2",
+              uuid: "a2",
+              role: "assistant",
+              timestamp: now + 1,
+              blocks: [{ type: "text", text: "正在 日常工作区 隔离处理中…" }],
+              directAgent: { id: "gougou", name: "勾勾", taskId: "t1", workspace: "D:/Work/日常工作区", stage: "dispatch", statusLabel: "处理中" }
+            }
+          ]
+        })
+      });
+    });
+
+    expect(pendingRow()).toBeNull();
+    expect(container.textContent).not.toContain("正在努力输出中");
+
+    act(() => {
+      root.unmount();
+    });
+  });
+
   it("静默失败（不推送任何错误）时，兜底窗口到点也会收起", async () => {
     vi.useFakeTimers();
     const { root } = render("session-a");

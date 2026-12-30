@@ -69,6 +69,16 @@ describe("personal-mention", () => {
       prompt: "修一下登录边界测试",
       rawMention: "@研发助手 @pay"
     });
+
+    // 支持句首连写多个 @助手（如 `@离歌 @研发助手 在干嘛呢`）
+    const multi = parsePersonalDirectMention("@离歌 @研发助手 在干嘛呢", CANDIDATES);
+    expect(multi).toMatchObject({
+      kind: "agent",
+      agent: { id: "lige" },
+      extraAgents: [{ id: "coder" }],
+      prompt: "在干嘛呢",
+      rawMention: "@离歌 @研发助手"
+    });
   });
 
   it("parses @规则:<定时名> and ignores disabled rules", () => {
@@ -128,6 +138,31 @@ describe("personal-mention", () => {
       agentWorkspaces: { lige: "D:/agent/personal-home" },
       personalHomeDir: "D:/agent/personal-home",
       isDirectory: () => true
+    })).toBeUndefined();
+
+    // 5) Prompt body naturally mentions a known workspace name -> beats agentWorkspaces cache!
+    const dirsWithDaily = new Set(["D:/Projects/production-inspection-checklist", "D:/Work/日常工作区", "D:/Projects/pay-svc"]);
+    expect(resolveDirectMentionWorkspace({
+      agentId: "gougou",
+      prompt: "看看日常工作区里访客报告docx 格式的有生成吗",
+      knownWorkspaces: [
+        { name: "日常工作区", workspace: "D:/Work/日常工作区" },
+        { name: "production-inspection-checklist", workspace: "D:/Projects/production-inspection-checklist" }
+      ],
+      agentWorkspaces: { gougou: "D:/Projects/production-inspection-checklist" },
+      personalHomeDir: "D:/agent/personal-home",
+      isDirectory: (p) => dirsWithDaily.has(p)
+    })).toBe("D:/Work/日常工作区");
+
+    // 6) Prompt mentions TWO conflicting workspaces -> returns undefined (ask user, never guess)
+    expect(resolveDirectMentionWorkspace({
+      agentId: "gougou",
+      prompt: "对比一下日常工作区和支付服务里的配置",
+      routes: CANDIDATES.routes,
+      knownWorkspaces: [{ name: "日常工作区", workspace: "D:/Work/daily" }],
+      agentWorkspaces: { gougou: "D:/Projects/production-inspection-checklist" },
+      personalHomeDir: "D:/agent/personal-home",
+      isDirectory: (p) => new Set(["D:/Work/daily", "D:/Projects/pay-svc", "D:/Projects/production-inspection-checklist"]).has(p)
     })).toBeUndefined();
   });
 

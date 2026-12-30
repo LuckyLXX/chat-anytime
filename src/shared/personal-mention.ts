@@ -46,6 +46,8 @@ export type ParsedPersonalDirectMention =
   | {
       kind: "agent";
       agent: PersonalMentionAgentCandidate;
+      /** 句首连写多个 `@助手`（如 `@勾勾 @离歌 在干嘛呢`）时的其余专职助手。 */
+      extraAgents?: PersonalMentionAgentCandidate[];
       route?: PersonalMentionRouteCandidate;
       prompt: string;
       rawMention: string;
@@ -171,8 +173,23 @@ export function parsePersonalDirectMention(
   let route: PersonalMentionRouteCandidate | undefined;
   let prompt = matchedAgent.tail;
   let rawMention = `@${matchedAgent.matchedToken}`;
+  const extraAgents: PersonalMentionAgentCandidate[] = [];
+  const seenAgentIds = new Set<string>([matchedAgent.item.id.trim().toLowerCase()]);
 
-  // 可选第二个 `@<项目路由/别名>`
+  // 支持句首连写多个 `@助手`（如 `@勾勾 @离歌 在干嘛呢`），最多 4 个
+  while (prompt.startsWith("@") && extraAgents.length < 3) {
+    const nextAgent = matchLongestToken(prompt.slice(1), agentTokens, true);
+    if (!nextAgent) break;
+    const key = nextAgent.item.id.trim().toLowerCase();
+    if (!seenAgentIds.has(key)) {
+      seenAgentIds.add(key);
+      extraAgents.push(nextAgent.item);
+    }
+    rawMention = `${rawMention} @${nextAgent.matchedToken}`;
+    prompt = nextAgent.tail;
+  }
+
+  // 可选后续 `@<项目路由/别名>`
   if (prompt.startsWith("@") && candidates.routes && candidates.routes.length > 0) {
     const routeTokens: Array<{ token: string; item: PersonalMentionRouteCandidate }> = [];
     for (const candidateRoute of candidates.routes) {
@@ -193,6 +210,7 @@ export function parsePersonalDirectMention(
   return {
     kind: "agent",
     agent: matchedAgent.item,
+    ...(extraAgents.length > 0 ? { extraAgents } : {}),
     ...(route ? { route } : {}),
     prompt: prompt.trim(),
     rawMention
@@ -219,16 +237,76 @@ export function detectLeadingDirectMentionAgent(
   return { agent: matched.item, matchedToken: matched.matchedToken, rest: matched.tail };
 }
 
+export interface KnownWorkspaceCandidate {
+  name: string;
+  aliases?: readonly string[];
+  workspace: string;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+function promptContainsWorkspaceToken(prompt: string, token: string): boolean {
+  const clean = token.trim();
+  if (clean.length < 2) return false;
+  const isAsciiWord = /^[A-Za-z0-9._-]+$/u.test(clean);
+  if (isAsciiWord) {
+    // 过短的纯英文词（如 "ca" / "ui"）必须命中独立词边界，防止在 "docx" / "build" 中误命中
+    const re = new RegExp(`(?:^|[^A-Za-z0-9_])${escapeRegExp(clean)}(?:$|[^A-Za-z0-9_])`, "iu");
+    return re.test(prompt);
+  }
+  return prompt.toLowerCase().includes(clean.toLowerCase());
+}
+
+/**
+ * 从自然语言任务正文中提取唯一明确提及的已知工作区（例如「看看日常工作区里访客报告…」命中「日常工作区」）。
+ * 若正文同时提及两个及以上不同工作区，返回 `ambiguous: true`，避免盲猜进错目录。
+ */
+function matchWorkspaceInPrompt(
+  prompt: string | undefined,
+  candidates: readonly KnownWorkspaceCandidate[],
+  usable: (path: string | undefined) => string | undefined
+): { workspace?: string; ambiguous?: boolean } {
+  const cleanPrompt = prompt?.trim();
+  if (!cleanPrompt || candidates.length === 0) return {};
+  const tokens: Array<{ token: string; workspace: string; wsKey: string }> = [];
+  for (const item of candidates) {
+    const valid = usable(item.workspace);
+    if (!valid) continue;
+    const wsKey = normalizePersonalWorkspaceKey(valid);
+    const names = [item.name, ...(item.aliases ?? [])];
+    for (const raw of names) {
+      const clean = raw.trim();
+      if (clean.length >= 2) tokens.push({ token: clean, workspace: valid, wsKey });
+    }
+  }
+  tokens.sort((left, right) => right.token.length - left.token.length);
+  const matched = new Map<string, string>();
+  for (const entry of tokens) {
+    if (matched.has(entry.wsKey)) continue;
+    if (promptContainsWorkspaceToken(cleanPrompt, entry.token)) {
+      matched.set(entry.wsKey, entry.workspace);
+    }
+  }
+  if (matched.size === 1) return { workspace: [...matched.values()][0] };
+  if (matched.size > 1) return { ambiguous: true };
+  return {};
+}
+
 /**
  * 确定性解析 `@助手` 直呼的目标业务工作区（多工作区歧义时宁返回 undefined 交给管家 1 句确认，绝不盲猜乱改）：
  * 1) 消息显式携带的 `@<项目路由>`；
- * 2) 该助手显式绑定的 `agentWorkspaces[agentId]`；
+ * 2) 任务正文中自然语言明确提及的唯一已知工作区/路由别名（如「看看日常工作区里…」）；
  * 3) 项目路由表中绑定给该助手的**唯一**工作区；
- * 4) 派单学习快照中该助手唯一常用或显著占优（uses ≥ 3 且 ≥ 次席 2 倍）的工作区。
+ * 4) 该助手记录的工作区 `agentWorkspaces[agentId]`；
+ * 5) 派单学习快照中该助手唯一常用或显著占优（uses ≥ 3 且 ≥ 次席 2 倍）的工作区。
  */
 export function resolveDirectMentionWorkspace(input: {
   agentId: string;
   explicitRoute?: Pick<PersonalMentionRouteCandidate, "workspace">;
+  prompt?: string;
+  knownWorkspaces?: readonly KnownWorkspaceCandidate[];
   agentWorkspaces?: Readonly<Record<string, string>>;
   routes?: readonly PersonalMentionRouteCandidate[];
   intelWorkspaces?: ReadonlyArray<{ workspace: string; topAgents?: ReadonlyArray<{ id: string; uses: number }> }>;
@@ -248,9 +326,16 @@ export function resolveDirectMentionWorkspace(input: {
     return usable(input.explicitRoute.workspace);
   }
 
-  const bound = usable(input.agentWorkspaces?.[input.agentId]);
-  if (bound) return bound;
+  // 2) 自然语言正文中点名了已知项目路由 / 工作区名称（优先于该助手上次打开过的工程目录！）
+  const allKnown: KnownWorkspaceCandidate[] = [
+    ...(input.routes ?? []).map((route) => ({ name: route.name, aliases: route.aliases, workspace: route.workspace })),
+    ...(input.knownWorkspaces ?? [])
+  ];
+  const fromPrompt = matchWorkspaceInPrompt(input.prompt, allKnown, usable);
+  if (fromPrompt.ambiguous) return undefined;
+  if (fromPrompt.workspace) return fromPrompt.workspace;
 
+  // 3) 项目路由表中绑定给该助手的唯一工作区（Bot 模式显式配置优先于工程页最近打开缓存）
   const agentKey = input.agentId.trim().toLowerCase();
   const routeWorkspaces = new Map<string, string>();
   for (const route of input.routes ?? []) {
@@ -264,6 +349,10 @@ export function resolveDirectMentionWorkspace(input: {
   if (routeWorkspaces.size > 1) {
     return undefined;
   }
+
+  // 4) 助手记录的默认工作区（若工程页未绑定或无多路由冲突时兜底）
+  const bound = usable(input.agentWorkspaces?.[input.agentId]);
+  if (bound) return bound;
 
   const intelHits: Array<{ workspace: string; uses: number }> = [];
   for (const entry of input.intelWorkspaces ?? []) {

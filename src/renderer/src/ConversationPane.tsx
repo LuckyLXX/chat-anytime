@@ -2522,7 +2522,11 @@ export const ConversationPane = memo(function ConversationPane({
     }, 10_000);
     return () => window.clearInterval(timer);
   }, [readOnlyReason, data.sessionId]);
-  const workingLabel = title ? `${title}正在努力输出中……` : "CA 正在努力输出中……";
+  const workingLabel = title
+    ? `${title}正在努力输出中……`
+    : personalMentionContext
+      ? `${currentAgentName || "个人总控"} 正在努力输出中……`
+      : "CA 正在努力输出中……";
   let composerPlaceholder = "请先打开一个项目";
   if (readOnlyReason) composerPlaceholder = "工作区不可用，当前会话只读";
   else if (data.workspace) {
@@ -2818,6 +2822,18 @@ export const ConversationPane = memo(function ConversationPane({
   useEffect(() => {
     if (!data.busy) setLocalTurn(undefined);
   }, [data.busy]);
+
+  // 个人总控 `@助手` 直呼等无 LLM 回合的快速路径会直接落盘一条控制/直连回复气泡，
+  // 全程不会翻转 `data.busy`（始终为 false），因此当最新消息已是本轮到达的助手气泡时
+  // 立即收起本地乐观待回复，避免在专职助手「处理中」卡片下方残留假的「正在努力输出中」。
+  useEffect(() => {
+    if (data.busy || !localTurn) return;
+    const latest = data.messages[data.messages.length - 1];
+    if (!latest || latest.role !== "assistant") return;
+    if (latest.timestamp >= localTurn.startedAt - 2_000 && (latest.directAgent || latest.control)) {
+      setLocalTurn(undefined);
+    }
+  }, [data.busy, data.messages, localTurn]);
 
   // 命令级失败（发送被运行时拒了）：命令分发 catch 把 sessionId 带回 error 推送。
   // 本格必须立刻收起乐观待回复 —— 过去本地乐观只有「data.busy 翻转」一条清除路径，

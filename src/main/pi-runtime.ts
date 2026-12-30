@@ -4927,23 +4927,53 @@ async function tryHandlePersonalDirectMention(
     workspace: wsPath,
     topAgents: info.topAgents
   }));
-  const targetWorkspace = resolveDirectMentionWorkspace({
-    agentId: parsed.agent.id,
-    explicitRoute: parsed.route,
-    agentWorkspaces: settings.agentWorkspaces,
-    routes: settings.personal.routes,
-    intelWorkspaces,
-    personalHomeDir: personalHomeDir(),
-    isDirectory: (candidate) => {
-      try {
-        return statSync(resolve(candidate)).isDirectory();
-      } catch {
-        return false;
-      }
+  const knownWorkspaces: Array<{ name: string; aliases?: readonly string[]; workspace: string }> = [];
+  const registerKnownWs = (ws: string | undefined, name?: string, aliases?: readonly string[]): void => {
+    const clean = ws?.trim();
+    if (!clean) return;
+    const label = name?.trim() || basename(clean) || clean;
+    knownWorkspaces.push({ name: label, ...(aliases?.length ? { aliases } : {}), workspace: clean });
+  };
+  for (const group of workspaceGroups) {
+    const groupTarget = group.homeWorkspace?.trim() || (group.workspaces.length === 1 ? group.workspaces[0] : undefined);
+    if (groupTarget) registerKnownWs(groupTarget, group.name, group.aliases);
+    for (const member of group.workspaces) registerKnownWs(member);
+  }
+  for (const recent of recentWorkspaces) {
+    if (!recent.missing) registerKnownWs(recent.path);
+  }
+  for (const [wsPath] of intelSnap.entries()) {
+    registerKnownWs(wsPath);
+  }
+  for (const wsPath of Object.values(settings.agentWorkspaces ?? {})) {
+    registerKnownWs(wsPath);
+  }
+  const isDirectory = (candidate: string): boolean => {
+    try {
+      return statSync(resolve(candidate)).isDirectory();
+    } catch {
+      return false;
     }
-  });
-  // 目标工作区不明确时绝不盲猜，交回大管家极速追问 1 句确认。
-  if (!targetWorkspace) return false;
+  };
+
+  const targetAgents = [parsed.agent, ...(parsed.extraAgents ?? [])];
+  const resolvedTargets: Array<{ agent: typeof parsed.agent; workspace: string }> = [];
+  for (const targetAgent of targetAgents) {
+    const targetWorkspace = resolveDirectMentionWorkspace({
+      agentId: targetAgent.id,
+      explicitRoute: parsed.route,
+      prompt: parsed.prompt,
+      knownWorkspaces,
+      agentWorkspaces: settings.agentWorkspaces,
+      routes: settings.personal.routes,
+      intelWorkspaces,
+      personalHomeDir: personalHomeDir(),
+      isDirectory
+    });
+    // 任一目标工作区不明确时绝不盲猜，交回大管家极速追问 1 句确认。
+    if (!targetWorkspace) return false;
+    resolvedTargets.push({ agent: targetAgent, workspace: targetWorkspace });
+  }
 
   const guard = {
     homeDir: personalHomeDir(),
@@ -4958,80 +4988,86 @@ async function tryHandlePersonalDirectMention(
       return resolveWorkspaceGroupContext(ws)?.group.worktreeIsolation;
     }
   };
-  let guardResult: { ceilingMode: AccessMode; worktreeIsolation?: boolean };
-  try {
-    guardResult = enforcePersonalBackgroundGuard(
-      { workspace: targetWorkspace, agentId: parsed.agent.id },
-      guard,
-      effectivePersonalWorkerAccessMode(settings.personal)
-    );
-  } catch (error) {
-    const errMsg = errorText(error);
-    await appendPersonalDirectMentionEntry(record, { kind: "direct-mention-user", text: trimmed, timestamp: baseTs });
-    await appendPersonalDirectMentionEntry(
-      record,
-      {
-        kind: "direct-mention-reply",
-        text: `无法直连 **${parsed.agent.name}**：${errMsg}`,
-        timestamp: baseTs + 1,
-        directAgent: { id: parsed.agent.id, name: parsed.agent.name, ...(parsed.agent.avatar ? { avatar: parsed.agent.avatar } : {}) }
-      }
-    );
-    if (source === "im") {
-      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "start" });
-      post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "ok", text: `[${parsed.agent.name}] 无法直连：${errMsg}` });
-    }
-    return true;
-  }
 
-  const wsLabel = parsed.route?.name || basename(targetWorkspace) || targetWorkspace;
   const compactTaskTitle = parsed.prompt.replace(/\s+/gu, " ").trim().slice(0, 36);
-  const taskName = `${parsed.agent.name} · ${compactTaskTitle || wsLabel}`;
   const sessionPath = record.session.sessionManager.getSessionFile();
   const attachmentPaths = (attachments ?? [])
     .filter((item): item is Extract<PromptAttachment, { kind: "file" }> => item.kind === "file" && Boolean(item.relativePath?.trim()))
     .map((item) => item.relativePath.trim());
-  const dispatched = dispatchAutomationTask(
-    {
-      name: taskName,
-      prompt: parsed.prompt,
-      agentId: parsed.agent.id,
-      workspace: targetWorkspace,
-      accessMode: guardResult.ceilingMode,
-      ...(guardResult.worktreeIsolation ? { worktreeIsolation: true } : {}),
-      sourceWorkspace: record.workspace,
-      ...(attachmentPaths.length > 0 ? { attachments: attachmentPaths } : {}),
-      replyTo: {
-        sessionId: record.session.sessionId,
-        ...(sessionPath ? { sessionPath } : {}),
-        agentId: record.agent.id,
-        ...(record.im?.sessionKey ? { imSessionKey: record.im.sessionKey } : {}),
-        source: "personal",
-        directAgent: { id: parsed.agent.id, name: parsed.agent.name }
-      }
-    },
-    parsed.agent.id
-  );
 
-  const directAgentMeta = {
-    id: parsed.agent.id,
-    name: parsed.agent.name,
-    ...(parsed.agent.avatar ? { avatar: parsed.agent.avatar } : {}),
-    taskId: dispatched.task.id,
-    workspace: targetWorkspace,
-    stage: "dispatch" as const,
-    statusLabel: "处理中"
-  };
-  const ackText = `正在 **${wsLabel}** 隔离处理中，完成后结果会直接显示在这里…`;
   await appendPersonalDirectMentionEntry(record, { kind: "direct-mention-user", text: trimmed, timestamp: baseTs });
-  await appendPersonalDirectMentionEntry(
-    record,
-    { kind: "direct-mention-reply", text: ackText, timestamp: baseTs + 1, directAgent: directAgentMeta },
-    `[直呼派发] 用户通过 ${parsed.rawMention} 直接指派「${parsed.agent.name}」在「${wsLabel}」(${targetWorkspace}) 执行：${parsed.prompt.slice(0, 180)}`
-  );
+  const imAckLines: string[] = [];
+  for (let idx = 0; idx < resolvedTargets.length; idx += 1) {
+    const { agent: targetAgent, workspace: targetWorkspace } = resolvedTargets[idx]!;
+    const wsLabel = (parsed.route && normalizePersonalWorkspaceKey(parsed.route.workspace) === normalizePersonalWorkspaceKey(targetWorkspace) ? parsed.route.name : undefined)
+      || findPersonalRouteByWorkspace(settings.personal.routes, targetWorkspace)?.name
+      || basename(targetWorkspace)
+      || targetWorkspace;
+    let guardResult: { ceilingMode: AccessMode; worktreeIsolation?: boolean };
+    try {
+      guardResult = enforcePersonalBackgroundGuard(
+        { workspace: targetWorkspace, agentId: targetAgent.id },
+        guard,
+        effectivePersonalWorkerAccessMode(settings.personal)
+      );
+    } catch (error) {
+      const errMsg = errorText(error);
+      await appendPersonalDirectMentionEntry(
+        record,
+        {
+          kind: "direct-mention-reply",
+          text: `无法直连 **${targetAgent.name}**：${errMsg}`,
+          timestamp: baseTs + 1 + idx,
+          directAgent: { id: targetAgent.id, name: targetAgent.name, ...(targetAgent.avatar ? { avatar: targetAgent.avatar } : {}) }
+        }
+      );
+      imAckLines.push(`[${targetAgent.name}] 无法直连：${errMsg}`);
+      continue;
+    }
+
+    const taskName = `${targetAgent.name} · ${compactTaskTitle || wsLabel}`;
+    const dispatched = dispatchAutomationTask(
+      {
+        name: taskName,
+        prompt: parsed.prompt,
+        agentId: targetAgent.id,
+        workspace: targetWorkspace,
+        accessMode: guardResult.ceilingMode,
+        ...(guardResult.worktreeIsolation ? { worktreeIsolation: true } : {}),
+        sourceWorkspace: record.workspace,
+        ...(attachmentPaths.length > 0 ? { attachments: attachmentPaths } : {}),
+        replyTo: {
+          sessionId: record.session.sessionId,
+          ...(sessionPath ? { sessionPath } : {}),
+          agentId: record.agent.id,
+          ...(record.im?.sessionKey ? { imSessionKey: record.im.sessionKey } : {}),
+          source: "personal",
+          directAgent: { id: targetAgent.id, name: targetAgent.name }
+        }
+      },
+      targetAgent.id
+    );
+
+    const directAgentMeta = {
+      id: targetAgent.id,
+      name: targetAgent.name,
+      ...(targetAgent.avatar ? { avatar: targetAgent.avatar } : {}),
+      taskId: dispatched.task.id,
+      workspace: targetWorkspace,
+      stage: "dispatch" as const,
+      statusLabel: "处理中"
+    };
+    const ackText = `正在 **${wsLabel}** 隔离处理中，完成后结果会直接显示在这里…`;
+    await appendPersonalDirectMentionEntry(
+      record,
+      { kind: "direct-mention-reply", text: ackText, timestamp: baseTs + 1 + idx, directAgent: directAgentMeta },
+      `[直呼派发] 用户通过 ${parsed.rawMention} 直接指派「${targetAgent.name}」在「${wsLabel}」(${targetWorkspace}) 执行：${parsed.prompt.slice(0, 180)}`
+    );
+    imAckLines.push(`[${targetAgent.name}] 已在「${wsLabel}」开始处理，完成后自动回报。`);
+  }
   if (source === "im") {
     post({ type: "im.turn", sessionId: record.session.sessionId, phase: "start" });
-    post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "ok", text: `[${parsed.agent.name}] 已在「${wsLabel}」开始处理，完成后自动回报。` });
+    post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "ok", text: imAckLines.join("\n") });
   }
   scheduleSessionsRefresh();
   return true;
