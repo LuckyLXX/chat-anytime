@@ -283,4 +283,28 @@ describe("PersonalSettings · 对外通道关闭态", () => {
     });
     expect(sent).toContainEqual({ type: "personal.intel.reset" });
   });
+
+  it("开机静默启动到托盘默认关闭，勾选后通过 personal.save 落盘 autoStartHidden=true", async () => {
+    render(makeSettings({ enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace" }));
+    const checkbox = controlByLabel("开机静默启动到托盘") as HTMLInputElement | undefined;
+    expect(checkbox).toBeDefined();
+    expect(checkbox!.checked).toBe(false);
+
+    act(() => checkbox!.click());
+    expect(checkbox!.checked).toBe(true);
+    await act(async () => {
+      saveButton().click();
+    });
+    const enabledSave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(enabledSave.type).toBe("personal.save");
+    expect(enabledSave.settings.autoStartHidden).toBe(true);
+
+    act(() => checkbox!.click());
+    expect(checkbox!.checked).toBe(false);
+    await act(async () => {
+      saveButton().click();
+    });
+    const disabledSave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(disabledSave.settings.autoStartHidden).toBeUndefined();
+  });
 });

@@ -12,11 +12,24 @@
  * （那时面板窗口仍可唤回主界面）。
  */
 
-import { Menu, Tray } from "electron";
+import { Menu, Tray, type MenuItemConstructorOptions } from "electron";
+
+export interface TrayStatusInfo {
+  /** 托盘悬停摘要（如「黄土豆大管家 · 飞书在线」）。 */
+  tip?: string;
+  /** 菜单顶部只读状态行（如「对外 Bot：飞书在线」）。 */
+  statusLine?: string;
+  /** 是否处于个人总控模式（展示暂停/恢复后台派发快捷入口）。 */
+  personalEnabled?: boolean;
+  /** 个人总控后台派发是否已暂停。 */
+  personalPaused?: boolean;
+}
 
 export interface TrayController {
   /** 懒创建（幂等）；失败静默——调用方不必关心。 */
   ensure(): void;
+  /** 更新托盘悬停文案与动态状态菜单（未创建时不主动拉起，保持懒创建纪律）。 */
+  updateStatus(info: TrayStatusInfo): void;
   /**
    * 托盘是不是真的建起来了。
    *
@@ -31,31 +44,55 @@ export interface TrayControllerDeps {
   iconPath: string;
   tip: string;
   onOpen: () => void;
+  onTogglePause?: (paused: boolean) => void;
   onQuit: () => void;
 }
 
 export function createTrayController(deps: TrayControllerDeps): TrayController {
   let tray: Tray | undefined;
+  let currentStatus: TrayStatusInfo = {};
+
+  function applyStatus(target: Tray): void {
+    const tip = currentStatus.tip?.trim() || deps.tip;
+    try {
+      target.setToolTip(tip);
+      const items: MenuItemConstructorOptions[] = [];
+      if (currentStatus.statusLine?.trim()) {
+        items.push({ label: currentStatus.statusLine.trim(), enabled: false });
+        items.push({ type: "separator" });
+      }
+      items.push({ label: "打开主界面", click: () => deps.onOpen() });
+      if (currentStatus.personalEnabled && deps.onTogglePause) {
+        const nextPaused = currentStatus.personalPaused !== true;
+        items.push({
+          label: nextPaused ? "暂停后台自动派发" : "恢复后台自动派发",
+          click: () => deps.onTogglePause?.(nextPaused)
+        });
+      }
+      items.push({ type: "separator" });
+      items.push({ label: "退出 ChatAnyTime", click: () => deps.onQuit() });
+      target.setContextMenu(Menu.buildFromTemplate(items));
+    } catch {
+      /* 托盘刷新失败不影响主流程 */
+    }
+  }
 
   return {
     ensure(): void {
       if (tray) return;
       try {
         const created = new Tray(deps.iconPath);
-        created.setToolTip(deps.tip);
-        created.setContextMenu(
-          Menu.buildFromTemplate([
-            { label: "打开主界面", click: () => deps.onOpen() },
-            { type: "separator" },
-            { label: "退出 ChatAnyTime", click: () => deps.onQuit() }
-          ])
-        );
+        applyStatus(created);
         // 左键单击 = 回到主界面（与菜单第一项同义，用户不必先右键）。
         created.on("click", () => deps.onOpen());
         tray = created;
       } catch {
         tray = undefined;
       }
+    },
+    updateStatus(info: TrayStatusInfo): void {
+      currentStatus = { ...currentStatus, ...info };
+      if (tray) applyStatus(tray);
     },
     dispose(): void {
       if (!tray) return;

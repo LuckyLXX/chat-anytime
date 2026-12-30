@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { dirname, extname, join, resolve } from "node:path";
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeTheme, Notification, powerMonitor, protocol, safeStorage, session, shell, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node-pty";
 import appIconPath from "./assets/icon.ico?asset";
 import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledThemesDir, resolveBundledToolsDir } from "./bundled-skills.js";
@@ -15,7 +15,7 @@ import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeCompactionSettings } from "../shared/compaction.js";
 import { normalizePastedTextFoldSettings } from "../shared/pasted-text.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
-import { normalizePersonalSettings, normalizePersonalWorkspaceKey } from "../shared/personal.js";
+import { normalizePersonalSettings, normalizePersonalWorkspaceKey, resolvePersonalDisplayName } from "../shared/personal.js";
 import { manualDownloadPrefs } from "./browser-manual-download.js";
 import { mergeSavedAppearance, settingsForRenderer } from "./appearance-assets.js";
 import { createSettingsPersistence, diffSettings, readSettingsFile, settingsPath as settingsFilePath, type SettingsPersistence } from "./settings-store.js";
@@ -829,9 +829,11 @@ function updateSettings(command: RuntimeCommand): void {
     mainWindow?.webContents.send("runtime:message", { type: "settings", settings: rendererSettings() } satisfies RuntimeMessage);
   }
   if (command.type === "personal.save") {
+    applyAutoStartSetting(settings.personal);
     startImGateway();
     pushRuntimeMessage({ type: "personal.settings", ...(settings.personal ? { personal: settings.personal } : {}) });
     pushRuntimeMessage({ type: "im.status", status: imGatewayStatus() });
+    refreshTrayStatus();
   }
 }
 
@@ -901,7 +903,10 @@ function createImGateway(): ImGateway {
     getSettings: () => loadSettings(),
     getSecret: (channel) => imSecret(channel.kind, channel.id),
     sendCommand: (command) => sendToRuntime(command),
-    push: (message) => pushRuntimeMessage(message),
+    push: (message) => {
+      pushRuntimeMessage(message);
+      if (message.type === "im.status") refreshTrayStatus();
+    },
     log: (level, message) => {
       console.log(`[im] ${message}`);
       if (level === "warn") pushRuntimeMessage({ type: "log", level: "warn", message: `IM 通道：${message}` });
@@ -2019,6 +2024,7 @@ function startRuntime(): void {
     }
     if (message.type === "personal.status" && latestResources) {
       latestResources = { ...latestResources, personalStatus: message.status };
+      refreshTrayStatus();
     }
     if (message.type === "custom-models") {
       const source = loadSettings();
@@ -2116,7 +2122,7 @@ function startRuntime(): void {
   // 只剩「超限/写盘失败」的迁移残留会被投影剥掉。utility 侧压根不读 appearance。
   sendToRuntime({ type: "initialize", settings: settingsForRenderer(settings), apiKeys: runtimeApiKeys(), bundledSkillsDir, bundledSubagentsDir, bundledToolsDir, bundledGalleryDir, runtimeEnv: intranetUpdater?.getBridge() });
 }
-function createWindow(): void {
+function createWindow(options: { show?: boolean } = {}): void {
   const rendererUrl = process.env.ELECTRON_RENDERER_URL;
   const isWin = process.platform === "win32";
   const isMac = process.platform === "darwin";
@@ -2129,6 +2135,7 @@ function createWindow(): void {
     height: 920,
     minWidth: 1040,
     minHeight: 680,
+    show: options.show !== false,
     backgroundColor: initialBg,
     titleBarStyle: isMac ? "hiddenInset" : isWin ? "hidden" : "default",
     ...(isWin ? { titleBarOverlay: { color: initialBg, symbolColor: initialSymbol, height: 46 } } : {}),
@@ -2484,15 +2491,59 @@ function ensurePanelWindows(): PanelWindowController {
   return panelWindows;
 }
 
+/** 同步开机静默启动到托盘（默认 OFF；仅打包版写系统登录项，避免开发态污染注册表）。 */
+function applyAutoStartSetting(personal?: DesktopSettings["personal"]): void {
+  if (!app.isPackaged) return;
+  const enabled = personal?.autoStartHidden === true;
+  try {
+    app.setLoginItemSettings({
+      openAtLogin: enabled,
+      args: enabled ? ["--hidden"] : []
+    });
+  } catch (error) {
+    console.warn(`同步开机静默启动失败：${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** 刷新托盘悬停文案与动态状态菜单（仅在托盘已创建时生效，不破坏懒创建语义）。 */
+function refreshTrayStatus(): void {
+  if (!trayController?.isActive()) return;
+  const settings = loadSettings();
+  const personal = settings.personal;
+  const personalEnabled = personal?.enabled === true;
+  const botName = personalEnabled ? resolvePersonalDisplayName(settings.agents, personal) : "ChatAnyTime";
+  const im = imGatewayStatus();
+  const activeChannels = im.channels.filter((ch) => ch.personalRole !== "suspended");
+  const connectedCount = activeChannels.filter((ch) => ch.state === "connected").length;
+  const errorCount = activeChannels.filter((ch) => ch.state === "error").length;
+  const imText = !im.enabled || activeChannels.length === 0
+    ? "仅桌面端运行"
+    : connectedCount > 0
+      ? `Bot 在线（${connectedCount} 通道）`
+      : errorCount > 0
+        ? "Bot 断线重连中"
+        : "Bot 连接中";
+  const paused = latestResources?.personalStatus?.paused === true;
+  const statusParts = [botName, imText, ...(personalEnabled && paused ? ["后台派发已暂停"] : [])];
+  trayController.updateStatus({
+    tip: statusParts.join(" · "),
+    statusLine: statusParts.join(" · "),
+    personalEnabled,
+    personalPaused: paused
+  });
+}
+
 /** 托盘（懒建）：关闭主窗口后回得去的唯一常驻入口，也是真正的退出入口。 */
 function ensureTray(): TrayController {
   trayController ??= createTrayController({
     iconPath: appIconPath,
     tip: "ChatAnyTime · 仍在后台运行",
     onOpen: () => showMainWindow(),
+    onTogglePause: (paused) => sendToRuntime({ type: "personal.pause", paused }),
     onQuit: () => app.quit()
   });
   trayController.ensure();
+  refreshTrayStatus();
   return trayController;
 }
 
@@ -3276,14 +3327,30 @@ app.whenReady().then(() => {
   registerIpc();
   // 在 fork utility 之前先挂载本地已安装的运行时扩展包（PATH 尾部追加），确保整条子进程链路自动继承。
   ensureIntranetUpdater().activateOnStartup();
+  const startHidden = process.argv.includes("--hidden");
   startRuntime();
-  createWindow();
+  createWindow({ show: !startHidden });
+  if (startHidden) {
+    const tray = ensureTray();
+    // 托盘创建失败时必须显示窗口，绝不把用户锁在外面。
+    if (!tray.isActive()) showMainWindow();
+  }
   ensureIntranetUpdater().scheduleBackgroundTasks();
   // 通道在窗口建好之后再起：连接状态推送要有渲染端可收（bootstrap 也有同一份快照兜底）。
   startImGateway();
   startWebhookGateway();
   startRemoteBridge();
   applyPaletteHotkey();
+  applyAutoStartSetting(loadSettings().personal);
+  // 休眠与唤醒电源状态机：休眠优雅断连、唤醒重置退避立即自愈（斩杀僵尸半开 TCP 连接）。
+  powerMonitor.on("suspend", () => {
+    imGateway?.onPowerSuspend();
+    refreshTrayStatus();
+  });
+  powerMonitor.on("resume", () => {
+    imGateway?.onPowerResume();
+    refreshTrayStatus();
+  });
   // 启动期间（ready 之前）到达的「又点了一次图标」：窗口现在已经建好，补一次前置。
   singleInstance.flushPendingActivation();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else showMainWindow(); });

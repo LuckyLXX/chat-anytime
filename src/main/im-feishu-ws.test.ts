@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import { decodeFrame, encodeFrame, headerValue, payloadText, type PbFrame } from "./im-proto";
 import {
   feishuWsHandshake,
+  FeishuWsAuthError,
   ImWsClient,
+  IM_WS_KEEPALIVE_RETRY_MS,
   IM_WS_MAX_RECONNECT_ATTEMPTS,
   IM_WS_OPEN_TIMEOUT_MS,
+  isFatalFeishuAuthError,
   retryDelayMs,
   serviceIdFromUrl,
   type ImSocketLike,
@@ -93,7 +96,12 @@ function createClock() {
 
 const flush = (): Promise<void> => new Promise((resolve) => { setTimeout(resolve, 0); });
 
-function harness(options: { handshake?: Partial<ImWsHandshakeResult>; onCardAction?: (body: unknown) => Promise<{ toast?: { type: "success"; content: string } } | undefined> } = {}) {
+function harness(options: {
+  handshake?: Partial<ImWsHandshakeResult>;
+  handshakeImpl?: () => Promise<ImWsHandshakeResult>;
+  keepaliveOnError?: boolean;
+  onCardAction?: (body: unknown) => Promise<{ toast?: { type: "success"; content: string } } | undefined>;
+} = {}) {
   const sockets: FakeSocket[] = [];
   const clock = createClock();
   const events: unknown[] = [];
@@ -104,8 +112,10 @@ function harness(options: { handshake?: Partial<ImWsHandshakeResult>; onCardActi
   let random = 0;
   const client = new ImWsClient({
     config: { appId: "cli_1", appSecret: "secret" },
+    ...(options.keepaliveOnError !== undefined ? { keepaliveOnError: options.keepaliveOnError } : {}),
     handshake: async () => {
       handshakes += 1;
+      if (options.handshakeImpl) return options.handshakeImpl();
       return {
         url: "wss://ws.example/callback?device_id=d1&service_id=42",
         clientConfig: { pingInterval: 60, reconnectNonce: 0 },
@@ -168,9 +178,14 @@ describe("feishuWsHandshake", () => {
     expect(result).toEqual({ url: "wss://ws.example/x?service_id=7", clientConfig: { pingInterval: 30, reconnectCount: -1, reconnectInterval: 15, reconnectNonce: 5 } });
   });
 
-  it("throws a readable error on a non-zero code", async () => {
-    const fetchImpl = (async () => ({ status: 200, json: async () => ({ code: 10003, msg: "invalid param" }) }) as unknown as Response) as unknown as typeof fetch;
-    await expect(feishuWsHandshake({ appId: "a", appSecret: "b" }, fetchImpl)).rejects.toThrow("invalid param（code 10003）");
+  it("throws a fatal FeishuWsAuthError on auth error code or HTTP 401/403", async () => {
+    const fetchCode = (async () => ({ status: 200, json: async () => ({ code: 10003, msg: "invalid param" }) }) as unknown as Response) as unknown as typeof fetch;
+    await expect(feishuWsHandshake({ appId: "a", appSecret: "b" }, fetchCode)).rejects.toThrow("invalid param（code 10003）");
+    await expect(feishuWsHandshake({ appId: "a", appSecret: "b" }, fetchCode)).rejects.toBeInstanceOf(FeishuWsAuthError);
+
+    const fetch401 = (async () => ({ status: 401, json: async () => ({ msg: "unauthorized" }) }) as unknown as Response) as unknown as typeof fetch;
+    const err = await feishuWsHandshake({ appId: "a", appSecret: "b" }, fetch401).catch((e) => e);
+    expect(isFatalFeishuAuthError(err)).toBe(true);
   });
 });
 
@@ -236,8 +251,8 @@ describe("connection lifecycle", () => {
     client.dispose();
   });
 
-  it("stops after the attempt cap instead of reconnecting forever", async () => {
-    const { client, sockets, clock, statuses } = harness();
+  it("stops after the attempt cap when keepaliveOnError is false", async () => {
+    const { client, sockets, clock, statuses } = harness({ keepaliveOnError: false });
     await client.start();
     // 第 N 次掉线触发第 N 次重排；超过上限（5）那一次才进 error。
     for (let attempt = 0; attempt < IM_WS_MAX_RECONNECT_ATTEMPTS + 1; attempt += 1) {
@@ -251,6 +266,70 @@ describe("connection lifecycle", () => {
     clock.advance(600_000);
     await flush();
     expect(sockets.length).toBe(before);
+    client.dispose();
+  });
+
+  it("switches to low-frequency keepalive retry after the attempt cap by default and self-heals", async () => {
+    const { client, sockets, clock, statuses } = harness();
+    await client.start();
+    for (let attempt = 0; attempt < IM_WS_MAX_RECONNECT_ATTEMPTS + 1; attempt += 1) {
+      sockets.at(-1)!.emit("open");
+      sockets.at(-1)!.close();
+      if (attempt < IM_WS_MAX_RECONNECT_ATTEMPTS) {
+        clock.advance(120_000);
+        await flush();
+      }
+    }
+    expect(statuses.at(-1)).toBe("error");
+    const before = sockets.length;
+    // 未到低频保活间隔不刷重连
+    clock.advance(IM_WS_KEEPALIVE_RETRY_MS - 1_000);
+    await flush();
+    expect(sockets.length).toBe(before);
+    // 到达低频保活间隔后自动拉起新连接并恢复 connected
+    clock.advance(1_000);
+    await flush();
+    expect(sockets.length).toBe(before + 1);
+    sockets.at(-1)!.emit("open");
+    expect(client.connected()).toBe(true);
+    expect(statuses.at(-1)).toBe("connected");
+    client.dispose();
+  });
+
+  it("stops permanently with zero retries on fatal FeishuWsAuthError", async () => {
+    const { client, clock, statuses, handshakes } = harness({
+      handshakeImpl: async () => { throw new FeishuWsAuthError("invalid secret", 10014); }
+    });
+    await client.start();
+    expect(statuses.at(-1)).toBe("error");
+    expect(handshakes()).toBe(1);
+    clock.advance(IM_WS_KEEPALIVE_RETRY_MS * 3);
+    await flush();
+    expect(handshakes()).toBe(1);
+    client.dispose();
+  });
+
+  it("suspends cleanly on sleep and reconnectNow immediately recovers from stopped or error", async () => {
+    const { client, sockets, clock, statuses } = harness({ keepaliveOnError: false });
+    await client.start();
+    sockets[0]!.emit("open");
+    expect(client.connected()).toBe(true);
+
+    client.suspendForSleep();
+    expect(client.connected()).toBe(false);
+    expect(statuses.at(-1)).toBe("stopped");
+    // 休眠期间绝不重连
+    clock.advance(300_000);
+    await flush();
+    expect(sockets).toHaveLength(1);
+
+    // 唤醒立即重连
+    client.reconnectNow("power-resume");
+    await flush();
+    expect(sockets).toHaveLength(2);
+    sockets[1]!.emit("open");
+    expect(client.connected()).toBe(true);
+    expect(statuses.at(-1)).toBe("connected");
     client.dispose();
   });
 

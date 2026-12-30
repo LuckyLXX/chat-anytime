@@ -561,6 +561,8 @@ interface SessionRuntimeRecord {
   };
   /** Personal Agent 单入口总控主线会话标记：仅激活轻路由/派发/记忆工具集。 */
   personalMode?: boolean;
+  /** 忙时以 followUp 排队的定时提醒标题（待回合 settle 后兜底补推至 IM）。 */
+  pendingImProactiveTitles?: string[];
   /** Personal 总控在当前回合连发多个 task_dispatch 时共享的隐式批次 id（回合结束清零）。 */
   personalDispatchTurnBatchId?: string;
   /** Personal 总控本轮是否已实际派发至少一个向本会话回调的立即执行后台任务（下一回合 beginTurn 清零）。 */
@@ -3230,9 +3232,14 @@ async function runSessionBoundAutomationTask(task: AutomationTask, trigger: Auto
     assertSessionWritable(record);
     if (!record.session.model) throw new Error("关联会话没有可用模型，无法投递提醒");
     const text = buildAutomationReminderText(task, startedAt);
+    const shouldProactiveImFallback = Boolean(record.personalMode && !record.im && settings?.personal?.enabled);
     const queued = runActive(record);
     if (queued) {
       await record.session.prompt(text, { streamingBehavior: "followUp" });
+      if (shouldProactiveImFallback) {
+        record.pendingImProactiveTitles ??= [];
+        record.pendingImProactiveTitles.push(`定时提醒 · ${task.name}`);
+      }
     } else {
       record.busy = true;
       record.status = `定时任务：${task.name}`;
@@ -3242,7 +3249,6 @@ async function runSessionBoundAutomationTask(task: AutomationTask, trigger: Auto
       beginTurn(record);
       if (record === activeRuntime) emitState();
       emitPaneStateFor(record);
-      const shouldProactiveImFallback = Boolean(record.personalMode && !record.im && settings?.personal?.enabled);
       void record.session.prompt(text).then(() => {
         if (!shouldProactiveImFallback || record.im || !liveSessions.has(record.session.sessionId)) return;
         const reply = lastAssistantText(record).trim();
@@ -7224,6 +7230,22 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       refreshContextBreakdown(record);
       // 落盘本回合检测到的模型自动触发 Skill（已排除手动重计与编辑态），并重置回合追踪状态。
       flushTurnSkillUsage(record);
+      // 忙时以 followUp 排队的定时提醒：等整个回合定稿后再兜底补推至 IM，不再漏推。
+      if (record.pendingImProactiveTitles && record.pendingImProactiveTitles.length > 0) {
+        const titles = record.pendingImProactiveTitles.splice(0);
+        if (!record.abortRequested && !record.im && record.personalMode && settings?.personal?.enabled && liveSessions.has(record.session.sessionId)) {
+          const reply = lastAssistantText(record).trim();
+          if (reply) {
+            post({
+              type: "im.proactive",
+              sessionId: record.session.sessionId,
+              title: titles.length === 1 ? titles[0]! : `定时提醒（${titles.length} 项合并）`,
+              text: reply,
+              tone: "answer"
+            });
+          }
+        }
+      }
       // 回合定稿后等待在途产物探测完成、复核磁盘存在性，并在空闲后释放工作区监听句柄。
       void settleTurnArtifacts(record);
       // Personal 主线本轮定稿：关闭本轮隐式派发批次，检查是否有极速完成的批次、忙期间攒下的 Outbox 或待投递 Webhook 需排空。

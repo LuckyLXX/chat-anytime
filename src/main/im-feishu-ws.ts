@@ -84,16 +84,42 @@ export interface ImWsClientOptions extends ImWsClientDeps {
   onLog?: (level: "info" | "warn", message: string) => void;
   /** 每解出一帧就回调一次（含心跳 pong）：网关用它区分「链路通」与「有事件」。 */
   onInbound?: () => void;
+  /**
+   * 连续快速重连失败后是否转入低频保活重连（默认 true）：
+   * 笔记本休眠唤醒后若 Wi-Fi/VPN 协商慢于 5 次快速退避，低频保活可自动自愈，不再永久停摆；
+   * 致命认证错误（如 AppID/AppSecret 无效）无论该开关如何都会立即停止。
+   */
+  keepaliveOnError?: boolean;
 }
 
 /** 官方缺省值（握手没给 ClientConfig 时使用）。 */
 export const IM_WS_DEFAULT_PING_INTERVAL_SEC = 120;
 export const IM_WS_DEFAULT_RECONNECT_INTERVAL_SEC = 120;
 export const IM_WS_DEFAULT_RECONNECT_NONCE_SEC = 30;
-/** 连续失败上限：超过就进 error 停止（避免无限重连刷日志）。 */
+/** 快速指数退避连续失败上限：超过后上报 error 并对可恢复网络故障转入低频保活重连。 */
 export const IM_WS_MAX_RECONNECT_ATTEMPTS = 5;
 export const IM_WS_RECONNECT_BASE_MS = 1_000;
 export const IM_WS_RECONNECT_MAX_MS = 60_000;
+/** 超过快速重连上限后的低频保活重试间隔（3 分钟），避免刷接口又防止断网/休眠永久死亡。 */
+export const IM_WS_KEEPALIVE_RETRY_MS = 180_000;
+/** 飞书握手返回的明确凭据/权限类错误码（继续重试无意义，应立即停止并提示重填凭据）。 */
+const FATAL_AUTH_CODES = new Set([10003, 10014, 99991663, 99991668, 99991671, 99991672]);
+
+export class FeishuWsAuthError extends Error {
+  readonly fatalAuth = true;
+  constructor(message: string, readonly code?: number) {
+    super(message);
+    this.name = "FeishuWsAuthError";
+  }
+}
+
+export function isFatalFeishuAuthError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ((error as { fatalAuth?: unknown }).fatalAuth === true) return true;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === "number" && FATAL_AUTH_CODES.has(code)) return true;
+  return false;
+}
 /**
  * 连接稳定多久才算「成功」：open 后至少活这么久才把失败计数清零。
  * 平台踢线/网络抖动常常是「连上马上断」，只看 open 就清零会让 1s 退避永远重试下去
@@ -177,7 +203,11 @@ export async function feishuWsHandshake(config: ImWsHandshakeConfig, fetchImpl: 
   const url = typeof data.URL === "string" ? data.URL : "";
   if (!Number.isFinite(code) || code !== 0 || !url) {
     const message = typeof payload.msg === "string" && payload.msg ? payload.msg : `握手失败（HTTP ${response.status}）`;
-    throw new Error(`${message}${Number.isFinite(code) ? `（code ${code}）` : ""}`);
+    const full = `${message}${Number.isFinite(code) ? `（code ${code}）` : ""}`;
+    if (response.status === 401 || response.status === 403 || (Number.isFinite(code) && FATAL_AUTH_CODES.has(code))) {
+      throw new FeishuWsAuthError(full, Number.isFinite(code) ? code : response.status);
+    }
+    throw new Error(full);
   }
   const rawConfig = data.ClientConfig && typeof data.ClientConfig === "object" ? data.ClientConfig as Record<string, unknown> : {};
   return {
@@ -201,6 +231,7 @@ export class ImWsClient {
   private socket: ImSocketLike | undefined;
   private socketOpen = false;
   private disposed = false;
+  private suspended = false;
   private connectInFlight = false;
   private reconnectAttempt = 0;
   private reconnectTimer: number | undefined;
@@ -233,11 +264,33 @@ export class ImWsClient {
   /** 握手 → 建连；重复调用是幂等的（已在连接中/已连接时直接返回）。 */
   async start(): Promise<void> {
     if (this.disposed || this.connectInFlight || this.socket) return;
+    this.suspended = false;
     await this.connect();
+  }
+
+  /** 系统进入休眠：优雅断开旧连接并暂停重试，防止休眠期间打满失败次数或残留半开僵尸连接。 */
+  suspendForSleep(): void {
+    if (this.disposed) return;
+    this.suspended = true;
+    this.clearReconnectTimer();
+    this.teardownSocket(true);
+    this.setStatus("stopped", { message: "系统休眠，等待唤醒重连" });
+  }
+
+  /** 系统唤醒或手动触发即时重连：重置退避计数并立刻重新握手建连（可从 error / stopped 态恢复）。 */
+  reconnectNow(reason = "manual"): void {
+    if (this.disposed) return;
+    this.suspended = false;
+    this.reconnectAttempt = 0;
+    this.clearReconnectTimer();
+    this.teardownSocket(true);
+    this.log("info", `触发飞书长连接即时重连（原因：${reason}）`);
+    void this.connect();
   }
 
   dispose(): void {
     this.disposed = true;
+    this.suspended = false;
     this.clearReconnectTimer();
     this.teardownSocket(true);
     this.setStatus("stopped");
@@ -258,11 +311,12 @@ export class ImWsClient {
         ({ ...this.options.config });
     } catch (error) {
       this.connectInFlight = false;
-      this.log("warn", `飞书长连接握手失败：${error instanceof Error ? error.message : String(error)}`);
-      this.scheduleReconnect();
+      const reason = error instanceof Error ? error.message : String(error);
+      this.log("warn", `飞书长连接握手失败：${reason}`);
+      this.scheduleReconnect(isFatalFeishuAuthError(error) ? reason : undefined);
       return;
     }
-    if (this.disposed) {
+    if (this.disposed || this.suspended) {
       this.connectInFlight = false;
       return;
     }
@@ -537,11 +591,28 @@ export class ImWsClient {
     }
   }
 
-  private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer !== undefined) return;
+  private scheduleReconnect(fatalReason?: string): void {
+    if (this.disposed || this.suspended || this.reconnectTimer !== undefined) return;
+    if (fatalReason) {
+      this.setStatus("error", { message: `飞书凭据或权限校验失败，已停止重连：${fatalReason}` });
+      return;
+    }
     this.reconnectAttempt += 1;
     if (this.reconnectAttempt > IM_WS_MAX_RECONNECT_ATTEMPTS) {
-      this.setStatus("error", { message: `连续 ${IM_WS_MAX_RECONNECT_ATTEMPTS} 次重连失败，已停止尝试（保存设置或重启应用后会重连）` });
+      if (this.options.keepaliveOnError === false) {
+        this.setStatus("error", { message: `连续 ${IM_WS_MAX_RECONNECT_ATTEMPTS} 次重连失败，已停止尝试（保存设置或重启应用后会重连）` });
+        return;
+      }
+      const jitter = Math.round(Math.min(this.reconnectNonceMs, 30_000) * Math.min(1, Math.max(0, this.random())));
+      const delay = IM_WS_KEEPALIVE_RETRY_MS + jitter;
+      this.setStatus("error", {
+        message: `连续 ${IM_WS_MAX_RECONNECT_ATTEMPTS} 次重连失败，已转为每 ${Math.round(IM_WS_KEEPALIVE_RETRY_MS / 60_000)} 分钟低频保活重连（网络/休眠恢复后将自动自愈）`
+      });
+      this.log("info", `飞书长连接转入低频保活重连，将在 ${delay}ms 后再次尝试（第 ${this.reconnectAttempt} 次）`);
+      this.reconnectTimer = this.schedule(() => {
+        this.reconnectTimer = undefined;
+        void this.connect();
+      }, delay);
       return;
     }
     const delay = retryDelayMs(this.reconnectAttempt, this.reconnectNonceMs, this.random);

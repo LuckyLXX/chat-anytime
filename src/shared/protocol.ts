@@ -728,6 +728,8 @@ export interface PersonalModeSettings {
   routes?: PersonalDispatchRoute[];
   /** 可调度专业助手白名单（空/缺省 = 全部未归档专业助手）。 */
   allowedAgentIds?: string[];
+  /** 是否开机静默启动到托盘（默认 false；开启后登录系统时仅托盘常驻，不弹主窗口）。 */
+  autoStartHidden?: boolean;
   /** 个人总控主线会话文件路径（桌面 Personal 模式与外部单一 Bot 共用同一条主线）。 */
   mainSessionPath?: string;
 }

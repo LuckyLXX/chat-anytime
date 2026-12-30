@@ -162,6 +162,7 @@ export function buildImApprovalCard(input: {
   risk: string;
   timeoutMs: number;
   source?: string;
+  title?: string;
 }): ImCard {
   const minutes = Math.max(1, Math.round(input.timeoutMs / 60_000));
   const body = [
@@ -179,7 +180,7 @@ export function buildImApprovalCard(input: {
     value: { k: `perm:${input.code}:${decision}` }
   });
   return card({
-    title: "CA · 需要你确认",
+    title: input.title?.trim() || "CA · 需要你确认",
     template: "orange",
     elements: [
       { tag: "markdown", content: body },

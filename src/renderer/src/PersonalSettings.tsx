@@ -127,6 +127,8 @@ interface PersonalDraft {
   primaryChannelId: string;
   /** 是否启用对外单一 IM 通道（缺省 true；false = 仅桌面端运行）。 */
   channelEnabled: boolean;
+  /** 是否开机静默启动到托盘（默认 false）。 */
+  autoStartHidden: boolean;
   workerAccessMode: AccessMode;
   proactiveMode: PersonalProactiveMode;
   callbackPolicy: PersonalCallbackPolicy;
@@ -237,6 +239,7 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
     channelEnabled: personalChannelEnabled(personal),
+    autoStartHidden: personal?.autoStartHidden === true,
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
@@ -303,6 +306,7 @@ export function PersonalSettings({
     divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
     channelEnabled: personalChannelEnabled(personal),
+    autoStartHidden: personal?.autoStartHidden === true,
     workerAccessMode: personal?.workerAccessMode ?? "",
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
@@ -351,6 +355,7 @@ export function PersonalSettings({
       ...(draft.primaryChannelId.trim() ? { primaryChannelId: draft.primaryChannelId.trim() } : {}),
       // 关闭态才落字段；开启态不写（缺省即启用，旧配置行为不变）。
       ...(draft.channelEnabled ? {} : { channelEnabled: false }),
+      ...(draft.autoStartHidden ? { autoStartHidden: true } : {}),
       workerAccessMode: draft.workerAccessMode,
       ...(draft.proactiveMode !== "auto" ? { proactiveMode: draft.proactiveMode } : {}),
       ...(draft.callbackPolicy !== "digest" ? { callbackPolicy: draft.callbackPolicy } : {}),
@@ -915,6 +920,18 @@ export function PersonalSettings({
               <span>
                 <strong>{draft.channelEnabled ? "已启用对外通道（手机 / 飞书对话）" : "通道已关闭 · 个人总控仅在桌面端运行"}</strong>
                 <small>关闭后不建立任何 IM 连接，也不要求配置通道；「消息通道」里的原有配置原样保留，重新开启后仍沿用上次选择的主通道。</small>
+              </span>
+            </label>
+
+            <label className="personal-channel-switch">
+              <input
+                type="checkbox"
+                checked={draft.autoStartHidden}
+                onChange={(event) => setDraft((cur) => ({ ...cur, autoStartHidden: event.target.checked }))}
+              />
+              <span>
+                <strong>开机静默启动到托盘（Always-On 常驻）</strong>
+                <small>默认关闭；开启后系统登录时自动在托盘常驻拉起 Bot（不抢焦点弹主窗口），配合休眠唤醒自愈保持手机随时可达。</small>
               </span>
             </label>
 

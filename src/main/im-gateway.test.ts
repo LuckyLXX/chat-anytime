@@ -805,3 +805,103 @@ describe("会话标题按通道名生成", () => {
     expect(ensure?.type === "im.session.ensure" && ensure.title).toBe("值班机器人 · ou_owner");
   });
 });
+
+describe("P1.1 Always-On 品牌去 CA 化与休眠自愈联动", () => {
+  it("Personal 模式所有卡片标题与回复使用自定义总控名称而非硬编码 CA", async () => {
+    const harness = await createHarness();
+    harness.settings.personal = {
+      enabled: true,
+      primaryChannelId: "feishu",
+      workerAccessMode: "workspace",
+      name: "黄土豆大管家"
+    };
+    harness.gateway.start();
+    harness.handlers().onEvent(feishuEvent({ messageId: "om_brand_1", text: "帮我看看今天日程" }));
+    await flush();
+    expect(harness.cards[0]?.card.header?.title.content).toBe("黄土豆大管家 · 处理中");
+    expect(harness.cards[0]?.card.header?.title.content).not.toContain("CA");
+
+    ready(harness);
+    await flush();
+    harness.gateway.handleRuntimeMessage({ type: "im.turn", sessionId: "sess-1", phase: "start" });
+    harness.gateway.handleRuntimeMessage({ type: "im.turn", sessionId: "sess-1", phase: "end", status: "ok", text: "今天下午 3 点有评审会。" });
+    await flush();
+    expect(JSON.stringify(harness.patches.at(-1)?.card)).toContain("黄土豆大管家");
+    expect(JSON.stringify(harness.patches.at(-1)?.card)).not.toContain('"CA"');
+
+    // 审批卡与主动推送卡同样带自定义名称
+    harness.gateway.handleRuntimeMessage({
+      type: "permission",
+      request: {
+        id: "perm-brand-1",
+        toolName: "bash",
+        summary: "git status",
+        args: { command: "git status" },
+        risk: "command",
+        principal: { kind: "root-agent", sessionId: "sess-1", agentId: "default" }
+      }
+    });
+    await flush();
+    expect(harness.cards.at(-1)?.card.header?.title.content).toBe("黄土豆大管家 · 需要你确认");
+
+    harness.gateway.handleRuntimeMessage({
+      type: "im.proactive",
+      sessionId: "sess-1",
+      title: "",
+      text: "巡检已完成"
+    });
+    await flush();
+    expect(harness.cards.at(-1)?.card.header?.title.content).toBe("黄土豆大管家 · 任务回报");
+  });
+
+  it("onPowerSuspend 与 onPowerResume 仅通知活跃启用通道，跳过已挂起的次通道", async () => {
+    const dir = await tempDir("power");
+    const calls: string[] = [];
+    const primary: ImChannelConfig = {
+      id: "feishu-main",
+      kind: "feishu",
+      enabled: true,
+      appId: "cli_main",
+      allowFrom: ["ou_owner"],
+      accessMode: "workspace"
+    };
+    const secondary: ImChannelConfig = {
+      id: "feishu-sub",
+      kind: "feishu",
+      enabled: true,
+      appId: "cli_sub",
+      allowFrom: ["ou_owner"],
+      accessMode: "workspace"
+    };
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      im: { enabled: true, channels: [primary, secondary] },
+      personal: { enabled: true, primaryChannelId: "feishu-main", workerAccessMode: "workspace" }
+    };
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      getSettings: () => settings,
+      getSecret: () => "secret",
+      sendCommand: () => undefined,
+      push: () => undefined,
+      createApi: () => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "Bot" } }),
+        sendText: async () => ({ ok: true, data: { messageId: "m" } }),
+        sendCard: async () => ({ ok: true, data: { messageId: "c" } }),
+        patchCard: async (messageId) => ({ ok: true, data: { messageId } })
+      }),
+      createWs: (cfg) => ({
+        start: async () => undefined,
+        dispose: () => undefined,
+        suspendForSleep: () => { calls.push(`suspend:${cfg.id}`); },
+        reconnectNow: (reason) => { calls.push(`resume:${cfg.id}:${reason}`); }
+      })
+    });
+    gateway.start();
+    gateway.onPowerSuspend();
+    gateway.onPowerResume();
+    expect(calls).toEqual(["suspend:feishu-main", "resume:feishu-main:power-resume"]);
+    gateway.dispose();
+  });
+});

@@ -58,7 +58,7 @@ describe("安装版单实例锁的接线", () => {
   it("whenReady 回调首行有 primary 守卫，且早于 createWindow", () => {
     const readyAt = main.indexOf("app.whenReady().then(");
     const primaryAt = main.indexOf("if (!singleInstance.primary) return;");
-    const windowAt = main.indexOf("createWindow();", readyAt);
+    const windowAt = main.indexOf("createWindow(", readyAt);
     expect(primaryAt).toBeGreaterThan(readyAt);
     expect(windowAt).toBeGreaterThan(readyAt);
     expect(primaryAt).toBeLessThan(windowAt);
@@ -66,7 +66,7 @@ describe("安装版单实例锁的接线", () => {
 
   it("启动期排队的激活在 createWindow 之后补发，激活就是 showMainWindow", () => {
     const readyAt = main.indexOf("app.whenReady().then(");
-    const windowAt = main.indexOf("createWindow();", readyAt);
+    const windowAt = main.indexOf("createWindow(", readyAt);
     const flushAt = main.indexOf("singleInstance.flushPendingActivation();", readyAt);
     expect(flushAt).toBeGreaterThan(windowAt);
     expect(main).toContain("activate: () => showMainWindow()");

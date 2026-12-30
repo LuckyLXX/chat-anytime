@@ -9,7 +9,7 @@ import {
   splitByBytes,
   splitMarkdown
 } from "../shared/im.js";
-import { personalChannelEnabled, resolvePersonalPrimaryChannel } from "../shared/personal.js";
+import { personalChannelEnabled, resolvePersonalDisplayName, resolvePersonalPrimaryChannel } from "../shared/personal.js";
 import type {
   AccessMode,
   DesktopSettings,
@@ -119,6 +119,10 @@ export interface ImWsLike {
   connected?(): boolean;
   /** 自定义通道实际监听的地址（飞书缺省）；状态里会带上。 */
   endpoint?(): string | undefined;
+  /** 系统休眠时优雅断开并暂停重连，防止休眠期间打满失败次数。 */
+  suspendForSleep?(): void;
+  /** 系统唤醒或手动重连：清零退避计数并立刻建连。 */
+  reconnectNow?(reason?: string): void;
 }
 
 export interface ImGatewayDeps {
@@ -313,6 +317,37 @@ export class ImGateway {
       });
     }
     this.emitStatus();
+  }
+
+  /** 当前品牌名：Personal 模式读用户自定义总控名（如「黄土豆大管家」），其余场景沿用 `"CA"`。 */
+  private brandTitle(): string {
+    const settings = this.deps.getSettings();
+    if (settings?.personal?.enabled) {
+      return resolvePersonalDisplayName(settings.agents ?? [], settings.personal);
+    }
+    return "CA";
+  }
+
+  /** 系统进入休眠：优雅暂停所有活跃长连接，避免睡眠期空耗或残留僵尸连接。 */
+  onPowerSuspend(): void {
+    if (this.disposed) return;
+    for (const channel of this.channels.values()) {
+      if (!channel.config.enabled || channel.status.personalRole === "suspended") continue;
+      channel.ws.suspendForSleep?.();
+    }
+  }
+
+  /** 系统从休眠唤醒：立即重置退避并重连所有活跃长连接（可从 error / stopped 态直接自愈）。 */
+  onPowerResume(): void {
+    if (this.disposed) return;
+    for (const channel of this.channels.values()) {
+      if (!channel.config.enabled || channel.status.personalRole === "suspended") continue;
+      if (channel.ws.reconnectNow) {
+        channel.ws.reconnectNow("power-resume");
+      } else if (channel.status.state === "error") {
+        void channel.ws.start();
+      }
+    }
   }
 
   /** 设置保存后重启全部连接（先关旧 socket 再起新的）。 */
@@ -559,7 +594,7 @@ export class ImGateway {
     card.patches += 1;
     card.lastPatchAt = this.now();
     const chunk = answerChunks(conversation.lastDelta)[0] ?? conversation.lastDelta;
-    void channel.api.patchCard(card.messageId, buildImAnswerCard(chunk, { title: "CA · 处理中", template: "blue" }), card.sentAt)
+    void channel.api.patchCard(card.messageId, buildImAnswerCard(chunk, { title: `${this.brandTitle()} · 处理中`, template: "blue" }), card.sentAt)
       .then((result) => {
         if (!result.ok) this.log("info", `进度卡片更新失败（${result.message}），最终答案会改发新卡片`);
       })
@@ -603,7 +638,8 @@ export class ImGateway {
       toolName: request.toolName,
       summary: summaryWithSource,
       risk: request.risk,
-      timeoutMs
+      timeoutMs,
+      title: `${this.brandTitle()} · 需要你确认`
     });
     void channel.api.sendCard(conversation.chatId, card)
       .then((result) => {
@@ -635,7 +671,7 @@ export class ImGateway {
     const text = toImMarkdown(message.text.trim());
     if (!text) return;
     const template = message.tone === "error" ? "red" : message.tone === "neutral" ? "grey" : "green";
-    const card = buildImAnswerCard(answerChunks(text)[0] ?? text, { title: message.title || "Personal Agent · 任务回报", template });
+    const card = buildImAnswerCard(answerChunks(text)[0] ?? text, { title: message.title || `${this.brandTitle()} · 任务回报`, template });
     const sent = await this.sendCardSafe(channel, conversation, card);
     if (sent) return;
     const fallbackText = `${message.title ? `【${message.title}】\n` : ""}${text}`;
@@ -726,7 +762,7 @@ export class ImGateway {
     try {
       await channel.api.patchCard(
         approval.messageId,
-        buildImAnswerCard(text, { title: "CA · 审批结果", template: "green" }),
+        buildImAnswerCard(text, { title: `${this.brandTitle()} · 审批结果`, template: "green" }),
         approval.sentAt
       );
     } catch {
@@ -780,7 +816,7 @@ export class ImGateway {
       }
       case "new": {
         this.resetConversation(conversation);
-        await this.replyText(conversation, "已开启新话题。下一条消息会建一个新的 CA 会话。");
+        await this.replyText(conversation, `已开启新话题。下一条消息会建一个新的 ${this.brandTitle()} 会话。`);
         return;
       }
       case "status": {
@@ -812,7 +848,7 @@ export class ImGateway {
       return;
     }
     if (channel.config.ack !== false && !conversation.statusCard) {
-      const sent = await channel.api.sendCard(conversation.chatId, buildImAnswerCard("已收到，正在处理…", { title: "CA · 处理中", template: "blue" }));
+      const sent = await channel.api.sendCard(conversation.chatId, buildImAnswerCard("已收到，正在处理…", { title: `${this.brandTitle()} · 处理中`, template: "blue" }));
       if (sent.ok) {
         conversation.statusCard = { messageId: sent.data.messageId, sentAt: this.now(), patches: 0, lastPatchAt: this.now() };
       } else {
@@ -906,13 +942,13 @@ export class ImGateway {
     if (kind === "error") {
       // 失败优先发文本（卡片更新失败也不能让用户看不到原因）：先把状态卡改成
       // 同内容（避免一直显示「处理中」），再补一条纯文本，保证一定送达。
-      if (card) await this.tryPatch(channel, card, text, "CA · 执行失败", "red");
+      if (card) await this.tryPatch(channel, card, text, `${this.brandTitle()} · 执行失败`, "red");
       await this.replyText(conversation, text);
       return;
     }
     const chunks = answerChunks(text);
     const first = chunks[0] ?? text;
-    const title = "CA";
+    const title = this.brandTitle();
     let delivered = false;
     if (card) {
       const result = await this.tryPatch(channel, card, first, title, kind === "neutral" ? "grey" : "blue");
@@ -1076,7 +1112,7 @@ export class ImGateway {
       this.log("warn", `IM 命令下发失败：${reason}`);
       if (conversation) {
         // 运行时不可用（重启中/退出）：明确告诉手机端，不让消息静默丢失。
-        void this.replyText(conversation, `CA 运行时当前不可用（${reason}），消息未送达。`);
+        void this.replyText(conversation, `${this.brandTitle()} 运行时当前不可用（${reason}），消息未送达。`);
       }
     }
   }

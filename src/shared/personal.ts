@@ -270,6 +270,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     : undefined;
   const routes = normalizePersonalRoutes(raw.routes);
   const allowedAgentIds = normalizeAllowedAgentIds(raw.allowedAgentIds);
+  const autoStartHidden = raw.autoStartHidden === true ? true : undefined;
   const mainSessionPath = trimmed(raw.mainSessionPath);
   if (
     !enabled
@@ -289,6 +290,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && callbackDigestIntervalSeconds === undefined
     && !routes
     && !allowedAgentIds
+    && !autoStartHidden
     && !mainSessionPath
   ) {
     return undefined;
@@ -311,6 +313,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(callbackDigestIntervalSeconds !== undefined ? { callbackDigestIntervalSeconds } : {}),
     ...(routes ? { routes } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
+    ...(autoStartHidden ? { autoStartHidden: true } : {}),
     ...(mainSessionPath ? { mainSessionPath } : {})
   };
 }
