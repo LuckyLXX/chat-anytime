@@ -7320,7 +7320,95 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   line-height: 16px;
   white-space: nowrap;
 }
-.personal-session-list > button > .session-status-dot {
+.personal-side-badge {
+  flex: 0 0 auto;
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+.personal-session-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+  margin-bottom: 6px;
+}
+.personal-session-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.personal-session-section-head > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.session-list .personal-session-section-head .personal-section-action,
+:root[data-ui-density] .session-list .personal-session-section-head .personal-section-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.session-list .personal-session-section-head .personal-section-action > span {
+  display: inline;
+}
+.session-list .personal-session-section-head .personal-section-action:hover {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--surface-button-hover);
+}
+.session-list .personal-session-section-toggle,
+:root[data-ui-density] .session-list .personal-session-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  min-height: 28px;
+  height: 28px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.session-list .personal-session-section-toggle > span {
+  display: inline;
+}
+.session-list .personal-session-section-toggle:hover {
+  color: var(--text);
+  background: var(--surface-button-hover);
+}
+.personal-session-section-empty {
+  padding: 4px 10px 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.personal-session-list > button > .session-status-dot,
+.personal-session-section > button > .session-status-dot {
   justify-self: center;
 }
 .personal-mode-entry,

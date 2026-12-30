@@ -139,9 +139,11 @@ describe("运行时接线（pi-runtime）", () => {
 });
 
 describe("出站整形（手机端不显示 HTML）", () => {
-  it("IM 会话不注入 Div 气泡：档位被压成 off（创建时与后绑都要盖）", () => {
+  it("IM 会话不注入 Div 气泡：档位被压成 off（纯 IM 全程关、Personal 共享主线仅 IM 回合关）", () => {
     // 构造时快照不够：会话可能先在桌面创建、之后才被 IM 绑上，所以读 recordBox。
-    expect(runtime).toContain("const divModeForSession = (): DivBubbleMode => (recordBox?.im || options.im ? \"off\" : recordAgent.divMode);");
+    expect(runtime).toContain("const divModeForSession = (): DivBubbleMode => (");
+    expect(runtime).toContain("recordBox?.im?.imTurnActive ? \"off\" : recordAgent.divMode");
+    expect(runtime).toContain("recordBox?.im || options.im ? \"off\" : recordAgent.divMode");
     expect(runtime).toContain("divMode: divModeForSession");
     expect(runtime).toContain("buildDivModePrompt(divModeForSession())");
     // 反回退：任何一处还按 recordAgent.divMode 注入就等于 IM 会话又收到气泡规范。

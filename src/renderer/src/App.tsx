@@ -169,7 +169,7 @@ import { clampPreviewSplit, PREVIEW_SPLIT_MAX, PREVIEW_SPLIT_MIN, previewSplitFr
 import { resolvePreviewKind } from "./lib/preview-kind";
 import { workAreaPreviewClasses } from "./lib/preview-layout";
 import { nextActivePreviewTabId } from "./lib/preview-tabs";
-import { isAutomationSessionSummary, isPersonalSessionSummary, isViewingPersonalMainSession } from "../../shared/session-origin";
+import { classifyPersonalSessionRole, isAutomationSessionSummary, isPersonalSessionSummary, isViewingPersonalMainSession } from "../../shared/session-origin";
 import { groupSessionsByWorkspace, orderWorkspaceSessionsTree, organizeWorkspaceGroupsForSidebar, workspaceDisplayLabel, workspaceKey, type SessionWorkspaceGroup } from "./lib/session-groups";
 import { findGroupByHomeWorkspace, findGroupForWorkspace, normalizeWorkspaceGroupPathKey } from "../../shared/workspace-groups";
 import { WorkspaceGroupModal } from "./components/WorkspaceGroupModal";
@@ -967,7 +967,21 @@ export function App(): ReactNode {
   const permission = panePermissionRequest(permissions, paneFocusOrder);
   const question = paneQuestionRequest(questions, paneFocusOrder);
   const settings = useDesktopStore((state) => state.settings);
-  const [personalDrawerOpen, setPersonalDrawerOpen] = useState(true);
+  const [personalDrawerOpen, setPersonalDrawerOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("pidesktop.personalDrawerOpen") === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("pidesktop.personalDrawerOpen", personalDrawerOpen ? "1" : "0");
+    } catch {
+      /* ignore storage quota errors */
+    }
+  }, [personalDrawerOpen]);
+  const [personalPastMainOpen, setPersonalPastMainOpen] = useState(false);
   /** 后台无感模式正在运行的浏览器会话（主进程推送，支持一键拉到侧边栏围观/人工接管）。 */
   const [backgroundBrowserSessions, setBackgroundBrowserSessions] = useState<BrowserBackgroundSessionInfo[]>([]);
   const backgroundBrowserSessionsRef = useRef(backgroundBrowserSessions);
@@ -1187,8 +1201,16 @@ export function App(): ReactNode {
     setAutomationCenterOpen(false);
     setSidebarFlyoutOpen(false);
     setSessionView("active");
-    void window.piDesktop.send({ type: "personal.newSession" }).catch((cause: unknown) => {
-      setMessageActionError(cause instanceof Error ? cause.message : "新建个人总控会话失败");
+    void window.piDesktop.send({ type: "personal.newSession", kind: "side" }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "新建临时支线会话失败");
+    });
+  }
+  function startNewPersonalMainSession(): void {
+    setAutomationCenterOpen(false);
+    setSidebarFlyoutOpen(false);
+    setSessionView("active");
+    void window.piDesktop.send({ type: "personal.newSession", kind: "main" }).catch((cause: unknown) => {
+      setMessageActionError(cause instanceof Error ? cause.message : "开启全新主线会话失败");
     });
   }
   function openPersonalQueueTask(item: AutomationActiveRun | AutomationQueuedRun): void {
@@ -1295,7 +1317,7 @@ export function App(): ReactNode {
     setPreviewAddMenuOpen(false);
   }, [dismissSettings]);
   const personalNewSession = useCallback((): void => {
-    void window.piDesktop.send({ type: "personal.newSession" });
+    void window.piDesktop.send({ type: "personal.newSession", kind: "main" });
   }, []);
   function closeContextCenter(): void {
     setContextCenterOpen(false);
@@ -2444,6 +2466,27 @@ export function App(): ReactNode {
     () => personalSessionsForView(sessionSummaries, sessionView, { query: personalSidebarQuery, mainSessionPath: personalSettings?.mainSessionPath }),
     [sessionSummaries, sessionView, personalSidebarQuery, personalSettings?.mainSessionPath]
   );
+  const personalPartitionedSessions = useMemo(() => {
+    const main: SessionSummary[] = [];
+    const side: SessionSummary[] = [];
+    const pastMain: SessionSummary[] = [];
+    for (const item of personalVisibleSessions) {
+      const role = classifyPersonalSessionRole(item, personalSettings?.mainSessionPath);
+      if (role === "main") main.push(item);
+      else if (role === "side") side.push(item);
+      else pastMain.push(item);
+    }
+    return { main, side, pastMain };
+  }, [personalVisibleSessions, personalSettings?.mainSessionPath]);
+  const activePersonalSessionRole = useMemo(() => {
+    if (!personalModeActive || !isViewingPersonalMain || !personalSettings?.mainSessionPath) return "main" as const;
+    const currentPath = activeSessionSummary?.path ?? activeSessionFile;
+    if (!currentPath) return "main" as const;
+    return classifyPersonalSessionRole(
+      { path: currentPath, origin: activeSessionSummary?.origin },
+      personalSettings.mainSessionPath
+    );
+  }, [personalModeActive, isViewingPersonalMain, personalSettings?.mainSessionPath, activeSessionSummary, activeSessionFile]);
   const personalArchivedCount = useMemo(
     () => personalArchivedSessionCount(sessionSummaries, personalSettings?.mainSessionPath),
     [sessionSummaries, personalSettings?.mainSessionPath]
@@ -4239,10 +4282,13 @@ export function App(): ReactNode {
                   : "暂无会话，点击下方新建"}
             </div>
           )
-        ) : (
-          personalVisibleSessions.map((item) => {
+        ) : (() => {
+          const renderPersonalSessionRow = (item: SessionSummary, roleOverride?: "main" | "side" | "past-main") => {
             const rowActive = item.id === activeSessionId;
-            const isMainBound = Boolean(personalSettings?.mainSessionPath && sameSessionPath(item.path, personalSettings.mainSessionPath));
+            const role = roleOverride ?? classifyPersonalSessionRole(item, personalSettings?.mainSessionPath);
+            const isMainBound = role === "main";
+            const directAgentId = item.origin?.kind === "personal" ? item.origin.directAgentId : undefined;
+            const directAgentName = directAgentId ? agentNames[directAgentId] : undefined;
             const dateText = formatSessionListTime(item.modifiedAt);
             const fullDateText = formatFullDateTime(item.modifiedAt);
             return (
@@ -4252,7 +4298,7 @@ export function App(): ReactNode {
                 className={rowActive ? "active" : ""}
                 data-row-kind="session"
                 data-row-active={rowActive || undefined}
-                title={isMainBound ? `${item.title}（当前共享主线）` : item.title}
+                title={isMainBound ? `${item.title}（当前共享主线）` : role === "side" ? `${item.title}（临时支线）` : `${item.title}（过往主线）`}
                 onClick={() => {
                   setSidebarFlyoutOpen(false);
                   void openSession(item.path, item.workspace, item.id, item.agentId);
@@ -4266,11 +4312,14 @@ export function App(): ReactNode {
                   ? <LoaderCircle size={14} className="spinning" />
                   : item.runStatus === "running"
                     ? <i className="session-status-dot running" aria-hidden />
-                    : <MessageCircle size={14} />}
+                    : role === "side"
+                      ? <GitBranch size={14} />
+                      : <MessageCircle size={14} />}
                 <span>
                   <span className="session-item-heading">
                     <strong>{item.title}</strong>
                     {isMainBound ? <span className="personal-main-badge" title="当前共享主线（桌面与外部单一 Bot 共用）">主线</span> : null}
+                    {!isMainBound && directAgentName ? <span className="personal-side-badge" title={`与专职助手「${directAgentName}」的专属支线`}>@{directAgentName}</span> : null}
                   </span>
                   <small title={fullDateText || undefined}>{item.messageCount > 0 ? `${dateText} · ${item.messageCount} 条` : dateText}</small>
                 </span>
@@ -4285,18 +4334,69 @@ export function App(): ReactNode {
                 ) : null}
               </button>
             );
-          })
-        )}
+          };
+
+          if (sessionView !== "active" || personalSidebarQuery.trim()) {
+            return personalVisibleSessions.map((item) => renderPersonalSessionRow(item));
+          }
+
+          const { main, side, pastMain } = personalPartitionedSessions;
+          const pastExpanded = personalPastMainOpen || pastMain.some((item) => item.id === activeSessionId);
+          return (
+            <>
+              <div className="personal-session-section">
+                <div className="personal-session-section-head">
+                  <span>当前主线</span>
+                  <button
+                    type="button"
+                    className="personal-section-action"
+                    title="开启一条全新的共享主线（相当于 /new，桌面与手机同步切换）"
+                    onClick={startNewPersonalMainSession}
+                  >
+                    <RefreshCw size={11} />
+                    <span>/new</span>
+                  </button>
+                </div>
+                {main.length > 0 ? main.map((item) => renderPersonalSessionRow(item, "main")) : (
+                  <div className="personal-session-section-empty">发送消息或点 /new 建立主线</div>
+                )}
+              </div>
+              {side.length > 0 && (
+                <div className="personal-session-section">
+                  <div className="personal-session-section-head">
+                    <span>临时支线 ({side.length})</span>
+                  </div>
+                  {side.map((item) => renderPersonalSessionRow(item, "side"))}
+                </div>
+              )}
+              {pastMain.length > 0 && (
+                <div className="personal-session-section">
+                  <button
+                    type="button"
+                    className="personal-session-section-toggle"
+                    aria-expanded={pastExpanded}
+                    onClick={() => setPersonalPastMainOpen((prev) => !prev)}
+                  >
+                    {pastExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    <History size={11} />
+                    <span>过往主线 ({pastMain.length})</span>
+                  </button>
+                  {pastExpanded && pastMain.map((item) => renderPersonalSessionRow(item, "past-main"))}
+                </div>
+              )}
+            </>
+          );
+        })()}
       </nav>
       <button
         className="new-session-button"
         data-control="new-session"
         type="button"
-        title={`新建个人总控会话（${APP_SHORTCUT_LABELS["new-session"]}）`}
+        title={`新建独立临时支线对话（不影响当前主线与手机同步 · ${APP_SHORTCUT_LABELS["new-session"]}）`}
         onClick={createNewPersonalSession}
       >
         <MessageSquarePlus size={16} />
-        新建会话
+        新建支线对话
       </button>
       <button
         className={`automation-nav-button${workbenchInboxOpen ? " active" : ""}`}
@@ -5542,6 +5642,25 @@ export function App(): ReactNode {
                     </div>
                   );
                 })()}
+                {isViewingPersonalMain && activePersonalSessionRole !== "main" && (
+                  <div className={`personal-worker-banner ${activePersonalSessionRole === "side" ? "is-side" : "is-history"}`} role="status" aria-label={activePersonalSessionRole === "side" ? "临时支线提示" : "过往主线提示"}>
+                    <div className="personal-worker-banner-info">
+                      <button type="button" className="personal-worker-back-btn" onClick={focusPersonalMain} title={`回到「${personalDisplayName}」当前主线`}>
+                        <ChevronLeft size={14} />
+                        <span>回到当前主线</span>
+                      </button>
+                      <span className="personal-worker-sep" aria-hidden="true" />
+                      <span className="personal-worker-pill tone-muted">
+                        {activePersonalSessionRole === "side" ? "临时支线" : "过往主线"}
+                      </span>
+                      <span className="personal-worker-meta">
+                        {activePersonalSessionRole === "side"
+                          ? "独立讨论不影响手机主线同步"
+                          : "正在查阅历史记录 · 手机同步仍锁定当前主线"}
+                      </span>
+                    </div>
+                  </div>
+                )}
                 {!isViewingPersonalMain && (() => {
                   const isRunning = Boolean(viewingActiveQueueTask) || runtimeBusy;
                   const workerBgBrowser = activeSessionId

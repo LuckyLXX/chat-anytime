@@ -179,6 +179,8 @@ interface ImConversation {
   /** 最近一次 delta 的全量文本（回合结束时用它兜底）。 */
   lastDelta?: string;
   approvalCode?: string;
+  /** Personal 主通道收到 /new 后标记：下一条消息强制滚动全新主线，不复用旧 mainSessionPath。 */
+  pendingFreshMain?: boolean;
 }
 
 interface ChannelRuntime {
@@ -524,11 +526,13 @@ export class ImGateway {
       const reason = message.error ?? "运行时没有返回会话 id";
       this.log("warn", `IM 会话准备失败（${message.sessionKey}）：${reason}`);
       conversation.pending = [];
+      conversation.pendingFreshMain = false;
       // 已经发出去的「处理中」回执不能一直转圈：清掉引用，答案会以新卡片/text 送达。
       conversation.statusCard = undefined;
       void this.replyText(conversation, `无法打开会话：${reason}`);
       return;
     }
+    conversation.pendingFreshMain = false;
     conversation.sessionId = message.sessionId;
     if (message.sessionPath) conversation.sessionPath = message.sessionPath;
     if (message.model) conversation.model = message.model;
@@ -815,8 +819,16 @@ export class ImGateway {
         return;
       }
       case "new": {
+        const currentSettings = this.deps.getSettings();
+        const isPersonalPrimary = currentSettings?.personal?.enabled === true
+          && resolvePersonalPrimaryChannel(currentSettings.im, currentSettings.personal)?.id === channel.config.id;
         this.resetConversation(conversation);
-        await this.replyText(conversation, `已开启新话题。下一条消息会建一个新的 ${this.brandTitle()} 会话。`);
+        if (isPersonalPrimary) {
+          conversation.pendingFreshMain = true;
+          await this.replyText(conversation, `已开启新主线话题。下一条消息会创建全新的 ${this.brandTitle()} 主线，桌面端与手机将同步切换。`);
+        } else {
+          await this.replyText(conversation, `已开启新话题。下一条消息会建一个新的 ${this.brandTitle()} 会话。`);
+        }
         return;
       }
       case "status": {
@@ -891,9 +903,12 @@ export class ImGateway {
     const settings = this.deps.getSettings();
     const isPersonalPrimary = settings?.personal?.enabled === true
       && resolvePersonalPrimaryChannel(settings.im, settings.personal)?.id === config.id;
-    const sessionPath = isPersonalPrimary && settings?.personal?.mainSessionPath
-      ? settings.personal.mainSessionPath
-      : conversation.sessionPath;
+    const freshMain = isPersonalPrimary && conversation.pendingFreshMain === true;
+    const sessionPath = freshMain
+      ? undefined
+      : isPersonalPrimary && settings?.personal?.mainSessionPath
+        ? settings.personal.mainSessionPath
+        : conversation.sessionPath;
     this.sendCommand({
       type: "im.session.ensure",
       requestId,
@@ -904,7 +919,8 @@ export class ImGateway {
       ...(config.agentId ? { agentId: config.agentId } : {}),
       accessMode: config.accessMode,
       ...(config.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: config.approvalTimeoutMs } : {}),
-      ...(isPersonalPrimary ? { personalPrimary: true } : {})
+      ...(isPersonalPrimary ? { personalPrimary: true } : {}),
+      ...(freshMain ? { freshMain: true } : {})
     }, conversation);
     // 真正投递在 im.session.ready 里做（确保 sessionId 新鲜）。
   }

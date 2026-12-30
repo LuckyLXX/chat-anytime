@@ -18,10 +18,12 @@ const read = (relative: string): string => readFileSync(join(__dirname, relative
 const runtime = read("pi-runtime.ts");
 
 describe("Compliance reminder wiring", () => {
-  it("内联扩展按本会话的 divMode 注入（IM 会话压成 off：飞书卡片不渲染 HTML）", () => {
+  it("内联扩展按本会话的 divMode 注入（纯 IM 会话与 Personal IM 回合压成 off：飞书卡片不渲染 HTML）", () => {
     expect(runtime).toContain("createDivModeExtension({");
     expect(runtime).toContain("divMode: divModeForSession");
-    expect(runtime).toContain("const divModeForSession = (): DivBubbleMode => (recordBox?.im || options.im ? \"off\" : recordAgent.divMode);");
+    expect(runtime).toContain("const divModeForSession = (): DivBubbleMode => (");
+    expect(runtime).toContain("recordBox?.im?.imTurnActive ? \"off\" : recordAgent.divMode");
+    expect(runtime).toContain("recordBox?.im || options.im ? \"off\" : recordAgent.divMode");
   });
 
   it("排在主题块之后（最终尾部是重申那一行）", () => {

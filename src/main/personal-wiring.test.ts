@@ -342,6 +342,11 @@ describe("Personal Agent 跨进程接线契约", () => {
     expect(runtime).toContain("function restoreSupersededFailureRuns(");
     expect(runtime).toContain("function isPersonalHomeWorkspace(");
     expect(runtime).toContain("function resolveWorkbenchRestoreWorkspace(");
+    // P1.3: 主线锁定 + 临时支线 + IM /new freshMain 接线
+    expect(runtime).toContain("async function createPersonalSideSession(");
+    expect(runtime).toContain("const fresh = command.freshMain === true;");
+    expect(app).toContain("pidesktop.personalDrawerOpen");
+    expect(app).toContain("classifyPersonalSessionRole(");
   });
 
   it("渲染端接入个人模式切换、权威快照消费、独立会话列表、独立配置页与后台任务流抽屉", () => {

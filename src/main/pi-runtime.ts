@@ -554,6 +554,8 @@ interface SessionRuntimeRecord {
   im?: {
     approvalTimeoutMs?: number;
     sessionKey?: string;
+    /** 当前正在执行的回合是否由外部 IM 发起（仅该回合在共享主线上强制关 Div，桌面回合仍尊重个人设置）。 */
+    imTurnActive?: boolean;
     turnOpen?: boolean;
     ended?: boolean;
     deltaText?: string;
@@ -4390,17 +4392,72 @@ async function ensurePersonalMainSession(options: {
     personalMode: true,
     unattended: false,
     noGenerationGuard: !options.activate,
-    sessionOrigin: { kind: "personal" },
+    sessionOrigin: { kind: "personal", role: "main" },
     ...(options.accessMode ? { accessModeOverride: options.accessMode } : {}),
     ...(options.attachIm ? { im: options.attachIm } : {})
   });
   const created = liveSessions.get(newSessionId);
   if (!created) throw new Error("Personal Agent 主线会话创建失败");
   const sessionPath = manager.getSessionFile();
-  if (sessionPath) {
-    if (settings?.personal) settings.personal = { ...settings.personal, mainSessionPath: sessionPath };
-    post({ type: "personal.mainSession", sessionPath, sessionId: newSessionId });
+  syncPersonalMainSessionPointer(sessionPath, newSessionId);
+  return created;
+}
+
+/**
+ * 创建一条独立的 Personal 临时支线会话（绝不改写 `settings.personal.mainSessionPath`，不拽偏手机主线）。
+ * 当传入有效 `directAgentId` 且该专职助手存在可用工作区时，直接以该专职助手开启专属深聊支线。
+ */
+async function createPersonalSideSession(options: {
+  activate: boolean;
+  directAgentId?: string;
+}): Promise<SessionRuntimeRecord> {
+  if (!modelRuntime) throw new Error("模型运行时尚未初始化");
+  const requestedDirectId = options.directAgentId?.trim();
+  const specialistAgent = requestedDirectId
+    ? (settings?.agents ?? []).find((agent) => agent.id === requestedDirectId && !agent.archived)
+    : undefined;
+  if (specialistAgent) {
+    const matchedRoute = (settings?.personal?.routes ?? []).find((route) => route.agentId === specialistAgent.id && route.workspace.trim());
+    const directWorkspace = (settings?.agentWorkspaces?.[specialistAgent.id]?.trim() || matchedRoute?.workspace?.trim() || "").trim();
+    if (directWorkspace && existsSync(directWorkspace)) {
+      const resolvedWs = resolve(directWorkspace);
+      const sessionDir = agentWorkspaceSessionDir(getAgentDir(), specialistAgent.id, resolvedWs);
+      const manager = SessionManager.create(resolvedWs, sessionDir);
+      const newSessionId = manager.getSessionId();
+      await createSession(manager, {
+        skipActivate: !options.activate,
+        agentOverride: specialistAgent,
+        workspaceOverride: resolvedWs,
+        personalMode: false,
+        unattended: false,
+        noGenerationGuard: !options.activate,
+        sessionOrigin: { kind: "personal", role: "side", directAgentId: specialistAgent.id }
+      });
+      const created = liveSessions.get(newSessionId);
+      if (!created) throw new Error(`专职助手「${specialistAgent.name}」专属支线创建失败`);
+      return created;
+    }
   }
+  const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
+  const home = personalHomeDir();
+  const sessionDir = agentWorkspaceSessionDir(getAgentDir(), personalAgent.id, home);
+  const manager = SessionManager.create(home, sessionDir);
+  const newSessionId = manager.getSessionId();
+  await createSession(manager, {
+    skipActivate: !options.activate,
+    agentOverride: personalAgent,
+    workspaceOverride: home,
+    personalMode: true,
+    unattended: false,
+    noGenerationGuard: !options.activate,
+    sessionOrigin: {
+      kind: "personal",
+      role: "side",
+      ...(specialistAgent ? { directAgentId: specialistAgent.id } : {})
+    }
+  });
+  const created = liveSessions.get(newSessionId);
+  if (!created) throw new Error("Personal 临时支线会话创建失败");
   return created;
 }
 
@@ -7096,6 +7153,7 @@ function imTurnEnd(record: SessionRuntimeRecord, messages: readonly OutcomeMessa
   if (!im || im.ended) return;
   im.ended = true;
   im.turnOpen = false;
+  im.imTurnActive = false;
   if (im.deltaTimer) {
     clearTimeout(im.deltaTimer);
     im.deltaTimer = undefined;
@@ -7143,6 +7201,7 @@ function handleImSessionEvent(record: SessionRuntimeRecord, event: AgentSessionE
     case "agent_settled":
       // 中止（用户点停止、工具 kill）可能没有 agent_end：在这里兜底收尾。
       if (im.turnOpen) imTurnEnd(record, record.session.state.messages);
+      im.imTurnActive = false;
       drainImPromptQueue(record);
       break;
     default:
@@ -7172,6 +7231,7 @@ function startImTurn(record: SessionRuntimeRecord, text: string, options?: { onE
     options?.onError?.(new Error("还没有可用模型，请先在桌面端配置并选择模型"));
     return;
   }
+  if (record.im) record.im.imTurnActive = true;
   record.busy = true;
   record.status = "IM 正在处理";
   record.abortRequested = false;
@@ -8409,9 +8469,13 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // IM 会话（飞书等）不注入 Div 气泡：飞书卡片正文是受限 markdown，不渲染 HTML——
   // 模型照着气泡规范写一页 <assistant_html><div>…，手机端看到的就是满屏标签与 CSS
   // 全文。桌面端同绑的会话（先在桌面创建、后被 IM 绑上，系统提示词里早 Bake 了规范）
-  // 由 im-gateway 的 toImMarkdown 兜底压平。读 recordBox 而不是构造时快照：会话可能
-  // 在创建之后才被 IM 绑定（与上面的 approvalTimeoutMs 同一姿势）。
-  const divModeForSession = (): DivBubbleMode => (recordBox?.im || options.im ? "off" : recordAgent.divMode);
+  // 由 im-gateway 的 toImMarkdown 兜底压平。纯 IM 会话始终关 Div；Personal 共享主线按
+  // 回合来源解耦（仅外部 IM 触发回合 imTurnActive 强关 Div，桌面回合仍尊重 personal.divMode）。
+  const divModeForSession = (): DivBubbleMode => (
+    (recordBox?.personalMode ?? options.personalMode)
+      ? (recordBox?.im?.imTurnActive ? "off" : recordAgent.divMode)
+      : (recordBox?.im || options.im ? "off" : recordAgent.divMode)
+  );
   const resourceLoader = new DefaultResourceLoader({
     cwd: recordWorkspace,
     agentDir: getAgentDir(),
@@ -10172,16 +10236,25 @@ async function ensureImSession(command: Extract<RuntimeCommand, { type: "im.sess
     : {};
   try {
     // Personal 模式唯一主通道：直接复用/绑定个人总控共享主线（桌面与外部 Bot 共用一条会话）。
+    // 当收到 /new（freshMain=true）时滚动全新主线并同步更新 mainSessionPath。
     if (command.personalPrimary === true && settings?.personal?.enabled === true) {
+      const fresh = command.freshMain === true;
+      const activateNewMain = fresh && Boolean(
+        activeRuntime?.personalMode
+        && settings?.personal?.mainSessionPath
+        && activeRuntime.session.sessionManager.getSessionFile()
+        && resolve(activeRuntime.session.sessionManager.getSessionFile()!).toLowerCase() === resolve(settings.personal.mainSessionPath).toLowerCase()
+      );
       const record = await ensurePersonalMainSession({
-        activate: false,
+        activate: activateNewMain,
+        fresh,
         attachIm: { ...imState, sessionKey },
         accessMode: command.accessMode
       });
       ready({
         sessionId: record.session.sessionId,
         sessionPath: record.session.sessionManager.getSessionFile(),
-        created: false,
+        created: fresh,
         ...modelOf(record)
       });
       return;
@@ -10328,13 +10401,19 @@ function currentPromptBlocks(record: SessionRuntimeRecord): contextInspection.Co
     subagents: buildSubagentPromptBlock(loaded.subagents) ?? "",
     ...(groupBlock ? { group: groupBlock } : {}),
     memory: memoryBlock,
-    div: buildDivModePrompt(record.im ? "off" : record.agent.divMode) ?? ""
+    div: buildDivModePrompt(
+      record.personalMode
+        ? (record.im?.imTurnActive ? "off" : record.agent.divMode)
+        : (record.im ? "off" : record.agent.divMode)
+    ) ?? ""
   };
 }
 
 /** 每回合尾部注入：与扩展里调用的是同一组构建器，文案不会漂。 */
 function currentTurnInjections(record: SessionRuntimeRecord): { label: string; origin: string; text?: string }[] {
-  const divMode = record.im ? "off" : record.agent.divMode;
+  const divMode = record.personalMode
+    ? (record.im?.imTurnActive ? "off" : record.agent.divMode)
+    : (record.im ? "off" : record.agent.divMode);
   const computerActive =
     !record.personalMode &&
     runtimeComputer.shouldActivateComputerTools({
@@ -10366,7 +10445,9 @@ function contextRuntimeRows(
 ): { label: string; value: string; note?: string; frozen?: boolean }[] {
   const session = record.session;
   const model = session.model;
-  const divMode = record.im ? "off" : record.agent.divMode;
+  const divMode = record.personalMode
+    ? (record.im?.imTurnActive ? "off" : record.agent.divMode)
+    : (record.im ? "off" : record.agent.divMode);
   const enabledHooks = hookSummaries(record.workspace).filter((hook) => hook.enabled).length;
   const cacheHitRate = runtimeContextUsage.cacheHitRateFrom(record.cacheUsage);
   return [
@@ -10646,7 +10727,8 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           pendingOpeningHintPath = undefined;
         }
         activate(fileLive);
-        if (fileLive.personalMode) {
+        // 锁定主线：查阅过往主线或临时支线绝不覆盖 settings.personal.mainSessionPath（仅在尚未建立主线且非支线时兜底初始化）。
+        if (fileLive.personalMode && !settings?.personal?.mainSessionPath && !(fileLive.origin?.kind === "personal" && fileLive.origin.role === "side")) {
           syncPersonalMainSessionPointer(fileLive.session.sessionManager.getSessionFile(), fileLive.session.sessionId);
         }
         emitState();
@@ -10715,14 +10797,20 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       await createSession(acquisition.manager, {
         agentOverride: ownerAgent,
         workspaceOverride: recordWorkspace,
-        ...(isPersonalTarget ? { personalMode: true, sessionOrigin: { kind: "personal" as const } } : {}),
+        ...(isPersonalTarget
+          ? {
+              personalMode: true,
+              sessionOrigin: summary?.origin?.kind === "personal" ? summary.origin : { kind: "personal" as const }
+            }
+          : {}),
         ...(ticket ? { isCancelled: () => ticket.isSuperseded() } : {}),
         // 装配中途被取代（还没进 SDK）：manager 没被任何会话用过，回缓存等下一次。
         onAbandoned: (stage) => {
           if (stage === "prepared") releaseUnusedSessionManager(acquisition, target, recordWorkspace, owner.agentId);
         }
       });
-      if (isPersonalTarget && activeRuntime?.personalMode) {
+      // 查阅历史 Personal 会话或临时支线时不覆盖 mainSessionPath，避免拽偏手机端主线同步。
+      if (isPersonalTarget && activeRuntime?.personalMode && !settings?.personal?.mainSessionPath && !(summary?.origin?.kind === "personal" && summary.origin.role === "side")) {
         syncPersonalMainSessionPointer(target, activeRuntime.session.sessionId);
       }
       pendingOpeningHintPath = undefined;
@@ -10734,7 +10822,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const live = liveSessions.get(targetId);
       if (live) {
         activate(live);
-        if (live.personalMode) {
+        if (live.personalMode && !settings?.personal?.mainSessionPath && !(live.origin?.kind === "personal" && live.origin.role === "side")) {
           syncPersonalMainSessionPointer(live.session.sessionManager.getSessionFile(), live.session.sessionId);
         }
         emitState();
@@ -13019,7 +13107,11 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "personal.newSession": {
-      await ensurePersonalMainSession({ activate: true, fresh: true });
+      if (command.kind === "main") {
+        await ensurePersonalMainSession({ activate: true, fresh: true });
+      } else {
+        await createPersonalSideSession({ activate: true, directAgentId: command.directAgentId });
+      }
       break;
     }
     case "personal.focusMain": {

@@ -2503,6 +2503,10 @@ export type SessionOrigin =
   }
   | {
     kind: "personal";
+    /** 区分当前/过往主线（main）与独立临时支线（side）；旧记录省略按主线历史处理。 */
+    role?: "main" | "side";
+    /** 支线若为专职助手深聊，记录目标助手 id。 */
+    directAgentId?: string;
   };
 
 export type SessionForkMode = "after-assistant" | "before-user";
@@ -4374,13 +4378,15 @@ export type RuntimeCommand =
     approvalTimeoutMs?: number;
     /** Personal 模式下由唯一主通道发起的会话准备：直接复用/绑定个人总控共享主线。 */
     personalPrimary?: boolean;
+    /** Personal 主通道收到 /new 后请求滚动全新主线，跳过旧 mainSessionPath 复用。 */
+    freshMain?: boolean;
   }
   | { type: "im.prompt"; sessionId: string; text: string }
   | { type: "im.abort"; sessionId: string }
   /** Personal Agent 模式配置（主进程落盘 + 重建 IM 单一入口，同时转发 utility 切换/恢复主线）。 */
   | { type: "personal.save"; settings: PersonalModeSettings }
-  /** 开启一条全新的个人总控主线会话（清空旧主线绑定，不删除历史记录）。 */
-  | { type: "personal.newSession" }
+  /** 新建个人总控会话：kind="main" 滚动全新主线并同步手机；缺省/"side" 开独立临时支线不改 mainSessionPath。 */
+  | { type: "personal.newSession"; kind?: "main" | "side"; directAgentId?: string }
   /** 在 Personal 模式下从正在查看的后台任务会话切回个人总控主线（不动 IM 路由）。 */
   | { type: "personal.focusMain" }
   /** 暂停或恢复 Personal / 工作台后台调度（暂停期间冻结新排队任务启动，不打断运行中任务）。 */

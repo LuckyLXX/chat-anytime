@@ -904,4 +904,51 @@ describe("P1.1 Always-On 品牌去 CA 化与休眠自愈联动", () => {
     expect(calls).toEqual(["suspend:feishu-main", "resume:feishu-main:power-resume"]);
     gateway.dispose();
   });
+
+  it("P1.3: Personal 主通道发送 /new 后，下一条消息携带 freshMain=true 且不再复用旧 mainSessionPath", async () => {
+    const harness = await createHarness();
+    harness.settings.personal = {
+      enabled: true,
+      primaryChannelId: "feishu",
+      workerAccessMode: "workspace",
+      name: "黄土豆大管家",
+      mainSessionPath: "D:/sessions/old-main.jsonl"
+    };
+    harness.gateway.start();
+
+    // 首条消息正常复用已有主线
+    harness.handlers().onEvent(feishuEvent({ messageId: "om_p13_1", text: "你好" }));
+    await flush();
+    const firstEnsure = harness.commands.find((cmd) => cmd.type === "im.session.ensure");
+    expect(firstEnsure?.type === "im.session.ensure" && firstEnsure.sessionPath).toBe("D:/sessions/old-main.jsonl");
+    expect(firstEnsure?.type === "im.session.ensure" && firstEnsure.freshMain).toBeUndefined();
+    ready(harness, { sessionId: "sess-old", sessionPath: "D:/sessions/old-main.jsonl", created: false });
+    await flush();
+
+    // 发送 /new 开启新主线
+    harness.handlers().onEvent(feishuEvent({ messageId: "om_p13_new", text: "/new" }));
+    await flush();
+    expect(harness.texts.at(-1)).toContain("新主线话题");
+    expect(harness.texts.at(-1)).toContain("黄土豆大管家");
+
+    // 下一条消息必须携带 freshMain=true 且省略旧 mainSessionPath
+    harness.handlers().onEvent(feishuEvent({ messageId: "om_p13_2", text: "开启新话题聊聊周报" }));
+    await flush();
+    const ensures = harness.commands.filter((cmd) => cmd.type === "im.session.ensure");
+    expect(ensures).toHaveLength(2);
+    const secondEnsure = ensures[1];
+    expect(secondEnsure?.type === "im.session.ensure" && secondEnsure.freshMain).toBe(true);
+    expect(secondEnsure?.type === "im.session.ensure" && secondEnsure.sessionPath).toBeUndefined();
+
+    // ready 之后清零 pendingFreshMain，后续消息恢复复用新主线
+    harness.settings.personal.mainSessionPath = "D:/sessions/new-main.jsonl";
+    ready(harness, { sessionId: "sess-new", sessionPath: "D:/sessions/new-main.jsonl", created: true });
+    await flush();
+
+    harness.handlers().onEvent(feishuEvent({ messageId: "om_p13_3", text: "继续聊" }));
+    await flush();
+    const thirdEnsure = harness.commands.filter((cmd) => cmd.type === "im.session.ensure")[2];
+    expect(thirdEnsure?.type === "im.session.ensure" && thirdEnsure.freshMain).toBeUndefined();
+    expect(thirdEnsure?.type === "im.session.ensure" && thirdEnsure.sessionPath).toBe("D:/sessions/new-main.jsonl");
+  });
 });

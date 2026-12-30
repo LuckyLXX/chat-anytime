@@ -40,7 +40,15 @@ function nonEmptyString(value: unknown): string | undefined {
 export function normalizeSessionOrigin(value: unknown): SessionOrigin | undefined {
   if (!value || typeof value !== "object") return undefined;
   const record = value as Record<string, unknown>;
-  if (record.kind === "personal") return { kind: "personal" };
+  if (record.kind === "personal") {
+    const role = record.role === "main" || record.role === "side" ? record.role : undefined;
+    const directAgentId = nonEmptyString(record.directAgentId);
+    return {
+      kind: "personal",
+      ...(role ? { role } : {}),
+      ...(directAgentId ? { directAgentId } : {})
+    };
+  }
   if (record.kind === "im") {
     const channelId = nonEmptyString(record.channelId);
     const sessionKey = nonEmptyString(record.sessionKey);
@@ -127,6 +135,23 @@ export function isPersonalSessionSummary(
     return normalizeSessionPathKey(session.path) === normalizeSessionPathKey(mainSessionPath);
   }
   return false;
+}
+
+/** Personal 侧栏分区角色：当前共享主线 / 临时支线 / 过往主线。 */
+export type PersonalSessionRole = "main" | "side" | "past-main";
+
+export function classifyPersonalSessionRole(
+  session: Pick<SessionSummary, "origin" | "path">,
+  mainSessionPath?: string
+): PersonalSessionRole {
+  const saved = mainSessionPath?.trim();
+  if (saved && session.path && normalizeSessionPathKey(session.path) === normalizeSessionPathKey(saved)) {
+    return "main";
+  }
+  if (session.origin?.kind === "personal" && session.origin.role === "side") {
+    return "side";
+  }
+  return "past-main";
 }
 
 /**

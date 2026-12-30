@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyPersonalSessionRole,
   isAutomationSessionSummary,
   isBackgroundAutomationRun,
   isPersonalSessionSummary,
@@ -19,6 +20,27 @@ describe("normalizeSessionOrigin", () => {
     expect(normalizeSessionOrigin({ kind: "automation" })).toBeUndefined();
     expect(normalizeSessionOrigin({ kind: "automation", taskId: "  " })).toBeUndefined();
     expect(normalizeSessionOrigin({ kind: "other", taskId: "task-1" })).toBeUndefined();
+  });
+
+  it("preserves personal role and directAgentId while staying backward-compatible with bare personal origin", () => {
+    expect(normalizeSessionOrigin({ kind: "personal" })).toEqual({ kind: "personal" });
+    expect(normalizeSessionOrigin({ kind: "personal", role: "main" })).toEqual({ kind: "personal", role: "main" });
+    expect(normalizeSessionOrigin({ kind: "personal", role: "side", directAgentId: " coder " })).toEqual({
+      kind: "personal",
+      role: "side",
+      directAgentId: "coder"
+    });
+    expect(normalizeSessionOrigin({ kind: "personal", role: "invalid" })).toEqual({ kind: "personal" });
+  });
+});
+
+describe("classifyPersonalSessionRole", () => {
+  it("partitions current main, side threads, and past mainlines cleanly", () => {
+    const mainPath = "D:/agent/personal-home/main-today.jsonl";
+    expect(classifyPersonalSessionRole({ path: "d:\\agent\\personal-home\\main-today.jsonl", origin: { kind: "personal", role: "main" } }, mainPath)).toBe("main");
+    expect(classifyPersonalSessionRole({ path: "D:/agent/personal-home/side-1.jsonl", origin: { kind: "personal", role: "side" } }, mainPath)).toBe("side");
+    expect(classifyPersonalSessionRole({ path: "D:/agent/personal-home/main-yesterday.jsonl", origin: { kind: "personal" } }, mainPath)).toBe("past-main");
+    expect(classifyPersonalSessionRole({ path: "D:/agent/personal-home/main-yesterday.jsonl", origin: { kind: "personal", role: "main" } }, mainPath)).toBe("past-main");
   });
 });
 

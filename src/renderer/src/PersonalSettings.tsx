@@ -516,7 +516,7 @@ export function PersonalSettings({
     setError(undefined);
     setResettingThread(true);
     try {
-      await window.piDesktop.send({ type: "personal.newSession" });
+      await window.piDesktop.send({ type: "personal.newSession", kind: "main" });
       setSavedNotice(true);
       window.setTimeout(() => setSavedNotice(false), 2400);
     } catch (cause) {
