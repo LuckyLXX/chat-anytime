@@ -47,6 +47,8 @@ interface DraftState {
   workspace: string;
   approvalMinutes: string;
   ack: boolean;
+  groupEnabled: boolean;
+  allowGroups: string;
 }
 
 function draftFromChannel(channel: ImChannelConfig | undefined): DraftState {
@@ -58,7 +60,9 @@ function draftFromChannel(channel: ImChannelConfig | undefined): DraftState {
     agentId: channel?.agentId ?? "",
     workspace: channel?.workspace ?? "",
     approvalMinutes: String(Math.round((channel?.approvalTimeoutMs ?? DEFAULT_APPROVAL_MINUTES * 60_000) / 60_000)),
-    ack: channel?.ack !== false
+    ack: channel?.ack !== false,
+    groupEnabled: channel?.groupEnabled === true,
+    allowGroups: (channel?.allowGroups ?? []).join("\n")
   };
 }
 
@@ -197,6 +201,7 @@ function FeishuChannelDetail({ masterEnabled }: { masterEnabled: boolean }): Rea
     // 「密钥已保存」在本轮的表态必须包含**刚输入的**那份：否则回执到达前面板会
     // 先把「已保存」标记抹掉（就是「保存了却显示没保存」的原始症状）。
     const nextSecretConfigured = secretConfigured || Boolean(pendingSecret) || savedChannel?.appSecretConfigured === true;
+    const parsedGroups = parseAllowFromInput(draft.allowGroups);
     const channel: ImChannelConfig = {
       id: FEISHU_CHANNEL_ID,
       kind: "feishu",
@@ -208,6 +213,8 @@ function FeishuChannelDetail({ masterEnabled }: { masterEnabled: boolean }): Rea
       ...(draft.workspace.trim() ? { workspace: draft.workspace.trim() } : {}),
       ...(approvalTimeoutMs !== undefined ? { approvalTimeoutMs } : {}),
       ...(draft.ack ? {} : { ack: false }),
+      ...(draft.groupEnabled ? { groupEnabled: true } : {}),
+      ...(parsedGroups.length > 0 ? { allowGroups: parsedGroups } : {}),
       ...(nextSecretConfigured ? { appSecretConfigured: true } : {})
     };
     const requestId = newRequestId();
@@ -370,6 +377,29 @@ function FeishuChannelDetail({ masterEnabled }: { masterEnabled: boolean }): Rea
           />
           <span>收到消息先回一条「已收到，正在处理…」（同一条卡片会持续更新成最终答案）</span>
         </label>
+        <label className="im-channel-switch">
+          <input
+            type="checkbox"
+            aria-label="允许飞书群聊（默认关闭）"
+            checked={draft.groupEnabled}
+            onChange={(event) => patchDraft({ groupEnabled: event.target.checked })}
+          />
+          <span>允许响应飞书群聊（默认关闭 · 需在群内 @机器人，强制只读降权且完全隔离个人主线与私人记忆）</span>
+        </label>
+        {draft.groupEnabled && (
+          <div className="im-channel-grid">
+            <label className="im-channel-wide">
+              <span>授权群聊白名单（每行一个群 chat_id，如 oc_xxx；留空则拒绝全部群聊）</span>
+              <textarea
+                aria-label="飞书群聊白名单"
+                rows={2}
+                placeholder={"oc_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n支持逗号或换行分隔"}
+                value={draft.allowGroups}
+                onChange={(event) => patchDraft({ allowGroups: event.target.value })}
+              />
+            </label>
+          </div>
+        )}
         <div className="im-channel-actions">
           {currentWorkspace && !draft.workspace.trim() && (
             <button className="secondary-button compact-button" type="button" onClick={() => patchDraft({ workspace: currentWorkspace })}>

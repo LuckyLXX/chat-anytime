@@ -113,6 +113,47 @@ describe("normalizeFeishuEvent", () => {
   it("strips @-mention placeholders and collapses whitespace", () => {
     expect(parseTextContent(JSON.stringify({ text: "@_user_1  <at user_id=\"ou_bot\">机器人</at>   帮 我 看看" }))).toBe("帮 我 看看");
   });
+
+  it("P2.3: keeps group messages off by default, and when allowGroup=true requires bot @mention and carries threadId", () => {
+    const groupEvent = (extraMessage: Record<string, unknown> = {}) => ({
+      schema: "2.0",
+      header: { event_id: "ev_g1", event_type: "im.message.receive_v1", create_time: "1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_colleague" }, sender_type: "user" },
+        message: {
+          message_id: "om_g1",
+          root_id: "om_root_9",
+          chat_id: "oc_group_1",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "@_user_1 帮我查下部署文档" }),
+          mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_self" }, name: "管家" }],
+          ...extraMessage
+        }
+      }
+    });
+
+    // 默认关：群聊消息一律丢弃
+    expect(normalizeFeishuEvent(groupEvent()).kind).toBe("ignore");
+    // 开启群聊但未 @ 机器人（或 @ 了其他人）：静默忽略
+    expect(normalizeFeishuEvent(groupEvent({ mentions: [], content: JSON.stringify({ text: "大家中午吃啥" }) }), { allowGroup: true, botOpenId: "ou_bot_self" }).kind).toBe("ignore");
+    expect(normalizeFeishuEvent(groupEvent({ mentions: [{ key: "@_user_1", id: { open_id: "ou_someone_else" } }] }), { allowGroup: true, botOpenId: "ou_bot_self" }).kind).toBe("ignore");
+    // 命中 @ 机器人：归一化并提取 threadId
+    expect(normalizeFeishuEvent(groupEvent(), { allowGroup: true, botOpenId: "ou_bot_self" })).toEqual({
+      kind: "message",
+      message: {
+        messageId: "om_g1",
+        chatId: "oc_group_1",
+        chatType: "group",
+        openId: "ou_colleague",
+        senderType: "user",
+        messageType: "text",
+        text: "帮我查下部署文档",
+        threadId: "om_root_9",
+        mentionedBot: true
+      }
+    });
+  });
 });
 
 describe("parseImCommand", () => {

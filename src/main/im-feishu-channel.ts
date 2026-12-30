@@ -29,6 +29,17 @@ export interface ImInboundMessage {
   text: string;
   /** P1.5: 私聊图片 / 文件附件元信息（后续由网关安全下载至 inbox）。 */
   attachment?: ImInboundAttachment;
+  /** P2.3: 群聊话题隔离键（root_id / parent_id / message_id）。 */
+  threadId?: string;
+  /** P2.3: 群聊消息是否明确 @ 提及机器人。 */
+  mentionedBot?: boolean;
+}
+
+export interface NormalizeFeishuEventOptions {
+  /** 默认 false（仅私聊）；仅当飞书通道显式开启 groupEnabled 时设为 true。 */
+  allowGroup?: boolean;
+  /** 机器人自身的 open_id（若已获取，群聊必须命中该 open_id 才视为 @ 机器人）。 */
+  botOpenId?: string;
 }
 
 export type ImEventNormalization =
@@ -53,14 +64,40 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+function extractMentionOpenIds(rawMentions: unknown): string[] {
+  if (!Array.isArray(rawMentions)) return [];
+  const ids: string[] = [];
+  for (const item of rawMentions) {
+    const rec = recordOf(item);
+    const idRec = recordOf(rec?.id);
+    const openId = textOf(idRec?.open_id);
+    if (openId) ids.push(openId);
+  }
+  return ids;
+}
+
+function rawTextOfContent(content: unknown): string {
+  if (typeof content === "string") {
+    try {
+      const parsed = JSON.parse(content) as unknown;
+      const record = recordOf(parsed);
+      return record ? textOf(record.text) : content;
+    } catch {
+      return content;
+    }
+  }
+  const record = recordOf(content);
+  return record ? textOf(record.text) : "";
+}
+
 /**
  * 事件体归一化。
  *
- * 本批只接私聊：`chat_type !== "p2p"` 一律忽略（群聊 P1.5），别的机器人发来的
- * 消息也不处理（`sender_type === "app"`，否则两个 bot 会互相回话形成环）。
- * 非文本消息（图片/文件）忽略——附件的安全面在 P2 再开。
+ * 缺省只接私聊（`allowGroup !== true` 时 `chat_type !== "p2p"` 一律忽略）；
+ * 显式开启群聊时仅放行 `@机器人` 的群文本消息，并携带 `threadId` 供话题隔离与只读降权；
+ * 别的机器人发来的消息一律不处理（`sender_type === "app"`，否则两个 bot 会互相回话形成环）。
  */
-export function normalizeFeishuEvent(body: unknown): ImEventNormalization {
+export function normalizeFeishuEvent(body: unknown, options: NormalizeFeishuEventOptions = {}): ImEventNormalization {
   const root = recordOf(body);
   if (!root) return { kind: "ignore", reason: "事件体不是 JSON 对象" };
   const header = recordOf(root.header) ?? {};
@@ -85,6 +122,41 @@ export function normalizeFeishuEvent(body: unknown): ImEventNormalization {
     return { kind: "ignore", reason: "事件缺少 message_id / chat_id / open_id" };
   }
   if (senderType === "app") return { kind: "ignore", reason: "消息来自其他机器人，避免互相回话" };
+
+  if (chatType === "group") {
+    if (options.allowGroup !== true) {
+      return { kind: "ignore", reason: `本批只处理私聊（收到 chat_type=${chatType}）` };
+    }
+    if (messageType !== "text") {
+      return { kind: "ignore", reason: `群聊暂只支持文本消息（收到 message_type=${messageType}）` };
+    }
+    const mentionOpenIds = extractMentionOpenIds(message.mentions);
+    const rawText = rawTextOfContent(message.content);
+    const mentionedBot = options.botOpenId
+      ? mentionOpenIds.includes(options.botOpenId)
+      : mentionOpenIds.length > 0 || /<at\b|@_user_\d+/u.test(rawText);
+    if (!mentionedBot) {
+      return { kind: "ignore", reason: "群聊消息未 @ 机器人，已静默忽略" };
+    }
+    const content = parseTextContent(message.content);
+    if (!content) return { kind: "ignore", reason: "群聊文本消息内容为空或无法解析" };
+    const threadId = textOf(message.root_id) || textOf(message.parent_id) || messageId;
+    return {
+      kind: "message",
+      message: {
+        messageId,
+        chatId,
+        chatType,
+        openId,
+        senderType,
+        messageType,
+        text: content,
+        threadId,
+        mentionedBot: true
+      }
+    };
+  }
+
   if (chatType !== "p2p") return { kind: "ignore", reason: `本批只处理私聊（收到 chat_type=${chatType}）` };
 
   if (messageType === "image") {

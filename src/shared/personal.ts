@@ -312,6 +312,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     : undefined;
   const routes = normalizePersonalRoutes(raw.routes);
   const allowedAgentIds = normalizeAllowedAgentIds(raw.allowedAgentIds);
+  const multiChannelEnabled = raw.multiChannelEnabled === true ? true : undefined;
   const autoStartHidden = raw.autoStartHidden === true ? true : undefined;
   const proactiveRhythm = normalizeProactiveRhythm(raw.proactiveRhythm);
   const mainSessionPath = trimmed(raw.mainSessionPath);
@@ -333,6 +334,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && callbackDigestIntervalSeconds === undefined
     && !routes
     && !allowedAgentIds
+    && !multiChannelEnabled
     && !autoStartHidden
     && !proactiveRhythm
     && !mainSessionPath
@@ -357,6 +359,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(callbackDigestIntervalSeconds !== undefined ? { callbackDigestIntervalSeconds } : {}),
     ...(routes ? { routes } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
+    ...(multiChannelEnabled ? { multiChannelEnabled: true } : {}),
     ...(autoStartHidden ? { autoStartHidden: true } : {}),
     ...(proactiveRhythm ? { proactiveRhythm } : {}),
     ...(mainSessionPath ? { mainSessionPath } : {})

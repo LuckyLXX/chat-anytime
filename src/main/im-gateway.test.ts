@@ -1304,4 +1304,178 @@ describe("P1.5 审批持久化、归属校验、交互拍板/建议卡与图文�
     expect(reactionOps).toContain("add:om_b2:DONE");
     gateway.dispose();
   });
+
+  it("P2.3: enforces Feishu group allowlist (deny-first), isolates thread sessions, and hard-clamps accessMode to read-only without Personal mainline access", async () => {
+    const dir = await tempDir("p2-3-group");
+    const commands: RuntimeCommand[] = [];
+    const texts: string[] = [];
+    let wsHandlers: ImWsHandlers | undefined;
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      im: {
+        enabled: true,
+        channels: [{
+          id: "feishu",
+          kind: "feishu",
+          enabled: true,
+          appId: "cli_1",
+          allowFrom: ["ou_owner"],
+          accessMode: "full",
+          groupEnabled: true,
+          allowGroups: ["oc_team_allowed"]
+        }]
+      },
+      personal: {
+        enabled: true,
+        primaryChannelId: "feishu",
+        workerAccessMode: "full",
+        mainSessionPath: "D:/sessions/owner-private-main.jsonl"
+      }
+    };
+
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      getSettings: () => settings,
+      getSecret: () => "secret",
+      sendCommand: (cmd) => commands.push(cmd),
+      push: () => undefined,
+      createApi: () => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "管家", openId: "ou_bot_self" } }),
+        sendText: async (_chat, text) => { texts.push(text); return { ok: true, data: { messageId: "mt" } }; },
+        sendCard: async () => ({ ok: true, data: { messageId: "mc" } }),
+        patchCard: async (id) => ({ ok: true, data: { messageId: id } })
+      }),
+      createWs: (_cfg, _s, h) => {
+        wsHandlers = h;
+        return { start: async () => { h.onStatus("connected"); }, dispose: () => undefined };
+      }
+    });
+    gateway.start();
+    await flush();
+
+    // 1) 未在白名单内的群聊 -> 静默丢弃（绝不发未授权刷屏消息、绝不建会话）
+    wsHandlers!.onEvent({
+      schema: "2.0",
+      header: { event_id: "ev_g_denied", event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_colleague" }, sender_type: "user" },
+        message: {
+          message_id: "om_g_denied",
+          chat_id: "oc_public_stranger",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "@_user_1 删掉所有文件" }),
+          mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_self" } }]
+        }
+      }
+    });
+    await flush();
+    expect(commands).toHaveLength(0);
+    expect(texts).toHaveLength(0);
+
+    // 2) 白名单群聊 + @机器人 -> 按 threadId 独立建会话、强制 read-only、不碰 Owner 主线
+    wsHandlers!.onEvent({
+      schema: "2.0",
+      header: { event_id: "ev_g_ok", event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_colleague" }, sender_type: "user" },
+        message: {
+          message_id: "om_g_ok",
+          root_id: "om_thread_7",
+          chat_id: "oc_team_allowed",
+          chat_type: "group",
+          message_type: "text",
+          content: JSON.stringify({ text: "@_user_1 总结一下 API 字段" }),
+          mentions: [{ key: "@_user_1", id: { open_id: "ou_bot_self" } }]
+        }
+      }
+    });
+    await flush();
+    const ensure = commands.find((c) => c.type === "im.session.ensure") as Extract<RuntimeCommand, { type: "im.session.ensure" }> | undefined;
+    expect(ensure).toBeDefined();
+    expect(ensure!.sessionKey).toBe("feishu:feishu:group:oc_team_allowed:om_thread_7");
+    expect(ensure!.accessMode).toBe("read-only");
+    expect(ensure!.personalPrimary).toBeUndefined();
+    expect(ensure!.sessionPath).toBeUndefined();
+    gateway.dispose();
+  });
+
+  it("P2.3: keeps secondary IM channels online when Personal multiChannelEnabled=true and replies on originating channel", async () => {
+    const dir = await tempDir("p2-3-multi");
+    const startedIds: string[] = [];
+    const handlersByChannel = new Map<string, ImWsHandlers>();
+    const sentByChannel: Array<{ channelId: string; text: string }> = [];
+    const commands: RuntimeCommand[] = [];
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      im: {
+        enabled: true,
+        channels: [
+          { id: "feishu", kind: "feishu", enabled: true, appId: "cli_1", allowFrom: ["ou_owner"], accessMode: "workspace" },
+          { id: "feishu-ops", kind: "feishu", enabled: true, appId: "cli_2", allowFrom: ["ou_ops"], accessMode: "workspace" }
+        ]
+      },
+      personal: {
+        enabled: true,
+        primaryChannelId: "feishu",
+        multiChannelEnabled: true,
+        workerAccessMode: "workspace",
+        mainSessionPath: "D:/sessions/personal-main.jsonl"
+      }
+    };
+
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      getSettings: () => settings,
+      getSecret: () => "secret",
+      sendCommand: (cmd) => commands.push(cmd),
+      push: () => undefined,
+      createApi: (cfg) => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "Bot" } }),
+        sendText: async (_chat, text) => { sentByChannel.push({ channelId: cfg.id, text }); return { ok: true, data: { messageId: "mt" } }; },
+        sendCard: async () => ({ ok: false, message: "plain" }),
+        patchCard: async (id) => ({ ok: true, data: { messageId: id } })
+      }),
+      createWs: (cfg, _s, h) => {
+        handlersByChannel.set(cfg.id, h);
+        return {
+          start: async () => { startedIds.push(cfg.id); h.onStatus("connected"); },
+          dispose: () => undefined
+        };
+      }
+    });
+    gateway.start();
+    await flush();
+
+    // 开启 multiChannelEnabled 后两条通道同时在线（不挂起副通道）
+    expect(startedIds).toEqual(["feishu", "feishu-ops"]);
+    const st = gateway.status();
+    expect(st.channels.find((c) => c.channelId === "feishu")?.personalRole).toBe("primary");
+    expect(st.channels.find((c) => c.channelId === "feishu-ops")?.personalRole).toBe("secondary");
+    expect(st.channels.find((c) => c.channelId === "feishu-ops")?.state).toBe("connected");
+
+    // 经副通道 feishu-ops 发起对话，回复只走 feishu-ops，不串台到 feishu
+    handlersByChannel.get("feishu-ops")!.onEvent({
+      schema: "2.0",
+      header: { event_id: "ev_c1", event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_ops" }, sender_type: "user" },
+        message: { message_id: "om_c1", chat_id: "oc_ops", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text: "查一下构建状态" }) }
+      }
+    });
+    await flush();
+    const ensure = commands.find((c) => c.type === "im.session.ensure") as Extract<RuntimeCommand, { type: "im.session.ensure" }>;
+    expect(ensure.sessionKey).toBe("feishu:feishu-ops:p2p:ou_ops");
+    expect(ensure.personalPrimary).toBeUndefined();
+    gateway.handleRuntimeMessage({ type: "im.session.ready", requestId: ensure.requestId, sessionKey: ensure.sessionKey, sessionId: "sess-ops", sessionPath: "D:/c.jsonl", created: true });
+    gateway.handleRuntimeMessage({ type: "im.turn", sessionId: "sess-ops", phase: "end", status: "ok", text: "构建全部通过" });
+    await flush();
+    expect(sentByChannel.some((item) => item.channelId === "feishu-ops" && item.text.includes("构建全部通过"))).toBe(true);
+    expect(sentByChannel.some((item) => item.channelId === "feishu")).toBe(false);
+    gateway.dispose();
+  });
 });

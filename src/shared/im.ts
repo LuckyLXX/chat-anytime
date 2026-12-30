@@ -126,11 +126,14 @@ export function normalizeImChannel(value: unknown): ImChannelConfig | undefined 
   const domain = domainRaw
     ? domainRaw.replace(/^https?:\/\//i, "").replace(/\/+$/, "").slice(0, 120)
     : undefined;
+  const allowGroups = normalizeImAllowFrom(raw.allowGroups);
   return {
     id,
     kind,
     appId: trimmed(raw.appId)?.slice(0, 120) ?? "",
     ...(domain ? { domain } : {}),
+    ...(raw.groupEnabled === true ? { groupEnabled: true } : {}),
+    ...(allowGroups.length > 0 ? { allowGroups } : {}),
     ...shared
   };
 }
@@ -161,14 +164,36 @@ export function imSessionKey(input: { kind?: ImChannelKind; channelId: string; p
   return `${input.kind ?? "feishu"}:${input.channelId}:p2p:${input.peerId}`;
 }
 
-/** 反向解析会话键；形状不符返回 undefined（坏绑定不参与路由）。 */
-export function parseImSessionKey(key: string): { kind: ImChannelKind; channelId: string; peerId: string } | undefined {
+/** 飞书群聊话题隔离会话键：`feishu:<channelId>:group:<chatId>:<threadId>`（绝不共享 Owner 个人主线）。 */
+export function imGroupSessionKey(input: { kind?: ImChannelKind; channelId: string; chatId: string; threadId: string }): string {
+  return `${input.kind ?? "feishu"}:${input.channelId}:group:${input.chatId}:${input.threadId}`;
+}
+
+/** 反向解析会话键（支持 p2p 与群聊 group 隔离键）；形状不符返回 undefined（坏绑定不参与路由）。 */
+export function parseImSessionKey(
+  key: string
+): { kind: ImChannelKind; channelId: string; peerId: string; isGroup?: boolean; chatId?: string; threadId?: string } | undefined {
   const parts = key.split(":");
-  if (parts.length !== 4 || parts[2] !== "p2p") return undefined;
-  const [kind, channelId, , peerId] = parts;
-  if (!kind || !(IM_CHANNEL_KINDS as readonly string[]).includes(kind)) return undefined;
-  if (!channelId || !peerId) return undefined;
-  return { kind: kind as ImChannelKind, channelId, peerId };
+  if (parts.length === 4 && parts[2] === "p2p") {
+    const [kind, channelId, , peerId] = parts;
+    if (!kind || !(IM_CHANNEL_KINDS as readonly string[]).includes(kind)) return undefined;
+    if (!channelId || !peerId) return undefined;
+    return { kind: kind as ImChannelKind, channelId, peerId };
+  }
+  if (parts.length === 5 && parts[2] === "group") {
+    const [kind, channelId, , chatId, threadId] = parts;
+    if (!kind || !(IM_CHANNEL_KINDS as readonly string[]).includes(kind)) return undefined;
+    if (!channelId || !chatId || !threadId) return undefined;
+    return {
+      kind: kind as ImChannelKind,
+      channelId,
+      peerId: `group:${chatId}:${threadId}`,
+      isGroup: true,
+      chatId,
+      threadId
+    };
+  }
+  return undefined;
 }
 
 /** 审批卡正文里的回退指令（卡片按钮点不动时让用户手打这一行）。 */

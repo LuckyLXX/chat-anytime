@@ -3,6 +3,7 @@ import {
   createImApprovalCode,
   formatImApprovalCode,
   formatImDenyCode,
+  imGroupSessionKey,
   imSessionKey,
   IM_APPROVAL_CODE_ALPHABET,
   normalizeImAllowFrom,
@@ -24,6 +25,17 @@ describe("session key", () => {
     const key = imSessionKey({ channelId: "feishu", peerId: "ou_abc" });
     expect(key).toBe("feishu:feishu:p2p:ou_abc");
     expect(parseImSessionKey(key)).toEqual({ kind: "feishu", channelId: "feishu", peerId: "ou_abc" });
+
+    const groupKey = imGroupSessionKey({ channelId: "feishu", chatId: "oc_team", threadId: "om_root" });
+    expect(groupKey).toBe("feishu:feishu:group:oc_team:om_root");
+    expect(parseImSessionKey(groupKey)).toEqual({
+      kind: "feishu",
+      channelId: "feishu",
+      peerId: "group:oc_team:om_root",
+      isGroup: true,
+      chatId: "oc_team",
+      threadId: "om_root"
+    });
   });
 
   it("自定义通道同样进同一个键空间（kind 区分，老绑定不变）", () => {
@@ -128,6 +140,16 @@ describe("normalizeImChannel", () => {
     expect(normalizeImChannel({ id: "feishu", kind: "telegram" })).toBeUndefined();
     expect(normalizeImChannel(undefined)).toBeUndefined();
     expect(normalizeImChannel({ id: "feishu", kind: "feishu" })?.appId).toBe("");
+    // P2.3: groupEnabled / allowGroups 仅对飞书生效且默认省略；自定义通道自动剥离
+    const feishuGroup = normalizeImChannel({ id: "feishu", kind: "feishu", groupEnabled: true, allowGroups: [" oc_1 ", "oc_1", ""] });
+    expect(feishuGroup?.groupEnabled).toBe(true);
+    expect(feishuGroup?.allowGroups).toEqual(["oc_1"]);
+    const feishuDefault = normalizeImChannel({ id: "feishu", kind: "feishu", groupEnabled: false, allowGroups: [] });
+    expect(feishuDefault?.groupEnabled).toBeUndefined();
+    expect(feishuDefault?.allowGroups).toBeUndefined();
+    const customWithGroup = normalizeImChannel({ id: "custom-1", kind: "custom", groupEnabled: true, allowGroups: ["oc_1"] });
+    expect(customWithGroup?.groupEnabled).toBeUndefined();
+    expect(customWithGroup?.allowGroups).toBeUndefined();
   });
 });
 

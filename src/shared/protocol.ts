@@ -530,6 +530,10 @@ export interface ImChannelConfig {
   approvalTimeoutMs?: number;
   /** 缺省 true：收到消息先回一条「已收到」。 */
   ack?: boolean;
+  /** 飞书群聊总开关（默认 OFF）：开启后仍要求命中 allowGroups 且 @机器人，且强制只读隔离。 */
+  groupEnabled?: boolean;
+  /** 飞书群聊白名单（群 chat_id，如 oc_…）；空列表 = 拒绝全部群聊（默认拒绝优先）。 */
+  allowGroups?: string[];
 }
 
 /** IM 通道总配置（`settings.im`）；总闸缺省关闭，未配置的安装不建任何连接。 */
@@ -565,8 +569,8 @@ export interface ImChannelStatus {
   lastEventSummary?: string;
   lastIgnored?: string;
   lastError?: string;
-  /** Personal 模式开启时的通道角色：primary=唯一对外 Bot，suspended=已安全挂起（切回工作台或重新开启对外通道后恢复）。 */
-  personalRole?: "primary" | "suspended";
+  /** Personal 模式开启时的通道角色：primary=主入口 Bot，secondary=多 IM 并行在线通道，suspended=已安全挂起。 */
+  personalRole?: "primary" | "secondary" | "suspended";
 }
 
 /** 全部通道的当前状态（bootstrap 与 im.status 推送共用）。 */
@@ -760,6 +764,8 @@ export interface PersonalModeSettings {
   routes?: PersonalDispatchRoute[];
   /** 可调度专业助手白名单（空/缺省 = 全部未归档专业助手）。 */
   allowedAgentIds?: string[];
+  /** 是否允许 Personal 模式下同时保持多条已启用 IM 通道并行在线（默认 false，沿用单一 Bot 收敛；开启后按来源通道原路回发）。 */
+  multiChannelEnabled?: boolean;
   /** 是否开机静默启动到托盘（默认 false；开启后登录系统时仅托盘常驻，不弹主窗口）。 */
   autoStartHidden?: boolean;
   /** 低打扰主动节律配置（早间简报 / 待办到期提醒 / 免打扰时段，默认全 OFF）。 */

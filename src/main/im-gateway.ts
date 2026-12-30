@@ -5,6 +5,7 @@ import {
   createImApprovalCode,
   IM_DEFAULT_APPROVAL_TIMEOUT_MS,
   IM_MAX_ANSWER_CHARS,
+  imGroupSessionKey,
   imSessionKey,
   parseImSessionKey,
   splitByBytes,
@@ -259,6 +260,8 @@ interface ImConversation {
   approvalCode?: string;
   /** Personal 主通道收到 /new 后标记：下一条消息强制滚动全新主线，不复用旧 mainSessionPath。 */
   pendingFreshMain?: boolean;
+  /** P2.3: 飞书群聊话题隔离标志（为 true 时强制 read-only，绝不接入 Owner 个人主线与私人记忆）。 */
+  isGroup?: boolean;
 }
 
 interface ChannelRuntime {
@@ -267,6 +270,8 @@ interface ChannelRuntime {
   api: ImApiLike;
   ws: ImWsLike;
   status: ImChannelStatus;
+  /** 飞书机器人自身 open_id（供群聊 @ 精确匹配）。 */
+  botOpenId?: string;
 }
 
 /**
@@ -346,6 +351,7 @@ export class ImGateway {
     }
     const personalActive = settings?.personal?.enabled === true;
     const personalChannelOn = personalChannelEnabled(settings?.personal);
+    const personalMultiChannel = personalActive && settings?.personal?.multiChannelEnabled === true;
     const personalPrimary = resolvePersonalPrimaryChannel(im, settings?.personal);
     for (const channel of im.channels) {
       const secret = this.deps.getSecret({ id: channel.id, kind: channel.kind })?.trim() ?? "";
@@ -363,18 +369,22 @@ export class ImGateway {
         });
         continue;
       }
-      if (personalActive && personalPrimary && channel.id !== personalPrimary.id) {
-        // Personal 模式单一 Bot 收敛：非主通道安全挂起（不建连接、不删配置），切回工作台即恢复。
+      if (personalActive && !personalMultiChannel && personalPrimary && channel.id !== personalPrimary.id) {
+        // Personal 模式单一 Bot 收敛（默认行为）：非主通道安全挂起（不建连接、不删配置），切回工作台或开启多 IM 并行即恢复。
         this.channels.set(channel.id, {
           config: channel,
           secret,
           api: this.apiFor(channel, secret),
           ws: this.noopWs(),
-          status: { ...base, state: "disabled", personalRole: "suspended", message: "Personal 模式已收敛为单一对外 Bot（切回工作台自动恢复）" }
+          status: { ...base, state: "disabled", personalRole: "suspended", message: "Personal 模式已收敛为单一对外 Bot（切回工作台或开启多通道并行后恢复）" }
         });
         continue;
       }
-      const primaryRole = personalActive && personalPrimary?.id === channel.id ? { personalRole: "primary" as const } : {};
+      const primaryRole = personalActive && personalPrimary?.id === channel.id
+        ? { personalRole: "primary" as const }
+        : personalActive && personalMultiChannel
+          ? { personalRole: "secondary" as const }
+          : {};
       if (!channel.enabled) {
         this.channels.set(channel.id, { config: channel, secret, api: this.apiFor(channel, secret), ws: this.noopWs(), status: { ...base, ...primaryRole, state: "disabled", message: "该通道未启用" } });
         continue;
@@ -1078,17 +1088,36 @@ export class ImGateway {
     if (this.store.hasSeen(channelKey, message.messageId)) return;
     this.store.markSeen(channelKey, message.messageId);
 
-    const decision = decideInboundAllow(channel.config, message.openId);
-    if (decision !== "allow") {
-      const idLabel = channel.config.kind === "feishu" ? "open_id" : "peerId";
-      const prefix = decision === "empty-allowlist"
-        ? `未配置授权名单，机器人不会执行任何指令。请把下面这行 ${idLabel} 填进设置 → 消息通道的白名单：`
-        : `你不在授权名单里，机器人不会执行任何指令。请把下面这行 ${idLabel} 交给管理员加入白名单：`;
-      await this.notifyUnauthorized(channel, message, prefix);
-      this.log("warn", decision === "empty-allowlist"
-        ? `收到消息但白名单为空（${idLabel}=${message.openId}）`
-        : `拒绝未授权 ${idLabel}=${message.openId}（通道 ${channelId}）`);
-      return;
+    const isGroup = message.chatType === "group";
+    if (isGroup) {
+      // P2.3 飞书群聊纵深防线（拒绝优先、静默丢弃、绝不向未授权公群刷屏）：
+      if (channel.config.kind !== "feishu" || channel.config.groupEnabled !== true) {
+        this.noteIgnored(channelId, "飞书群聊开关未启用，已静默忽略");
+        return;
+      }
+      const allowGroups = channel.config.allowGroups ?? [];
+      if (allowGroups.length === 0 || !allowGroups.includes(message.chatId)) {
+        this.noteIgnored(channelId, `群聊 ${message.chatId} 不在授权群白名单内，已静默忽略`);
+        this.log("warn", `拒绝未授权飞书群聊 chatId=${message.chatId}（通道 ${channelId}）`);
+        return;
+      }
+      if (message.mentionedBot !== true) {
+        this.noteIgnored(channelId, "群聊消息未 @ 机器人，已静默忽略");
+        return;
+      }
+    } else {
+      const decision = decideInboundAllow(channel.config, message.openId);
+      if (decision !== "allow") {
+        const idLabel = channel.config.kind === "feishu" ? "open_id" : "peerId";
+        const prefix = decision === "empty-allowlist"
+          ? `未配置授权名单，机器人不会执行任何指令。请把下面这行 ${idLabel} 填进设置 → 消息通道的白名单：`
+          : `你不在授权名单里，机器人不会执行任何指令。请把下面这行 ${idLabel} 交给管理员加入白名单：`;
+        await this.notifyUnauthorized(channel, message, prefix);
+        this.log("warn", decision === "empty-allowlist"
+          ? `收到消息但白名单为空（${idLabel}=${message.openId}）`
+          : `拒绝未授权 ${idLabel}=${message.openId}（通道 ${channelId}）`);
+        return;
+      }
     }
 
     const conversation = this.conversationFor(channel.config, message);
@@ -1148,7 +1177,8 @@ export class ImGateway {
       }
       case "new": {
         const currentSettings = this.deps.getSettings();
-        const isPersonalPrimary = currentSettings?.personal?.enabled === true
+        const isPersonalPrimary = !conversation.isGroup
+          && currentSettings?.personal?.enabled === true
           && resolvePersonalPrimaryChannel(currentSettings.im, currentSettings.personal)?.id === channel.config.id;
         this.resetConversation(conversation);
         if (isPersonalPrimary) {
@@ -1353,7 +1383,9 @@ export class ImGateway {
       void this.replyText(pending, "运行时没有响应（会话可能正在初始化），请稍后重发。");
     }, IM_ENSURE_TIMEOUT_MS);
     const settings = this.deps.getSettings();
-    const isPersonalPrimary = settings?.personal?.enabled === true
+    // P2.3 安全红线：群聊会话绝对独立，绝不绑定 Owner 个人主线，且强制硬降权为 read-only！
+    const isPersonalPrimary = !conversation.isGroup
+      && settings?.personal?.enabled === true
       && resolvePersonalPrimaryChannel(settings.im, settings.personal)?.id === config.id;
     const freshMain = isPersonalPrimary && conversation.pendingFreshMain === true;
     const sessionPath = freshMain
@@ -1361,15 +1393,19 @@ export class ImGateway {
       : isPersonalPrimary && settings?.personal?.mainSessionPath
         ? settings.personal.mainSessionPath
         : conversation.sessionPath;
+    const effectiveAccessMode: AccessMode = conversation.isGroup ? "read-only" : config.accessMode;
+    const title = conversation.isGroup
+      ? `${config.label?.trim() || "飞书"} · 群聊 ${conversation.chatId.slice(0, 8)}`.slice(0, IM_SESSION_TITLE_MAX)
+      : imSessionTitle(config, conversation.openId);
     this.sendCommand({
       type: "im.session.ensure",
       requestId,
       sessionKey: conversation.key,
-      title: imSessionTitle(config, conversation.openId),
+      title,
       ...(sessionPath ? { sessionPath } : {}),
       ...(config.workspace ? { workspace: config.workspace } : {}),
       ...(config.agentId ? { agentId: config.agentId } : {}),
-      accessMode: config.accessMode,
+      accessMode: effectiveAccessMode,
       ...(config.approvalTimeoutMs !== undefined ? { approvalTimeoutMs: config.approvalTimeoutMs } : {}),
       ...(isPersonalPrimary ? { personalPrimary: true } : {}),
       ...(freshMain ? { freshMain: true } : {})
@@ -1572,7 +1608,10 @@ export class ImGateway {
   private ensureSequence = 0;
 
   private conversationFor(config: ImChannelConfig, message: ImInboundMessage): ImConversation {
-    const key = imSessionKey({ kind: config.kind, channelId: config.id, peerId: message.openId });
+    const isGroup = message.chatType === "group";
+    const key = isGroup
+      ? imGroupSessionKey({ kind: config.kind, channelId: config.id, chatId: message.chatId, threadId: message.threadId || message.messageId })
+      : imSessionKey({ kind: config.kind, channelId: config.id, peerId: message.openId });
     const existing = this.conversations.get(key);
     if (existing) {
       existing.chatId = message.chatId;
@@ -1585,6 +1624,7 @@ export class ImGateway {
       openId: message.openId,
       chatId: message.chatId,
       ...(binding ? { sessionPath: binding.sessionPath } : {}),
+      ...(isGroup ? { isGroup: true } : {}),
       busy: false,
       queued: 0,
       pending: []
@@ -1720,7 +1760,11 @@ export class ImGateway {
   private createWs(config: ImChannelConfig, secret: string): ImWsLike {
     const handlers: ImWsHandlers = {
       onEvent: (body) => {
-        const normalized = normalizeFeishuEvent(body);
+        const runtime = this.channels.get(config.id);
+        const normalized = normalizeFeishuEvent(body, {
+          allowGroup: config.groupEnabled === true,
+          ...(runtime?.botOpenId ? { botOpenId: runtime.botOpenId } : {})
+        });
         if (normalized.kind === "ignore") {
           this.log("info", `忽略飞书事件：${normalized.reason}`);
           this.noteIgnored(config.id, normalized.reason);
@@ -1772,10 +1816,13 @@ export class ImGateway {
         if (!endpoint) delete channel.status.endpoint;
         this.emitStatus();
       }
-      // 连上后读一次机器人名（面板徽标用）；失败不影响连接本身。
-      if (!channel.status.botName && channel.config.kind === "feishu") {
+      // 连上后读一次机器人名与 openId（面板徽标 + 群聊精确 @ 匹配用）；失败不影响连接本身。
+      if ((!channel.status.botName || !channel.botOpenId) && channel.config.kind === "feishu") {
         void channel.api.botInfo().then((bot) => {
-          if (bot.ok) this.setChannelStatus(channelId, "connected", undefined, bot.data.name);
+          if (bot.ok) {
+            if (bot.data.openId) channel.botOpenId = bot.data.openId;
+            this.setChannelStatus(channelId, "connected", undefined, bot.data.name);
+          }
         }).catch(() => undefined);
       }
       return;
