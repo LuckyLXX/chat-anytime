@@ -705,4 +705,82 @@ describe("AutomationCenter (Personal Agent Inbox Workbench)", () => {
     expect(container.querySelector(".workbench-canvas-pane")?.textContent).toContain("npm test");
     expect(reportedTabs).toEqual(["today", "calendar", "today", "overview"]);
   });
+
+  it("P2.4: shows verification badges, Save-as-Schedule / Push-to-Feishu toolbar actions, and inline 3-button dispatch permission approval", async () => {
+    const now = Date.now();
+    render(
+      [],
+      [
+        run({
+          id: "run-p24",
+          taskId: "dispatch-p24",
+          taskName: "检查支付接口超时日志",
+          trigger: "dispatch",
+          worktreeBranch: "wt/pay-log",
+          deliverables: ["reports/pay-log.md"],
+          changedFiles: [{ path: "reports/pay-log.md", status: "added", added: 18, removed: 0 }],
+          startedAt: now - 5_000
+        })
+      ],
+      {
+        initialTab: "overview",
+        permissions: [
+          {
+            id: "perm-dispatch-1",
+            toolName: "bash",
+            summary: "npm test",
+            args: { command: "npm test" },
+            risk: "command",
+            principal: {
+              kind: "root-agent",
+              sessionId: "sess-worker-1",
+              dispatch: {
+                taskId: "dispatch-p24",
+                taskName: "检查支付接口超时日志",
+                agentName: "开发助手",
+                workspace: "D:\\projects\\demo"
+              }
+            }
+          } as unknown as PermissionRequest
+        ]
+      }
+    );
+
+    // 1) 需我拍板中的派发权限审批支持内联三键（含「本工作区同类始终允许」）
+    expect(container.querySelector('[data-decision-kind="permission"]')).not.toBeNull();
+    const allowAlwaysBtn = [...container.querySelectorAll<HTMLButtonElement>(".workbench-decision-foot button")]
+      .find((b) => b.textContent?.includes("本工作区同类始终允许"));
+    expect(allowAlwaysBtn).toBeDefined();
+    await act(async () => {
+      allowAlwaysBtn!.click();
+      await Promise.resolve();
+    });
+    expect(sent).toContainEqual({ type: "permission.resolve", id: "perm-dispatch-1", decision: "allow-always" });
+
+    // 2) 选中派发运行条目 -> 展示客观验证凭证徽章，并可「发到飞书」与「存为定时规则」
+    const runRow = [...container.querySelectorAll<HTMLElement>('[data-group="review"] .workbench-mail-row')]
+      .find((row) => row.textContent?.includes("检查支付接口超时日志"));
+    expect(runRow).toBeDefined();
+    act(() => runRow!.click());
+
+    const headText = container.querySelector(".workbench-drawer-head")?.textContent ?? "";
+    expect(headText).toContain("改动 1 文件");
+    expect(headText).toContain("wt/pay-log");
+    expect(headText).toContain("产物 1 项");
+
+    const pushBtn = [...container.querySelectorAll<HTMLButtonElement>(".workbench-toolbar-btn")]
+      .find((b) => b.textContent?.includes("发到飞书"));
+    expect(pushBtn).toBeDefined();
+    act(() => pushBtn!.click());
+    expect(sent).toContainEqual({ type: "automation.run.pushIm", runId: "run-p24" });
+
+    const saveSchedBtn = [...container.querySelectorAll<HTMLButtonElement>(".workbench-toolbar-btn")]
+      .find((b) => b.textContent?.includes("存为定时规则"));
+    expect(saveSchedBtn).toBeDefined();
+    act(() => saveSchedBtn!.click());
+    const dialog = container.querySelector('[data-pane="automation-dialog"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog?.textContent).toContain("新建定时规则");
+    expect((dialog?.querySelector("input") as HTMLInputElement | null)?.value).toBe("检查支付接口超时日志");
+  });
 });

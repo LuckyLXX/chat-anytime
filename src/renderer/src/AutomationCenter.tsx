@@ -24,6 +24,7 @@ import {
   ExternalLink,
   FileCode2,
   Folder,
+  GitBranch,
   Globe2,
   History,
   Inbox,
@@ -42,6 +43,7 @@ import {
   Reply,
   RotateCcw,
   Search,
+  Send,
   Sparkles,
   Square,
   Sun,
@@ -391,6 +393,8 @@ function ReviewCanvas({
   onApproveRun,
   onReopenReview,
   onRejectRun,
+  onSaveAsSchedule,
+  onPushToIm,
   onOpenArtifact,
   onOpenFile,
   onOpenFileDiff,
@@ -412,6 +416,8 @@ function ReviewCanvas({
   onApproveRun(runId: string): void;
   onReopenReview(runId: string): void;
   onRejectRun(runId: string, feedback: string): void;
+  onSaveAsSchedule?(run: AutomationRunRecord, linkedTask?: AutomationTask): void;
+  onPushToIm?(run: AutomationRunRecord): void;
   onOpenArtifact(artifact: Artifact): void;
   onOpenFile?(relativePath: string, workspace?: string): void;
   onOpenFileDiff?(workspace: string, relativePath: string): void;
@@ -621,6 +627,24 @@ function ReviewCanvas({
                 {statusLabel}
               </span>
               {round && round > 1 ? <span className="workbench-round-pill">第 {round} 轮</span> : null}
+              {isRun && changedFiles.length > 0 ? (
+                <span className="workbench-meta-chip" title={`本次运行客观检测到 ${changedFiles.length} 个文件变动`}>
+                  <FileCode2 size={10} />
+                  改动 {changedFiles.length} 文件{fileStats.added || fileStats.removed ? ` (+${fileStats.added}/-${fileStats.removed})` : ""}
+                </span>
+              ) : null}
+              {isRun && target.run.worktreeBranch ? (
+                <span className="workbench-meta-chip" title={`Worktree 隔离分支：${target.run.worktreeBranch}`}>
+                  <GitBranch size={10} />
+                  {target.run.worktreeBranch}
+                </span>
+              ) : null}
+              {isRun && (target.run.deliverables?.length ?? 0) > 0 ? (
+                <span className="workbench-meta-chip" title="助手显式声明的可验证产物">
+                  <Paperclip size={10} />
+                  产物 {target.run.deliverables!.length} 项
+                </span>
+              ) : null}
               {isRun && target.run.reportedToPersonal ? <span className="workbench-meta-chip" title="已自动向 Personal 总控主线汇报"><Radio size={10} />已报总控</span> : null}
               {teamMode ? <span className="workbench-meta-chip"><Users size={10} />团队模式</span> : null}
             </div>
@@ -655,6 +679,28 @@ function ReviewCanvas({
               >
                 <RotateCcw size={13} />
                 <span>重跑</span>
+              </button>
+            )}
+            {isRun && onSaveAsSchedule && (!linkedTask || isDispatchTask(linkedTask)) && (
+              <button
+                type="button"
+                className="workbench-toolbar-btn"
+                title="将此次派发任务沉淀为周期定时规则"
+                onClick={() => onSaveAsSchedule(target.run, linkedTask)}
+              >
+                <CalendarClock size={13} />
+                <span>存为定时规则</span>
+              </button>
+            )}
+            {isRun && onPushToIm && target.run.status !== "skipped" && (
+              <button
+                type="button"
+                className="workbench-toolbar-btn"
+                title="将执行摘要与可读产物发送到外部 IM（如飞书）"
+                onClick={() => onPushToIm(target.run)}
+              >
+                <Send size={13} />
+                <span>发到飞书</span>
               </button>
             )}
             {linkedTask && !inline && !isDispatchTask(linkedTask) && (
@@ -1198,7 +1244,7 @@ export function AutomationCenter({
 
   const [now, setNow] = useState(() => Date.now());
   const [dispatchOpen, setDispatchOpen] = useState(false);
-  const [form, setForm] = useState<{ mode: "create" } | { mode: "edit"; task: AutomationTask } | null>(null);
+  const [form, setForm] = useState<{ mode: "create"; prefill?: AutomationTask } | { mode: "edit"; task: AutomationTask } | null>(null);
   const [actionError, setActionError] = useState<string>();
   const [toast, setToast] = useState<WorkbenchToast | null>(null);
   const [replySignal, setReplySignal] = useState(0);
@@ -1682,6 +1728,30 @@ export function AutomationCenter({
     send({ type: "automation.run.review", runId, reviewState: "approved" });
     advanceInboxSelection(new Set([runId]));
     if (run) showWorkbenchToast(`已归档「${run.taskName}」`, { undoRunId: runId });
+  }
+
+  function handleSaveRunAsSchedule(run: AutomationRunRecord, linkedTask?: AutomationTask): void {
+    const prefill: AutomationTask = {
+      id: "",
+      name: run.taskName,
+      kind: "schedule",
+      schedule: { kind: "cron", cron: "0 9 * * 1-5" },
+      prompt: linkedTask?.prompt?.trim() || run.taskName,
+      agentId: run.agentId,
+      ...(run.workspace ? { workspace: run.workspace } : {}),
+      accessMode: linkedTask?.accessMode ?? "workspace",
+      ...(run.skillName ? { skillName: run.skillName } : {}),
+      ...(run.teamMode ? { teamMode: true } : {}),
+      reportToPersonal: true,
+      enabled: true,
+      createdAt: Date.now()
+    };
+    setForm({ mode: "create", prefill });
+  }
+
+  function handlePushRunToIm(run: AutomationRunRecord): void {
+    send({ type: "automation.run.pushIm", runId: run.id });
+    showWorkbenchToast(`已将「${run.taskName}」推送到飞书`);
   }
 
   function handleDismissInboxItem(key: string, message: string): void {
@@ -2625,6 +2695,8 @@ export function AutomationCenter({
                   onApproveRun={handleApproveRun}
                   onReopenReview={handleReopenReview}
                   onRejectRun={handleRejectRun}
+                  onSaveAsSchedule={handleSaveRunAsSchedule}
+                  onPushToIm={handlePushRunToIm}
                   onOpenArtifact={handleOpenArtifact}
                   onOpenFile={onOpenFile}
                   onOpenFileDiff={onOpenFileDiff}
@@ -2873,6 +2945,8 @@ export function AutomationCenter({
                   onApproveRun={handleApproveRun}
                   onReopenReview={handleReopenReview}
                   onRejectRun={handleRejectRun}
+                  onSaveAsSchedule={handleSaveRunAsSchedule}
+                  onPushToIm={handlePushRunToIm}
                   onOpenArtifact={handleOpenArtifact}
                   onOpenFile={onOpenFile}
                   onOpenFileDiff={onOpenFileDiff}
@@ -3055,6 +3129,8 @@ export function AutomationCenter({
                         onApproveRun={(runId) => { handleApproveRun(runId); setTaskDetailPreviewRun((prev) => (prev && prev.id === runId ? { ...prev, reviewState: "approved" } : prev)); }}
                         onReopenReview={(runId) => { handleReopenReview(runId); setTaskDetailPreviewRun((prev) => (prev && prev.id === runId ? { ...prev, reviewState: "pending" } : prev)); }}
                         onRejectRun={(runId, feedback) => { handleRejectRun(runId, feedback); setTaskDetailPreviewRun(undefined); setView("inbox"); }}
+                        onSaveAsSchedule={handleSaveRunAsSchedule}
+                        onPushToIm={handlePushRunToIm}
                         onOpenArtifact={handleOpenArtifact}
                   onOpenFile={onOpenFile}
                   onOpenFileDiff={onOpenFileDiff}
@@ -3157,7 +3233,7 @@ export function AutomationCenter({
         return (
           <ExitWrap exiting={formPresence.exiting}>
             <AutomationForm
-              initial={current.mode === "edit" ? current.task : null}
+              initial={current.mode === "edit" ? current.task : (current.prefill ?? null)}
               models={models}
               providers={providers}
               settings={settings}

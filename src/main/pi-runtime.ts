@@ -12192,6 +12192,44 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       retryAutomationRun(command.runId);
       break;
     }
+    case "automation.run.pushIm": {
+      const run = automationRuns.find((item) => item.id === command.runId);
+      if (!run) {
+        post({ type: "log", level: "warn", message: "未找到对应执行记录，无法推送至飞书" });
+        break;
+      }
+      const wsName = run.workspace ? (basename(run.workspace) || run.workspace) : "";
+      const meta = [
+        run.agentName,
+        wsName ? `工作区 ${wsName}` : "",
+        run.changedFiles?.length ? `改动 ${run.changedFiles.length} 个文件` : "",
+        run.worktreeBranch ? `分支 ${run.worktreeBranch}` : ""
+      ].filter(Boolean).join(" · ");
+      const summary = (run.preview?.trim() || run.error?.trim() || `状态：${run.status}`).slice(0, 2_000);
+      const body = [meta ? `_${meta}_` : "", summary].filter(Boolean).join("\n\n");
+      const attachments = run.workspace
+        ? collectProactiveAttachmentsForIm({
+            runId: run.id,
+            taskId: run.taskId,
+            taskName: run.taskName,
+            agentName: run.agentName,
+            workspace: run.workspace,
+            status: run.status === "error" ? "error" : run.status === "aborted" ? "aborted" : "ok",
+            durationMs: run.durationMs,
+            ...(run.changedFiles?.length ? { changedFiles: run.changedFiles.map((f) => f.path) } : {}),
+            preview: summary
+          })
+        : undefined;
+      post({
+        type: "im.proactive",
+        title: `${run.agentName} · ${run.taskName}`,
+        text: body,
+        tone: run.status === "error" ? "error" : "answer",
+        ...(attachments ? { attachments } : {})
+      });
+      post({ type: "log", level: "info", message: `已将「${run.taskName}」推送到外部 IM` });
+      break;
+    }
     case "automation.config.save": {
       automationConfig = writeAutomationConfig(getAgentDir(), command.config);
       emitAutomationConfig();

@@ -328,15 +328,16 @@ export function AutomationForm({ initial, models, providers, settings, workspace
     });
   }
 
+  const isEditing = Boolean(initial?.id);
   return (
     <div className="modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
       <section className="automation-dialog" data-pane="automation-dialog" role="dialog" aria-modal="true" aria-labelledby="automation-dialog-title" onMouseDown={(event) => event.stopPropagation()}>
         <header>
-          <div><ListChecks size={18} /><div><h2 id="automation-dialog-title">{initial ? "编辑定时规则" : "新建定时规则"}</h2><p>到点自动交由所选助手执行，默认沿用该助手已启用的全部技能与工具。</p></div></div>
+          <div><ListChecks size={18} /><div><h2 id="automation-dialog-title">{isEditing ? "编辑定时规则" : "新建定时规则"}</h2><p>到点自动交由所选助手执行，默认沿用该助手已启用的全部技能与工具。</p></div></div>
           <button className="icon-button" type="button" title="关闭" aria-label="关闭" onClick={onCancel}><X size={17} /></button>
         </header>
         <div className="automation-dialog-body">
-          {initial ? (
+          {isEditing ? (
             <>
               <p className="automation-hint">归属助手：<strong className="automation-owner">{ownerName}</strong>（跨助手自动调度，不要求该助手当前处于激活状态）</p>
               <label>任务名称<input value={name} onChange={(event) => setName(event.target.value)} placeholder="例如: 每日项目巡检" /></label>

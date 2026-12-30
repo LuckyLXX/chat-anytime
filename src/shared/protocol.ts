@@ -4407,6 +4407,8 @@ export type RuntimeCommand =
   | { type: "automation.run.reject"; runId: string; feedback: string }
   /** 一键重试失败/中断/受阻的后台任务（优先在原会话带 recovery note 恢复续跑，按高优先级插队）。 */
   | { type: "automation.run.retry"; runId: string }
+  /** 将收件箱中任意一次执行记录手动推送至外部 IM（如飞书）并附带可读产物。 */
+  | { type: "automation.run.pushIm"; runId: string }
   /** 打开某条任务（或活跃后台执行队列条目）关联的会话：优先直连 live 会话，未命中再按磁盘恢复。 */
   | { type: "automation.session.open"; taskId: string; sessionId?: string; agentId?: string }
   | { type: "permission.resolve"; id: string; decision: PermissionDecision }

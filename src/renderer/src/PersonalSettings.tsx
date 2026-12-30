@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import {
+  Bell,
   Bot,
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -33,6 +35,7 @@ import type {
   PersonalDispatchRoute,
   PersonalModeSettings,
   PersonalProactiveMode,
+  PersonalProactiveRhythmSettings,
   ProviderOption,
   ThinkingLevel,
   WorkspaceGroup
@@ -66,6 +69,7 @@ interface PersonalSettingsProps {
   providers: ProviderOption[];
   onOpenImSettings(): void;
   onOpenWebhookSettings?(): void;
+  onOpenMemoryCenter?(): void;
 }
 
 const EMPTY_GROUPS: WorkspaceGroup[] = [];
@@ -127,8 +131,18 @@ interface PersonalDraft {
   primaryChannelId: string;
   /** 是否启用对外单一 IM 通道（缺省 true；false = 仅桌面端运行）。 */
   channelEnabled: boolean;
+  /** 是否允许多条已启用 IM 通道并行在线（默认 false）。 */
+  multiChannelEnabled: boolean;
   /** 是否开机静默启动到托盘（默认 false）。 */
   autoStartHidden: boolean;
+  /** 低打扰主动节律（全项默认 OFF）。 */
+  morningBriefingEnabled: boolean;
+  morningBriefingTime: string;
+  todoReminderEnabled: boolean;
+  todoReminderLeadMinutes: number;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string;
+  quietHoursEnd: string;
   workerAccessMode: AccessMode;
   proactiveMode: PersonalProactiveMode;
   callbackPolicy: PersonalCallbackPolicy;
@@ -168,6 +182,14 @@ const DIGEST_INTERVAL_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 180, label: "每 3 分钟（默认）" },
   { value: 300, label: "每 5 分钟" },
   { value: 600, label: "每 10 分钟（更安静）" }
+];
+
+const TODO_LEAD_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 5, label: "提前 5 分钟" },
+  { value: 10, label: "提前 10 分钟" },
+  { value: 15, label: "提前 15 分钟（默认）" },
+  { value: 30, label: "提前 30 分钟" },
+  { value: 60, label: "提前 1 小时" }
 ];
 
 function channelLabel(channel: ImChannelConfig): string {
@@ -239,7 +261,15 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
     channelEnabled: personalChannelEnabled(personal),
+    multiChannelEnabled: personal?.multiChannelEnabled === true,
     autoStartHidden: personal?.autoStartHidden === true,
+    morningBriefingEnabled: personal?.proactiveRhythm?.morningBriefingEnabled === true,
+    morningBriefingTime: personal?.proactiveRhythm?.morningBriefingTime ?? "09:00",
+    todoReminderEnabled: personal?.proactiveRhythm?.todoReminderEnabled === true,
+    todoReminderLeadMinutes: personal?.proactiveRhythm?.todoReminderLeadMinutes ?? 15,
+    quietHoursEnabled: personal?.proactiveRhythm?.quietHoursEnabled === true,
+    quietHoursStart: personal?.proactiveRhythm?.quietHoursStart ?? "22:30",
+    quietHoursEnd: personal?.proactiveRhythm?.quietHoursEnd ?? "08:00",
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
@@ -261,7 +291,8 @@ export function PersonalSettings({
   models,
   providers,
   onOpenImSettings,
-  onOpenWebhookSettings
+  onOpenWebhookSettings,
+  onOpenMemoryCenter
 }: PersonalSettingsProps): ReactNode {
   const imStatus = useDesktopStore((state) => state.imStatus);
   const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
@@ -309,7 +340,9 @@ export function PersonalSettings({
     divMode: personal?.divMode ?? "",
     primaryChannelId: personal?.primaryChannelId ?? "",
     channelEnabled: personalChannelEnabled(personal),
+    multiChannelEnabled: personal?.multiChannelEnabled === true,
     autoStartHidden: personal?.autoStartHidden === true,
+    proactiveRhythm: personal?.proactiveRhythm ?? null,
     workerAccessMode: personal?.workerAccessMode ?? "",
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
@@ -345,6 +378,15 @@ export function PersonalSettings({
   const previewSettings: PersonalModeSettings = useMemo(() => {
     const parsedModel = parseModelValue(draft.defaultModel);
     const normalizedRoutes = draftToRoutes(draft.routes);
+    const proactiveRhythm: PersonalProactiveRhythmSettings | undefined = (
+      draft.morningBriefingEnabled || draft.todoReminderEnabled || draft.quietHoursEnabled
+    )
+      ? {
+          ...(draft.morningBriefingEnabled ? { morningBriefingEnabled: true, morningBriefingTime: draft.morningBriefingTime || "09:00" } : {}),
+          ...(draft.todoReminderEnabled ? { todoReminderEnabled: true, todoReminderLeadMinutes: draft.todoReminderLeadMinutes } : {}),
+          ...(draft.quietHoursEnabled ? { quietHoursEnabled: true, quietHoursStart: draft.quietHoursStart || "22:30", quietHoursEnd: draft.quietHoursEnd || "08:00" } : {})
+        }
+      : undefined;
     return {
       enabled: true,
       ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
@@ -358,7 +400,9 @@ export function PersonalSettings({
       ...(draft.primaryChannelId.trim() ? { primaryChannelId: draft.primaryChannelId.trim() } : {}),
       // 关闭态才落字段；开启态不写（缺省即启用，旧配置行为不变）。
       ...(draft.channelEnabled ? {} : { channelEnabled: false }),
+      ...(draft.multiChannelEnabled ? { multiChannelEnabled: true } : {}),
       ...(draft.autoStartHidden ? { autoStartHidden: true } : {}),
+      ...(proactiveRhythm ? { proactiveRhythm } : {}),
       workerAccessMode: draft.workerAccessMode,
       ...(draft.proactiveMode !== "auto" ? { proactiveMode: draft.proactiveMode } : {}),
       ...(draft.callbackPolicy !== "digest" ? { callbackPolicy: draft.callbackPolicy } : {}),
@@ -681,13 +725,384 @@ export function PersonalSettings({
             <p className="agent-hint">
               补充指令会追加到总控系统提示词末尾，不影响内置三档派单协议；保存后若主线空闲将立即生效（对话历史完整保留）。
             </p>
+            <div className="agent-field-row three">
+              <label className="agent-field">
+                <span>Div 气泡模式</span>
+                <select
+                  value={draft.divMode}
+                  onChange={(event) => setDraft((cur) => ({ ...cur, divMode: event.target.value }))}
+                >
+                  <option value="">默认（关闭 / 继承底座）</option>
+                  {DIV_MODE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="agent-field">
+                <span>总控默认模型</span>
+                <ModelSelect
+                  models={configuredModels}
+                  providers={providers}
+                  value={draft.defaultModel}
+                  placeholder="跟随全局默认模型"
+                  onChange={(value) => setDraft((cur) => ({ ...cur, defaultModel: value }))}
+                />
+              </label>
+              <label className="agent-field">
+                <span>默认思考等级</span>
+                <select
+                  value={draft.defaultThinkingLevel}
+                  onChange={(event) => setDraft((cur) => ({ ...cur, defaultThinkingLevel: event.target.value }))}
+                >
+                  <option value="">默认（中等 / 继承底座）</option>
+                  {THINKING_LEVELS.map((level) => (
+                    <option key={level} value={level}>{thinkingLevelLabels[level]}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <p className="agent-hint">
+              以上模型与回复格式仅作用于个人总控主线；外部 IM 回合始终自动关闭 Div 气泡以保护卡片渲染。
+            </p>
           </div>
         </section>
 
-        <section className="agent-card" aria-label="项目路由与可调度助手">
+        <section className="agent-card" aria-label="记忆与个人主线">
           <div className="agent-card-head">
-            <strong>项目路由表与可调度助手</strong>
-            <small>命中路由别名直接精准派单；路由表由 roster_list 按需读取，不占用常驻提示词缓存</small>
+            <strong>记忆与个人主线</strong>
+            <small>总控专属长期记忆与跨助手置顶偏好；桌面端与外部主 Bot 实时共享同一条主线会话</small>
+            {onOpenMemoryCenter && (
+              <span className="agent-card-actions">
+                <button type="button" className="secondary-button compact-button" onClick={onOpenMemoryCenter}>
+                  <Brain size={13} />
+                  <span>打开记忆中心</span>
+                </button>
+              </span>
+            )}
+          </div>
+          <div className="agent-card-body">
+            <p className="agent-hint">
+              总控记录的记忆归档于个人专属库；标记为「置顶」的个人核心偏好（最多 400 字冻结快照）会在总控派发后台任务时自动带给专职助手，不影响工程工作台原生会话的前缀缓存。
+            </p>
+            <div className="personal-settings-thread-row">
+              <div className="personal-settings-thread-info">
+                <Sparkles size={14} />
+                <div>
+                  <strong>个人主线会话</strong>
+                  <small>
+                    {personal?.mainSessionPath
+                      ? draft.channelEnabled
+                        ? "已持久化主线：桌面端与外部主 Bot 实时共享同一条对话；临时支线与查阅历史不会改写主线绑定。"
+                        : "已持久化主线：当前仅桌面端使用；重新开启对外通道后外部 Bot 会直接接上这条主线。"
+                      : "进入个人总控模式后将自动创建并持久化主线对话。"}
+                  </small>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="secondary-button compact-button"
+                disabled={resettingThread || !personalEnabled}
+                title={personalEnabled ? "开启一条干净的个人总控主线（旧主线仍保存在历史文件中）" : "需先启用个人总控模式"}
+                onClick={() => void startFreshMainSession()}
+              >
+                <MessageSquarePlus size={13} />
+                <span>{resettingThread ? "新建中…" : "开启新主线"}</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="通道常驻与多入口">
+          <div className="agent-card-head">
+            <strong>通道常驻与多入口</strong>
+            <small>管理外部 IM Bot、开机托盘常驻、多通道并行与 Webhook 触发器（也可整体关闭，仅桌面端运行）</small>
+            <span className="agent-card-actions">
+              {onOpenWebhookSettings && (
+                <button type="button" className="secondary-button compact-button" onClick={onOpenWebhookSettings}>
+                  <span>配置 Webhook 触发器</span>
+                </button>
+              )}
+              <button type="button" className="secondary-button compact-button" onClick={onOpenImSettings}>
+                <Radio size={13} />
+                <span>管理消息通道</span>
+              </button>
+            </span>
+          </div>
+          <div className="agent-card-body">
+            {/* 开关在最上面：关掉后不再要求选主通道，也不会因此报错。 */}
+            <label className="personal-channel-switch">
+              <input
+                type="checkbox"
+                checked={draft.channelEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, channelEnabled: event.target.checked }))}
+              />
+              <span>
+                <strong>{draft.channelEnabled ? "已启用对外通道（手机 / 飞书对话）" : "通道已关闭 · 个人总控仅在桌面端运行"}</strong>
+                <small>关闭后不建立任何 IM 连接，也不要求配置通道；「消息通道」里的原有配置原样保留，重新开启后仍沿用上次选择的主通道。</small>
+              </span>
+            </label>
+
+            <label className="personal-channel-switch">
+              <input
+                type="checkbox"
+                checked={draft.autoStartHidden}
+                onChange={(event) => setDraft((cur) => ({ ...cur, autoStartHidden: event.target.checked }))}
+              />
+              <span>
+                <strong>开机静默启动到托盘（Always-On 常驻）</strong>
+                <small>默认关闭；开启后系统登录时自动在托盘常驻拉起 Bot（不抢焦点弹主窗口），配合休眠唤醒自愈保持手机随时可达。</small>
+              </span>
+            </label>
+
+            <label className="personal-channel-switch">
+              <input
+                type="checkbox"
+                disabled={!draft.channelEnabled}
+                checked={draft.multiChannelEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, multiChannelEnabled: event.target.checked }))}
+              />
+              <span>
+                <strong>多 IM 通道并行在线（默认关闭）</strong>
+                <small>默认关闭（仅保留主入口 Bot，其余通道自动挂起）；开启后所有已启用通道可并行在线，按来源通道原路回发不串台。</small>
+              </span>
+            </label>
+
+            <label className="agent-field">
+              <span>主入口通道</span>
+              <select
+                value={draft.primaryChannelId}
+                disabled={!draft.channelEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, primaryChannelId: event.target.value }))}
+              >
+                <option value="">自动选取已启用的主通道（飞书优先）</option>
+                {imChannels.map((channel) => (
+                  <option key={channel.id} value={channel.id}>
+                    {channelLabel(channel)}（{channel.kind === "feishu" ? "飞书" : "自定义"}{channel.enabled ? "" : " · 未启用"}）
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <div className={`personal-settings-im-preview${draft.channelEnabled ? "" : " is-off"}`}>
+              <span className={`personal-bot-dot${draft.channelEnabled && imMasterEnabled && previewPrimaryStatus?.state === "connected" ? " online" : ""}`} />
+              <div className="personal-settings-im-copy">
+                <strong>
+                  {!draft.channelEnabled
+                    ? "通道已关闭 · 仅桌面端运行"
+                    : previewPrimaryChannel
+                      ? `${channelLabel(previewPrimaryChannel)}${previewPrimaryStatus?.botName ? ` · ${previewPrimaryStatus.botName}` : ""}`
+                      : "尚未配置外部 IM 通道（可选）"}
+                </strong>
+                <small>
+                  {!draft.channelEnabled
+                    ? "总控页面（顶栏、作品墙、后台任务派发）不受影响；重新勾选上方开关后再保存，即恢复对外 Bot。"
+                    : previewPrimaryChannel
+                      ? !imMasterEnabled
+                        ? "IM 总开关当前关闭，个人总控仅在桌面端运行；如需手机/飞书对话请在「消息通道」打开总开关。"
+                        : suspendedChannels.length > 0 && !draft.multiChannelEnabled
+                          ? `启用总控模式时，其余 ${suspendedChannels.length} 条已启用通道（${suspendedChannels.map(channelLabel).join("、")}）将自动挂起，切回工作台或开启多通道并行后恢复。`
+                          : draft.multiChannelEnabled && suspendedChannels.length > 0
+                            ? `多通道并行已开启：主入口共享个人主线，其余 ${suspendedChannels.length} 条通道同时保持在线并原路回发。`
+                            : "该通道已与桌面个人总控共享同一条主线会话。"
+                      : "当前仅桌面端运行（不是错误项）。需要手机/飞书对话时，点击右上角「管理消息通道」接入飞书或自定义 Bot。"}
+                </small>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="主动节律与免打扰">
+          <div className="agent-card-head">
+            <strong>主动节律与免打扰</strong>
+            <small>所有主动提醒默认关闭；仅在存在待办、待拍板或简报变化时零 Token 轻提醒，绝不空打扰</small>
+          </div>
+          <div className="agent-card-body">
+            <label className="personal-rhythm-switch">
+              <input
+                type="checkbox"
+                checked={draft.morningBriefingEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, morningBriefingEnabled: event.target.checked }))}
+              />
+              <span>
+                <strong>每日早间简报（默认关闭 · 零 Token 纯代码探针）</strong>
+                <small>在设定时刻后 2 小时窗口内，汇总需拍板、今日到期日历待办与昨夜日报并推一次飞书；全部清空时彻底静默。</small>
+              </span>
+            </label>
+            {draft.morningBriefingEnabled && (
+              <div className="personal-rhythm-inline">
+                <label className="agent-field">
+                  <span>早间简报时刻</span>
+                  <input
+                    type="time"
+                    aria-label="早间简报时刻"
+                    value={draft.morningBriefingTime}
+                    onChange={(event) => setDraft((cur) => ({ ...cur, morningBriefingTime: event.target.value }))}
+                  />
+                </label>
+              </div>
+            )}
+
+            <label className="personal-rhythm-switch">
+              <input
+                type="checkbox"
+                checked={draft.todoReminderEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, todoReminderEnabled: event.target.checked }))}
+              />
+              <span>
+                <strong>个人待办到期提前提醒（默认关闭）</strong>
+                <small>扫描日历待办中已设定具体时刻的未完成事项，临近到期时推桌面与飞书（每条待办按指纹去重仅提醒一次）。</small>
+              </span>
+            </label>
+            {draft.todoReminderEnabled && (
+              <div className="personal-rhythm-inline">
+                <label className="agent-field">
+                  <span>提前提醒时间</span>
+                  <select
+                    aria-label="待办提前提醒时间"
+                    value={String(draft.todoReminderLeadMinutes)}
+                    onChange={(event) => {
+                      const parsed = Number(event.target.value);
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        setDraft((cur) => ({ ...cur, todoReminderLeadMinutes: parsed }));
+                      }
+                    }}
+                  >
+                    {TODO_LEAD_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={String(opt.value)}>{opt.label}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
+
+            <label className="personal-rhythm-switch">
+              <input
+                type="checkbox"
+                checked={draft.quietHoursEnabled}
+                onChange={(event) => setDraft((cur) => ({ ...cur, quietHoursEnabled: event.target.checked }))}
+              />
+              <span>
+                <strong>免打扰时段 Quiet Hours（默认关闭）</strong>
+                <small>开启后在免打扰时段内暂停主动简报与非紧急提醒（支持跨午夜，例如 22:30 至次日 08:00）。</small>
+              </span>
+            </label>
+            {draft.quietHoursEnabled && (
+              <div className="personal-rhythm-inline">
+                <label className="agent-field">
+                  <span>免打扰开始</span>
+                  <input
+                    type="time"
+                    aria-label="免打扰开始"
+                    value={draft.quietHoursStart}
+                    onChange={(event) => setDraft((cur) => ({ ...cur, quietHoursStart: event.target.value }))}
+                  />
+                </label>
+                <label className="agent-field">
+                  <span>免打扰结束</span>
+                  <input
+                    type="time"
+                    aria-label="免打扰结束"
+                    value={draft.quietHoursEnd}
+                    onChange={(event) => setDraft((cur) => ({ ...cur, quietHoursEnd: event.target.value }))}
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="personal-proactive-block">
+              <div className="personal-scope-head">
+                <span className="personal-scope-title">
+                  <Bell size={13} />
+                  <span>主动巡检与派单策略（Observe → Auto）</span>
+                </span>
+              </div>
+              <div className="personal-proactive-grid" role="radiogroup" aria-label="主动巡检与派单策略">
+                {PROACTIVE_MODE_OPTIONS.map((option) => {
+                  const selected = draft.proactiveMode === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`personal-access-option${selected ? " is-selected" : ""}`}
+                      onClick={() => setDraft((cur) => ({ ...cur, proactiveMode: option.value }))}
+                    >
+                      <span className="personal-access-option-head">
+                        <strong>{option.label}</strong>
+                      </span>
+                      <small>{option.desc}</small>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="personal-proactive-block" data-section="personal-callback-policy">
+              <div className="personal-scope-head">
+                <span className="personal-scope-title">
+                  <Layers size={13} />
+                  <span>多任务后台回报方式（防刷屏汇总）</span>
+                </span>
+                <small>单任务始终完成后即时回报；待拍板与退单重路由始终实时直通</small>
+              </div>
+              <div className="personal-proactive-grid" role="radiogroup" aria-label="多任务后台回报方式">
+                {CALLBACK_POLICY_OPTIONS.map((option) => {
+                  const selected = draft.callbackPolicy === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      className={`personal-access-option${selected ? " is-selected" : ""}`}
+                      onClick={() => setDraft((cur) => ({ ...cur, callbackPolicy: option.value }))}
+                    >
+                      <span className="personal-access-option-head">
+                        <strong>{option.label}</strong>
+                      </span>
+                      <small>{option.desc}</small>
+                    </button>
+                  );
+                })}
+              </div>
+              {draft.callbackPolicy === "digest" && (
+                <div className="personal-digest-interval-row">
+                  <label className="agent-field personal-digest-interval-field">
+                    <span className="personal-digest-interval-label">
+                      <Clock size={12} />
+                      <span>长尾任务阶段播报间隔（仅本阶段有新完成项时触发）</span>
+                    </span>
+                    <select
+                      aria-label="阶段播报间隔"
+                      value={String(draft.callbackDigestIntervalSeconds)}
+                      onChange={(event) => {
+                        const parsed = Number(event.target.value);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          setDraft((cur) => ({ ...cur, callbackDigestIntervalSeconds: parsed }));
+                        }
+                      }}
+                    >
+                      {!DIGEST_INTERVAL_OPTIONS.some((opt) => opt.value === draft.callbackDigestIntervalSeconds) && (
+                        <option value={String(draft.callbackDigestIntervalSeconds)}>
+                          每 {draft.callbackDigestIntervalSeconds} 秒
+                        </option>
+                      )}
+                      {DIGEST_INTERVAL_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={String(opt.value)}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
+        <section className="agent-card" aria-label="专职助手花名册与项目路由">
+          <div className="agent-card-head">
+            <strong>专职助手 @直呼花名册与项目路由</strong>
+            <small>管理可调度与可 @直呼的专职助手，以及项目路由别名（按需加载，不占常驻前缀缓存）</small>
             <span className="agent-card-actions">
               <button type="button" className="secondary-button compact-button" onClick={() => addRoute()}>
                 <Plus size={12} />
@@ -701,7 +1116,7 @@ export function PersonalSettings({
               <div className="personal-scope-head">
                 <span className="personal-scope-title">
                   <Users size={13} />
-                  <span>可调度专业助手范围</span>
+                  <span>可调度专业助手范围（主线与飞书均支持 @助手 直呼）</span>
                   <em>
                     {draft.allowedAgentIds.length === 0
                       ? `不限（全部 ${selectableAgents.length} 个未归档助手）`
@@ -886,139 +1301,10 @@ export function PersonalSettings({
           </div>
         </section>
 
-        <section className="agent-card" aria-label="模型与回复格式">
+        <section className="agent-card" aria-label="安全上限与后台权限">
           <div className="agent-card-head">
-            <strong>模型与回复格式</strong>
-            <small>仅作用于个人总控主线；外部 IM 通道始终自动关闭 Div 气泡以保护卡片渲染</small>
-          </div>
-          <div className="agent-card-body">
-            <div className="agent-field-row three">
-              <label className="agent-field">
-                <span>Div 气泡模式</span>
-                <select
-                  value={draft.divMode}
-                  onChange={(event) => setDraft((cur) => ({ ...cur, divMode: event.target.value }))}
-                >
-                  <option value="">默认（关闭 / 继承底座）</option>
-                  {DIV_MODE_OPTIONS.map((option) => (
-                    <option key={option.value} value={option.value}>{option.label}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="agent-field">
-                <span>总控默认模型</span>
-                <ModelSelect
-                  models={configuredModels}
-                  providers={providers}
-                  value={draft.defaultModel}
-                  placeholder="跟随全局默认模型"
-                  onChange={(value) => setDraft((cur) => ({ ...cur, defaultModel: value }))}
-                />
-              </label>
-              <label className="agent-field">
-                <span>默认思考等级</span>
-                <select
-                  value={draft.defaultThinkingLevel}
-                  onChange={(event) => setDraft((cur) => ({ ...cur, defaultThinkingLevel: event.target.value }))}
-                >
-                  <option value="">默认（中等 / 继承底座）</option>
-                  {THINKING_LEVELS.map((level) => (
-                    <option key={level} value={level}>{thinkingLevelLabels[level]}</option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          </div>
-        </section>
-
-        <section className="agent-card" aria-label="对外单一 Bot 入口">
-          <div className="agent-card-head">
-            <strong>对外单一 Bot 入口</strong>
-            <small>进入个人总控模式后，对外只保留这一个 IM Bot，其余通道自动挂起且不丢失配置（也可整体关闭，仅桌面端运行）</small>
-            <span className="agent-card-actions">
-              {onOpenWebhookSettings && (
-                <button type="button" className="secondary-button compact-button" onClick={onOpenWebhookSettings}>
-                  <span>配置 Webhook 触发器</span>
-                </button>
-              )}
-              <button type="button" className="secondary-button compact-button" onClick={onOpenImSettings}>
-                <Radio size={13} />
-                <span>管理消息通道</span>
-              </button>
-            </span>
-          </div>
-          <div className="agent-card-body">
-            {/* 开关在最上面：关掉后不再要求选主通道，也不会因此报错。 */}
-            <label className="personal-channel-switch">
-              <input
-                type="checkbox"
-                checked={draft.channelEnabled}
-                onChange={(event) => setDraft((cur) => ({ ...cur, channelEnabled: event.target.checked }))}
-              />
-              <span>
-                <strong>{draft.channelEnabled ? "已启用对外通道（手机 / 飞书对话）" : "通道已关闭 · 个人总控仅在桌面端运行"}</strong>
-                <small>关闭后不建立任何 IM 连接，也不要求配置通道；「消息通道」里的原有配置原样保留，重新开启后仍沿用上次选择的主通道。</small>
-              </span>
-            </label>
-
-            <label className="personal-channel-switch">
-              <input
-                type="checkbox"
-                checked={draft.autoStartHidden}
-                onChange={(event) => setDraft((cur) => ({ ...cur, autoStartHidden: event.target.checked }))}
-              />
-              <span>
-                <strong>开机静默启动到托盘（Always-On 常驻）</strong>
-                <small>默认关闭；开启后系统登录时自动在托盘常驻拉起 Bot（不抢焦点弹主窗口），配合休眠唤醒自愈保持手机随时可达。</small>
-              </span>
-            </label>
-
-            <label className="agent-field">
-              <span>主入口通道</span>
-              <select
-                value={draft.primaryChannelId}
-                disabled={!draft.channelEnabled}
-                onChange={(event) => setDraft((cur) => ({ ...cur, primaryChannelId: event.target.value }))}
-              >
-                <option value="">自动选取已启用的主通道（飞书优先）</option>
-                {imChannels.map((channel) => (
-                  <option key={channel.id} value={channel.id}>
-                    {channelLabel(channel)}（{channel.kind === "feishu" ? "飞书" : "自定义"}{channel.enabled ? "" : " · 未启用"}）
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <div className={`personal-settings-im-preview${draft.channelEnabled ? "" : " is-off"}`}>
-              <span className={`personal-bot-dot${draft.channelEnabled && imMasterEnabled && previewPrimaryStatus?.state === "connected" ? " online" : ""}`} />
-              <div className="personal-settings-im-copy">
-                <strong>
-                  {!draft.channelEnabled
-                    ? "通道已关闭 · 仅桌面端运行"
-                    : previewPrimaryChannel
-                      ? `${channelLabel(previewPrimaryChannel)}${previewPrimaryStatus?.botName ? ` · ${previewPrimaryStatus.botName}` : ""}`
-                      : "尚未配置外部 IM 通道（可选）"}
-                </strong>
-                <small>
-                  {!draft.channelEnabled
-                    ? "总控页面（顶栏、作品墙、后台任务派发）不受影响；重新勾选上方开关后再保存，即恢复对外 Bot。"
-                    : previewPrimaryChannel
-                      ? !imMasterEnabled
-                        ? "IM 总开关当前关闭，个人总控仅在桌面端运行；如需手机/飞书对话请在「消息通道」打开总开关。"
-                        : suspendedChannels.length > 0
-                          ? `启用总控模式时，其余 ${suspendedChannels.length} 条已启用通道（${suspendedChannels.map(channelLabel).join("、")}）将自动挂起，切回工作台后原样恢复。`
-                          : "该通道已与桌面个人总控共享同一条主线会话。"
-                      : "当前仅桌面端运行（不是错误项）。需要手机/飞书对话时，点击右上角「管理消息通道」接入飞书或自定义 Bot。"}
-                </small>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <section className="agent-card" aria-label="后台派发与主线管理">
-          <div className="agent-card-head">
-            <strong>后台派发与主线管理</strong>
-            <small>控制后台工作区助手的默认权限以及个人主线会话</small>
+            <strong>安全上限与后台权限</strong>
+            <small>总控派单与直呼专职助手均严格遵守此权限天花板（只可降权，绝不越权）</small>
           </div>
           <div className="agent-card-body">
             <div className="personal-access-grid" role="radiogroup" aria-label="后台助手默认访问权限">
@@ -1041,120 +1327,6 @@ export function PersonalSettings({
                   </button>
                 );
               })}
-            </div>
-
-            <div className="personal-proactive-block">
-              <div className="personal-scope-head">
-                <span className="personal-scope-title">
-                  <Sparkles size={13} />
-                  <span>主动巡检与派单策略（Observe → Auto）</span>
-                </span>
-              </div>
-              <div className="personal-proactive-grid" role="radiogroup" aria-label="主动巡检与派单策略">
-                {PROACTIVE_MODE_OPTIONS.map((option) => {
-                  const selected = draft.proactiveMode === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`personal-access-option${selected ? " is-selected" : ""}`}
-                      onClick={() => setDraft((cur) => ({ ...cur, proactiveMode: option.value }))}
-                    >
-                      <span className="personal-access-option-head">
-                        <strong>{option.label}</strong>
-                      </span>
-                      <small>{option.desc}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="personal-proactive-block" data-section="personal-callback-policy">
-              <div className="personal-scope-head">
-                <span className="personal-scope-title">
-                  <Layers size={13} />
-                  <span>多任务后台回报方式（防刷屏汇总）</span>
-                </span>
-                <small>单任务始终完成后即时回报；待拍板与退单重路由始终实时直通</small>
-              </div>
-              <div className="personal-proactive-grid" role="radiogroup" aria-label="多任务后台回报方式">
-                {CALLBACK_POLICY_OPTIONS.map((option) => {
-                  const selected = draft.callbackPolicy === option.value;
-                  return (
-                    <button
-                      key={option.value}
-                      type="button"
-                      role="radio"
-                      aria-checked={selected}
-                      className={`personal-access-option${selected ? " is-selected" : ""}`}
-                      onClick={() => setDraft((cur) => ({ ...cur, callbackPolicy: option.value }))}
-                    >
-                      <span className="personal-access-option-head">
-                        <strong>{option.label}</strong>
-                      </span>
-                      <small>{option.desc}</small>
-                    </button>
-                  );
-                })}
-              </div>
-              {draft.callbackPolicy === "digest" && (
-                <div className="personal-digest-interval-row">
-                  <label className="agent-field personal-digest-interval-field">
-                    <span className="personal-digest-interval-label">
-                      <Clock size={12} />
-                      <span>长尾任务阶段播报间隔（仅本阶段有新完成项时触发）</span>
-                    </span>
-                    <select
-                      aria-label="阶段播报间隔"
-                      value={String(draft.callbackDigestIntervalSeconds)}
-                      onChange={(event) => {
-                        const parsed = Number(event.target.value);
-                        if (Number.isFinite(parsed) && parsed > 0) {
-                          setDraft((cur) => ({ ...cur, callbackDigestIntervalSeconds: parsed }));
-                        }
-                      }}
-                    >
-                      {!DIGEST_INTERVAL_OPTIONS.some((opt) => opt.value === draft.callbackDigestIntervalSeconds) && (
-                        <option value={String(draft.callbackDigestIntervalSeconds)}>
-                          每 {draft.callbackDigestIntervalSeconds} 秒
-                        </option>
-                      )}
-                      {DIGEST_INTERVAL_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={String(opt.value)}>{opt.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              )}
-            </div>
-
-            <div className="personal-settings-thread-row">
-              <div className="personal-settings-thread-info">
-                <Sparkles size={14} />
-                <div>
-                  <strong>个人主线会话</strong>
-                  <small>
-                    {personal?.mainSessionPath
-                      ? draft.channelEnabled
-                        ? "已持久化主线：桌面端与外部单一 Bot 实时共享同一条对话。"
-                        : "已持久化主线：当前仅桌面端使用；重新开启对外通道后外部 Bot 会直接接上这条主线。"
-                      : "进入个人总控模式后将自动创建并持久化主线对话。"}
-                  </small>
-                </div>
-              </div>
-              <button
-                type="button"
-                className="secondary-button compact-button"
-                disabled={resettingThread || !personalEnabled}
-                title={personalEnabled ? "开启一条干净的个人总控主线（旧主线仍保存在历史文件中）" : "需先启用个人总控模式"}
-                onClick={() => void startFreshMainSession()}
-              >
-                <MessageSquarePlus size={13} />
-                <span>{resettingThread ? "新建中…" : "开启新主线"}</span>
-              </button>
             </div>
           </div>
         </section>

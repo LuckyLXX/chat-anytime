@@ -144,9 +144,11 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
         tab: "personal",
         groupId: "ai",
         label: "个人总控",
-        description: "配置单一入口总控助手、项目路由与后台委派审批策略",
+        description: "配置个人 Bot 身份、记忆偏好、常驻通道、主动节律、@助手花名册与放行规则",
         keywords: [
-          "个人总控", "总控", "项目路由", "派单", "主线会话", "审批回传", "personal"
+          "个人总控", "总控", "bot 设置", "bot", "大管家", "项目路由", "派单", "主线会话",
+          "审批回传", "主动节律", "早间简报", "待办提醒", "免打扰", "quiet hours",
+          "放行规则", "开机自启", "多通道", "@助手", "personal"
         ]
       }
     ]

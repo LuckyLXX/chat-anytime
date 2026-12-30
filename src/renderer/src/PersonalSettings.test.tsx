@@ -343,4 +343,39 @@ describe("PersonalSettings · 对外通道关闭态", () => {
     });
     expect(sent).toContainEqual({ type: "personal.rules.revoke", id: "prule-1" });
   });
+
+  it("P2.4: 主动节律与多通道并行默认关闭，勾选后随 personal.save 落盘", async () => {
+    render(makeSettings({ enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace" }));
+
+    const multiToggle = controlByLabel("多 IM 通道并行在线") as HTMLInputElement | undefined;
+    const morningToggle = controlByLabel("每日早间简报") as HTMLInputElement | undefined;
+    const todoToggle = controlByLabel("个人待办到期提前提醒") as HTMLInputElement | undefined;
+    const quietToggle = controlByLabel("免打扰时段 Quiet Hours") as HTMLInputElement | undefined;
+    expect(multiToggle?.checked).toBe(false);
+    expect(morningToggle?.checked).toBe(false);
+    expect(todoToggle?.checked).toBe(false);
+    expect(quietToggle?.checked).toBe(false);
+
+    act(() => {
+      multiToggle!.click();
+      morningToggle!.click();
+      todoToggle!.click();
+      quietToggle!.click();
+    });
+    await act(async () => {
+      saveButton().click();
+    });
+    const saved = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(saved.type).toBe("personal.save");
+    expect(saved.settings.multiChannelEnabled).toBe(true);
+    expect(saved.settings.proactiveRhythm).toEqual({
+      morningBriefingEnabled: true,
+      morningBriefingTime: "09:00",
+      todoReminderEnabled: true,
+      todoReminderLeadMinutes: 15,
+      quietHoursEnabled: true,
+      quietHoursStart: "22:30",
+      quietHoursEnd: "08:00"
+    });
+  });
 });

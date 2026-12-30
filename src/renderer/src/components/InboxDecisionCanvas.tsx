@@ -149,6 +149,11 @@ export function PermissionDecisionCanvas({
           <button type="button" className="automation-center-action" onClick={() => onResolve(request.id, "allow-session")}>
             {request.desktopApp ? "本会话允许此应用" : "本会话允许"}
           </button>
+          {!request.desktopApp?.persistable && (item.isDispatch || Boolean(request.principal.dispatch)) && (
+            <button type="button" className="automation-center-action" onClick={() => onResolve(request.id, "allow-always")}>
+              本工作区同类始终允许
+            </button>
+          )}
           <button type="button" className={request.desktopApp?.persistable ? "automation-center-action" : "automation-center-action primary"} onClick={() => onResolve(request.id, "allow-once")}>
             <Check size={12} />仅本次允许 (A)
           </button>

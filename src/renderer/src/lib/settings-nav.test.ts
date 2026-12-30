@@ -84,4 +84,11 @@ describe("settings-nav 分组与检索", () => {
 
     expect(filterSettingsNavGroups("完全不存在的词xyz")).toEqual([]);
   });
+
+  it("P2.4: 个人总控 / Bot 设置关键词支持检索主动节律、免打扰、放行规则与 Bot 设置", () => {
+    for (const kw of ["Bot 设置", "早间简报", "免打扰", "放行规则", "@助手"]) {
+      const hit = filterSettingsNavGroups(kw).flatMap((g) => g.items.map((e) => e.item.tab));
+      expect(hit).toContain("personal");
+    }
+  });
 });

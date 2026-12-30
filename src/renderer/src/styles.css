@@ -8751,7 +8751,8 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   cursor: pointer;
 }
 .personal-settings .personal-route-worktree-toggle input[type="checkbox"],
-.personal-settings .personal-channel-switch input[type="checkbox"] {
+.personal-settings .personal-channel-switch input[type="checkbox"],
+.personal-settings .personal-rhythm-switch input[type="checkbox"] {
   display: grid;
   flex: 0 0 auto;
   place-items: center;
@@ -8767,7 +8768,8 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   transition: border-color .12s ease, background .12s ease;
 }
 .personal-settings .personal-route-worktree-toggle input[type="checkbox"]::after,
-.personal-settings .personal-channel-switch input[type="checkbox"]::after {
+.personal-settings .personal-channel-switch input[type="checkbox"]::after,
+.personal-settings .personal-rhythm-switch input[type="checkbox"]::after {
   content: "";
   width: 3.5px;
   height: 7px;
@@ -8777,27 +8779,32 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   transform: rotate(45deg);
 }
 .personal-settings .personal-route-worktree-toggle input[type="checkbox"]:checked,
-.personal-settings .personal-channel-switch input[type="checkbox"]:checked {
+.personal-settings .personal-channel-switch input[type="checkbox"]:checked,
+.personal-settings .personal-rhythm-switch input[type="checkbox"]:checked {
   border-color: var(--accent);
   background: var(--accent);
 }
 .personal-settings .personal-route-worktree-toggle input[type="checkbox"]:checked::after,
-.personal-settings .personal-channel-switch input[type="checkbox"]:checked::after {
+.personal-settings .personal-channel-switch input[type="checkbox"]:checked::after,
+.personal-settings .personal-rhythm-switch input[type="checkbox"]:checked::after {
   border-right-color: var(--surface);
   border-bottom-color: var(--surface);
 }
 .personal-settings .personal-route-worktree-toggle input[type="checkbox"]:focus-visible,
-.personal-settings .personal-channel-switch input[type="checkbox"]:focus-visible {
+.personal-settings .personal-channel-switch input[type="checkbox"]:focus-visible,
+.personal-settings .personal-rhythm-switch input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 1px;
 }
 /* 通道开关的正文是 12px 主标题 + 10.5px 说明，首行行高 17.4px 高于 14px 方框，
    方框顶对齐会偏上 1.7px，补 2px 才与首行文字光学居中（路由卡那行是 11px 单行，
    行高 14.1px 与方框等高，margin 保持 0 刚好）。 */
-.personal-settings .personal-channel-switch input[type="checkbox"] { margin-top: 2px; }
+.personal-settings .personal-channel-switch input[type="checkbox"],
+.personal-settings .personal-rhythm-switch input[type="checkbox"] { margin-top: 2px; }
 /* 通道开关行：勾上=启用对外单 Bot，取消=仅桌面端运行（不是错误态）。
    .personal-settings 前缀不能删：(0,2,0) 才压得住 .settings-dialog label (0,1,1) 的
    grid + 15px/18px 外边距，否则勾选框会掉到文字上方、整行比卡片其它内容多缩进 18px。 */
+.personal-settings .personal-rhythm-switch,
 .personal-settings .personal-channel-switch {
   display: flex;
   align-items: flex-start;
@@ -8809,20 +8816,34 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   line-height: 1.45;
 }
 /* 尺寸与自绘样式见上方「个人总控页的两处复选框」共享块（.personal-settings 前缀）。 */
-.personal-channel-switch > span {
+.personal-channel-switch > span,
+.personal-rhythm-switch > span {
   display: grid;
   gap: 2px;
   min-width: 0;
 }
-.personal-channel-switch strong {
+.personal-channel-switch strong,
+.personal-rhythm-switch strong {
   color: var(--text);
   font-size: 12px;
   font-weight: 600;
 }
-.personal-channel-switch small {
+.personal-channel-switch small,
+.personal-rhythm-switch small {
   color: var(--text-muted);
   font-size: 10.5px;
   line-height: 1.5;
+}
+.personal-rhythm-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0 4px 22px;
+}
+.personal-settings .personal-rhythm-inline .agent-field {
+  margin: 0;
+  min-width: 140px;
 }
 .personal-settings-im-preview.is-off {
   border-style: dashed;
