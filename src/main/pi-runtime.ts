@@ -13790,6 +13790,22 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       startImTurn(record, command.text, { attachments: command.attachments });
       break;
     }
+    case "im.steer": {
+      const record = liveSessions.get(command.sessionId);
+      if (!record) {
+        post({ type: "im.turn", sessionId: command.sessionId, phase: "end", status: "error", error: "会话已关闭（可能已被回收），请发送 /new 重新开始" });
+        break;
+      }
+      if (!record.im) record.im = {};
+      if (runActive(record)) {
+        void record.session.prompt(command.text, { streamingBehavior: "steer" }).catch((error) => {
+          post({ type: "log", level: "warn", message: `IM 热插话（/steer）注入失败：${errorText(error)}` });
+        });
+        break;
+      }
+      startImTurn(record, command.text);
+      break;
+    }
     case "im.abort": {
       // 中止即放弃排队消息（与 session.abort 同口径）。
       imPromptQueues.delete(command.sessionId);

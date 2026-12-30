@@ -62,6 +62,9 @@ export const IM_PROGRESS_MAX_PATCHES = 20;
 export const IM_UNAUTHORIZED_NOTICE_INTERVAL_MS = 10 * 60 * 1000;
 /** 本会话最多排队几条（与运行时侧上限一致）。 */
 export const IM_MAX_QUEUED_MESSAGES = 3;
+/** 飞书连发合包防抖窗口（1.5 秒，最长 4.5 秒封顶）：连续多句合并为一条 prompt，避免重复回执与串台。 */
+export const IM_DEFAULT_COLLECT_DEBOUNCE_MS = 1_500;
+export const IM_MAX_COLLECT_WINDOW_MS = 4_500;
 /** 等 `im.session.ready` 的超时（运行时初始化 + 冷开大会话最坏情况）。 */
 export const IM_ENSURE_TIMEOUT_MS = 120_000;
 /** 单张卡片正文的字节预算：飞书上限 30KB，扣掉 JSON 包装（宽屏/标题/markdown 标签）的余量。 */
@@ -111,6 +114,8 @@ export interface ImApiLike {
   uploadFile?(buffer: Buffer, fileName: string, fileType?: string): Promise<ImApiResult<{ fileKey: string }>>;
   sendImage?(chatId: string, imageKey: string): Promise<ImApiResult<{ messageId: string }>>;
   sendFile?(chatId: string, fileKey: string): Promise<ImApiResult<{ messageId: string }>>;
+  addReaction?(messageId: string, emojiType: string): Promise<ImApiResult<{ reactionId: string }>>;
+  deleteReaction?(messageId: string, reactionId: string): Promise<ImApiResult<Record<string, never>>>;
 }
 
 export interface ImWsHandlers {
@@ -153,6 +158,8 @@ export interface ImGatewayDeps {
   makeApprovalCode?: () => string;
   schedule?: (fn: () => void, ms: number) => number;
   cancel?: (handle: number) => void;
+  /** 可选连发合包防抖毫秒数（生产环境为 1500ms；缺省 0 即时投递，保持既有测试确定性）。 */
+  collectDebounceMs?: number;
 }
 
 interface ImApprovalState {
@@ -239,6 +246,11 @@ interface ImConversation {
   queued: number;
   /** 等待 `im.session.ready` 期间到达的消息（按顺序补发，支持附带图片）。 */
   pending: ImPendingPrompt[];
+  /** 连发合包定时器与起始时间戳（1.5s 防抖，最多 4.5s 强制冲刷）。 */
+  collectTimer?: number;
+  collectStartedAt?: number;
+  /** 入站 Emoji Reaction（收到挂 EYES，完成后换 DONE）。 */
+  activeReaction?: { messageId: string; reactionId?: string };
   ensureRequestId?: string;
   ensureTimer?: number;
   statusCard?: ImStatusCard;
@@ -288,6 +300,7 @@ export class ImGateway {
   private readonly now: () => number;
   private readonly schedule: (fn: () => void, ms: number) => number;
   private readonly cancel: (handle: number) => void;
+  private readonly collectDebounceMs: number;
   private disposed = false;
 
   constructor(private readonly deps: ImGatewayDeps) {
@@ -303,6 +316,7 @@ export class ImGateway {
       return handle as unknown as number;
     });
     this.cancel = deps.cancel ?? ((handle) => clearTimeout(handle as unknown as number));
+    this.collectDebounceMs = Math.max(0, Math.round(deps.collectDebounceMs ?? 0));
   }
 
   // —— 生命周期 ——
@@ -438,6 +452,7 @@ export class ImGateway {
     this.approvals.clear();
     for (const conversation of this.conversations.values()) {
       if (conversation.ensureTimer !== undefined) this.cancel(conversation.ensureTimer);
+      if (conversation.collectTimer !== undefined) this.cancel(conversation.collectTimer);
     }
     this.disposeChannels();
   }
@@ -1109,6 +1124,12 @@ export class ImGateway {
         return;
       }
       case "stop": {
+        if (conversation.collectTimer !== undefined) {
+          this.cancel(conversation.collectTimer);
+          conversation.collectTimer = undefined;
+          conversation.collectStartedAt = undefined;
+          conversation.pending = [];
+        }
         if (!conversation.sessionId) {
           await this.replyText(conversation, "当前还没有进行中的会话。");
           return;
@@ -1116,6 +1137,14 @@ export class ImGateway {
         this.sendCommand({ type: "im.abort", sessionId: conversation.sessionId }, conversation);
         await this.replyText(conversation, "已请求停止当前生成。");
         return;
+      }
+      case "steer": {
+        if (conversation.busy && conversation.sessionId) {
+          this.sendCommand({ type: "im.steer", sessionId: conversation.sessionId, text: command.text }, conversation);
+          await this.replyText(conversation, "已热插话并注入当前正在运行的回复。");
+          return;
+        }
+        break;
       }
       case "new": {
         const currentSettings = this.deps.getSettings();
@@ -1138,6 +1167,7 @@ export class ImGateway {
         await this.replyText(conversation, [
           "可用指令：",
           "/new 开启新话题（解绑当前会话）",
+          "/steer <内容> 运行中热插话（不打断当前回复）",
           "/stop 停止当前生成",
           "/status 查看会话状态",
           "/allow <code> · /deny <code> 批复工具调用",
@@ -1149,7 +1179,8 @@ export class ImGateway {
         break;
     }
 
-    if (!command.text.trim()) {
+    const effectiveText = command.text;
+    if (!effectiveText.trim()) {
       await this.replyText(conversation, "（空消息已忽略）");
       return;
     }
@@ -1158,14 +1189,35 @@ export class ImGateway {
       await this.replyText(conversation, `上一条还在处理（已排队 ${conversation.queued} 条），请稍后再发，或发送 /stop 中止。`);
       return;
     }
-    if (channel.config.ack !== false && !conversation.statusCard) {
-      const sent = await channel.api.sendCard(conversation.chatId, buildImAnswerCard("已收到，正在处理…", { title: `${this.brandTitle()} · 处理中`, template: "blue" }));
-      if (sent.ok) {
-        conversation.statusCard = { messageId: sent.data.messageId, sentAt: this.now(), patches: 0, lastPatchAt: this.now() };
-      } else {
-        this.log("warn", `回执卡片发送失败（${sent.message}），继续处理`);
+    // 飞书入站挂 EYES Reaction（尽力而为，不阻塞对话流）
+    void this.markInboundReaction(channel, conversation, message.messageId);
+
+    // 飞书连发合包：防抖窗口内若已有未冲刷条目，直接合并文本与附件后重置定时器（上限 4.5s）
+    if (
+      this.collectDebounceMs > 0
+      && !conversation.busy
+      && !conversation.ensureRequestId
+      && conversation.collectTimer !== undefined
+      && conversation.pending.length > 0
+    ) {
+      const target = conversation.pending[conversation.pending.length - 1]!;
+      target.text = `${target.text}\n${effectiveText}`;
+      if (promptAttachments?.length) {
+        target.attachments = [...(target.attachments ?? []), ...promptAttachments];
       }
+      this.cancel(conversation.collectTimer);
+      conversation.collectTimer = undefined;
+      if (this.now() - (conversation.collectStartedAt ?? this.now()) >= IM_MAX_COLLECT_WINDOW_MS) {
+        await this.flushCollectedInbound(conversation, channel);
+      } else {
+        conversation.collectTimer = this.schedule(() => {
+          conversation.collectTimer = undefined;
+          void this.flushCollectedInbound(conversation, channel);
+        }, this.collectDebounceMs);
+      }
+      return;
     }
+
     // 投递必须等 `im.session.ready`：先入待发队列，再确保会话存在（已在飞就复用
     // 那一次，ready 到了统一按顺序补发）。
     // 待发队列也封顶：ensure 窗口（默认 120s）里 `busy` 还是 false，不封顶的话
@@ -1177,9 +1229,65 @@ export class ImGateway {
       );
       return;
     }
-    conversation.pending.push({ text: command.text, ...(promptAttachments?.length ? { attachments: promptAttachments } : {}) });
+    conversation.pending.push({ text: effectiveText, ...(promptAttachments?.length ? { attachments: promptAttachments } : {}) });
+    if (this.collectDebounceMs > 0 && !conversation.busy && !conversation.ensureRequestId) {
+      conversation.collectStartedAt = this.now();
+      conversation.collectTimer = this.schedule(() => {
+        conversation.collectTimer = undefined;
+        void this.flushCollectedInbound(conversation, channel);
+      }, this.collectDebounceMs);
+      return;
+    }
+    await this.flushCollectedInbound(conversation, channel);
+  }
+
+  /** 冲刷已收集的入站消息：发送单条「处理中」回执并触发 ensureSession。 */
+  private async flushCollectedInbound(conversation: ImConversation, channel: ChannelRuntime): Promise<void> {
+    if (this.disposed) return;
+    conversation.collectStartedAt = undefined;
+    if (conversation.pending.length === 0) return;
+    if (channel.config.ack !== false && !conversation.statusCard) {
+      const sent = await channel.api.sendCard(conversation.chatId, buildImAnswerCard("已收到，正在处理…", { title: `${this.brandTitle()} · 处理中`, template: "blue" }));
+      if (sent.ok) {
+        conversation.statusCard = { messageId: sent.data.messageId, sentAt: this.now(), patches: 0, lastPatchAt: this.now() };
+      } else {
+        this.log("warn", `回执卡片发送失败（${sent.message}），继续处理`);
+      }
+    }
     if (conversation.ensureRequestId) return;
     await this.ensureSession(conversation, channel.config);
+  }
+
+  /** 尽力为飞书入站消息挂 EYES 表情，提示「已收到并开始处理」。 */
+  private async markInboundReaction(channel: ChannelRuntime, conversation: ImConversation, messageId: string): Promise<void> {
+    if (!channel.api.addReaction || !messageId) return;
+    try {
+      const result = await channel.api.addReaction(messageId, "EYES");
+      if (result.ok) {
+        conversation.activeReaction = { messageId, ...(result.data.reactionId ? { reactionId: result.data.reactionId } : {}) };
+      }
+    } catch {
+      /* Reaction 属轻量视觉提示，失败绝不阻断消息主链路 */
+    }
+  }
+
+  /** 回合结束时清理 EYES 并在成功交付时挂 DONE 表情。 */
+  private completeInboundReaction(channel: ChannelRuntime, conversation: ImConversation, succeeded: boolean): void {
+    const reaction = conversation.activeReaction;
+    conversation.activeReaction = undefined;
+    if (!reaction) return;
+    void (async () => {
+      try {
+        if (reaction.reactionId && channel.api.deleteReaction) {
+          await channel.api.deleteReaction(reaction.messageId, reaction.reactionId);
+        }
+        if (succeeded && channel.api.addReaction) {
+          await channel.api.addReaction(reaction.messageId, "DONE");
+        }
+      } catch {
+        /* 忽略 Reaction 收尾失败 */
+      }
+    })();
   }
 
   /** 安全下载飞书私聊图片或文件到 `<inboxDir>/<YYYY-MM-DD>/<ts>-<safeName>`（带 20MB 熔断与路径穿越防御）。 */
@@ -1372,6 +1480,7 @@ export class ImGateway {
     const card = conversation.statusCard;
     conversation.statusCard = undefined;
     conversation.lastDelta = undefined;
+    this.completeInboundReaction(channel, conversation, kind === "answer");
     if (kind === "error") {
       // 失败优先发文本（卡片更新失败也不能让用户看不到原因）：先把状态卡改成
       // 同内容（避免一直显示「处理中」），再补一条纯文本，保证一定送达。
@@ -1495,6 +1604,12 @@ export class ImGateway {
     conversation.pending = [];
     conversation.statusCard = undefined;
     conversation.lastDelta = undefined;
+    conversation.activeReaction = undefined;
+    if (conversation.collectTimer !== undefined) {
+      this.cancel(conversation.collectTimer);
+      conversation.collectTimer = undefined;
+    }
+    conversation.collectStartedAt = undefined;
     if (conversation.ensureTimer !== undefined) {
       this.cancel(conversation.ensureTimer);
       conversation.ensureTimer = undefined;
@@ -1694,6 +1809,7 @@ export class ImGateway {
     this.resetChannels();
     for (const conversation of this.conversations.values()) {
       if (conversation.ensureTimer !== undefined) this.cancel(conversation.ensureTimer);
+      if (conversation.collectTimer !== undefined) this.cancel(conversation.collectTimer);
     }
     this.conversations.clear();
     this.sessionIndex.clear();

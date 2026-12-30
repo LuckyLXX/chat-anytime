@@ -1191,4 +1191,117 @@ describe("P1.5 审批持久化、归属校验、交互拍板/建议卡与图文�
     expect(sentMedia).toEqual(["file:fk_daily-brief.md", "image:ik_trend.png"]);
     gateway.dispose();
   });
+
+  it("P2.2: coalesces rapid consecutive messages into one turn, supports /steer while busy, and swaps EYES->DONE reaction", async () => {
+    const dir = await tempDir("p2-2-coalesce");
+    const commands: RuntimeCommand[] = [];
+    const texts: string[] = [];
+    const cards: unknown[] = [];
+    const reactionOps: string[] = [];
+    let wsHandlers: ImWsHandlers | undefined;
+    let now = 1_000_000;
+    let nextTimer = 1;
+    const timers = new Map<number, { at: number; fn: () => void }>();
+    const advance = (ms: number): void => {
+      const target = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].fn();
+      }
+      now = target;
+    };
+
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      im: {
+        enabled: true,
+        channels: [{ id: "feishu", kind: "feishu", enabled: true, appId: "cli_1", allowFrom: ["ou_owner"], accessMode: "workspace" }]
+      }
+    };
+
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      collectDebounceMs: 1_500,
+      getSettings: () => settings,
+      getSecret: () => "secret",
+      sendCommand: (cmd) => commands.push(cmd),
+      push: () => undefined,
+      now: () => now,
+      schedule: (fn, ms) => {
+        const id = nextTimer++;
+        timers.set(id, { at: now + ms, fn });
+        return id;
+      },
+      cancel: (id) => { timers.delete(id); },
+      createApi: () => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "Bot" } }),
+        sendText: async (_chat, text) => { texts.push(text); return { ok: true, data: { messageId: "mt" } }; },
+        sendCard: async (_chat, card) => { cards.push(card); return { ok: true, data: { messageId: "mc" } }; },
+        patchCard: async (id) => ({ ok: true, data: { messageId: id } }),
+        addReaction: async (msgId, emoji) => { reactionOps.push(`add:${msgId}:${emoji}`); return { ok: true, data: { reactionId: `r_${emoji}` } }; },
+        deleteReaction: async (msgId, reactId) => { reactionOps.push(`del:${msgId}:${reactId}`); return { ok: true, data: {} }; }
+      }),
+      createWs: (_cfg, _s, h) => {
+        wsHandlers = h;
+        return { start: async () => undefined, dispose: () => undefined };
+      }
+    });
+    gateway.start();
+
+    const sendEvent = (messageId: string, text: string) => wsHandlers!.onEvent({
+      schema: "2.0",
+      header: { event_id: `ev_${messageId}`, event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user" },
+        message: { message_id: messageId, chat_id: "oc_chat", chat_type: "p2p", message_type: "text", content: JSON.stringify({ text }) }
+      }
+    });
+
+    // 连发两条消息（间隔 400ms < 1500ms）-> 合并为一条 prompt，且只发一张「处理中」卡片
+    sendEvent("om_b1", "帮我查一下今天的日志");
+    await flush();
+    advance(400);
+    sendEvent("om_b2", "重点看支付超时报错");
+    await flush();
+    expect(commands.filter((c) => c.type === "im.session.ensure")).toHaveLength(0);
+    expect(cards).toHaveLength(0);
+
+    advance(1_500);
+    await flush();
+    const ensures = commands.filter((c) => c.type === "im.session.ensure") as Extract<RuntimeCommand, { type: "im.session.ensure" }>[];
+    expect(ensures).toHaveLength(1);
+    expect(cards).toHaveLength(1);
+
+    gateway.handleRuntimeMessage({
+      type: "im.session.ready",
+      requestId: ensures[0]!.requestId,
+      sessionKey: ensures[0]!.sessionKey,
+      sessionId: "sess-p22",
+      sessionPath: "D:/s.jsonl",
+      created: true
+    });
+    await flush();
+    const prompts = commands.filter((c) => c.type === "im.prompt") as Extract<RuntimeCommand, { type: "im.prompt" }>[];
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]!.text).toBe("帮我查一下今天的日志\n重点看支付超时报错");
+
+    // 回合运行中发送 /steer -> 下发 im.steer，不中断当前回复
+    gateway.handleRuntimeMessage({ type: "im.turn", sessionId: "sess-p22", phase: "start" });
+    sendEvent("om_steer", "/steer 顺便按接口名分组统计");
+    await flush();
+    expect(commands).toContainEqual({ type: "im.steer", sessionId: "sess-p22", text: "顺便按接口名分组统计" });
+    expect(texts.some((t) => t.includes("热插话"))).toBe(true);
+
+    // 回合正常结束 -> 删除 EYES 并追加 DONE 表情
+    gateway.handleRuntimeMessage({ type: "im.turn", sessionId: "sess-p22", phase: "end", status: "ok", text: "已查完日志" });
+    await flush();
+    expect(reactionOps).toContain("add:om_b2:EYES");
+    expect(reactionOps).toContain("del:om_b2:r_EYES");
+    expect(reactionOps).toContain("add:om_b2:DONE");
+    gateway.dispose();
+  });
 });

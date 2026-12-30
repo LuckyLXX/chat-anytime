@@ -38,6 +38,7 @@ export type ImEventNormalization =
 export type ImCommand =
   | { kind: "allow"; code: string }
   | { kind: "deny"; code: string }
+  | { kind: "steer"; text: string }
   | { kind: "new" }
   | { kind: "stop" }
   | { kind: "status" }
@@ -179,6 +180,10 @@ export function parseImCommand(text: string): ImCommand {
     const code = argument.toUpperCase();
     if (!code) return { kind: "text", text: trimmed };
     return name === "allow" ? { kind: "allow", code } : { kind: "deny", code };
+  }
+  if (name === "steer") {
+    if (!argument) return { kind: "text", text: trimmed };
+    return { kind: "steer", text: argument };
   }
   if (name === "new") return { kind: "new" };
   if (name === "stop" || name === "abort") return { kind: "stop" };

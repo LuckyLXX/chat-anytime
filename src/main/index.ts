@@ -71,7 +71,7 @@ import { SshConnectionManager, type SshClientLike } from "./ssh-connections.js";
 import { createSshTriageManager, type SshTriageManager } from "./ssh-triage.js";
 import { createSshBatchManager, type SshBatchManager } from "./ssh-batch.js";
 import { installSingleInstanceGuard } from "./single-instance.js";
-import { ImGateway } from "./im-gateway.js";
+import { IM_DEFAULT_COLLECT_DEBOUNCE_MS, ImGateway } from "./im-gateway.js";
 import { normalizeImChannel } from "../shared/im.js";
 import type { ImChannelConfig } from "../shared/protocol.js";
 import { RemoteBridge } from "./remote-bridge.js";
@@ -901,6 +901,7 @@ function createImGateway(): ImGateway {
   return new ImGateway({
     userDataDir: app.getPath("userData"),
     inboxDir: join(resolveThemeAgentDir(), PERSONAL_HOME_DIR_NAME, "inbox"),
+    collectDebounceMs: IM_DEFAULT_COLLECT_DEBOUNCE_MS,
     getSettings: () => loadSettings(),
     getSecret: (channel) => imSecret(channel.kind, channel.id),
     sendCommand: (command) => sendToRuntime(command),

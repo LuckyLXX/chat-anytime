@@ -124,6 +124,8 @@ describe("parseImCommand", () => {
 
   it("parses control commands and treats everything else as model text", () => {
     expect(parseImCommand("/new")).toEqual({ kind: "new" });
+    expect(parseImCommand("/steer 顺便把单测也补上")).toEqual({ kind: "steer", text: "顺便把单测也补上" });
+    expect(parseImCommand("/steer")).toEqual({ kind: "text", text: "/steer" });
     expect(parseImCommand("/stop")).toEqual({ kind: "stop" });
     expect(parseImCommand("/abort")).toEqual({ kind: "stop" });
     expect(parseImCommand("/status")).toEqual({ kind: "status" });

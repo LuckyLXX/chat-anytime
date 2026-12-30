@@ -282,3 +282,78 @@ describe("P1.5 media download & upload", () => {
     expect(seenUrls.some((u) => u.endsWith("/im/v1/files"))).toBe(true);
   });
 });
+
+describe("P2.2 rate-limit 429 backoff & message reactions", () => {
+  it("retries HTTP 429 respecting Retry-After header and recovers transparently", async () => {
+    const sleeps: number[] = [];
+    let sendCalls = 0;
+    const api = new ImFeishuApi({
+      appId: "cli_1",
+      appSecret: "secret",
+      now: () => 1_000,
+      sleep: async (ms) => { sleeps.push(ms); },
+      fetchImpl: (async (url: string | URL | Request) => {
+        const href = String(url);
+        if (href.includes("tenant_access_token")) return { status: 200, json: async () => tokenResponse() } as unknown as Response;
+        sendCalls += 1;
+        if (sendCalls === 1) {
+          return {
+            status: 429,
+            headers: new Headers({ "retry-after": "2" }),
+            json: async () => ({ code: 99991400, msg: "rate limit" })
+          } as unknown as Response;
+        }
+        return { status: 200, headers: new Headers(), json: async () => sendResponse("om_retry_ok") } as unknown as Response;
+      }) as typeof fetch
+    });
+
+    const result = await api.sendText("oc_chat", "hello after 429");
+    expect(result).toEqual({ ok: true, data: { messageId: "om_retry_ok" } });
+    expect(sendCalls).toBe(2);
+    expect(sleeps).toEqual([2_000]);
+  });
+
+  it("retries Feishu rate-limit error code 99991400 with exponential backoff and caps retries", async () => {
+    const sleeps: number[] = [];
+    let calls = 0;
+    const api = new ImFeishuApi({
+      appId: "cli_1",
+      appSecret: "secret",
+      now: () => 1_000,
+      sleep: async (ms) => { sleeps.push(ms); },
+      fetchImpl: (async (url: string | URL | Request) => {
+        const href = String(url);
+        if (href.includes("tenant_access_token")) return { status: 200, json: async () => tokenResponse() } as unknown as Response;
+        calls += 1;
+        return { status: 200, headers: new Headers(), json: async () => ({ code: 99991400, msg: "too many requests" }) } as unknown as Response;
+      }) as typeof fetch
+    });
+
+    const result = await api.sendText("oc_chat", "always limited");
+    expect(result).toEqual({ ok: false, code: 99991400, message: "too many requests" });
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([1_000, 2_000]);
+  });
+
+  it("adds and deletes message emoji reactions via OpenAPI endpoints", async () => {
+    const harness = makeApi([
+      tokenResponse(),
+      { code: 0, data: { reaction_id: "react_1" } },
+      { code: 0, data: {} }
+    ]);
+    const added = await harness.api.addReaction("om_99", "EYES");
+    expect(added).toEqual({ ok: true, data: { reactionId: "react_1" } });
+    expect(harness.calls[1]).toMatchObject({
+      method: "POST",
+      url: "https://open.feishu.cn/open-apis/im/v1/messages/om_99/reactions",
+      body: { reaction_type: { emoji_type: "EYES" } }
+    });
+
+    const deleted = await harness.api.deleteReaction("om_99", "react_1");
+    expect(deleted).toEqual({ ok: true, data: {} });
+    expect(harness.calls[2]).toMatchObject({
+      method: "DELETE",
+      url: "https://open.feishu.cn/open-apis/im/v1/messages/om_99/reactions/react_1"
+    });
+  });
+});

@@ -39,6 +39,11 @@ export const IM_SEND_MIN_INTERVAL_MS = 200;
 export const IM_CARD_UPDATE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 /** 单次 OpenAPI 请求超时上限，避免半开连接把串行发送链永久卡死。 */
 export const IM_API_REQUEST_TIMEOUT_MS = 15_000;
+/** HTTP 429 / 飞书限流码（99991400）的最大退避重试次数。 */
+export const IM_MAX_RATE_LIMIT_RETRIES = 2;
+const IM_RATE_LIMIT_MIN_DELAY_MS = 200;
+const IM_RATE_LIMIT_MAX_DELAY_MS = 10_000;
+const FEISHU_RATE_LIMIT_CODE = 99991400;
 /** 飞书消息图片/文件收发硬上限（20 MB）：前置 Content-Length 校验 + 流式读取硬熔断。 */
 export const IM_MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_LAST_SENT_KEYS = 512;
@@ -160,6 +165,34 @@ export class ImFeishuApi {
 
   async sendFile(chatId: string, fileKey: string): Promise<ImApiResult<{ messageId: string }>> {
     return this.send(chatId, "file", JSON.stringify({ file_key: fileKey }));
+  }
+
+  /** 为指定消息添加表情回复（如 EYES 表示已收到正在处理，DONE 表示已完成）。 */
+  async addReaction(messageId: string, emojiType: string): Promise<ImApiResult<{ reactionId: string }>> {
+    const emoji = emojiType.trim();
+    if (!messageId.trim() || !emoji) return { ok: false, message: "缺少 messageId 或 emojiType" };
+    const result = await this.request<{ reaction_id?: unknown }>(
+      "POST",
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions`,
+      { reaction_type: { emoji_type: emoji } },
+      { auth: true }
+    );
+    if (!result.ok) return result;
+    const reactionId = typeof result.data.reaction_id === "string" ? result.data.reaction_id : "";
+    return { ok: true, data: { reactionId } };
+  }
+
+  /** 移除指定消息上之前添加的表情回复（尽力而为，不阻断主流程）。 */
+  async deleteReaction(messageId: string, reactionId: string): Promise<ImApiResult<Record<string, never>>> {
+    if (!messageId.trim() || !reactionId.trim()) return { ok: false, message: "缺少 messageId 或 reactionId" };
+    const result = await this.request<Record<string, never>>(
+      "DELETE",
+      `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/reactions/${encodeURIComponent(reactionId)}`,
+      undefined,
+      { auth: true }
+    );
+    if (!result.ok) return result;
+    return { ok: true, data: {} };
   }
 
   /** 下载消息资源（图片/文件），带 Content-Length 预检与流式字节硬上限熔断（默认 20MB）。 */
@@ -369,56 +402,83 @@ export class ImFeishuApi {
     }
   }
 
+  private parseRetryAfterMs(response: Response, attempt: number): number {
+    const header = response.headers?.get?.("retry-after")?.trim();
+    if (header) {
+      const seconds = Number(header);
+      if (Number.isFinite(seconds) && seconds > 0) {
+        return Math.min(IM_RATE_LIMIT_MAX_DELAY_MS, Math.max(IM_RATE_LIMIT_MIN_DELAY_MS, Math.round(seconds * 1000)));
+      }
+      const targetDate = Date.parse(header);
+      if (Number.isFinite(targetDate)) {
+        const diff = targetDate - this.now();
+        if (diff > 0) return Math.min(IM_RATE_LIMIT_MAX_DELAY_MS, Math.max(IM_RATE_LIMIT_MIN_DELAY_MS, Math.round(diff)));
+      }
+    }
+    return Math.min(IM_RATE_LIMIT_MAX_DELAY_MS, 1_000 * 2 ** attempt);
+  }
+
   private async request<T>(
     method: "GET" | "POST" | "PATCH" | "DELETE",
     path: string,
     body: unknown,
     options: { auth: boolean }
   ): Promise<ImApiEnvelopeOk<T> | ImApiError> {
-    const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8" };
-    if (options.auth) {
-      const token = await this.tenantToken();
-      if (!token.ok) return token;
-      headers.Authorization = `Bearer ${token.data}`;
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), IM_API_REQUEST_TIMEOUT_MS);
-    timer.unref?.();
-    let response: Response;
-    try {
-      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method,
-        headers,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        signal: controller.signal
-      });
-    } catch (error) {
-      if (controller.signal.aborted) {
-        return { ok: false, message: `请求超时（${Math.round(IM_API_REQUEST_TIMEOUT_MS / 1000)} 秒未响应）` };
+    for (let attempt = 0; attempt <= IM_MAX_RATE_LIMIT_RETRIES; attempt += 1) {
+      const headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8" };
+      if (options.auth) {
+        const token = await this.tenantToken();
+        if (!token.ok) return token;
+        headers.Authorization = `Bearer ${token.data}`;
       }
-      return { ok: false, message: `网络错误：${error instanceof Error ? error.message : String(error)}` };
-    } finally {
-      clearTimeout(timer);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), IM_API_REQUEST_TIMEOUT_MS);
+      timer.unref?.();
+      let response: Response;
+      try {
+        response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+          method,
+          headers,
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: controller.signal
+        });
+      } catch (error) {
+        if (controller.signal.aborted) {
+          return { ok: false, message: `请求超时（${Math.round(IM_API_REQUEST_TIMEOUT_MS / 1000)} 秒未响应）` };
+        }
+        return { ok: false, message: `网络错误：${error instanceof Error ? error.message : String(error)}` };
+      } finally {
+        clearTimeout(timer);
+      }
+      if (response.status === 429 && attempt < IM_MAX_RATE_LIMIT_RETRIES) {
+        await this.sleep(this.parseRetryAfterMs(response, attempt));
+        continue;
+      }
+      let payload: unknown;
+      try {
+        payload = await response.json();
+      } catch {
+        return { ok: false, message: `飞书返回了非 JSON 响应（HTTP ${response.status}）` };
+      }
+      if (!payload || typeof payload !== "object") {
+        return { ok: false, message: `飞书返回了意外响应（HTTP ${response.status}）` };
+      }
+      const record = payload as Record<string, unknown>;
+      const code = typeof record.code === "number" ? record.code : Number.NaN;
+      if (!Number.isFinite(code)) {
+        return { ok: false, message: `飞书响应缺少 code（HTTP ${response.status}）` };
+      }
+      if (code === FEISHU_RATE_LIMIT_CODE && attempt < IM_MAX_RATE_LIMIT_RETRIES) {
+        await this.sleep(this.parseRetryAfterMs(response, attempt));
+        continue;
+      }
+      if (code !== 0) {
+        const message = typeof record.msg === "string" && record.msg ? record.msg : `飞书返回错误码 ${code}`;
+        return { ok: false, code, message };
+      }
+      const data = record.data && typeof record.data === "object" ? record.data as T : ({} as T);
+      return { ok: true, data, envelope: record };
     }
-    let payload: unknown;
-    try {
-      payload = await response.json();
-    } catch {
-      return { ok: false, message: `飞书返回了非 JSON 响应（HTTP ${response.status}）` };
-    }
-    if (!payload || typeof payload !== "object") {
-      return { ok: false, message: `飞书返回了意外响应（HTTP ${response.status}）` };
-    }
-    const record = payload as Record<string, unknown>;
-    const code = typeof record.code === "number" ? record.code : Number.NaN;
-    if (!Number.isFinite(code)) {
-      return { ok: false, message: `飞书响应缺少 code（HTTP ${response.status}）` };
-    }
-    if (code !== 0) {
-      const message = typeof record.msg === "string" && record.msg ? record.msg : `飞书返回错误码 ${code}`;
-      return { ok: false, code, message };
-    }
-    const data = record.data && typeof record.data === "object" ? record.data as T : ({} as T);
-    return { ok: true, data, envelope: record };
+    return { ok: false, code: 429, message: "飞书接口触发限流，已达到最大重试次数" };
   }
 }
