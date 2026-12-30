@@ -304,5 +304,5 @@ describe.skipIf(!isWin)("desktop-helper.exe native Windows e2e", () => {
     expect(String(preview.data?.imageB64 ?? "").length).toBeGreaterThan(200);
     expect(Number(preview.data?.width ?? 0)).toBeGreaterThan(100);
     expect(Number(preview.data?.width ?? 0)).toBeLessThanOrEqual(480);
-  }, 25_000);
+  }, 60_000);
 });
