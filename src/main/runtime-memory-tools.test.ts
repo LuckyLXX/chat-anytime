@@ -7,7 +7,10 @@ import {
   buildDualMemorySnapshotBlock,
   buildMemorySystemPromptBlock,
   buildMemoryTools,
-  buildMultiMemorySnapshotBlock
+  buildMultiMemorySnapshotBlock,
+  buildPersonalUserPrefsSnapshot,
+  migrateLegacyPersonalHomeMemories,
+  PERSONAL_USER_PREFS_MAX_CHARS
 } from "./runtime-memory-tools.js";
 
 const tempDirs: string[] = [];
@@ -219,6 +222,96 @@ describe("runtime-memory-tools v5", () => {
       projectStore.close();
       groupStore.close();
       agentStore.close();
+    }
+  });
+
+  it("P1.2: Personal mode defaults memory_save to personal agent library, migrates legacy personal-home entries idempotently, and injects ≤400-char pinned user prefs only when provided", async () => {
+    const dir = makeTempDir();
+    const legacyHomeStore = createMemoryStore({ dbPath: join(dir, "legacy-home.db"), library: "project", workspace: join(dir, "personal-home") });
+    const personalAgentStore = createMemoryStore({ dbPath: join(dir, "personal-agent.db"), library: "agent", agentId: "personal-concierge" });
+    try {
+      // 1) Personal 会话无 workspaceStore 时，memory_save 缺省直接落入个人助手库
+      const personalTools = buildMemoryTools({ store: personalAgentStore, workspaceStore: undefined, enabled: () => true });
+      const callPersonal = (name: string, params: Record<string, unknown>) =>
+        personalTools.find((t) => t.name === name)!.execute("p1", params as never, undefined as never, undefined as never, undefined as never);
+      const savedPref = await callPersonal("memory_save", {
+        kind: "preference",
+        title: "称呼我老李，结论放第一行",
+        body: "回复先给结论再给细节，尽量简明。",
+        evidence: "用户 2026-12-30 明确要求",
+        pinned: true
+      });
+      expect((savedPref.details as { library: string }).library).toBe("agent");
+      expect(personalAgentStore.countActive()).toBe(1);
+
+      // 未置顶条目不应进入核心偏好快照
+      await callPersonal("memory_save", {
+        kind: "fact",
+        title: "临时备忘不置顶",
+        body: "仅总控自查，不透传后台助手。",
+        evidence: "测试",
+        pinned: false
+      });
+
+      // 2) 透传快照仅包含 active && pinned 条目，并严格受 400 字硬顶约束
+      const prefs = buildPersonalUserPrefsSnapshot(personalAgentStore);
+      expect(prefs).toBeDefined();
+      expect(prefs).toContain("称呼我老李");
+      expect(prefs).not.toContain("临时备忘不置顶");
+      expect(prefs!.length).toBeLessThanOrEqual(PERSONAL_USER_PREFS_MAX_CHARS);
+
+      // 空偏好库返回 undefined（零注入）
+      const emptyStore = createMemoryStore({ dbPath: join(dir, "empty-agent.db"), library: "agent", agentId: "empty" });
+      expect(buildPersonalUserPrefsSnapshot(emptyStore)).toBeUndefined();
+      emptyStore.close();
+
+      // 3) 非 Personal 工作台会话（userPrefsMarkdown 为空）与双库格式逐字节完全一致
+      const baseDual = buildDualMemorySnapshotBlock("[活跃索引]\n- [mem_1][事实] P", "[常驻核心]\n- [mem_2][偏好] A");
+      const unchanged = buildMultiMemorySnapshotBlock({
+        projectMarkdown: "[活跃索引]\n- [mem_1][事实] P",
+        agentMarkdown: "[常驻核心]\n- [mem_2][偏好] A"
+      });
+      expect(unchanged).toBe(baseDual);
+
+      // 4) 传入 userPrefsMarkdown（Personal 派发后台会话）时正确拼入且截断在 400 字内
+      const longPrefs = "偏好条目".repeat(200);
+      const workerSnap = buildMultiMemorySnapshotBlock({
+        projectMarkdown: "[活跃索引]\n- [mem_1][事实] P",
+        agentMarkdown: "[常驻核心]\n- [mem_2][偏好] A",
+        userPrefsMarkdown: longPrefs
+      });
+      expect(workerSnap).toContain("【用户核心偏好（来自个人总控，跨助手生效）】");
+      const prefsSection = workerSnap!.split("【用户核心偏好（来自个人总控，跨助手生效）】\n")[1]!.split("\n详情用")[0]!;
+      expect(prefsSection.length).toBeLessThanOrEqual(PERSONAL_USER_PREFS_MAX_CHARS);
+
+      // 5) 历史 personal-home 项目库一次性平滑迁移（含幂等去重 & 跳过已归档）
+      const leg1 = legacyHomeStore.save({
+        kind: "preference",
+        title: "周报使用飞书表格模板",
+        body: "每周五下午整理周报。",
+        evidence: "历史记录",
+        pinned: true
+      });
+      const legArchived = legacyHomeStore.save({
+        kind: "fact",
+        title: "已过期旧记录",
+        body: "不应迁移",
+        evidence: "旧"
+      });
+      if (legArchived.saved) legacyHomeStore.forget(legArchived.entry.id);
+      expect(leg1.saved).toBe(true);
+
+      const first = migrateLegacyPersonalHomeMemories(legacyHomeStore, personalAgentStore);
+      expect(first).toEqual({ migrated: 1, skipped: 0 });
+      expect(personalAgentStore.list({ status: "active" }).some((e) => e.title === "周报使用飞书表格模板")).toBe(true);
+      expect(personalAgentStore.list({ status: "active" }).some((e) => e.title === "已过期旧记录")).toBe(false);
+
+      // 重复调用幂等跳过
+      const second = migrateLegacyPersonalHomeMemories(legacyHomeStore, personalAgentStore);
+      expect(second).toEqual({ migrated: 0, skipped: 1 });
+    } finally {
+      legacyHomeStore.close();
+      personalAgentStore.close();
     }
   });
 });

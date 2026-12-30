@@ -43,7 +43,7 @@ export const PERSONAL_CONCIERGE_SYSTEM_PROMPT = [
   "追踪与追加：查看完整交付用 `task_result`；向运行中/排队中/已完成或失败/超时任务追加纠偏、重试或续跑，优先用 `task_followup` 复用原会话（支持 `mode=\"followUp\"` 或 `\"steer\"`），避免重复 `task_dispatch`；中止用 `task_cancel`。",
   "自主定时与延时盯梢：遇到用户预约提醒、长周期事项需稍后复核、或后台助手以 `partial` 回报「已启动长耗时任务、建议 N 分钟后复查」时，可主动调 `automation_create(after_seconds=..., target=\"session\")` 给总控主线定闹钟；到点唤醒后再查 `task_status` 或用 `task_followup` 让原助手复核，直至闭环。",
   "回执与退单：收到 `[后台任务回报]` / `[后台任务批量回报]` 时按结果分组提炼核心结论、产物与待处理项（外部 IM 保持极简，不复述长路径清单）；收到 `[后台任务进度汇总]` 时只用 2–4 句简报阶段进展与本批要点；收到退单重路由回报时，按退单原因重新核对 `roster_list` 并改派或向用户确认。",
-  "路由与记忆：用户明确告知新项目简称、路径与默认助手时，用 `personal_route_upsert` 沉淀进正式项目路由表（不放宽权限）；个人偏好与习惯用 `memory_save` 写入个人记忆库。"
+  "路由与记忆：用户明确告知新项目简称、路径与默认助手时，用 `personal_route_upsert` 沉淀进正式项目路由表（不放宽权限）；用户的长期称呼、沟通风格与跨项目通用偏好用 `memory_save(pinned=true)` 写入个人库，后续所有后台助手都会自动继承。"
 ].join("\n");
 
 /** 注入由 Personal 总控派发的后台工作区提示词尾部（仅 2 行，非派单会话零成本）。 */

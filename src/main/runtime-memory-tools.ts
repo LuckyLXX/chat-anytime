@@ -23,21 +23,31 @@ import {
 } from "../shared/memory.js";
 import { searchAcrossMemoryStores, truncateChars, type MemoryStore } from "./memory-store.js";
 
+/** 透传给 Personal 派发后台助手的用户核心偏好上限（会话建联时冻结一次，保前缀缓存）。 */
+export const PERSONAL_USER_PREFS_MAX_CHARS = 400;
+
 /**
  * 静态记忆治理块（约 280 字，较 v4 压缩 75%）：
  * 长度/类型/来源/去重已下沉到工具 Schema 与 SQLite 门禁，提示词只需交代核心判据与用法。
  * 保留「【长期记忆」前缀以兼容 prompt-composition / context-inspection 区块识别。
  */
-export function buildMemorySystemPromptBlock(options?: { hasGroup?: boolean; groupName?: string; isGroupHome?: boolean }): string {
+export function buildMemorySystemPromptBlock(options?: {
+  hasGroup?: boolean;
+  groupName?: string;
+  isGroupHome?: boolean;
+  personalMode?: boolean;
+}): string {
   const lines = [
     "【长期记忆（memory_* 工具）】",
     "代码与 git 是最终事实源：只记「读代码看不出来且影响未来决策」的原子事实（用户偏好、关键决策与被否决方案、实测数值/阈值、跨会话硬坑、外部平台约束、不可试错流程）；不记代码复述、文件清单、改动流水、临时进度或 AGENTS.md 已有约束。",
     "每条记忆独立原子（正文 ≤800 字，必填依据 evidence），写入时自动查重：重复请传 id 局部更新，规则变更请传 supersedes 取代旧条，不要堆叠冲突记录。",
-    options?.hasGroup
-      ? options.isGroupHome
-        ? `当前处于分组「${options.groupName ?? "工作区分组"}」级会话：系统级公共规范/跨服务约定/环境拓扑默认写分组库（同组所有工作区共享），个人偏好/跨系统纪律传 scope="agent"（或 agent_scoped=true）写助手库；工具结果即权威，索引快照在会话创建时冻结。`
-        : `单仓知识默认写项目库（scope="project"），属于「${options.groupName ?? "当前分组"}」全组共享的系统级规范/跨服务约定/公共环境传 scope="group" 写分组库，个人偏好/跨项目纪律传 scope="agent"（或 agent_scoped=true）写助手库；工具结果即权威，索引快照在会话创建时冻结。`
-      : "项目知识默认写项目库（所有助手共享），个人偏好/跨项目纪律传 agent_scoped=true 写助手库；工具结果即权威，索引快照在会话创建时冻结。"
+    options?.personalMode
+      ? "当前为个人总控会话：用户偏好、称呼习惯与跨项目长期事实默认直接写个人记忆库；需要让所有后台专业助手在任意项目里自动继承的核心偏好请设 pinned=true；工具结果即权威，索引快照在会话创建时冻结。"
+      : options?.hasGroup
+        ? options.isGroupHome
+          ? `当前处于分组「${options.groupName ?? "工作区分组"}」级会话：系统级公共规范/跨服务约定/环境拓扑默认写分组库（同组所有工作区共享），个人偏好/跨系统纪律传 scope="agent"（或 agent_scoped=true）写助手库；工具结果即权威，索引快照在会话创建时冻结。`
+          : `单仓知识默认写项目库（scope="project"），属于「${options.groupName ?? "当前分组"}」全组共享的系统级规范/跨服务约定/公共环境传 scope="group" 写分组库，个人偏好/跨项目纪律传 scope="agent"（或 agent_scoped=true）写助手库；工具结果即权威，索引快照在会话创建时冻结。`
+        : "项目知识默认写项目库（所有助手共享），个人偏好/跨项目纪律传 agent_scoped=true 写助手库；工具结果即权威，索引快照在会话创建时冻结。"
   ];
   return lines.join("\n");
 }
@@ -69,22 +79,127 @@ export function buildDualMemorySnapshotBlock(projectMarkdown: string, agentMarkd
   return lines.join("\n");
 }
 
-/** 多库冻结快照拼接（含分组库：项目库 + 分组库 + 助手库；无分组内容时退回双库格式逐字节一致）。 */
+/**
+ * 提取总控个人记忆库中的「核心常驻偏好」冻结快照（仅取 `active && pinned` 条目，硬上限 ≤400 字）。
+ * 无常驻条目时返回 `undefined`（零字符注入，绝不污染非 Personal 或空记忆会话前缀）。
+ */
+export function buildPersonalUserPrefsSnapshot(
+  store: Pick<MemoryStore, "list">,
+  maxChars = PERSONAL_USER_PREFS_MAX_CHARS
+): string | undefined {
+  const cap = Math.max(40, maxChars);
+  const pinned = store
+    .list({ status: "active" })
+    .filter((entry) => entry.pinned)
+    .sort((left, right) => (right.updatedAt - left.updatedAt) || (right.useCount - left.useCount));
+  if (pinned.length === 0) return undefined;
+  const lines: string[] = [];
+  let used = 0;
+  for (const entry of pinned) {
+    const title = entry.title.replace(/\s+/gu, " ").trim();
+    const body = entry.body.replace(/\s+/gu, " ").trim();
+    const compactBody = body && body !== title ? `：${truncateChars(body, 110)}` : "";
+    const rawLine = `- [${MEMORY_KIND_LABEL[entry.kind]}] ${title}${compactBody}`;
+    const remaining = cap - used - (lines.length > 0 ? 1 : 0);
+    if (remaining < 16) break;
+    const clipped = truncateChars(rawLine, remaining);
+    lines.push(clipped);
+    used += clipped.length + (lines.length > 1 ? 1 : 0);
+    if (used >= cap) break;
+  }
+  const text = lines.join("\n").trim();
+  return text ? truncateChars(text, cap) : undefined;
+}
+
+/**
+ * 一次性平滑迁移：把早期误落盘在 `personal-home/.pidesktop/memory.db` 项目库的活跃条目
+ * 归并到个人总控的助手记忆库。幂等（按标准化标题去重）；若目标库置顶配额已满则自动降为非置顶，绝不丢数据。
+ */
+export function migrateLegacyPersonalHomeMemories(
+  sourceStore: Pick<MemoryStore, "list">,
+  targetStore: Pick<MemoryStore, "list" | "save">
+): { migrated: number; skipped: number } {
+  const activeLegacy = sourceStore.list({ status: "active" });
+  if (activeLegacy.length === 0) return { migrated: 0, skipped: 0 };
+  const existingTitles = new Set(
+    targetStore
+      .list({ status: "active" })
+      .map((entry) => entry.title.trim().toLowerCase())
+  );
+  let migrated = 0;
+  let skipped = 0;
+  for (const entry of activeLegacy) {
+    const titleKey = entry.title.trim().toLowerCase();
+    if (!titleKey || existingTitles.has(titleKey)) {
+      skipped += 1;
+      continue;
+    }
+    const payload = {
+      kind: entry.kind,
+      title: entry.title,
+      body: entry.body,
+      evidence: entry.evidence,
+      ...(entry.rejected ? { rejected: entry.rejected } : {}),
+      ...(entry.anchors.length > 0 ? { anchors: entry.anchors } : {}),
+      ...(entry.keywords.length > 0 ? { keywords: entry.keywords } : {}),
+      pinned: entry.pinned,
+      force: true,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt
+    };
+    try {
+      const outcome = targetStore.save(payload);
+      if (outcome.saved) {
+        existingTitles.add(titleKey);
+        migrated += 1;
+      } else {
+        skipped += 1;
+      }
+    } catch {
+      // 目标库 pinned 配额已满等边界：取消 pinned 重试一次，优先保住记忆不丢。
+      if (entry.pinned) {
+        try {
+          const retry = targetStore.save({ ...payload, pinned: false });
+          if (retry.saved) {
+            existingTitles.add(titleKey);
+            migrated += 1;
+            continue;
+          }
+        } catch {
+          /* ignore single malformed entry */
+        }
+      }
+      skipped += 1;
+    }
+  }
+  return { migrated, skipped };
+}
+
+/** 多库冻结快照拼接（含分组库与可选个人核心偏好：无分组且无偏好时退回双库格式逐字节一致）。 */
 export function buildMultiMemorySnapshotBlock(input: {
   projectMarkdown?: string;
   groupMarkdown?: string;
   groupName?: string;
   agentMarkdown?: string;
+  userPrefsMarkdown?: string;
 }): string | undefined {
   const project = input.projectMarkdown?.trim() ?? "";
   const group = input.groupMarkdown?.trim() ?? "";
   const agent = input.agentMarkdown?.trim() ?? "";
-  if (!group) return buildDualMemorySnapshotBlock(project, agent);
-  const titleParts = [project ? "项目库" : "", "分组库", agent ? "助手库" : ""].filter(Boolean);
+  const userPrefsRaw = input.userPrefsMarkdown?.trim() ?? "";
+  const userPrefs = userPrefsRaw ? truncateChars(userPrefsRaw, PERSONAL_USER_PREFS_MAX_CHARS) : "";
+  if (!group && !userPrefs) return buildDualMemorySnapshotBlock(project, agent);
+  const titleParts = [
+    project ? "项目库" : "",
+    group ? "分组库" : "",
+    agent ? "助手库" : "",
+    userPrefs ? "用户核心偏好" : ""
+  ].filter(Boolean);
   const lines: string[] = [`【长期记忆索引（${titleParts.join(" + ")}）】`];
-  if (project) lines.push("【本项目记忆（单工作区）】", project);
-  lines.push(`【本分组记忆（${input.groupName?.trim() || "工作区分组"} · 组内共享）】`, group);
+  if (project) lines.push(group ? "【本项目记忆（单工作区）】" : "【本项目记忆（工作区共享）】", project);
+  if (group) lines.push(`【本分组记忆（${input.groupName?.trim() || "工作区分组"} · 组内共享）】`, group);
   if (agent) lines.push("【助手记忆（个人偏好与纪律）】", agent);
+  if (userPrefs) lines.push("【用户核心偏好（来自个人总控，跨助手生效）】", userPrefs);
   lines.push("详情用 memory_get(ids) 按 ID 读取，更多条目用 memory_search 检索（支持关键词/类型/代码路径锚点）。");
   return lines.join("\n");
 }

@@ -1849,6 +1849,48 @@ const groupMemoryStores = new Map<string, MemoryStore>();
 const MAX_WORKSPACE_MEMORY_STORES = 8;
 const PROJECT_ROW_PREFIX = "project:";
 const GROUP_ROW_PREFIX = "group:";
+let legacyPersonalHomeMemoryChecked = false;
+
+/**
+ * 一次性平滑迁移早期误落入 `personal-home/.pidesktop/memory.db` 的个人总控记忆条目。
+ * 若旧库文件不存在则零磁盘副作用（绝不新建空库）；迁移完成后写标记文件防重复扫描。
+ */
+function maybeMigrateLegacyPersonalHomeMemory(personalAgentId: string): void {
+  if (legacyPersonalHomeMemoryChecked) return;
+  legacyPersonalHomeMemoryChecked = true;
+  const markerPath = join(getAgentDir(), "pidesktop-personal", "legacy-home-memory-migrated.json");
+  if (existsSync(markerPath)) return;
+  const legacyHome = personalHomeDirPath();
+  const legacyDbPath = workspaceMemoryDbPathFor(legacyHome);
+  if (!existsSync(legacyDbPath)) return;
+  let legacyStore: MemoryStore | undefined;
+  try {
+    legacyStore = createMemoryStore({ dbPath: legacyDbPath, library: "project", workspace: legacyHome });
+    const targetStore = agentMemoryStoreFor(personalAgentId);
+    const result = runtimeMemoryTools.migrateLegacyPersonalHomeMemories(legacyStore, targetStore);
+    if (result.migrated > 0) {
+      post({ type: "log", level: "info", message: `已将 ${result.migrated} 条旧个人主目录记忆平滑迁移至个人记忆库` });
+    }
+    try {
+      mkdirSync(dirname(markerPath), { recursive: true });
+      writeFileSync(markerPath, JSON.stringify({ migratedAt: Date.now(), personalAgentId, ...result }, null, 2), "utf8");
+    } catch {
+      /* 标记写失败不影响记忆本身（迁移函数天然幂等） */
+    }
+  } catch (error) {
+    post({ type: "log", level: "warn", message: `旧个人主目录记忆迁移失败（已跳过）：${errorText(error)}` });
+  } finally {
+    try { legacyStore?.close(); } catch { /* ignore */ }
+  }
+}
+
+/** 仅向 Personal 派发的后台专职助手透传总控个人库中的常驻核心偏好（冻结一次，≤400 字；无置顶返回 undefined）。 */
+function personalUserPrefsForWorker(workerAgentId: string): string | undefined {
+  if (settings?.memory?.enabled === false) return undefined;
+  const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
+  if (personalAgent.id.toLowerCase() === workerAgentId.trim().toLowerCase()) return undefined;
+  return runtimeMemoryTools.buildPersonalUserPrefsSnapshot(agentMemoryStoreFor(personalAgent.id));
+}
 
 function evictOverflowWorkspaceMemoryStores(): void {
   if (workspaceMemoryStores.size <= MAX_WORKSPACE_MEMORY_STORES) return;
@@ -8300,8 +8342,11 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   // 工具 execute 则按实时开关判断。项目库按 recordWorkspace 解析：跨工作区自动化/
   // 总控派发的子会话带 workspaceOverride，天然拿到目标工作区的项目记忆（#2 核心诉求）。
   const recordGroupMatch = options.personalMode ? undefined : resolveWorkspaceGroupContext(recordWorkspace);
+  if (options.personalMode) {
+    maybeMigrateLegacyPersonalHomeMemory(recordAgent.id);
+  }
   const recordMemoryStore = agentMemoryStoreFor(recordAgent.id);
-  const recordWorkspaceMemoryStore = recordGroupMatch?.isGroupHome ? undefined : workspaceMemoryStoreFor(recordWorkspace);
+  const recordWorkspaceMemoryStore = (options.personalMode || recordGroupMatch?.isGroupHome) ? undefined : workspaceMemoryStoreFor(recordWorkspace);
   const recordGroupMemoryStore = recordGroupMatch
     ? groupMemoryStoreFor(recordGroupMatch.group.id, recordGroupMatch.group.name)
     : undefined;
@@ -8314,19 +8359,25 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     : undefined;
   const projectSnapshotBudget = recordGroupMemoryStore ? MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS : MEMORY_SNAPSHOT_PROJECT_CHARS;
   const groupSnapshotBudget = recordGroupMatch?.isGroupHome ? MEMORY_SNAPSHOT_GROUP_HOME_CHARS : MEMORY_SNAPSHOT_GROUP_CHARS;
+  const workerUserPrefsMarkdown = (!options.personalMode && options.dispatchPermission)
+    ? personalUserPrefsForWorker(recordAgent.id)
+    : undefined;
   const memoryPromptBlock = settings?.memory?.enabled === false
     ? undefined
     : [
         runtimeMemoryTools.buildMemorySystemPromptBlock(
-          recordGroupMatch
-            ? { hasGroup: true, groupName: recordGroupMatch.group.name, isGroupHome: recordGroupMatch.isGroupHome }
-            : undefined
+          options.personalMode
+            ? { personalMode: true }
+            : recordGroupMatch
+              ? { hasGroup: true, groupName: recordGroupMatch.group.name, isGroupHome: recordGroupMatch.isGroupHome }
+              : undefined
         ),
         runtimeMemoryTools.buildMultiMemorySnapshotBlock({
           projectMarkdown: recordWorkspaceMemoryStore?.snapshotMarkdown(projectSnapshotBudget),
           groupMarkdown: recordGroupMemoryStore?.snapshotMarkdown(groupSnapshotBudget),
           groupName: recordGroupMatch?.group.name,
-          agentMarkdown: recordMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
+          agentMarkdown: recordMemoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS),
+          ...(workerUserPrefsMarkdown ? { userPrefsMarkdown: workerUserPrefsMarkdown } : {})
         })
       ].filter(Boolean).join("\n\n");
   // 钩子依赖在会话创建时建一次：既给 pidesktop-hooks 扩展，也给 todo 的验收命令做
@@ -10246,17 +10297,25 @@ function currentPromptBlocks(record: SessionRuntimeRecord): contextInspection.Co
     : undefined;
   const projectBudget = record.groupMemoryStore ? MEMORY_SNAPSHOT_GROUPED_PROJECT_CHARS : MEMORY_SNAPSHOT_PROJECT_CHARS;
   const groupBudget = record.isGroupHome ? MEMORY_SNAPSHOT_GROUP_HOME_CHARS : MEMORY_SNAPSHOT_GROUP_CHARS;
+  const workerUserPrefsMarkdown = (!record.personalMode && record.dispatchPermission)
+    ? personalUserPrefsForWorker(record.agent.id)
+    : undefined;
   const memoryBlock = settings?.memory?.enabled === false
     ? ""
     : [
         runtimeMemoryTools.buildMemorySystemPromptBlock(
-          groupMatch ? { hasGroup: true, groupName: groupMatch.group.name, isGroupHome: groupMatch.isGroupHome } : undefined
+          record.personalMode
+            ? { personalMode: true }
+            : groupMatch
+              ? { hasGroup: true, groupName: groupMatch.group.name, isGroupHome: groupMatch.isGroupHome }
+              : undefined
         ),
         runtimeMemoryTools.buildMultiMemorySnapshotBlock({
           projectMarkdown: record.workspaceMemoryStore?.snapshotMarkdown(projectBudget),
           groupMarkdown: record.groupMemoryStore?.snapshotMarkdown(groupBudget),
           groupName: groupMatch?.group.name ?? record.groupName,
-          agentMarkdown: record.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS)
+          agentMarkdown: record.memoryStore.snapshotMarkdown(MEMORY_SNAPSHOT_AGENT_CHARS),
+          ...(workerUserPrefsMarkdown ? { userPrefsMarkdown: workerUserPrefsMarkdown } : {})
         })
       ].filter(Boolean).join("\n\n");
   return {
