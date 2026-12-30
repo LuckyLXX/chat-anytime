@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ImFeishuApi, IM_CARD_UPDATE_WINDOW_MS, IM_TOKEN_REFRESH_MARGIN_MS, imApiBaseUrl } from "./im-feishu-api";
+import { ImFeishuApi, IM_CARD_UPDATE_WINDOW_MS, IM_MAX_MEDIA_BYTES, IM_TOKEN_REFRESH_MARGIN_MS, imApiBaseUrl } from "./im-feishu-api";
 import { IM_MAX_CARD_BYTES } from "../shared/im";
 
 /**
@@ -191,5 +191,94 @@ describe("botInfo", () => {
     const result = await harness.api.botInfo();
     expect(result).toEqual({ ok: true, data: { name: "值班机器人", openId: "ou_bot" } });
     expect(harness.calls[1]?.url).toBe("https://open.feishu.cn/open-apis/bot/v3/info");
+  });
+});
+
+describe("P1.5 media download & upload", () => {
+  it("downloads message resources and enforces the byte cap via Content-Length and streaming abort", async () => {
+    let stage = 0;
+    const api = new ImFeishuApi({
+      appId: "cli_1",
+      appSecret: "secret",
+      now: () => 1_000,
+      fetchImpl: (async (url: string | URL | Request) => {
+        const href = String(url);
+        if (href.includes("tenant_access_token")) {
+          return { status: 200, json: async () => tokenResponse() } as unknown as Response;
+        }
+        stage += 1;
+        if (stage === 1) {
+          return {
+            status: 200,
+            headers: new Headers({ "content-type": "image/png", "content-length": "5" }),
+            arrayBuffer: async () => new Uint8Array([1, 2, 3, 4, 5]).buffer
+          } as unknown as Response;
+        }
+        if (stage === 2) {
+          return {
+            status: 200,
+            headers: new Headers({ "content-length": String(IM_MAX_MEDIA_BYTES + 10) }),
+            arrayBuffer: async () => new Uint8Array(0).buffer
+          } as unknown as Response;
+        }
+        // Streaming chunk exceeds custom cap (16 bytes)
+        let chunks = 0;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            chunks += 1;
+            if (chunks <= 3) controller.enqueue(new Uint8Array(10));
+            else controller.close();
+          }
+        });
+        return { status: 200, headers: new Headers(), body } as unknown as Response;
+      }) as typeof fetch
+    });
+
+    const ok = await api.downloadMessageResource("om_1", "img_k1", "image");
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.data.buffer.byteLength).toBe(5);
+      expect(ok.data.contentType).toBe("image/png");
+    }
+
+    const tooBigHeader = await api.downloadMessageResource("om_2", "file_big", "file");
+    expect(tooBigHeader.ok).toBe(false);
+    expect(tooBigHeader.ok === false && tooBigHeader.message).toContain("超过上限");
+
+    const tooBigStream = await api.downloadMessageResource("om_3", "file_stream", "file", 16);
+    expect(tooBigStream.ok).toBe(false);
+    expect(tooBigStream.ok === false && tooBigStream.message).toContain("中止下载");
+  });
+
+  it("uploads images/files via multipart FormData and sends image/file messages", async () => {
+    const seenUrls: string[] = [];
+    const seenBodies: unknown[] = [];
+    const api = new ImFeishuApi({
+      appId: "cli_1",
+      appSecret: "secret",
+      now: () => 1_000,
+      sleep: async () => undefined,
+      fetchImpl: (async (url: string | URL | Request, init?: RequestInit) => {
+        const href = String(url);
+        seenUrls.push(href);
+        seenBodies.push(init?.body);
+        if (href.includes("tenant_access_token")) return { status: 200, json: async () => tokenResponse() } as unknown as Response;
+        if (href.endsWith("/im/v1/images")) return { status: 200, json: async () => ({ code: 0, data: { image_key: "img_up_1" } }) } as unknown as Response;
+        if (href.endsWith("/im/v1/files")) return { status: 200, json: async () => ({ code: 0, data: { file_key: "file_up_1" } }) } as unknown as Response;
+        return { status: 200, json: async () => sendResponse("om_media") } as unknown as Response;
+      }) as typeof fetch
+    });
+
+    const imgUp = await api.uploadImage(Buffer.from([0x89, 0x50, 0x4e, 0x47]), "chart.png");
+    expect(imgUp).toEqual({ ok: true, data: { imageKey: "img_up_1" } });
+    expect(seenBodies.at(-1)).toBeInstanceOf(FormData);
+    const imgSent = await api.sendImage("oc_chat", "img_up_1");
+    expect(imgSent).toEqual({ ok: true, data: { messageId: "om_media" } });
+
+    const fileUp = await api.uploadFile(Buffer.from("# Daily Report"), "daily.md");
+    expect(fileUp).toEqual({ ok: true, data: { fileKey: "file_up_1" } });
+    const fileSent = await api.sendFile("oc_chat", "file_up_1");
+    expect(fileSent).toEqual({ ok: true, data: { messageId: "om_media" } });
+    expect(seenUrls.some((u) => u.endsWith("/im/v1/files"))).toBe(true);
   });
 });

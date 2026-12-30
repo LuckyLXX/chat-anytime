@@ -266,6 +266,9 @@ export function PersonalSettings({
   const imStatus = useDesktopStore((state) => state.imStatus);
   const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
   const personalIntel = useDesktopStore((state) => state.personalIntel);
+  const personalRules = useDesktopStore((state) => state.personalRules);
+  const [rulesExpanded, setRulesExpanded] = useState(false);
+  const [rulesLoading, setRulesLoading] = useState(false);
   const personal = settings.personal;
   const personalEnabled = personal?.enabled === true;
 
@@ -414,6 +417,41 @@ export function PersonalSettings({
     const next = !intelExpanded;
     setIntelExpanded(next);
     if (next) void requestIntel();
+  }
+
+  async function requestPermissionRules(): Promise<void> {
+    setRulesLoading(true);
+    try {
+      await window.piDesktop.send({ type: "personal.rules.get" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "读取放行规则失败");
+    } finally {
+      setRulesLoading(false);
+    }
+  }
+
+  function toggleRulesSection(): void {
+    const next = !rulesExpanded;
+    setRulesExpanded(next);
+    if (next) void requestPermissionRules();
+  }
+
+  async function revokePermissionRule(id: string): Promise<void> {
+    setError(undefined);
+    try {
+      await window.piDesktop.send({ type: "personal.rules.revoke", id });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "撤销放行规则失败");
+    }
+  }
+
+  async function clearPermissionRules(): Promise<void> {
+    setError(undefined);
+    try {
+      await window.piDesktop.send({ type: "personal.rules.clear" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "清空放行规则失败");
+    }
   }
 
   async function resetIntel(): Promise<void> {
@@ -1218,6 +1256,80 @@ export function PersonalSettings({
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="agent-card personal-intel-card" aria-label="已习得的放行规则">
+          <div className="agent-card-head personal-intel-head">
+            <button
+              type="button"
+              className="personal-intel-toggle personal-rules-toggle"
+              aria-expanded={rulesExpanded}
+              onClick={toggleRulesSection}
+            >
+              {rulesExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span className="personal-intel-toggle-copy">
+                <strong>已习得的放行规则</strong>
+                <small>在飞书或桌面点「本工作区同类始终允许」沉淀的规则，严格受工作区权限上限约束，可随时撤销</small>
+              </span>
+            </button>
+            {rulesExpanded && (
+              <span className="agent-card-actions">
+                <button
+                  type="button"
+                  className="secondary-button compact-button"
+                  disabled={rulesLoading}
+                  onClick={() => void requestPermissionRules()}
+                >
+                  <RefreshCw size={12} />
+                  <span>刷新</span>
+                </button>
+                {(personalRules?.length ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    className="secondary-button compact-button"
+                    onClick={() => void clearPermissionRules()}
+                  >
+                    <RotateCcw size={12} />
+                    <span>全部清空</span>
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
+          {rulesExpanded && (
+            <div className="agent-card-body personal-intel-body">
+              {personalRules === undefined ? (
+                <div className="personal-intel-empty">正在读取放行规则…</div>
+              ) : personalRules.length === 0 ? (
+                <div className="personal-intel-empty">
+                  暂无已习得的放行规则。当你在审批卡片点击「本工作区同类始终允许」后，对应的工作区与工具/命令前缀会出现在这里。
+                </div>
+              ) : (
+                <div className="personal-intel-list">
+                  {personalRules.map((rule) => (
+                    <div key={rule.id} className="personal-intel-item">
+                      <div className="personal-intel-item-head">
+                        <div className="personal-intel-item-title">
+                          <strong>{rule.workspaceLabel}</strong>
+                          <code>
+                            {rule.toolName}
+                            {rule.commandPrefix ? ` · ${rule.commandPrefix}` : ""}
+                          </code>
+                        </div>
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          onClick={() => void revokePermissionRule(rule.id)}
+                        >
+                          <span>撤销</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

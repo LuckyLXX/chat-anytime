@@ -635,6 +635,20 @@ export interface PersonalDispatchBatchSummary {
 export type PersonalWorkerOutcome = "ready" | "partial" | "blocked" | "dropped" | "handback";
 
 /** 观察模式（observe）下记录的拟派单建议卡，供用户在抽屉一键批准或忽略。 */
+export type PermissionRisk = PermissionRequest["risk"];
+
+export interface PersonalPermissionRule {
+  id: string;
+  /** 归一化工作区路径键（严禁通配 `*`）。 */
+  workspaceKey: string;
+  workspaceLabel: string;
+  toolName: string;
+  /** 命令类工具（bash/powershell/ssh_exec）的安全 1–2 词前缀。 */
+  commandPrefix?: string;
+  risk: PermissionRisk;
+  createdAt: number;
+}
+
 export interface PersonalObserveProposal {
   id: string;
   name: string;
@@ -4395,7 +4409,7 @@ export type RuntimeCommand =
     /** Personal 主通道收到 /new 后请求滚动全新主线，跳过旧 mainSessionPath 复用。 */
     freshMain?: boolean;
   }
-  | { type: "im.prompt"; sessionId: string; text: string }
+  | { type: "im.prompt"; sessionId: string; text: string; attachments?: PromptAttachment[] }
   | { type: "im.abort"; sessionId: string }
   /** Personal Agent 模式配置（主进程落盘 + 重建 IM 单一入口，同时转发 utility 切换/恢复主线）。 */
   | { type: "personal.save"; settings: PersonalModeSettings }
@@ -4417,6 +4431,12 @@ export type RuntimeCommand =
   | { type: "personal.intel.get" }
   /** 重置个人总控已学习的派单偏好（清空 dispatch-stats.json，不改路由表与会话）。 */
   | { type: "personal.intel.reset" }
+  /** 查询个人总控通过三键审批习得的持久放行规则。 */
+  | { type: "personal.rules.get" }
+  /** 撤销单条个人总控持久放行规则。 */
+  | { type: "personal.rules.revoke"; id: string }
+  /** 清空全部个人总控持久放行规则。 */
+  | { type: "personal.rules.clear" }
   /** IM 通道设置（主进程独占：密钥落 credentials.json、配置落 settings.im；不转发 utility）。 */
   /** enabled = 总开关（设置页一次保存同时提交总闸与通道卡）；缺省保持现值。 */
   | { type: "im.channel.save"; requestId: string; channel: ImChannelConfig; appSecret?: string; enabled?: boolean }
@@ -4605,6 +4625,8 @@ export type RuntimeMessage =
   | { type: "personal.status"; status: PersonalRuntimeStatus }
   /** Personal 总控已学习的派单偏好快照（响应 personal.intel.get / personal.intel.reset）。 */
   | { type: "personal.intel"; workspaces: PersonalDispatchIntelWorkspace[] }
+  /** Personal 总控通过三键审批习得的持久放行规则快照（响应 personal.rules.get / revoke / clear）。 */
+  | { type: "personal.rules"; rules: PersonalPermissionRule[] }
   /** IM 「测试连接」结果（响应 im.channel.test；requestId 原样带回）。 */
   | { type: "im.test-result"; requestId: string; ok: boolean; message: string; botName?: string; latencyMs?: number }
   /**
@@ -4625,7 +4647,34 @@ export type RuntimeMessage =
   | { type: "im.turn"; sessionId: string; phase: "start" | "queued" | "end"; status?: "ok" | "error" | "aborted"; text?: string; error?: string }
   | { type: "im.delta"; sessionId: string; text: string }
   /** 后台任务完成后的主动推送事件（utility → main，由 im-gateway 消费，不转发渲染端）。 */
-  | { type: "im.proactive"; sessionKey?: string; sessionId?: string; title: string; text: string; tone?: "answer" | "error" | "neutral" }
+  | {
+    type: "im.proactive";
+    sessionKey?: string;
+    sessionId?: string;
+    title: string;
+    text: string;
+    tone?: "answer" | "error" | "neutral";
+    /** 可选随本次汇报回传至飞书的本地可读产物文件（最多 3 个，≤20MB）。 */
+    attachments?: Array<{ path: string; name?: string }>;
+  }
+  /** Personal 后台任务提出带候选项的待拍板问题（utility → main，发飞书交互拍板卡，不转发渲染端）。 */
+  | {
+    type: "im.question";
+    sessionKey?: string;
+    sessionId?: string;
+    taskId: string;
+    runId?: string;
+    taskName: string;
+    agentName: string;
+    workspace: string;
+    question: string;
+    options: string[];
+  }
+  /** Personal 观察模式生成拟派单建议（utility → main，发飞书批准/忽略卡，不转发渲染端）。 */
+  | {
+    type: "im.proposal";
+    proposal: PersonalObserveProposal;
+  }
   /** Webhook 网关配置与运行态权威快照（主进程推送）。 */
   | { type: "webhook.config"; config: WebhookGatewayConfig }
   | { type: "webhook.status"; status: WebhookGatewayStatus }

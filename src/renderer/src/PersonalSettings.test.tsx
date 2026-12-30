@@ -93,6 +93,7 @@ beforeEach(() => {
   useDesktopStore.setState({
     imStatus: undefined,
     personalIntel: undefined,
+    personalRules: undefined,
     snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: [] }
   });
 });
@@ -103,6 +104,7 @@ afterEach(() => {
   useDesktopStore.setState({
     imStatus: undefined,
     personalIntel: undefined,
+    personalRules: undefined,
     snapshot: { ...useDesktopStore.getState().snapshot, recentWorkspaces: [] }
   });
 });
@@ -306,5 +308,39 @@ describe("PersonalSettings · 对外通道关闭态", () => {
     });
     const disabledSave = sent.at(-1) as { type: string; settings: PersonalModeSettings };
     expect(disabledSave.settings.autoStartHidden).toBeUndefined();
+  });
+
+  it("P1.5: 已习得的放行规则默认折叠，展开拉取并支持单条撤销与清空", async () => {
+    useDesktopStore.setState({
+      personalRules: [
+        {
+          id: "prule-1",
+          workspaceKey: "d:/projects/pay-svc",
+          workspaceLabel: "pay-svc",
+          toolName: "bash",
+          commandPrefix: "npm test",
+          risk: "command",
+          createdAt: 1000
+        }
+      ]
+    });
+    render(makeSettings({ enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace" }));
+    expect(sent.some((cmd) => cmd.type === "personal.rules.get")).toBe(false);
+
+    const toggle = container.querySelector<HTMLButtonElement>(".personal-rules-toggle")!;
+    await act(async () => {
+      toggle.click();
+    });
+    expect(sent).toContainEqual({ type: "personal.rules.get" });
+    expect(container.textContent).toContain("pay-svc");
+    expect(container.textContent).toContain("bash · npm test");
+
+    const revokeBtn = Array.from(container.querySelectorAll<HTMLButtonElement>(".personal-intel-list button"))
+      .find((btn) => btn.textContent?.trim() === "撤销");
+    expect(revokeBtn).toBeDefined();
+    await act(async () => {
+      revokeBtn!.click();
+    });
+    expect(sent).toContainEqual({ type: "personal.rules.revoke", id: "prule-1" });
   });
 });

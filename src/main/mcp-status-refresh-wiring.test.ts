@@ -108,7 +108,7 @@ describe("入站侧队列的生命周期（im-gateway）", () => {
     expect(gateway).toContain("if (conversation.pending.length >= IM_MAX_QUEUED_MESSAGES) {");
     const body = functionBody(gateway, "private async handleInbound(");
     const cap = body.indexOf("conversation.pending.length >= IM_MAX_QUEUED_MESSAGES");
-    const push = body.indexOf("conversation.pending.push(command.text);");
+    const push = body.indexOf("conversation.pending.push(");
     expect(cap).toBeGreaterThan(-1);
     expect(push).toBeGreaterThan(cap);
   });
@@ -117,7 +117,7 @@ describe("入站侧队列的生命周期（im-gateway）", () => {
     const body = functionBody(gateway, "private async handleInbound(");
     const seen = body.indexOf("this.store.hasSeen(channelKey, message.messageId)");
     const allow = body.indexOf("decideInboundAllow(");
-    const inbox = body.indexOf("conversation.pending.push(command.text);");
+    const inbox = body.indexOf("conversation.pending.push(");
     expect(seen).toBeGreaterThan(-1);
     expect(seen).toBeLessThan(allow);
     expect(seen).toBeLessThan(inbox);

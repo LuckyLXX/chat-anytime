@@ -15,7 +15,7 @@ import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeCompactionSettings } from "../shared/compaction.js";
 import { normalizePastedTextFoldSettings } from "../shared/pasted-text.js";
 import { normalizeAntigravityCliSettings } from "../shared/antigravity.js";
-import { normalizePersonalSettings, normalizePersonalWorkspaceKey, resolvePersonalDisplayName } from "../shared/personal.js";
+import { normalizePersonalSettings, normalizePersonalWorkspaceKey, PERSONAL_HOME_DIR_NAME, resolvePersonalDisplayName } from "../shared/personal.js";
 import { manualDownloadPrefs } from "./browser-manual-download.js";
 import { mergeSavedAppearance, settingsForRenderer } from "./appearance-assets.js";
 import { createSettingsPersistence, diffSettings, readSettingsFile, settingsPath as settingsFilePath, type SettingsPersistence } from "./settings-store.js";
@@ -900,6 +900,7 @@ function runtimeApiKeys(): Record<string, string> {
 function createImGateway(): ImGateway {
   return new ImGateway({
     userDataDir: app.getPath("userData"),
+    inboxDir: join(resolveThemeAgentDir(), PERSONAL_HOME_DIR_NAME, "inbox"),
     getSettings: () => loadSettings(),
     getSecret: (channel) => imSecret(channel.kind, channel.id),
     sendCommand: (command) => sendToRuntime(command),

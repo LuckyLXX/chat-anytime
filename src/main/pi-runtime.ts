@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, rmdirSync, rmSync, statSync, watch, writeFileSync } from "node:fs";
 import { readFile, readdir, realpath, rm, stat, unlink, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, relative as relativePath, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative as relativePath, resolve, sep } from "node:path";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { Api, AssistantMessage, UserMessage, ImageContent, Model, Context, ModelsSimpleStreamOptions, Tool, ToolCall, ToolResultMessage, ThinkingContent, TextContent, JsonObject } from "@earendil-works/pi-ai";
@@ -361,7 +361,8 @@ import * as runtimeShellKill from "./runtime-shell-kill.js";
 import { planHeading, readPlanMode, saveApprovedPlan, writePlanMode } from "./plan-store.js";
 import { readComputerMode, writeComputerMode } from "./computer-mode-store.js";
 import { ComputerAppGrantStore } from "./computer-app-grants.js";
-import { computerAppPermissionScope, isPermissionDenied } from "./permissions.js";
+import { computerAppPermissionScope, isPermissionDenied, permissionScope } from "./permissions.js";
+import { personalPermissionRulesPath, PersonalPermissionRulesStore } from "./personal-permission-rules.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
 import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabled, upsertHookConfig, validateHookRule, type ConfiguredHook } from "./hooks-config.js";
@@ -717,7 +718,7 @@ const liveSessions = new Map<string, SessionRuntimeRecord>();
  * 在 agent_settled 后排空。放运行时而不是网关：只有这里知道回合真的结束了
  * （网关侧的 busy 是异步镜像，连发两条会撞上 `session.prompt` 的忙拒绝）。
  */
-const imPromptQueues = new Map<string, string[]>();
+const imPromptQueues = new Map<string, Array<{ text: string; attachments?: PromptAttachment[] }>>();
 // 最近销毁会话的 manager 缓存：冷打开时按 mtime/size 校验复用，省掉同步 JSONL 解析。
 const recentSessionManagers = new SessionManagerCache();
 /**
@@ -2716,7 +2717,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       return;
     }
     if (proactiveMode === "observe") {
-      personalReliability?.addObserveProposal({
+      const proposal = personalReliability?.addObserveProposal({
         name: task.name,
         prompt: task.prompt,
         workspace: initialWorkspace,
@@ -2727,6 +2728,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         source: "cron",
         sourceTaskId: task.id
       });
+      if (proposal) post({ type: "im.proposal", proposal });
       emitPersonalStatus();
       recordSkippedRun(task, "观察模式（observe）：已登记为拟派单建议卡待批准", Date.now());
       return;
@@ -2809,6 +2811,20 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
         const question = payload.humanQuestion?.trim();
         if (question && !deliveredQuestionsInRun.has(question)) {
           deliveredQuestionsInRun.add(question);
+          if (payload.questionOptions && payload.questionOptions.length > 0 && settings?.personal?.enabled) {
+            post({
+              type: "im.question",
+              ...(effectiveReplyTo.imSessionKey ? { sessionKey: effectiveReplyTo.imSessionKey } : {}),
+              sessionId: effectiveReplyTo.sessionId,
+              taskId: recordTaskId,
+              runId,
+              taskName: task.name,
+              agentName: runAgent.name,
+              workspace: runWorkspace,
+              question,
+              options: payload.questionOptions
+            });
+          }
           enqueuePersonalCallback(effectiveReplyTo, {
             runId,
             taskId: recordTaskId,
@@ -3523,6 +3539,7 @@ function dispatchAutomationTask(input: AutomationDispatchInput, fallbackAgentId?
           ...(input.gitTarget ? { gitTarget: input.gitTarget } : {}),
           source: "proactive"
         });
+        post({ type: "im.proposal", proposal });
         emitPersonalStatus();
         return { task: stubTask, queue: buildAutomationQueueState(), proposed: { id: proposal.id, mode: "observe" } };
       }
@@ -5015,6 +5032,48 @@ async function tryHandlePersonalDirectMention(
  *   由总控综合后汇报（若主线已绑定 IM，`imTurnEnd` 自动同步到唯一对外 Bot，避免重复刷屏）；
  * - 若主线尚未绑定 IM（桌面端发起但开启了单一 Bot）或主线无可用模型，兜底发一条极简 `im.proactive` 推送。
  */
+const IM_PROACTIVE_ATTACHMENT_EXTS = new Set([".md", ".pdf", ".png", ".jpg", ".jpeg", ".webp", ".xlsx", ".csv", ".txt", ".docx", ".pptx", ".json"]);
+const IM_PROACTIVE_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
+const IM_PROACTIVE_ATTACHMENT_MAX_COUNT = 3;
+
+/** 从后台任务交付物/改动文件挑选最多 3 个可读产物（≤20MB），供飞书直接以附件/图片回传。 */
+function collectProactiveAttachmentsForIm(
+  payload: runtimePersonal.PersonalTaskCallbackInput
+): Array<{ path: string; name?: string }> | undefined {
+  const ws = payload.workspace?.trim();
+  if (!ws) return undefined;
+  const resolvedWs = resolve(ws);
+  const run = automationRuns.find((item) => item.id === payload.runId);
+  const rawPaths: string[] = [];
+  for (const item of run?.deliverables ?? []) {
+    const clean = item.trim();
+    if (clean && !/^https?:\/\//iu.test(clean)) rawPaths.push(clean);
+  }
+  for (const rel of payload.changedFiles ?? []) {
+    if (rel.trim()) rawPaths.push(rel.trim());
+  }
+  const seen = new Set<string>();
+  const picked: Array<{ path: string; name?: string }> = [];
+  for (const candidate of rawPaths) {
+    if (picked.length >= IM_PROACTIVE_ATTACHMENT_MAX_COUNT) break;
+    const abs = isAbsolute(candidate) ? resolve(candidate) : resolve(resolvedWs, candidate);
+    if (!pathIsWithin(resolvedWs, abs)) continue;
+    const key = abs.toLowerCase();
+    if (seen.has(key)) continue;
+    const ext = extname(abs).toLowerCase();
+    if (!IM_PROACTIVE_ATTACHMENT_EXTS.has(ext)) continue;
+    try {
+      const st = statSync(abs);
+      if (!st.isFile() || st.size <= 0 || st.size > IM_PROACTIVE_ATTACHMENT_MAX_BYTES) continue;
+    } catch {
+      continue;
+    }
+    seen.add(key);
+    picked.push({ path: abs, name: basename(abs) });
+  }
+  return picked.length > 0 ? picked : undefined;
+}
+
 async function deliverPersonalTaskCallback(
   replyTo: AutomationReplyTarget,
   payload: runtimePersonal.PersonalTaskCallbackInput,
@@ -5023,6 +5082,7 @@ async function deliverPersonalTaskCallback(
   const notice = batch
     ? runtimePersonal.formatPersonalBatchProactiveNotice(batch)
     : runtimePersonal.formatPersonalProactiveNotice(payload);
+  const imAttachments = !batch ? collectProactiveAttachmentsForIm(payload) : undefined;
   let target = liveSessions.get(replyTo.sessionId);
   if (!target && settings?.personal?.enabled) {
     try {
@@ -5036,7 +5096,8 @@ async function deliverPersonalTaskCallback(
       type: "im.proactive",
       ...(replyTo.imSessionKey ? { sessionKey: replyTo.imSessionKey } : {}),
       sessionId: replyTo.sessionId,
-      ...notice
+      ...notice,
+      ...(imAttachments ? { attachments: imAttachments } : {})
     });
     return;
   }
@@ -5106,7 +5167,8 @@ async function deliverPersonalTaskCallback(
         sessionId: target.session.sessionId,
         title: `${replyTo.directAgent.name} · ${payload.taskName}`,
         text: `[${replyTo.directAgent.name}] ${notice.text}`,
-        tone: notice.tone
+        tone: notice.tone,
+        ...(imAttachments ? { attachments: imAttachments } : {})
       });
     }
     return;
@@ -5121,7 +5183,8 @@ async function deliverPersonalTaskCallback(
       type: "im.proactive",
       ...(replyTo.imSessionKey ? { sessionKey: replyTo.imSessionKey } : {}),
       sessionId: target.session.sessionId,
-      ...notice
+      ...notice,
+      ...(imAttachments ? { attachments: imAttachments } : {})
     });
   }
 
@@ -5402,7 +5465,7 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
     const targetAgent = resolvedAgent ?? currentAgent ?? activeAgent();
     const taskName = `Review · ${event.repoName || rule.name}${event.prNumber !== undefined ? ` !${event.prNumber}` : event.branch ? `@${event.branch}` : ""}`;
     if (personalEnabled && proactiveMode === "observe" && personalReliability) {
-      personalReliability.addObserveProposal({
+      const proposal = personalReliability.addObserveProposal({
         name: taskName,
         prompt: directPrompt,
         workspace: resolvedWorkspace,
@@ -5413,6 +5476,7 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
         source: "webhook",
         ...(gitTarget ? { gitTarget } : {})
       });
+      post({ type: "im.proposal", proposal });
       emitPersonalStatus();
       reportWebhookOutcome(deliveryIds, "accepted", "观察模式：已生成拟派单建议卡待批准");
       post({ type: "log", level: "info", message: `Webhook「${rule.name}」已生成拟派单建议卡（观察模式）：${summary}` });
@@ -6409,6 +6473,23 @@ function ensureComputerAppGrantStore(): ComputerAppGrantStore {
   return computerAppGrantStore;
 }
 
+let personalPermissionRulesStore: PersonalPermissionRulesStore | undefined;
+
+function ensurePersonalPermissionRulesStore(): PersonalPermissionRulesStore {
+  if (!personalPermissionRulesStore) {
+    personalPermissionRulesStore = new PersonalPermissionRulesStore(
+      personalPermissionRulesPath(getAgentDir()),
+      () => Date.now(),
+      (message) => void post({ type: "log", level: "warn", message })
+    );
+  }
+  return personalPermissionRulesStore;
+}
+
+function emitPersonalPermissionRules(): void {
+  post({ type: "personal.rules", rules: ensurePersonalPermissionRulesStore().list() });
+}
+
 function emitComputerAppGrants(): void {
   post({ type: "computer.appGrants", grants: ensureComputerAppGrantStore().list() });
 }
@@ -7370,6 +7451,13 @@ function permissionDepsFor(holder: { session: AgentSession | undefined }, record
         post({ type: "computer.appGrants", grants });
       }
     },
+    personalRules: {
+      match: (input) => Boolean(ensurePersonalPermissionRulesStore().match(input)),
+      learn: (input) => {
+        const added = ensurePersonalPermissionRulesStore().add(input);
+        if (added) emitPersonalPermissionRules();
+      }
+    },
     ...(permissionTimeoutMs ? { permissionTimeoutMs } : {}),
     ...(dispatch ? { dispatch } : {})
   };
@@ -7512,17 +7600,21 @@ function drainImPromptQueue(record: SessionRuntimeRecord): void {
   if (runActive(record)) return;
   const next = queue.shift();
   if (queue.length === 0) imPromptQueues.delete(sessionId);
-  if (next) startImTurn(record, next);
+  if (next) startImTurn(record, next.text, { attachments: next.attachments });
 }
 
 /**
  * 启动一个 IM 回合。与 session.prompt 命令同款纪律（todo 回合清空、打点、状态
  * 推送、失败兜底），但目标可以是 parked 会话（用户没在看它，也要能干活）。
  */
-function startImTurn(record: SessionRuntimeRecord, text: string, options?: { onError?: (error: unknown) => boolean | void }): void {
+function startImTurn(
+  record: SessionRuntimeRecord,
+  text: string,
+  options?: { attachments?: PromptAttachment[]; onError?: (error: unknown) => boolean | void }
+): void {
   if (!liveSessions.has(record.session.sessionId)) return;
   if (record.personalMode && text.trimStart().startsWith("@")) {
-    void tryHandlePersonalDirectMention(record, text, "im").then((handled) => {
+    void tryHandlePersonalDirectMention(record, text, "im", options?.attachments).then((handled) => {
       if (handled) {
         if (record.im) record.im.imTurnActive = false;
         drainImPromptQueue(record);
@@ -7539,7 +7631,11 @@ function startImTurn(record: SessionRuntimeRecord, text: string, options?: { onE
   startImTurnDirect(record, text, options);
 }
 
-function startImTurnDirect(record: SessionRuntimeRecord, text: string, options?: { onError?: (error: unknown) => boolean | void }): void {
+function startImTurnDirect(
+  record: SessionRuntimeRecord,
+  text: string,
+  options?: { attachments?: PromptAttachment[]; onError?: (error: unknown) => boolean | void }
+): void {
   if (!liveSessions.has(record.session.sessionId)) return;
   if (!record.session.model) {
     post({ type: "im.turn", sessionId: record.session.sessionId, phase: "end", status: "error", error: "还没有可用模型，请先在桌面端配置并选择模型" });
@@ -7556,7 +7652,15 @@ function startImTurnDirect(record: SessionRuntimeRecord, text: string, options?:
   if (record.todoStore.list().length > 0) record.todoStore.replaceAll([]);
   if (record === activeRuntime) emitState();
   emitPaneStateFor(record);
-  void record.session.prompt(text).catch((error) => {
+  void (async () => {
+    const prepared = options?.attachments?.length
+      ? await preparePromptPayload(text, options.attachments, record.workspace)
+      : { text, images: [] as ImageContent[] };
+    if (prepared.images.length && record.session.model && !hasImageInput(record.session.model) && visionModel) {
+      appendVisionHint(prepared);
+    }
+    await record.session.prompt(prepared.text, prepared.images.length ? { images: prepared.images } : undefined);
+  })().catch((error) => {
     if (!liveSessions.has(record.session.sessionId)) return;
     if (options?.onError?.(error) === true) return;
     const stillStreaming = record.session.isStreaming;
@@ -13533,6 +13637,29 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       post({ type: "personal.intel", workspaces: buildPersonalIntelWorkspaces() });
       break;
     }
+    case "personal.rules.get": {
+      emitPersonalPermissionRules();
+      break;
+    }
+    case "personal.rules.revoke": {
+      const store = ensurePersonalPermissionRulesStore();
+      const { revoked, rules } = store.revoke(command.id);
+      if (revoked) {
+        permissionBroker.revokeScope(permissionScope(revoked.toolName, revoked.risk));
+      }
+      post({ type: "personal.rules", rules });
+      break;
+    }
+    case "personal.rules.clear": {
+      const store = ensurePersonalPermissionRulesStore();
+      const existing = store.list();
+      store.clear();
+      for (const rule of existing) {
+        permissionBroker.revokeScope(permissionScope(rule.toolName, rule.risk));
+      }
+      post({ type: "personal.rules", rules: [] });
+      break;
+    }
     case "webhook.event": {
       try {
         await handleIncomingWebhookEvent(command.rule, command.event);
@@ -13557,12 +13684,12 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           post({ type: "im.turn", sessionId: command.sessionId, phase: "end", status: "error", error: `上一条还在处理（本会话最多排队 ${IM_MAX_QUEUED_PROMPTS} 条）` });
           break;
         }
-        queue.push(command.text);
+        queue.push({ text: command.text, ...(command.attachments?.length ? { attachments: command.attachments } : {}) });
         imPromptQueues.set(command.sessionId, queue);
         post({ type: "im.turn", sessionId: command.sessionId, phase: "queued" });
         break;
       }
-      startImTurn(record, command.text);
+      startImTurn(record, command.text, { attachments: command.attachments });
       break;
     }
     case "im.abort": {

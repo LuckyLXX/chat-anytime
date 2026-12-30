@@ -28,10 +28,24 @@ export interface ImBinding {
   lastSeenAt: number;
 }
 
+export interface PersistedImApproval {
+  code: string;
+  requestId: string;
+  channelId: string;
+  chatId: string;
+  openId: string;
+  conversationKey: string;
+  expiresAt: number;
+  messageId?: string;
+  sentAt?: number;
+}
+
 export interface ImStoreState {
   version: 1;
   bindings: Record<string, ImBinding>;
   seen: Record<string, string[]>;
+  /** 未超时的待审批状态（重启后自动恢复并校验归属，已过期项加载时自动裁剪）。 */
+  approvals?: Record<string, PersistedImApproval>;
 }
 
 export function imStorePath(userDataDir: string): string {
@@ -52,6 +66,33 @@ function normalizeBinding(value: unknown): ImBinding | undefined {
   const createdAt = typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
   const lastSeenAt = typeof raw.lastSeenAt === "number" && Number.isFinite(raw.lastSeenAt) ? raw.lastSeenAt : createdAt;
   return { sessionPath, chatId, openId, createdAt, lastSeenAt };
+}
+
+function normalizeApproval(value: unknown, nowMs: number): PersistedImApproval | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const code = typeof raw.code === "string" ? raw.code.trim().toUpperCase() : "";
+  const requestId = typeof raw.requestId === "string" ? raw.requestId.trim() : "";
+  const channelId = typeof raw.channelId === "string" ? raw.channelId.trim() : "";
+  const chatId = typeof raw.chatId === "string" ? raw.chatId.trim() : "";
+  const openId = typeof raw.openId === "string" ? raw.openId.trim() : "";
+  const conversationKey = typeof raw.conversationKey === "string" ? raw.conversationKey.trim() : "";
+  const expiresAt = typeof raw.expiresAt === "number" && Number.isFinite(raw.expiresAt) ? raw.expiresAt : 0;
+  if (!code || !requestId || !channelId || !chatId || !openId || !conversationKey) return undefined;
+  if (expiresAt <= nowMs) return undefined;
+  const messageId = typeof raw.messageId === "string" && raw.messageId.trim() ? raw.messageId.trim() : undefined;
+  const sentAt = typeof raw.sentAt === "number" && Number.isFinite(raw.sentAt) ? raw.sentAt : undefined;
+  return {
+    code,
+    requestId,
+    channelId,
+    chatId,
+    openId,
+    conversationKey,
+    expiresAt,
+    ...(messageId ? { messageId } : {}),
+    ...(sentAt !== undefined ? { sentAt } : {})
+  };
 }
 
 export class ImStore {
@@ -84,6 +125,17 @@ export class ImStore {
     for (const [key, value] of Object.entries(seen)) {
       if (!Array.isArray(value)) continue;
       state.seen[key] = value.filter((item): item is string => typeof item === "string" && item.trim() !== "").slice(-IM_SEEN_LIMIT);
+    }
+    const rawApprovals = source.approvals && typeof source.approvals === "object" ? source.approvals as Record<string, unknown> : undefined;
+    if (rawApprovals) {
+      const nowMs = this.now();
+      const kept: Record<string, PersistedImApproval> = {};
+      for (const [key, value] of Object.entries(rawApprovals)) {
+        const approval = normalizeApproval(value, nowMs);
+        if (approval) kept[approval.code] = approval;
+        else void key;
+      }
+      if (Object.keys(kept).length > 0) state.approvals = kept;
     }
     this.state = state;
     return this.state;
@@ -139,6 +191,44 @@ export class ImStore {
     if (list.includes(messageId)) return;
     list.push(messageId);
     state.seen[channelKey] = list.slice(-IM_SEEN_LIMIT);
+    this.persist();
+  }
+
+  /** 当前有效（未超时）的持久化审批条目。 */
+  listApprovals(): PersistedImApproval[] {
+    const state = this.load();
+    const map = state.approvals;
+    if (!map) return [];
+    const nowMs = this.now();
+    const valid: PersistedImApproval[] = [];
+    let pruned = false;
+    for (const [code, item] of Object.entries(map)) {
+      if (item.expiresAt <= nowMs) {
+        delete map[code];
+        pruned = true;
+      } else {
+        valid.push({ ...item });
+      }
+    }
+    if (pruned) {
+      if (Object.keys(map).length === 0) delete state.approvals;
+      this.persist();
+    }
+    return valid;
+  }
+
+  putApproval(approval: PersistedImApproval): void {
+    const state = this.load();
+    state.approvals ??= {};
+    state.approvals[approval.code] = { ...approval };
+    this.persist();
+  }
+
+  deleteApproval(code: string): void {
+    const state = this.load();
+    if (!state.approvals || !state.approvals[code]) return;
+    delete state.approvals[code];
+    if (Object.keys(state.approvals).length === 0) delete state.approvals;
     this.persist();
   }
 

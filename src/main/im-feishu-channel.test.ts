@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildImAnswerCard,
   buildImApprovalCard,
+  buildImObserveCard,
+  buildImQuestionCard,
   parseImCardAction,
+  parseImInteractiveCardAction,
   parseImCommand,
   normalizeFeishuEvent,
   parseTextContent
@@ -62,10 +65,42 @@ describe("normalizeFeishuEvent", () => {
     expect(result.kind).toBe("ignore");
   });
 
-  it("drops non-text message types (images/files are P2)", () => {
-    const result = normalizeFeishuEvent(event({ messageType: "image", content: JSON.stringify({ image_key: "img_1" }) }));
-    expect(result.kind).toBe("ignore");
-    expect(result.kind === "ignore" && result.reason).toContain("文本");
+  it("accepts p2p image and file messages while dropping unsupported types and group media", () => {
+    const img = normalizeFeishuEvent(event({ messageType: "image", content: JSON.stringify({ image_key: "img_1" }) }));
+    expect(img).toEqual({
+      kind: "message",
+      message: {
+        messageId: "om_1",
+        chatId: "oc_chat",
+        chatType: "p2p",
+        openId: "ou_owner",
+        senderType: "user",
+        messageType: "image",
+        text: "",
+        attachment: { kind: "image", key: "img_1" }
+      }
+    });
+
+    const file = normalizeFeishuEvent(event({ messageType: "file", content: JSON.stringify({ file_key: "file_1", file_name: "report.pdf" }) }));
+    expect(file).toEqual({
+      kind: "message",
+      message: {
+        messageId: "om_1",
+        chatId: "oc_chat",
+        chatType: "p2p",
+        openId: "ou_owner",
+        senderType: "user",
+        messageType: "file",
+        text: "",
+        attachment: { kind: "file", key: "file_1", fileName: "report.pdf" }
+      }
+    });
+
+    const groupImg = normalizeFeishuEvent(event({ chatType: "group", messageType: "image", content: JSON.stringify({ image_key: "img_2" }) }));
+    expect(groupImg.kind).toBe("ignore");
+
+    const audio = normalizeFeishuEvent(event({ messageType: "audio", content: JSON.stringify({ file_key: "a_1" }) }));
+    expect(audio.kind).toBe("ignore");
   });
 
   it("ignores other event types and malformed bodies without throwing", () => {
@@ -123,10 +158,27 @@ describe("cards", () => {
   it("parses our approval button payloads and rejects foreign ones", () => {
     const body = (value: unknown, openId = "ou_owner") => ({ schema: "2.0", header: { event_type: "card.action.trigger" }, event: { operator: { open_id: openId }, action: { tag: "button", value } } });
     expect(parseImCardAction(body({ k: "perm:ABCD2345:allow-once" }))).toEqual({ code: "ABCD2345", decision: "allow-once", openId: "ou_owner" });
+    expect(parseImCardAction(body({ k: "perm:ABCD2345:allow-always" }))).toEqual({ code: "ABCD2345", decision: "allow-always", openId: "ou_owner" });
     expect(parseImCardAction(body({ k: "perm:ABCD2345:deny" }))).toEqual({ code: "ABCD2345", decision: "deny", openId: "ou_owner" });
     expect(parseImCardAction(body({ k: "other:1" }))).toBeUndefined();
     expect(parseImCardAction(body({ k: "perm:lower:allow-once" }))).toBeUndefined();
     expect(parseImCardAction(undefined)).toBeUndefined();
+
+    // P1.5: 3-button allowAlways card + question / observe interactive cards
+    const personalApproval = buildImApprovalCard({ code: "ABCD2345", toolName: "bash", summary: "npm test", risk: "command", timeoutMs: 600_000, allowAlways: true });
+    const permActions = (personalApproval.elements[1] as { actions: { value: { k: string }; text: { content: string } }[] }).actions;
+    expect(permActions.map((b) => b.value.k)).toEqual(["perm:ABCD2345:allow-once", "perm:ABCD2345:allow-always", "perm:ABCD2345:deny"]);
+    expect(permActions[1]!.text.content).toBe("本工作区同类始终允许");
+
+    const qCard = buildImQuestionCard({ taskId: "task_1", runId: "run_9", taskName: "重构登录", agentName: "研发助手", workspaceName: "pay-svc", question: "采用方案 A 还是 B？", options: ["方案 A", "方案 B"] });
+    expect(JSON.stringify(qCard)).toContain("q:task_1:run_9:0");
+    expect(parseImInteractiveCardAction(body({ k: "q:task_1:run_9:1" }))).toEqual({ kind: "question", taskId: "task_1", runId: "run_9", optionIndex: 1, openId: "ou_owner" });
+
+    const obsCard = buildImObserveCard({ proposalId: "prop_7", name: "巡检", agentName: "离歌", workspaceName: "daily", reason: "定时巡检" });
+    expect(JSON.stringify(obsCard)).toContain("obs:prop_7:approve");
+    expect(parseImInteractiveCardAction(body({ k: "obs:prop_7:approve" }))).toEqual({ kind: "observe", proposalId: "prop_7", action: "approve", openId: "ou_owner" });
+    expect(parseImInteractiveCardAction(body({ k: "obs:prop_7:dismiss" }))).toEqual({ kind: "observe", proposalId: "prop_7", action: "dismiss", openId: "ou_owner" });
+    expect(parseImInteractiveCardAction(body({ k: "obs:prop_7:bad" }))).toBeUndefined();
   });
 });
 

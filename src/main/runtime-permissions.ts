@@ -119,6 +119,23 @@ export interface PermissionGateDeps {
   dispatch?: () => ExecutionPrincipal["dispatch"];
   /** 桌面应用级持久化授权门依赖（未注入时回落传统工具级风险门）。 */
   computerAppAccess?: ComputerAppConsentDeps;
+  /** Personal 三键审批习得规则门依赖（仅在 Personal 后台派发会话生效，严守访问模式天花板）。 */
+  personalRules?: {
+    match: (input: {
+      workspace: string | undefined;
+      toolName: string;
+      risk: import("../shared/protocol.js").PermissionRisk;
+      args: Record<string, unknown>;
+      ceilingMode: AccessMode;
+      accessModeCap?: AccessMode;
+    }) => boolean;
+    learn: (input: {
+      workspace: string;
+      toolName: string;
+      risk: import("../shared/protocol.js").PermissionRisk;
+      args: Record<string, unknown>;
+    }) => void;
+  };
 }
 
 /** 单次请求的附加身份与上限（团队成员用）：不进 deps，因为它们按成员而异。 */
@@ -209,8 +226,21 @@ export async function requestPermission(
 
   const risk = toolRisk(deps.workspace(), toolName, args, deps.allowedWorkspaces?.());
   if (!risk) return "allow-once";
-  return deps.broker.request({
-    accessMode: deps.accessMode(),
+  const currentWorkspace = deps.workspace();
+  const currentAccessMode = deps.accessMode();
+  if (dispatch && deps.personalRules?.match({
+    workspace: currentWorkspace,
+    toolName,
+    risk,
+    args,
+    ceilingMode: currentAccessMode,
+    ...(extra?.accessModeCap ? { accessModeCap: extra.accessModeCap } : {})
+  })) {
+    extra?.onSettled?.({ id: "", decision: "allow-always", cause: "grant" });
+    return "allow-always";
+  }
+  const decision = await deps.broker.request({
+    accessMode: currentAccessMode,
     ...(extra?.accessModeCap ? { accessModeCap: extra.accessModeCap } : {}),
     toolName,
     summary: summarizeArgs(toolName, args),
@@ -221,6 +251,10 @@ export async function requestPermission(
     ...(extra?.onPending ? { onPending: extra.onPending } : {}),
     ...(extra?.onSettled ? { onSettled: extra.onSettled } : {})
   });
+  if (dispatch && decision === "allow-always" && currentWorkspace) {
+    deps.personalRules?.learn({ workspace: currentWorkspace, toolName, risk, args });
+  }
+  return decision;
 }
 
 /**

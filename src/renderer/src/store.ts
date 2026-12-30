@@ -39,6 +39,7 @@ import type {
   ModelOption,
   PermissionRequest,
   PersonalDispatchIntelWorkspace,
+  PersonalPermissionRule,
   PersonalRuntimeStatus,
   ProviderOption,
   ProviderSettings,
@@ -1044,6 +1045,7 @@ interface DesktopState {
   personalStatus: PersonalRuntimeStatus;
   /** 个人总控已学习的派单偏好（响应 personal.intel.get / reset；undefined 表示尚未拉取）。 */
   personalIntel?: PersonalDispatchIntelWorkspace[];
+  personalRules?: PersonalPermissionRule[];
   /** 电脑控制按应用持久化授权清单（响应 computer.appGrants.get / revoke / clear 与实时变更广播）。 */
   computerAppGrants?: ComputerAppGrant[];
   /** 电脑控制后台窗口实时画中画预览帧表（键为 `${sessionId}:${hwnd}`）。 */
@@ -1411,6 +1413,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   automationQueue: { active: [], queued: [] },
   personalStatus: { paused: false, failedCallbackCount: 0, observeProposals: [] },
   personalIntel: undefined,
+  personalRules: undefined,
   computerPreviews: {},
   automationTranscripts: {},
   automationTranscriptErrors: {},
@@ -2145,6 +2148,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
         break;
       case "personal.intel":
         set({ personalIntel: message.workspaces });
+        break;
+      case "personal.rules":
+        set({ personalRules: message.rules });
         break;
       case "computer.appGrants":
         set({ computerAppGrants: message.grants });

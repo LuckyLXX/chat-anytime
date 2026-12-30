@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { basename } from "node:path";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
 import {
   createImApprovalCode,
   IM_DEFAULT_APPROVAL_TIMEOUT_MS,
@@ -19,16 +20,19 @@ import type {
   ImStatus,
   PermissionDecision,
   PermissionRequest,
+  PromptAttachment,
   RuntimeCommand,
   RuntimeMessage
 } from "../shared/protocol.js";
-import { ImFeishuApi, type ImApiResult } from "./im-feishu-api.js";
+import { IM_MAX_MEDIA_BYTES, ImFeishuApi, type ImApiResult } from "./im-feishu-api.js";
 import {
   buildImAnswerCard,
   buildImApprovalCard,
+  buildImObserveCard,
+  buildImQuestionCard,
   buildImTextCard,
   normalizeFeishuEvent,
-  parseImCardAction,
+  parseImInteractiveCardAction,
   parseImCommand,
   type ImInboundMessage
 } from "./im-feishu-channel.js";
@@ -102,6 +106,11 @@ export interface ImApiLike {
   sendText(chatId: string, text: string): Promise<ImApiResult<{ messageId: string }>>;
   sendCard(chatId: string, card: unknown): Promise<ImApiResult<{ messageId: string }>>;
   patchCard(messageId: string, card: unknown, sentAt?: number): Promise<ImApiResult<{ messageId: string }>>;
+  downloadMessageResource?(messageId: string, fileKey: string, type: "image" | "file", maxBytes?: number): Promise<ImApiResult<{ buffer: Buffer; contentType?: string }>>;
+  uploadImage?(buffer: Buffer, fileName?: string): Promise<ImApiResult<{ imageKey: string }>>;
+  uploadFile?(buffer: Buffer, fileName: string, fileType?: string): Promise<ImApiResult<{ fileKey: string }>>;
+  sendImage?(chatId: string, imageKey: string): Promise<ImApiResult<{ messageId: string }>>;
+  sendFile?(chatId: string, fileKey: string): Promise<ImApiResult<{ messageId: string }>>;
 }
 
 export interface ImWsHandlers {
@@ -128,6 +137,8 @@ export interface ImWsLike {
 export interface ImGatewayDeps {
   /** userData 目录（`pidesktop-im.json` 落在这里）。 */
   userDataDir: string;
+  /** 可选飞书入站图/文件下载目录（缺省落 `<userDataDir>/im-inbox`；生产环境为 `<agentDir>/personal-home/inbox`）。 */
+  inboxDir?: string;
   getSettings: () => DesktopSettings | undefined;
   /** 取通道密钥（credentials.json 解密后的明文；缺省表示未保存）。带 kind 才能区分 `im.feishu.<id>` 与 `im.custom.<id>`。 */
   getSecret: (channel: { id: string; kind: ImChannelKind }) => string | undefined;
@@ -147,11 +158,66 @@ export interface ImGatewayDeps {
 interface ImApprovalState {
   code: string;
   requestId: string;
+  channelId: string;
+  chatId: string;
+  openId: string;
   conversationKey: string;
+  expiresAt: number;
   decisionRequested: boolean;
   timer?: number;
   messageId?: string;
   sentAt?: number;
+}
+
+interface ImPendingPrompt {
+  text: string;
+  attachments?: PromptAttachment[];
+}
+
+interface ImPendingQuestionCard {
+  taskId: string;
+  runId?: string;
+  options: string[];
+  channelId: string;
+  openId: string;
+  messageId?: string;
+  sentAt?: number;
+}
+
+interface ImPendingProposalCard {
+  proposalId: string;
+  name: string;
+  channelId: string;
+  openId: string;
+  messageId?: string;
+  sentAt?: number;
+}
+
+const OUTBOUND_IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const OUTBOUND_DOC_EXTS = new Set([".md", ".pdf", ".xlsx", ".csv", ".txt", ".docx", ".pptx", ".json"]);
+const MAX_OUTBOUND_ATTACHMENTS_PER_RUN = 3;
+const MAX_INLINE_IMAGE_PROMPT_BYTES = 5 * 1024 * 1024;
+
+/** 净化入站附件文件名（严格 basename + 去路径穿越与非法字符），防止目录逃逸。 */
+export function sanitizeImInboxFileName(rawName: string | undefined, fallbackExt: string): string {
+  const unified = (rawName ?? "").replaceAll("\\", "/").trim();
+  const base = basename(unified).replace(/[\x00-\x1f<>:"/\\|?*]+/gu, "_").replace(/^\.+/u, "").trim();
+  const safe = base && base !== "." && base !== ".." ? base.slice(0, 80) : `attachment${fallbackExt}`;
+  return extname(safe) ? safe : `${safe}${fallbackExt}`;
+}
+
+function inferImageMimeAndExt(contentType?: string): { mimeType: string; ext: string } {
+  const ct = (contentType ?? "").toLowerCase();
+  if (ct.includes("jpeg") || ct.includes("jpg")) return { mimeType: "image/jpeg", ext: ".jpg" };
+  if (ct.includes("webp")) return { mimeType: "image/webp", ext: ".webp" };
+  if (ct.includes("gif")) return { mimeType: "image/gif", ext: ".gif" };
+  return { mimeType: "image/png", ext: ".png" };
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
 interface ImStatusCard {
@@ -171,8 +237,8 @@ interface ImConversation {
   model?: string;
   busy: boolean;
   queued: number;
-  /** 等待 `im.session.ready` 期间到达的消息（按顺序补发）。 */
-  pending: string[];
+  /** 等待 `im.session.ready` 期间到达的消息（按顺序补发，支持附带图片）。 */
+  pending: ImPendingPrompt[];
   ensureRequestId?: string;
   ensureTimer?: number;
   statusCard?: ImStatusCard;
@@ -212,6 +278,8 @@ export class ImGateway {
   private readonly channels = new Map<string, ChannelRuntime>();
   private readonly conversations = new Map<string, ImConversation>();
   private readonly approvals = new Map<string, ImApprovalState>();
+  private readonly pendingQuestions = new Map<string, ImPendingQuestionCard>();
+  private readonly pendingProposals = new Map<string, ImPendingProposalCard>();
   private readonly sessionIndex = new Map<string, string>();
   private readonly unauthorizedNotices = new Map<string, number>();
   private readonly diagnostics = new Map<string, ChannelDiag>();
@@ -245,6 +313,7 @@ export class ImGateway {
     // 只回收连接与 socket：会话绑定/待发消息/待审批要跨「保存设置触发的重建」存活，
     // 否则用户在手机上正等着答案时去改一下白名单，这一轮的回复就没人送了。
     this.resetChannels();
+    this.hydratePersistedApprovals();
     const settings = this.deps.getSettings();
     const im = settings?.im;
     if (!im || !im.enabled) {
@@ -503,6 +572,12 @@ export class ImGateway {
       case "im.proactive":
         void this.handleProactive(message);
         return true;
+      case "im.question":
+        void this.handleQuestionCard(message);
+        return true;
+      case "im.proposal":
+        void this.handleProposalCard(message);
+        return true;
       case "permission":
         this.handlePermission(message.request);
         return false;
@@ -545,7 +620,7 @@ export class ImGateway {
       });
     }
     const pending = conversation.pending.splice(0, conversation.pending.length);
-    for (const text of pending) this.dispatchPrompt(conversation, text);
+    for (const entry of pending) this.dispatchPrompt(conversation, entry);
   }
 
   private async handleTurn(message: Extract<RuntimeMessage, { type: "im.turn" }>): Promise<void> {
@@ -622,34 +697,58 @@ export class ImGateway {
     if (!channel) return;
     const code = (this.deps.makeApprovalCode ?? defaultApprovalCode)();
     const timeoutMs = this.approvalTimeoutFor(channel.config);
-    const approval: ImApprovalState = { code, requestId: request.id, conversationKey: conversation.key, decisionRequested: false };
-    this.approvals.set(code, approval);
-    conversation.approvalCode = code;
-    approval.timer = this.schedule(() => {
-      const current = this.approvals.get(code);
-      if (!current || current.decisionRequested) return;
-      this.approvals.delete(code);
-      if (conversation.approvalCode === code) conversation.approvalCode = undefined;
-      // broker 自己也会超时 deny（同一时长）；这里只负责把结论告诉手机用户。
-      void this.replyText(conversation, `审批超时，已自动拒绝（${code}）。下次请及时处理，或在桌面端操作。`);
-      if (current.messageId) void this.patchApprovalCard(channel, current, "⌛ 审批超时，已自动拒绝");
-    }, timeoutMs);
+    const expiresAt = this.now() + timeoutMs;
+    const approval: ImApprovalState = {
+      code,
+      requestId: request.id,
+      channelId: conversation.channelId,
+      chatId: conversation.chatId,
+      openId: conversation.openId,
+      conversationKey: conversation.key,
+      expiresAt,
+      decisionRequested: false
+    };
+    this.registerApprovalState(approval, conversation, channel);
+    this.store.putApproval({
+      code: approval.code,
+      requestId: approval.requestId,
+      channelId: approval.channelId,
+      chatId: approval.chatId,
+      openId: approval.openId,
+      conversationKey: approval.conversationKey,
+      expiresAt: approval.expiresAt
+    });
     const summaryWithSource = dispatch
       ? `[${dispatch.agentName} @ ${basename(dispatch.workspace) || dispatch.workspace} · ${dispatch.taskName}] ${request.summary}`
       : request.summary;
+    const allowAlways = Boolean(dispatch || this.deps.getSettings()?.personal?.enabled);
     const card = buildImApprovalCard({
       code,
       toolName: request.toolName,
       summary: summaryWithSource,
       risk: request.risk,
       timeoutMs,
-      title: `${this.brandTitle()} · 需要你确认`
+      title: `${this.brandTitle()} · 需要你确认`,
+      ...(allowAlways ? { allowAlways: true } : {})
     });
     void channel.api.sendCard(conversation.chatId, card)
       .then((result) => {
         if (result.ok) {
           approval.messageId = result.data.messageId;
           approval.sentAt = this.now();
+          if (this.approvals.has(code)) {
+            this.store.putApproval({
+              code: approval.code,
+              requestId: approval.requestId,
+              channelId: approval.channelId,
+              chatId: approval.chatId,
+              openId: approval.openId,
+              conversationKey: approval.conversationKey,
+              expiresAt: approval.expiresAt,
+              messageId: approval.messageId,
+              sentAt: approval.sentAt
+            });
+          }
           return;
         }
         this.log("warn", `审批卡片发送失败（${result.message}），改发文本审批`);
@@ -658,6 +757,171 @@ export class ImGateway {
       .catch((error) => {
         this.log("warn", `审批卡片发送异常：${errorText(error)}`);
       });
+  }
+
+  /** 启动时恢复持久化表中尚未超时的审批状态（重启后仍能安全校验归属与超时收尾）。 */
+  private hydratePersistedApprovals(): void {
+    const persisted = this.store.listApprovals();
+    for (const item of persisted) {
+      if (this.approvals.has(item.code)) continue;
+      let conversation = this.conversations.get(item.conversationKey);
+      if (!conversation) {
+        const binding = this.store.binding(item.conversationKey);
+        conversation = {
+          key: item.conversationKey,
+          channelId: item.channelId,
+          openId: item.openId,
+          chatId: item.chatId,
+          ...(binding ? { sessionPath: binding.sessionPath } : {}),
+          busy: false,
+          queued: 0,
+          pending: []
+        };
+        this.conversations.set(item.conversationKey, conversation);
+      }
+      const approval: ImApprovalState = {
+        ...item,
+        decisionRequested: false
+      };
+      this.registerApprovalState(approval, conversation);
+    }
+  }
+
+  private registerApprovalState(approval: ImApprovalState, conversation: ImConversation, channel?: ChannelRuntime): void {
+    this.approvals.set(approval.code, approval);
+    conversation.approvalCode = approval.code;
+    const remainingMs = Math.max(1, approval.expiresAt - this.now());
+    approval.timer = this.schedule(() => {
+      const current = this.approvals.get(approval.code);
+      if (!current || current.decisionRequested) return;
+      this.approvals.delete(approval.code);
+      this.store.deleteApproval(approval.code);
+      if (conversation.approvalCode === approval.code) conversation.approvalCode = undefined;
+      void this.replyText(conversation, `审批超时，已自动拒绝（${approval.code}）。下次请及时处理，或在桌面端操作。`);
+      const activeChannel = channel ?? this.channels.get(approval.channelId);
+      if (activeChannel && current.messageId) void this.patchApprovalCard(activeChannel, current, "⌛ 审批超时，已自动拒绝");
+    }, remainingMs);
+  }
+
+  /** 后台 `human_question` 候选项交互拍板卡。 */
+  private async handleQuestionCard(message: Extract<RuntimeMessage, { type: "im.question" }>): Promise<void> {
+    if (this.disposed || message.options.length === 0) return;
+    const conversation = (message.sessionKey ? this.conversations.get(message.sessionKey) : undefined)
+      ?? (message.sessionId ? this.conversationBySessionId(message.sessionId) : undefined)
+      ?? this.findPersonalPrimaryConversation();
+    if (!conversation) return;
+    const channel = this.channels.get(conversation.channelId);
+    if (!channel || !channel.config.enabled) return;
+    const wsName = basename(message.workspace) || message.workspace;
+    const card = buildImQuestionCard({
+      taskId: message.taskId,
+      ...(message.runId ? { runId: message.runId } : {}),
+      taskName: message.taskName,
+      agentName: message.agentName,
+      workspaceName: wsName,
+      question: message.question,
+      options: message.options,
+      title: `${this.brandTitle()} · 请你拍板`
+    });
+    const entry: ImPendingQuestionCard = {
+      taskId: message.taskId,
+      ...(message.runId ? { runId: message.runId } : {}),
+      options: message.options.slice(0, 4),
+      channelId: conversation.channelId,
+      openId: conversation.openId
+    };
+    this.pendingQuestions.set(message.taskId, entry);
+    if (this.pendingQuestions.size > 50) {
+      const oldest = this.pendingQuestions.keys().next().value;
+      if (oldest) this.pendingQuestions.delete(oldest);
+    }
+    const result = await channel.api.sendCard(conversation.chatId, card).catch(() => ({ ok: false as const, message: "发送异常" }));
+    if (result.ok) {
+      entry.messageId = result.data.messageId;
+      entry.sentAt = this.now();
+    }
+  }
+
+  /** 观察模式 `observe` 拟派单建议交互卡。 */
+  private async handleProposalCard(message: Extract<RuntimeMessage, { type: "im.proposal" }>): Promise<void> {
+    if (this.disposed) return;
+    const conversation = this.findPersonalPrimaryConversation();
+    if (!conversation) return;
+    const channel = this.channels.get(conversation.channelId);
+    if (!channel || !channel.config.enabled) return;
+    const proposal = message.proposal;
+    const wsName = basename(proposal.workspace) || proposal.workspace;
+    const card = buildImObserveCard({
+      proposalId: proposal.id,
+      name: proposal.name,
+      agentName: proposal.agentName ?? proposal.agentId,
+      workspaceName: wsName,
+      reason: proposal.reason,
+      title: `${this.brandTitle()} · 派单建议`
+    });
+    const entry: ImPendingProposalCard = {
+      proposalId: proposal.id,
+      name: proposal.name,
+      channelId: conversation.channelId,
+      openId: conversation.openId
+    };
+    this.pendingProposals.set(proposal.id, entry);
+    if (this.pendingProposals.size > 50) {
+      const oldest = this.pendingProposals.keys().next().value;
+      if (oldest) this.pendingProposals.delete(oldest);
+    }
+    const result = await channel.api.sendCard(conversation.chatId, card).catch(() => ({ ok: false as const, message: "发送异常" }));
+    if (result.ok) {
+      entry.messageId = result.data.messageId;
+      entry.sentAt = this.now();
+    }
+  }
+
+  /** 将可读产物文件/图片直传飞书聊天窗（白名单后缀、单文件 ≤20MB、单次最多 3 个）。 */
+  private async sendProactiveAttachments(
+    channel: ChannelRuntime,
+    conversation: ImConversation,
+    attachments?: ReadonlyArray<{ path: string; name?: string }>
+  ): Promise<void> {
+    if (!attachments || attachments.length === 0) return;
+    let sentCount = 0;
+    for (const item of attachments) {
+      if (sentCount >= MAX_OUTBOUND_ATTACHMENTS_PER_RUN) break;
+      const targetPath = item.path?.trim();
+      if (!targetPath) continue;
+      let stat;
+      try {
+        stat = statSync(targetPath);
+      } catch {
+        continue;
+      }
+      if (!stat.isFile() || stat.size <= 0 || stat.size > IM_MAX_MEDIA_BYTES) continue;
+      const fileName = item.name?.trim() || basename(targetPath);
+      const ext = extname(fileName).toLowerCase();
+      if (OUTBOUND_IMAGE_EXTS.has(ext) && channel.api.uploadImage && channel.api.sendImage) {
+        try {
+          const buffer = readFileSync(targetPath);
+          const up = await channel.api.uploadImage(buffer, fileName);
+          if (up.ok) {
+            const sent = await channel.api.sendImage(conversation.chatId, up.data.imageKey);
+            if (sent.ok) sentCount += 1;
+          }
+        } catch {
+          /* 单个附件失败不中断后续附件 */
+        }
+      } else if (OUTBOUND_DOC_EXTS.has(ext) && channel.api.uploadFile && channel.api.sendFile) {
+        try {
+          const buffer = readFileSync(targetPath);
+          const up = await channel.api.uploadFile(buffer, fileName);
+          if (up.ok) {
+            const sent = await channel.api.sendFile(conversation.chatId, up.data.fileKey);
+            if (sent.ok) sentCount += 1;
+          }
+        } catch {
+          /* 单个附件失败不中断后续附件 */
+        }
+      }
+    }
   }
 
   /** Personal 后台任务结算后的主动推送（不依赖当前是否正在等待回复；带瞬时失败退避重试，防飞书限流丢通知）。 */
@@ -677,10 +941,16 @@ export class ImGateway {
     const template = message.tone === "error" ? "red" : message.tone === "neutral" ? "grey" : "green";
     const card = buildImAnswerCard(answerChunks(text)[0] ?? text, { title: message.title || `${this.brandTitle()} · 任务回报`, template });
     const sent = await this.sendCardSafe(channel, conversation, card);
-    if (sent) return;
+    if (sent) {
+      await this.sendProactiveAttachments(channel, conversation, message.attachments);
+      return;
+    }
     const fallbackText = `${message.title ? `【${message.title}】\n` : ""}${text}`;
     const textResult = await channel.api.sendText(conversation.chatId, fallbackText).catch(() => ({ ok: false as const, message: "发送异常" }));
-    if (textResult.ok) return;
+    if (textResult.ok) {
+      await this.sendProactiveAttachments(channel, conversation, message.attachments);
+      return;
+    }
     if (attempt < 3 && !this.disposed) {
       const delayMs = 5_000 * 3 ** (attempt - 1);
       this.log("warn", `Personal 主动推送失败（第 ${attempt} 次），${Math.round(delayMs / 1000)}s 后重试：${textResult.message}`);
@@ -726,6 +996,7 @@ export class ImGateway {
     for (const [code, approval] of this.approvals) {
       if (approval.requestId !== requestId) continue;
       this.approvals.delete(code);
+      this.store.deleteApproval(code);
       if (approval.timer !== undefined) this.cancel(approval.timer);
       const conversation = this.conversations.get(approval.conversationKey);
       if (conversation?.approvalCode === code) conversation.approvalCode = undefined;
@@ -738,10 +1009,18 @@ export class ImGateway {
     }
   }
 
-  private resolveApproval(code: string, decision: PermissionDecision): boolean {
+  private resolveApproval(
+    code: string,
+    decision: PermissionDecision,
+    actor?: { openId?: string; conversationKey?: string }
+  ): "ok" | "not-found" | "forbidden" {
     const approval = this.approvals.get(code);
-    if (!approval) return false;
+    if (!approval) return "not-found";
+    // 安全归属校验：仅允许发起审批的同一授权用户与同一会话批复，防跨用户/跨会话误批。
+    if (actor?.openId && actor.openId !== approval.openId) return "forbidden";
+    if (actor?.conversationKey && actor.conversationKey !== approval.conversationKey) return "forbidden";
     this.approvals.delete(code);
+    this.store.deleteApproval(code);
     approval.decisionRequested = true;
     if (approval.timer !== undefined) this.cancel(approval.timer);
     const conversation = this.conversations.get(approval.conversationKey);
@@ -752,13 +1031,13 @@ export class ImGateway {
       const label = decision === "deny" || decision === "deny-always"
         ? (decision === "deny-always" ? "🚫 已永久禁止此应用" : "❌ 已拒绝")
         : decision === "allow-always"
-          ? "✅ 已始终允许此应用"
+          ? "✅ 已在本工作区始终允许同类操作"
           : decision === "allow-session"
             ? "✅ 本会话已信任"
             : "✅ 已允许一次";
       void this.patchApprovalCard(channel, approval, label);
     }
-    return true;
+    return "ok";
   }
 
   private async patchApprovalCard(channel: ChannelRuntime, approval: ImApprovalState, text: string): Promise<void> {
@@ -799,12 +1078,32 @@ export class ImGateway {
 
     const conversation = this.conversationFor(channel.config, message);
     this.store.touch(conversation.key);
-    const command = parseImCommand(message.text);
+
+    // P1.5: 飞书私聊图片 / 文件安全下载至 <inboxDir>/<YYYY-MM-DD>/<safeName>
+    let promptText = message.text;
+    let promptAttachments: PromptAttachment[] | undefined;
+    if (message.attachment) {
+      const downloaded = await this.downloadInboundAttachment(channel, message);
+      if (!downloaded.ok) {
+        await this.replyText(conversation, `接收飞书${message.attachment.kind === "image" ? "图片" : "文件"}失败：${downloaded.message}`);
+        return;
+      }
+      promptText = downloaded.promptText;
+      promptAttachments = downloaded.attachments;
+    }
+
+    const command = message.attachment ? ({ kind: "text", text: promptText } as const) : parseImCommand(promptText);
     switch (command.kind) {
       case "allow":
       case "deny": {
         const decision: PermissionDecision = command.kind === "allow" ? "allow-once" : "deny";
-        if (!this.resolveApproval(command.code, decision)) {
+        const outcome = this.resolveApproval(command.code, decision, {
+          openId: message.openId,
+          conversationKey: conversation.key
+        });
+        if (outcome === "forbidden") {
+          await this.replyText(conversation, `无权批复审批码 ${command.code}（该审批不属于当前会话/账号）。`);
+        } else if (outcome === "not-found") {
           await this.replyText(conversation, `没有待处理的审批码 ${command.code}（可能已处理或已超时）。`);
         }
         return;
@@ -878,9 +1177,54 @@ export class ImGateway {
       );
       return;
     }
-    conversation.pending.push(command.text);
+    conversation.pending.push({ text: command.text, ...(promptAttachments?.length ? { attachments: promptAttachments } : {}) });
     if (conversation.ensureRequestId) return;
     await this.ensureSession(conversation, channel.config);
+  }
+
+  /** 安全下载飞书私聊图片或文件到 `<inboxDir>/<YYYY-MM-DD>/<ts>-<safeName>`（带 20MB 熔断与路径穿越防御）。 */
+  private async downloadInboundAttachment(
+    channel: ChannelRuntime,
+    message: ImInboundMessage
+  ): Promise<{ ok: true; promptText: string; attachments?: PromptAttachment[] } | { ok: false; message: string }> {
+    const att = message.attachment!;
+    if (!channel.api.downloadMessageResource) {
+      return { ok: false, message: "当前通道未启用资源下载接口" };
+    }
+    const res = await channel.api.downloadMessageResource(message.messageId, att.key, att.kind, IM_MAX_MEDIA_BYTES);
+    if (!res.ok) return { ok: false, message: res.message };
+    const { buffer, contentType } = res.data;
+    const imgMeta = att.kind === "image" ? inferImageMimeAndExt(contentType) : undefined;
+    const safeName = sanitizeImInboxFileName(att.fileName, imgMeta?.ext ?? ".bin");
+    const dateFolder = new Date(this.now()).toISOString().slice(0, 10);
+    const inboxRoot = resolve(this.deps.inboxDir?.trim() || join(this.deps.userDataDir, "im-inbox"));
+    const targetDir = join(inboxRoot, dateFolder);
+    const finalName = `${this.now()}-${safeName}`;
+    const savedPath = resolve(targetDir, finalName);
+    if (!savedPath.toLowerCase().startsWith(inboxRoot.toLowerCase())) {
+      return { ok: false, message: "非法附件路径已拦截" };
+    }
+    try {
+      mkdirSync(targetDir, { recursive: true });
+      writeFileSync(savedPath, buffer);
+    } catch (error) {
+      return { ok: false, message: `保存本地失败：${errorText(error)}` };
+    }
+    if (att.kind === "image") {
+      const mimeType = imgMeta?.mimeType ?? "image/png";
+      const inlineAttachments: PromptAttachment[] | undefined = buffer.byteLength <= MAX_INLINE_IMAGE_PROMPT_BYTES
+        ? [{ kind: "image", name: safeName, mimeType, size: buffer.byteLength, data: buffer.toString("base64") }]
+        : undefined;
+      return {
+        ok: true,
+        promptText: `用户通过飞书发来一张图片（${safeName}，${formatByteSize(buffer.byteLength)}，已保存至 ${savedPath}）。请结合图片内容理解并回复。`,
+        ...(inlineAttachments ? { attachments: inlineAttachments } : {})
+      };
+    }
+    return {
+      ok: true,
+      promptText: `[飞书文件附件已接收]\n文件名：${safeName}\n本地路径：${savedPath}\n大小：${formatByteSize(buffer.byteLength)}\n\n请确认已收到该文件，并根据内容摘要或等待用户指示进一步处理。`
+    };
   }
 
   /** 确保会话存在（每轮都问一次：运行时可能已经把空闲会话回收了）。 */
@@ -925,28 +1269,101 @@ export class ImGateway {
     // 真正投递在 im.session.ready 里做（确保 sessionId 新鲜）。
   }
 
-  private dispatchPrompt(conversation: ImConversation, text: string): void {
+  private dispatchPrompt(conversation: ImConversation, entry: ImPendingPrompt): void {
     if (!conversation.sessionId) return;
-    this.sendCommand({ type: "im.prompt", sessionId: conversation.sessionId, text }, conversation);
+    this.sendCommand(
+      {
+        type: "im.prompt",
+        sessionId: conversation.sessionId,
+        text: entry.text,
+        ...(entry.attachments?.length ? { attachments: entry.attachments } : {})
+      },
+      conversation
+    );
   }
 
   // —— 卡片回调 ——
 
   private async handleCardAction(channelId: string, body: unknown): Promise<ImWsCardAck | undefined> {
-    const action = parseImCardAction(body);
+    const action = parseImInteractiveCardAction(body);
     if (!action) return undefined;
     const channel = this.channels.get(channelId);
     if (action.openId && channel && decideInboundAllow(channel.config, action.openId) !== "allow") {
       return { toast: { type: "error", content: "你不在授权名单里" } };
     }
-    const approval = this.approvals.get(action.code);
-    if (!approval) {
-      return { toast: { type: "info", content: "这个审批已处理或已超时" } };
+    if (action.kind === "perm") {
+      const outcome = this.resolveApproval(action.code, action.decision, {
+        ...(action.openId ? { openId: action.openId } : {})
+      });
+      if (outcome === "forbidden") {
+        return { toast: { type: "error", content: "该审批不属于你的账号，无法操作" } };
+      }
+      if (outcome === "not-found") {
+        return { toast: { type: "info", content: "这个审批已处理或已超时" } };
+      }
+      const denied = action.decision === "deny" || action.decision === "deny-always";
+      return {
+        toast: {
+          type: denied ? "info" : "success",
+          content: denied
+            ? "已拒绝"
+            : action.decision === "allow-always"
+              ? "已放行并记住本工作区同类规则"
+              : "已放行"
+        }
+      };
     }
-    const ok = this.resolveApproval(action.code, action.decision);
-    return ok
-      ? { toast: { type: action.decision === "deny" || action.decision === "deny-always" ? "info" : "success", content: action.decision === "deny" || action.decision === "deny-always" ? "已拒绝" : "已放行" } }
-      : { toast: { type: "info", content: "这个审批已处理" } };
+    if (action.kind === "question") {
+      const pending = this.pendingQuestions.get(action.taskId);
+      if (!pending) {
+        return { toast: { type: "info", content: "该拍板项已处理或已过期" } };
+      }
+      if (action.openId && action.openId !== pending.openId) {
+        return { toast: { type: "error", content: "该拍板项不属于你的账号" } };
+      }
+      const chosen = pending.options[action.optionIndex];
+      if (!chosen) {
+        return { toast: { type: "error", content: "无效选项" } };
+      }
+      this.pendingQuestions.delete(action.taskId);
+      this.deps.sendCommand({
+        type: "personal.question.answer",
+        taskId: action.taskId,
+        ...(action.runId || pending.runId ? { runId: action.runId ?? pending.runId } : {}),
+        answer: chosen
+      });
+      if (channel && pending.messageId) {
+        void channel.api.patchCard(
+          pending.messageId,
+          buildImAnswerCard(`✅ 已拍板：**${chosen}**`, { title: `${this.brandTitle()} · 拍板结果`, template: "green" }),
+          pending.sentAt
+        ).catch(() => undefined);
+      }
+      return { toast: { type: "success", content: `已拍板：${chosen}` } };
+    }
+    // kind === "observe"
+    const pendingProposal = this.pendingProposals.get(action.proposalId);
+    if (!pendingProposal) {
+      return { toast: { type: "info", content: "该建议已处理或已过期" } };
+    }
+    if (action.openId && action.openId !== pendingProposal.openId) {
+      return { toast: { type: "error", content: "该建议不属于你的账号" } };
+    }
+    this.pendingProposals.delete(action.proposalId);
+    this.deps.sendCommand({
+      type: "personal.proposal.resolve",
+      id: action.proposalId,
+      action: action.action
+    });
+    if (channel && pendingProposal.messageId) {
+      const label = action.action === "approve" ? `✅ 已批准执行「${pendingProposal.name}」` : `已忽略「${pendingProposal.name}」`;
+      void channel.api.patchCard(
+        pendingProposal.messageId,
+        buildImAnswerCard(label, { title: `${this.brandTitle()} · 建议处理`, template: action.action === "approve" ? "green" : "grey" }),
+        pendingProposal.sentAt
+      ).catch(() => undefined);
+    }
+    return { toast: { type: action.action === "approve" ? "success" : "info", content: action.action === "approve" ? "已批准执行" : "已忽略" } };
   }
 
   // —— 出站 ——

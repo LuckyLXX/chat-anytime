@@ -13,6 +13,12 @@ import { formatImApprovalCode, formatImDenyCode } from "../shared/im.js";
  * 的前后都必须有它，漏了就只能发新消息。
  */
 
+export interface ImInboundAttachment {
+  kind: "image" | "file";
+  key: string;
+  fileName?: string;
+}
+
 export interface ImInboundMessage {
   messageId: string;
   chatId: string;
@@ -21,6 +27,8 @@ export interface ImInboundMessage {
   senderType: string;
   messageType: string;
   text: string;
+  /** P1.5: 私聊图片 / 文件附件元信息（后续由网关安全下载至 inbox）。 */
+  attachment?: ImInboundAttachment;
 }
 
 export type ImEventNormalization =
@@ -77,11 +85,62 @@ export function normalizeFeishuEvent(body: unknown): ImEventNormalization {
   }
   if (senderType === "app") return { kind: "ignore", reason: "消息来自其他机器人，避免互相回话" };
   if (chatType !== "p2p") return { kind: "ignore", reason: `本批只处理私聊（收到 chat_type=${chatType}）` };
-  if (messageType !== "text") return { kind: "ignore", reason: `本批只处理文本消息（收到 message_type=${messageType}）` };
+
+  if (messageType === "image") {
+    const parsed = parseJsonRecord(message.content);
+    const imageKey = textOf(parsed?.image_key);
+    if (!imageKey) return { kind: "ignore", reason: "图片消息缺少 image_key" };
+    return {
+      kind: "message",
+      message: {
+        messageId,
+        chatId,
+        chatType,
+        openId,
+        senderType,
+        messageType,
+        text: "",
+        attachment: { kind: "image", key: imageKey }
+      }
+    };
+  }
+
+  if (messageType === "file") {
+    const parsed = parseJsonRecord(message.content);
+    const fileKey = textOf(parsed?.file_key);
+    if (!fileKey) return { kind: "ignore", reason: "文件消息缺少 file_key" };
+    const fileName = textOf(parsed?.file_name) || undefined;
+    return {
+      kind: "message",
+      message: {
+        messageId,
+        chatId,
+        chatType,
+        openId,
+        senderType,
+        messageType,
+        text: "",
+        attachment: { kind: "file", key: fileKey, ...(fileName ? { fileName } : {}) }
+      }
+    };
+  }
+
+  if (messageType !== "text") return { kind: "ignore", reason: `暂不支持该消息类型（收到 message_type=${messageType}）` };
 
   const content = parseTextContent(message.content);
   if (!content) return { kind: "ignore", reason: "文本消息内容为空或无法解析" };
   return { kind: "message", message: { messageId, chatId, chatType, openId, senderType, messageType, text: content } };
+}
+
+function parseJsonRecord(content: unknown): Record<string, unknown> | undefined {
+  if (typeof content === "string") {
+    try {
+      return recordOf(JSON.parse(content));
+    } catch {
+      return undefined;
+    }
+  }
+  return recordOf(content);
 }
 
 /**
@@ -163,6 +222,8 @@ export function buildImApprovalCard(input: {
   timeoutMs: number;
   source?: string;
   title?: string;
+  /** Personal 三键审批：传 true 时第二按钮走 `allow-always`（「本工作区同类始终允许」），否则沿用 `allow-session`。 */
+  allowAlways?: boolean;
 }): ImCard {
   const minutes = Math.max(1, Math.round(input.timeoutMs / 60_000));
   const body = [
@@ -179,12 +240,81 @@ export function buildImApprovalCard(input: {
     ...(style === "default" ? {} : { type: style }),
     value: { k: `perm:${input.code}:${decision}` }
   });
+  const secondButton = input.allowAlways
+    ? button("本工作区同类始终允许", "allow-always", "default")
+    : button("本会话信任", "allow-session", "default");
   return card({
     title: input.title?.trim() || "CA · 需要你确认",
     template: "orange",
     elements: [
       { tag: "markdown", content: body },
-      { tag: "action", actions: [button("允许一次", "allow-once", "primary"), button("本会话信任", "allow-session", "default"), button("拒绝", "deny", "danger")] }
+      { tag: "action", actions: [button("允许一次", "allow-once", "primary"), secondButton, button("拒绝", "deny", "danger")] }
+    ]
+  });
+}
+
+/** 后台 `human_question` 候选项一键拍板卡。 */
+export function buildImQuestionCard(input: {
+  taskId: string;
+  runId?: string;
+  taskName: string;
+  agentName: string;
+  workspaceName: string;
+  question: string;
+  options: readonly string[];
+  title?: string;
+}): ImCard {
+  const runSeg = (input.runId ?? "").replace(/:/gu, "");
+  const taskSeg = input.taskId.replace(/:/gu, "");
+  const body = [
+    `**${input.taskName}**`,
+    `${input.agentName} @ \`${input.workspaceName}\``,
+    "",
+    input.question
+  ].join("\n");
+  const actions = input.options.slice(0, 4).map((label, idx) => ({
+    tag: "button",
+    text: { tag: "plain_text", content: label.slice(0, 32) },
+    ...(idx === 0 ? { type: "primary" } : {}),
+    value: { k: `q:${taskSeg}:${runSeg}:${idx}` }
+  }));
+  return card({
+    title: input.title?.trim() || "需要你拍板",
+    template: "blue",
+    elements: [
+      { tag: "markdown", content: body },
+      ...(actions.length > 0 ? [{ tag: "action", actions }] : [])
+    ]
+  });
+}
+
+/** 观察模式 `observe` 拟派单建议卡（一键批准 / 忽略）。 */
+export function buildImObserveCard(input: {
+  proposalId: string;
+  name: string;
+  agentName: string;
+  workspaceName: string;
+  reason?: string;
+  title?: string;
+}): ImCard {
+  const propSeg = input.proposalId.replace(/:/gu, "");
+  const body = [
+    `**拟派单：${input.name}**`,
+    `${input.agentName} @ \`${input.workspaceName}\``,
+    ...(input.reason?.trim() ? ["", input.reason.trim()] : [])
+  ].join("\n");
+  return card({
+    title: input.title?.trim() || "派单建议",
+    template: "turquoise",
+    elements: [
+      { tag: "markdown", content: body },
+      {
+        tag: "action",
+        actions: [
+          { tag: "button", text: { tag: "plain_text", content: "批准执行" }, type: "primary", value: { k: `obs:${propSeg}:approve` } },
+          { tag: "button", text: { tag: "plain_text", content: "忽略" }, value: { k: `obs:${propSeg}:dismiss` } }
+        ]
+      }
     ]
   });
 }
@@ -194,23 +324,67 @@ export function buildImTextCard(text: string, options: { title?: string; templat
   return buildImAnswerCard(text, options);
 }
 
-/**
- * 卡片按钮回调体 → 审批动作。
- *
- * 形状：`{event:{operator:{open_id}, action:{value:{k:"perm:<code>:<decision>"}, tag:"button", name}}}`
- * 值不是本应用写的（`k` 不匹配）时返回 undefined——别人家的卡片回调不当审批。
- */
-export function parseImCardAction(body: unknown): { code: string; decision: PermissionDecision; openId?: string } | undefined {
+/** 统一卡片按钮回调联合动作：三键权限审批 / 后台拍板候选项 / 观察建议放行。 */
+export type ImInteractiveCardAction =
+  | { kind: "perm"; code: string; decision: PermissionDecision; openId?: string }
+  | { kind: "question"; taskId: string; runId?: string; optionIndex: number; openId?: string }
+  | { kind: "observe"; proposalId: string; action: "approve" | "dismiss"; openId?: string };
+
+/** 解析任意飞书交互卡片按钮回调（支持 `perm:` / `q:` / `obs:`；未知或非法 payload 返回 undefined）。 */
+export function parseImInteractiveCardAction(body: unknown): ImInteractiveCardAction | undefined {
   const root = recordOf(body);
   const event = recordOf(root?.event);
   const action = recordOf(event?.action);
   const value = recordOf(action?.value);
   const raw = value && typeof value.k === "string" ? value.k : "";
-  const matched = /^perm:([A-Z0-9]{4,16}):(allow-once|allow-session|deny)$/u.exec(raw);
-  if (!matched) return undefined;
+  if (!raw) return undefined;
   const operator = recordOf(event?.operator);
   const openId = textOf(operator?.open_id) || undefined;
-  return { code: matched[1]!, decision: matched[2]! as PermissionDecision, ...(openId ? { openId } : {}) };
+
+  const permMatch = /^perm:([A-Z0-9]{4,16}):(allow-once|allow-session|allow-always|deny)$/u.exec(raw);
+  if (permMatch) {
+    return {
+      kind: "perm",
+      code: permMatch[1]!,
+      decision: permMatch[2]! as PermissionDecision,
+      ...(openId ? { openId } : {})
+    };
+  }
+
+  const questionMatch = /^q:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{0,64}):(\d{1,2})$/u.exec(raw);
+  if (questionMatch) {
+    const optionIndex = Number(questionMatch[3]);
+    if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex > 10) return undefined;
+    const runId = questionMatch[2] || undefined;
+    return {
+      kind: "question",
+      taskId: questionMatch[1]!,
+      ...(runId ? { runId } : {}),
+      optionIndex,
+      ...(openId ? { openId } : {})
+    };
+  }
+
+  const obsMatch = /^obs:([A-Za-z0-9_-]{1,64}):(approve|dismiss)$/u.exec(raw);
+  if (obsMatch) {
+    return {
+      kind: "observe",
+      proposalId: obsMatch[1]!,
+      action: obsMatch[2]! as "approve" | "dismiss",
+      ...(openId ? { openId } : {})
+    };
+  }
+
+  return undefined;
+}
+
+/**
+ * 卡片按钮回调体 → 审批动作（兼容既有调用点，同时支持 `allow-always`）。
+ */
+export function parseImCardAction(body: unknown): { code: string; decision: PermissionDecision; openId?: string } | undefined {
+  const parsed = parseImInteractiveCardAction(body);
+  if (!parsed || parsed.kind !== "perm") return undefined;
+  return { code: parsed.code, decision: parsed.decision, ...(parsed.openId ? { openId: parsed.openId } : {}) };
 }
 
 /** 审批是否属于本次点击的「按钮值」形状（供网关判定是否为我们的卡片）。 */

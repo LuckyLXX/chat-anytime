@@ -39,6 +39,8 @@ export const IM_SEND_MIN_INTERVAL_MS = 200;
 export const IM_CARD_UPDATE_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 /** 单次 OpenAPI 请求超时上限，避免半开连接把串行发送链永久卡死。 */
 export const IM_API_REQUEST_TIMEOUT_MS = 15_000;
+/** 飞书消息图片/文件收发硬上限（20 MB）：前置 Content-Length 校验 + 流式读取硬熔断。 */
+export const IM_MAX_MEDIA_BYTES = 20 * 1024 * 1024;
 const MAX_LAST_SENT_KEYS = 512;
 
 export interface ImFeishuApiOptions {
@@ -152,7 +154,157 @@ export class ImFeishuApi {
     return this.send(chatId, "interactive", content);
   }
 
-  private async send(chatId: string, msgType: "text" | "interactive", content: string): Promise<ImApiResult<{ messageId: string }>> {
+  async sendImage(chatId: string, imageKey: string): Promise<ImApiResult<{ messageId: string }>> {
+    return this.send(chatId, "image", JSON.stringify({ image_key: imageKey }));
+  }
+
+  async sendFile(chatId: string, fileKey: string): Promise<ImApiResult<{ messageId: string }>> {
+    return this.send(chatId, "file", JSON.stringify({ file_key: fileKey }));
+  }
+
+  /** 下载消息资源（图片/文件），带 Content-Length 预检与流式字节硬上限熔断（默认 20MB）。 */
+  async downloadMessageResource(
+    messageId: string,
+    fileKey: string,
+    type: "image" | "file",
+    maxBytes = IM_MAX_MEDIA_BYTES
+  ): Promise<ImApiResult<{ buffer: Buffer; contentType?: string }>> {
+    const token = await this.tenantToken();
+    if (!token.ok) return token;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), IM_API_REQUEST_TIMEOUT_MS);
+    timer.unref?.();
+    let response: Response;
+    try {
+      const path = `/open-apis/im/v1/messages/${encodeURIComponent(messageId)}/resources/${encodeURIComponent(fileKey)}?type=${type}`;
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token.data}` },
+        signal: controller.signal
+      });
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return { ok: false, message: `下载资源超时（${Math.round(IM_API_REQUEST_TIMEOUT_MS / 1000)} 秒未响应）` };
+      }
+      return { ok: false, message: `下载资源网络错误：${error instanceof Error ? error.message : String(error)}` };
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status >= 400) {
+      return { ok: false, message: `下载资源失败（HTTP ${response.status}）` };
+    }
+    const contentLengthHeader = response.headers?.get?.("content-length");
+    if (contentLengthHeader) {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        return { ok: false, message: `附件体积超过上限（${Math.round(maxBytes / 1024 / 1024)}MB），已拒绝下载` };
+      }
+    }
+    const contentType = response.headers?.get?.("content-type") ?? undefined;
+    try {
+      if (response.body && typeof (response.body as ReadableStream<Uint8Array>).getReader === "function") {
+        const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            try { await reader.cancel(); } catch { /* ignore */ }
+            return { ok: false, message: `附件体积超过上限（${Math.round(maxBytes / 1024 / 1024)}MB），已中止下载` };
+          }
+          chunks.push(Buffer.from(value));
+        }
+        return { ok: true, data: { buffer: Buffer.concat(chunks, total), ...(contentType ? { contentType } : {}) } };
+      }
+      const arr = await response.arrayBuffer();
+      if (arr.byteLength > maxBytes) {
+        return { ok: false, message: `附件体积超过上限（${Math.round(maxBytes / 1024 / 1024)}MB），已拒绝下载` };
+      }
+      return { ok: true, data: { buffer: Buffer.from(arr), ...(contentType ? { contentType } : {}) } };
+    } catch (error) {
+      return { ok: false, message: `读取资源流失败：${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+
+  /** 上传图片至飞书获取 `image_key`（单张 ≤20MB）。 */
+  async uploadImage(buffer: Buffer, fileName = "image.png"): Promise<ImApiResult<{ imageKey: string }>> {
+    if (buffer.byteLength > IM_MAX_MEDIA_BYTES) {
+      return { ok: false, message: `图片体积超过上限（${Math.round(IM_MAX_MEDIA_BYTES / 1024 / 1024)}MB）` };
+    }
+    const form = new FormData();
+    form.append("image_type", "message");
+    form.append("image", new Blob([new Uint8Array(buffer)]), fileName);
+    const result = await this.requestMultipart<{ image_key?: unknown }>("/open-apis/im/v1/images", form);
+    if (!result.ok) return result;
+    const imageKey = typeof result.data.image_key === "string" ? result.data.image_key : "";
+    if (!imageKey) return { ok: false, message: "飞书未返回 image_key" };
+    return { ok: true, data: { imageKey } };
+  }
+
+  /** 上传文件至飞书获取 `file_key`（单文件 ≤20MB）。 */
+  async uploadFile(buffer: Buffer, fileName: string, fileType?: string): Promise<ImApiResult<{ fileKey: string }>> {
+    if (buffer.byteLength > IM_MAX_MEDIA_BYTES) {
+      return { ok: false, message: `文件体积超过上限（${Math.round(IM_MAX_MEDIA_BYTES / 1024 / 1024)}MB）` };
+    }
+    const ext = fileName.split(".").pop()?.toLowerCase() ?? "";
+    const inferred = fileType
+      ?? (ext === "pdf" ? "pdf" : ext === "doc" || ext === "docx" ? "doc" : ext === "xls" || ext === "xlsx" ? "xls" : ext === "ppt" || ext === "pptx" ? "ppt" : "stream");
+    const form = new FormData();
+    form.append("file_type", inferred);
+    form.append("file_name", fileName);
+    form.append("file", new Blob([new Uint8Array(buffer)]), fileName);
+    const result = await this.requestMultipart<{ file_key?: unknown }>("/open-apis/im/v1/files", form);
+    if (!result.ok) return result;
+    const fileKey = typeof result.data.file_key === "string" ? result.data.file_key : "";
+    if (!fileKey) return { ok: false, message: "飞书未返回 file_key" };
+    return { ok: true, data: { fileKey } };
+  }
+
+  private async requestMultipart<T>(path: string, body: FormData): Promise<ImApiEnvelopeOk<T> | ImApiError> {
+    const token = await this.tenantToken();
+    if (!token.ok) return token;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), IM_API_REQUEST_TIMEOUT_MS);
+    timer.unref?.();
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token.data}` },
+        body,
+        signal: controller.signal
+      });
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return { ok: false, message: `上传超时（${Math.round(IM_API_REQUEST_TIMEOUT_MS / 1000)} 秒未响应）` };
+      }
+      return { ok: false, message: `上传网络错误：${error instanceof Error ? error.message : String(error)}` };
+    } finally {
+      clearTimeout(timer);
+    }
+    let payload: unknown;
+    try {
+      payload = await response.json();
+    } catch {
+      return { ok: false, message: `飞书上传返回了非 JSON 响应（HTTP ${response.status}）` };
+    }
+    if (!payload || typeof payload !== "object") {
+      return { ok: false, message: `飞书上传返回了意外响应（HTTP ${response.status}）` };
+    }
+    const record = payload as Record<string, unknown>;
+    const code = typeof record.code === "number" ? record.code : Number.NaN;
+    if (code !== 0) {
+      const msg = typeof record.msg === "string" && record.msg ? record.msg : `上传失败（HTTP ${response.status}）`;
+      return { ok: false, ...(Number.isFinite(code) ? { code } : {}), message: msg };
+    }
+    const data = (record.data && typeof record.data === "object" ? record.data : {}) as T;
+    return { ok: true, data, envelope: record };
+  }
+
+  private async send(chatId: string, msgType: "text" | "interactive" | "image" | "file", content: string): Promise<ImApiResult<{ messageId: string }>> {
     await this.throttle(`chat:${chatId}`);
     const result = await this.request<{ message_id?: unknown }>(
       "POST",

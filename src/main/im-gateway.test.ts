@@ -1,10 +1,11 @@
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { DesktopSettings, ImChannelConfig, RuntimeCommand, RuntimeMessage } from "../shared/protocol";
 import { defaultSettings } from "./settings";
-import { ImGateway, imSessionTitle, IM_SESSION_TITLE_MAX, type ImApiLike, type ImWsHandlers } from "./im-gateway";
+import { ImGateway, imSessionTitle, IM_SESSION_TITLE_MAX, sanitizeImInboxFileName, type ImApiLike, type ImWsHandlers } from "./im-gateway";
 import type { ImApiResult } from "./im-feishu-api";
 import type { ImWsCardAck } from "./im-feishu-ws";
 import { ImStore } from "./im-store";
@@ -950,5 +951,244 @@ describe("P1.1 Always-On 品牌去 CA 化与休眠自愈联动", () => {
     const thirdEnsure = harness.commands.filter((cmd) => cmd.type === "im.session.ensure")[2];
     expect(thirdEnsure?.type === "im.session.ensure" && thirdEnsure.freshMain).toBeUndefined();
     expect(thirdEnsure?.type === "im.session.ensure" && thirdEnsure.sessionPath).toBe("D:/sessions/new-main.jsonl");
+  });
+});
+
+describe("P1.5 审批持久化、归属校验、交互拍板/建议卡与图文件闭环", () => {
+  it("审批持久化跨重启恢复，且拒绝跨账号 / 跨会话 /allow 越权批复", async () => {
+    const dir = await tempDir("p15-persist");
+    const commands: RuntimeCommand[] = [];
+    const texts: string[] = [];
+    let wsHandlers: ImWsHandlers | undefined;
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      im: {
+        enabled: true,
+        channels: [{
+          id: "feishu",
+          kind: "feishu",
+          enabled: true,
+          appId: "cli_1",
+          allowFrom: ["ou_owner", "ou_other"],
+          accessMode: "workspace",
+          approvalTimeoutMs: 60_000
+        }]
+      },
+      personal: { enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace", name: "黄土豆大管家" }
+    };
+    const makeGateway = () => new ImGateway({
+      userDataDir: dir,
+      getSettings: () => settings,
+      getSecret: () => "secret",
+      sendCommand: (cmd) => commands.push(cmd),
+      push: () => undefined,
+      now: () => 2_000_000,
+      makeApprovalCode: () => "SAFE9988",
+      createApi: () => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "Bot" } }),
+        sendText: async (_c, text) => { texts.push(text); return { ok: true, data: { messageId: "m-t" } }; },
+        sendCard: async () => ({ ok: true, data: { messageId: "m-c" } }),
+        patchCard: async (id) => ({ ok: true, data: { messageId: id } })
+      }),
+      createWs: (_cfg, _secret, h) => {
+        wsHandlers = h;
+        return { start: async () => undefined, dispose: () => undefined };
+      }
+    });
+
+    // 第一实例：建立对话并发出审批卡
+    const gw1 = makeGateway();
+    gw1.start();
+    wsHandlers!.onEvent(feishuEvent({ openId: "ou_owner", messageId: "om_init", text: "跑一下构建" }));
+    await flush();
+    const ensure = commands.find((c) => c.type === "im.session.ensure") as Extract<RuntimeCommand, { type: "im.session.ensure" }>;
+    gw1.handleRuntimeMessage({ type: "im.session.ready", requestId: ensure.requestId, sessionKey: ensure.sessionKey, sessionId: "sess-p15", sessionPath: "D:/s.jsonl", created: true });
+    gw1.handleRuntimeMessage({
+      type: "permission",
+      request: {
+        id: "perm-persist-1",
+        toolName: "bash",
+        summary: "npm test",
+        args: { command: "npm test" },
+        risk: "command",
+        principal: { kind: "root-agent", sessionId: "sess-p15", agentId: "coder" }
+      }
+    });
+    await flush();
+    gw1.dispose();
+
+    // 第二实例（模拟重启）：自动恢复待审状态
+    const gw2 = makeGateway();
+    gw2.start();
+    // 另一个白名单成员尝试 /allow SAFE9988 -> 必须被归属校验拦截！
+    wsHandlers!.onEvent(feishuEvent({ openId: "ou_other", messageId: "om_hijack", text: "/allow SAFE9988" }));
+    await flush();
+    expect(commands.some((c) => c.type === "permission.resolve")).toBe(false);
+    expect(texts.at(-1)).toContain("无权批复");
+
+    // 原 Owner 通过卡片点击 allow-always -> 放行并下发 allow-always！
+    const ack = await wsHandlers!.onCardAction({
+      event: { operator: { open_id: "ou_owner" }, action: { value: { k: "perm:SAFE9988:allow-always" } } }
+    });
+    expect(ack?.toast?.content).toContain("记住");
+    expect(commands.at(-1)).toEqual({ type: "permission.resolve", id: "perm-persist-1", decision: "allow-always" });
+    gw2.dispose();
+  });
+
+  it("处理 im.question 与 im.proposal 交互卡并转发 personal.question.answer / personal.proposal.resolve", async () => {
+    const harness = await createHarness();
+    harness.settings.personal = { enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace", name: "黄土豆大管家" };
+    harness.gateway.start();
+    harness.handlers().onEvent(feishuEvent({ messageId: "om_q_init", text: "开始" }));
+    await flush();
+    ready(harness);
+    await flush();
+
+    expect(harness.gateway.handleRuntimeMessage({
+      type: "im.question",
+      sessionId: "sess-1",
+      taskId: "task_42",
+      runId: "run_42",
+      taskName: "升级路由",
+      agentName: "研发助手",
+      workspace: "D:/Projects/pay-svc",
+      question: "采用方案 A 还是 B？",
+      options: ["方案 A", "方案 B"]
+    })).toBe(true);
+    await flush();
+    expect(JSON.stringify(harness.cards.at(-1)?.card)).toContain("q:task_42:run_42:1");
+
+    const qAck = await harness.handlers().onCardAction({
+      event: { operator: { open_id: "ou_owner" }, action: { value: { k: "q:task_42:run_42:1" } } }
+    });
+    expect(qAck?.toast?.content).toContain("方案 B");
+    expect(harness.commands.at(-1)).toEqual({
+      type: "personal.question.answer",
+      taskId: "task_42",
+      runId: "run_42",
+      answer: "方案 B"
+    });
+
+    expect(harness.gateway.handleRuntimeMessage({
+      type: "im.proposal",
+      proposal: {
+        id: "prop_9",
+        name: "每日代码巡检",
+        prompt: "检查 PR",
+        workspace: "D:/Projects/pay-svc",
+        agentId: "coder",
+        agentName: "研发助手",
+        accessMode: "read-only",
+        source: "cron",
+        createdAt: 1000
+      }
+    })).toBe(true);
+    await flush();
+    expect(JSON.stringify(harness.cards.at(-1)?.card)).toContain("obs:prop_9:approve");
+
+    const obsAck = await harness.handlers().onCardAction({
+      event: { operator: { open_id: "ou_owner" }, action: { value: { k: "obs:prop_9:approve" } } }
+    });
+    expect(obsAck?.toast?.content).toContain("批准");
+    expect(harness.commands.at(-1)).toEqual({
+      type: "personal.proposal.resolve",
+      id: "prop_9",
+      action: "approve"
+    });
+  });
+
+  it("入站文件防路径穿越安全落盘 inbox，出站主动回报附带上传并回传可读交付文件/图片", async () => {
+    expect(sanitizeImInboxFileName("../../etc/passwd", ".txt")).toBe("passwd.txt");
+    expect(sanitizeImInboxFileName("C:\\evil\\..\\report.pdf", ".bin")).toBe("report.pdf");
+
+    const dir = await tempDir("p15-media");
+    const inboxDir = join(dir, "inbox");
+    const reportPath = join(dir, "daily-brief.md");
+    const chartPath = join(dir, "trend.png");
+    writeFileSync(reportPath, "# AI 每日新闻日报\n测试正文", "utf8");
+    writeFileSync(chartPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+    const uploadedFiles: string[] = [];
+    const uploadedImages: string[] = [];
+    const sentMedia: string[] = [];
+    const commands: RuntimeCommand[] = [];
+    let wsHandlers: ImWsHandlers | undefined;
+    const settings: DesktopSettings = {
+      ...defaultSettings(),
+      im: {
+        enabled: true,
+        channels: [{ id: "feishu", kind: "feishu", enabled: true, appId: "cli_1", allowFrom: ["ou_owner"], accessMode: "workspace" }]
+      },
+      personal: { enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace", name: "黄土豆大管家" }
+    };
+
+    const gateway = new ImGateway({
+      userDataDir: dir,
+      inboxDir,
+      getSettings: () => settings,
+      getSecret: () => "secret",
+      sendCommand: (cmd) => commands.push(cmd),
+      push: () => undefined,
+      now: () => Date.UTC(2026, 11, 30, 8, 0, 0),
+      createApi: () => ({
+        tenantToken: async () => ({ ok: true, data: "t" }),
+        botInfo: async () => ({ ok: true, data: { name: "Bot" } }),
+        sendText: async () => ({ ok: true, data: { messageId: "mt" } }),
+        sendCard: async () => ({ ok: true, data: { messageId: "mc" } }),
+        patchCard: async (id) => ({ ok: true, data: { messageId: id } }),
+        downloadMessageResource: async () => ({ ok: true, data: { buffer: Buffer.from("hello file"), contentType: "application/pdf" } }),
+        uploadFile: async (_buf, name) => { uploadedFiles.push(name); return { ok: true, data: { fileKey: `fk_${name}` } }; },
+        uploadImage: async (_buf, name) => { uploadedImages.push(name ?? ""); return { ok: true, data: { imageKey: `ik_${name}` } }; },
+        sendFile: async (_chat, key) => { sentMedia.push(`file:${key}`); return { ok: true, data: { messageId: "mf" } }; },
+        sendImage: async (_chat, key) => { sentMedia.push(`image:${key}`); return { ok: true, data: { messageId: "mi" } }; }
+      }),
+      createWs: (_cfg, _s, h) => {
+        wsHandlers = h;
+        return { start: async () => undefined, dispose: () => undefined };
+      }
+    });
+    gateway.start();
+
+    // 1) 入站带路径穿越文件名的飞书文件事件 -> 安全落盘在 inbox/2026-12-30/
+    wsHandlers!.onEvent({
+      schema: "2.0",
+      header: { event_id: "ev_f1", event_type: "im.message.receive_v1" },
+      event: {
+        sender: { sender_id: { open_id: "ou_owner" }, sender_type: "user" },
+        message: {
+          message_id: "om_file_1",
+          chat_id: "oc_chat",
+          chat_type: "p2p",
+          message_type: "file",
+          content: JSON.stringify({ file_key: "fk_1", file_name: "../../secret/spec.pdf" })
+        }
+      }
+    });
+    await flush();
+    const ensure = commands.find((c) => c.type === "im.session.ensure") as Extract<RuntimeCommand, { type: "im.session.ensure" }>;
+    gateway.handleRuntimeMessage({ type: "im.session.ready", requestId: ensure.requestId, sessionKey: ensure.sessionKey, sessionId: "sess-media", sessionPath: "D:/m.jsonl", created: true });
+    await flush();
+    const promptCmd = commands.find((c) => c.type === "im.prompt") as Extract<RuntimeCommand, { type: "im.prompt" }>;
+    expect(promptCmd.text).toContain("spec.pdf");
+    const expectedPath = join(inboxDir, "2026-12-30", `${Date.UTC(2026, 11, 30, 8, 0, 0)}-spec.pdf`);
+    expect(existsSync(expectedPath)).toBe(true);
+
+    // 2) 出站主动汇报附带 .md 报告与 .png 图表 -> 自动上传并直传飞书
+    gateway.handleRuntimeMessage({
+      type: "im.proactive",
+      sessionId: "sess-media",
+      title: "离歌 · AI每日新闻日报",
+      text: "今日日报已生成",
+      attachments: [
+        { path: reportPath, name: "daily-brief.md" },
+        { path: chartPath, name: "trend.png" }
+      ]
+    });
+    await flush();
+    expect(uploadedFiles).toEqual(["daily-brief.md"]);
+    expect(uploadedImages).toEqual(["trend.png"]);
+    expect(sentMedia).toEqual(["file:fk_daily-brief.md", "image:ik_trend.png"]);
+    gateway.dispose();
   });
 });
