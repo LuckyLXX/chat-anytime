@@ -900,7 +900,10 @@ function runtimeApiKeys(): Record<string, string> {
 function createImGateway(): ImGateway {
   return new ImGateway({
     userDataDir: app.getPath("userData"),
-    inboxDir: join(resolveThemeAgentDir(), PERSONAL_HOME_DIR_NAME, "inbox"),
+    inboxDir: () => {
+      const homeWs = loadSettings().personal?.homeWorkspace?.trim();
+      return homeWs ? join(homeWs, "inbox") : join(resolveThemeAgentDir(), PERSONAL_HOME_DIR_NAME, "inbox");
+    },
     collectDebounceMs: IM_DEFAULT_COLLECT_DEBOUNCE_MS,
     getSettings: () => loadSettings(),
     getSecret: (channel) => imSecret(channel.kind, channel.id),

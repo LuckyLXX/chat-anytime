@@ -294,17 +294,22 @@ function matchWorkspaceInPrompt(
   return {};
 }
 
-/**
- * 确定性解析 `@助手` 直呼的目标业务工作区（多工作区歧义时宁返回 undefined 交给管家 1 句确认，绝不盲猜乱改）：
- * 1) 消息显式携带的 `@<项目路由>`；
- * 2) 任务正文中自然语言明确提及的唯一已知工作区/路由别名（如「看看日常工作区里…」）；
- * 3) 项目路由表中绑定给该助手的**唯一**工作区；
- * 4) 该助手记录的工作区 `agentWorkspaces[agentId]`；
- * 5) 派单学习快照中该助手唯一常用或显著占优（uses ≥ 3 且 ≥ 次席 2 倍）的工作区。
- */
-export function resolveDirectMentionWorkspace(input: {
+export type DirectMentionWorkspaceSource =
+  | "explicit"
+  | "selected"
+  | "prompt"
+  | "route"
+  | "home"
+  | "agent-default"
+  | "intel";
+
+export interface ResolveDirectMentionWorkspaceInput {
   agentId: string;
   explicitRoute?: Pick<PersonalMentionRouteCandidate, "workspace">;
+  /** 用户在输入框 `@助手` 胶囊中显式切换的目标工作区。 */
+  selectedWorkspace?: string;
+  /** 个人日常主目录（Home，可选）：未指定业务项目时优先作为日常/通用兜底，高于工程页上次目录缓存。 */
+  homeWorkspace?: string;
   prompt?: string;
   knownWorkspaces?: readonly KnownWorkspaceCandidate[];
   agentWorkspaces?: Readonly<Record<string, string>>;
@@ -312,7 +317,26 @@ export function resolveDirectMentionWorkspace(input: {
   intelWorkspaces?: ReadonlyArray<{ workspace: string; topAgents?: ReadonlyArray<{ id: string; uses: number }> }>;
   personalHomeDir: string;
   isDirectory: (path: string) => boolean;
-}): string | undefined {
+}
+
+export interface ResolvedDirectMentionWorkspace {
+  workspace?: string;
+  source?: DirectMentionWorkspaceSource;
+  ambiguous?: boolean;
+}
+
+/**
+ * 确定性解析 `@助手` 直呼的目标业务工作区（并返回命中的来源，供前后端共用）：
+ * 1) 消息显式携带的 `@<项目路由>`；
+ * 2) 用户在输入框胶囊中手动选择的目标工作区；
+ * 3) 任务正文中自然语言明确提及的唯一已知工作区/路由别名（如「看看日常工作区里…」）；
+ * 4) 项目路由表中绑定给该助手的**唯一**工作区（若绑定多条业务仓则视为歧义，绝不盲猜）；
+ * 5) 个人日常主目录 `homeWorkspace`（Home + Mounts 模型：通用/日常任务默认落 Home，不钻进工程页旧仓库）；
+ * 6) 未配置 Home 时，退回 `agentWorkspaces[agentId]` → 派单学习快照。
+ */
+export function resolveDirectMentionWorkspaceWithReason(
+  input: ResolveDirectMentionWorkspaceInput
+): ResolvedDirectMentionWorkspace {
   const homeKey = normalizePersonalWorkspaceKey(input.personalHomeDir);
   const usable = (candidate: string | undefined): string | undefined => {
     const clean = candidate?.trim();
@@ -323,19 +347,30 @@ export function resolveDirectMentionWorkspace(input: {
   };
 
   if (input.explicitRoute) {
-    return usable(input.explicitRoute.workspace);
+    const ws = usable(input.explicitRoute.workspace);
+    return ws ? { workspace: ws, source: "explicit" } : {};
   }
 
-  // 2) 自然语言正文中点名了已知项目路由 / 工作区名称（优先于该助手上次打开过的工程目录！）
+  const selected = usable(input.selectedWorkspace);
+  if (selected) {
+    return { workspace: selected, source: "selected" };
+  }
+
+  // 3) 自然语言正文中点名了已知项目路由 / 工作区名称 / 个人主目录名
+  const homeCandidate = usable(input.homeWorkspace);
+  const homeBaseName = homeCandidate
+    ? homeCandidate.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1)
+    : undefined;
   const allKnown: KnownWorkspaceCandidate[] = [
     ...(input.routes ?? []).map((route) => ({ name: route.name, aliases: route.aliases, workspace: route.workspace })),
+    ...(homeCandidate && homeBaseName ? [{ name: homeBaseName, aliases: ["个人主目录", "日常主目录", "home"], workspace: homeCandidate }] : []),
     ...(input.knownWorkspaces ?? [])
   ];
   const fromPrompt = matchWorkspaceInPrompt(input.prompt, allKnown, usable);
-  if (fromPrompt.ambiguous) return undefined;
-  if (fromPrompt.workspace) return fromPrompt.workspace;
+  if (fromPrompt.ambiguous) return { ambiguous: true };
+  if (fromPrompt.workspace) return { workspace: fromPrompt.workspace, source: "prompt" };
 
-  // 3) 项目路由表中绑定给该助手的唯一工作区（Bot 模式显式配置优先于工程页最近打开缓存）
+  // 4) 项目路由表中绑定给该助手的唯一工作区（Bot 模式显式挂载优先于工程页最近打开缓存）
   const agentKey = input.agentId.trim().toLowerCase();
   const routeWorkspaces = new Map<string, string>();
   for (const route of input.routes ?? []) {
@@ -344,15 +379,20 @@ export function resolveDirectMentionWorkspace(input: {
     if (valid) routeWorkspaces.set(normalizePersonalWorkspaceKey(valid), valid);
   }
   if (routeWorkspaces.size === 1) {
-    return [...routeWorkspaces.values()][0];
+    return { workspace: [...routeWorkspaces.values()][0], source: "route" };
   }
   if (routeWorkspaces.size > 1) {
-    return undefined;
+    return { ambiguous: true };
   }
 
-  // 4) 助手记录的默认工作区（若工程页未绑定或无多路由冲突时兜底）
+  // 5) 个人日常主目录（Home）：通用/日常直呼优先落 Home，不再误入工程模式上次打开的代码仓
+  if (homeCandidate) {
+    return { workspace: homeCandidate, source: "home" };
+  }
+
+  // 6) 未配置 Home 时兼容旧逻辑：助手记录的工作区 → 派单学习快照
   const bound = usable(input.agentWorkspaces?.[input.agentId]);
-  if (bound) return bound;
+  if (bound) return { workspace: bound, source: "agent-default" };
 
   const intelHits: Array<{ workspace: string; uses: number }> = [];
   for (const entry of input.intelWorkspaces ?? []) {
@@ -364,13 +404,17 @@ export function resolveDirectMentionWorkspace(input: {
     }
   }
   intelHits.sort((left, right) => right.uses - left.uses);
-  if (intelHits.length === 1) return intelHits[0]!.workspace;
+  if (intelHits.length === 1) return { workspace: intelHits[0]!.workspace, source: "intel" };
   if (intelHits.length >= 2) {
     const first = intelHits[0]!;
     const second = intelHits[1]!;
-    if (first.uses >= 3 && first.uses >= second.uses * 2) return first.workspace;
+    if (first.uses >= 3 && first.uses >= second.uses * 2) return { workspace: first.workspace, source: "intel" };
   }
-  return undefined;
+  return {};
+}
+
+export function resolveDirectMentionWorkspace(input: ResolveDirectMentionWorkspaceInput): string | undefined {
+  return resolveDirectMentionWorkspaceWithReason(input).workspace;
 }
 
 /** 构建 Personal 模式 Composer `@` 弹层菜单分组（专职助手 / 项目路由 / 定时规则）。 */

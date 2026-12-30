@@ -311,6 +311,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
       )
     : undefined;
   const routes = normalizePersonalRoutes(raw.routes);
+  const homeWorkspace = trimmed(raw.homeWorkspace);
   const allowedAgentIds = normalizeAllowedAgentIds(raw.allowedAgentIds);
   const multiChannelEnabled = raw.multiChannelEnabled === true ? true : undefined;
   const autoStartHidden = raw.autoStartHidden === true ? true : undefined;
@@ -333,6 +334,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && !callbackPolicy
     && callbackDigestIntervalSeconds === undefined
     && !routes
+    && !homeWorkspace
     && !allowedAgentIds
     && !multiChannelEnabled
     && !autoStartHidden
@@ -358,6 +360,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(callbackPolicy ? { callbackPolicy } : {}),
     ...(callbackDigestIntervalSeconds !== undefined ? { callbackDigestIntervalSeconds } : {}),
     ...(routes ? { routes } : {}),
+    ...(homeWorkspace ? { homeWorkspace } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
     ...(multiChannelEnabled ? { multiChannelEnabled: true } : {}),
     ...(autoStartHidden ? { autoStartHidden: true } : {}),

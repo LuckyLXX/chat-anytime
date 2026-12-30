@@ -171,6 +171,9 @@ import {
 import {
   buildPersonalMentionMenuGroups,
   detectLeadingDirectMentionAgent,
+  parsePersonalDirectMention,
+  resolveDirectMentionWorkspaceWithReason,
+  type KnownWorkspaceCandidate,
   type PersonalMentionCandidates,
   type PersonalMentionMenuItem
 } from "../../shared/personal-mention";
@@ -2184,6 +2187,9 @@ export interface ConversationPaneProps {
   renderPersonalHome?(): ReactNode;
   /** Personal 主线 `@助手` / `@项目` / `@规则:` 确定性直呼候选与专属支线回调。 */
   personalMentionContext?: PersonalMentionCandidates & {
+    homeWorkspace?: string;
+    agentWorkspaces?: Readonly<Record<string, string>>;
+    knownWorkspaces?: readonly KnownWorkspaceCandidate[];
     onOpenDirectSideChat?: (agentId: string) => void;
     onOpenDirectRun?: (runId?: string, taskId?: string) => void;
   };
@@ -2652,11 +2658,60 @@ export const ConversationPane = memo(function ConversationPane({
     : Boolean(mention && data.workspace && mentionToken !== mentionDismissedToken && mentionResults.length > 0);
   const activeMentionTotal = personalMentionContext ? personalMentionFlat.length : mentionResults.length;
   const activeMentionIndex = Math.min(mentionIndex, Math.max(0, activeMentionTotal - 1));
+  const [directMentionWorkspaceOverride, setDirectMentionWorkspaceOverride] = useState<string | undefined>(undefined);
   const leadingDirectMention = useMemo(() => {
     if (!personalMentionContext) return undefined;
     const rawDraft = composerSegments.map((seg) => (seg.type === "text" ? seg.text : "")).join("");
     return detectLeadingDirectMentionAgent(rawDraft, personalMentionContext);
   }, [personalMentionContext, composerSegments]);
+
+  useEffect(() => {
+    if (!leadingDirectMention) setDirectMentionWorkspaceOverride(undefined);
+  }, [leadingDirectMention?.agent.id]);
+
+  const directMentionWorkspaceOptions = useMemo(() => {
+    if (!personalMentionContext) return [] as Array<{ workspace: string; label: string }>;
+    const list: Array<{ workspace: string; label: string }> = [];
+    const seen = new Set<string>();
+    const add = (ws: string | undefined, label: string): void => {
+      const clean = ws?.trim();
+      if (!clean) return;
+      const key = clean.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push({ workspace: clean, label });
+    };
+    const homeWs = personalMentionContext.homeWorkspace?.trim();
+    if (homeWs) {
+      const base = homeWs.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) || homeWs;
+      add(homeWs, `${base} (Home)`);
+    }
+    for (const route of personalMentionContext.routes ?? []) {
+      add(route.workspace, route.name);
+    }
+    for (const item of personalMentionContext.knownWorkspaces ?? []) {
+      add(item.workspace, item.name);
+    }
+    return list;
+  }, [personalMentionContext]);
+
+  const directMentionResolved = useMemo(() => {
+    if (!personalMentionContext || !leadingDirectMention) return undefined;
+    const rawDraft = composerSegments.map((seg) => (seg.type === "text" ? seg.text : "")).join("");
+    const fullParsed = parsePersonalDirectMention(rawDraft, personalMentionContext);
+    return resolveDirectMentionWorkspaceWithReason({
+      agentId: leadingDirectMention.agent.id,
+      explicitRoute: fullParsed?.kind === "agent" ? fullParsed.route : undefined,
+      selectedWorkspace: directMentionWorkspaceOverride,
+      homeWorkspace: personalMentionContext.homeWorkspace,
+      prompt: fullParsed?.kind === "agent" ? fullParsed.prompt : leadingDirectMention.rest,
+      knownWorkspaces: personalMentionContext.knownWorkspaces,
+      agentWorkspaces: personalMentionContext.agentWorkspaces,
+      routes: personalMentionContext.routes,
+      personalHomeDir: "__internal_personal_home__",
+      isDirectory: () => true
+    });
+  }, [personalMentionContext, leadingDirectMention, composerSegments, directMentionWorkspaceOverride]);
 
   useEffect(() => {
     if (mentionIndex > activeMentionTotal - 1) setMentionIndex(Math.max(0, activeMentionTotal - 1));
@@ -3280,7 +3335,13 @@ export const ConversationPane = memo(function ConversationPane({
       } else if (resolved.length > 0) {
         await window.piDesktop.send({ type: "session.invoke", invocations: resolved, text: sendText, attachments: orderedAttachments, sessionId: data.sessionId });
       } else {
-        await window.piDesktop.send({ type: "session.prompt", text: composedText, attachments: orderedAttachments, sessionId: data.sessionId });
+        await window.piDesktop.send({
+          type: "session.prompt",
+          text: composedText,
+          attachments: orderedAttachments,
+          sessionId: data.sessionId,
+          ...(leadingDirectMention && directMentionWorkspaceOverride ? { directWorkspace: directMentionWorkspaceOverride } : {})
+        });
       }
       editorRef.current?.setSegments([], false);
       attachmentsRef.current = [];
@@ -3288,6 +3349,7 @@ export const ConversationPane = memo(function ConversationPane({
       setGalleryContext(undefined);
       setPanelCapsules([]);
       setExpandedPanelCapsuleId(undefined);
+      setDirectMentionWorkspaceOverride(undefined);
       setActiveToken(undefined);
       setSlashDismissedToken(undefined);
       setMentionDismissedToken(undefined);
@@ -4643,6 +4705,44 @@ export const ConversationPane = memo(function ConversationPane({
                   ><X size={12} /></button>
                 </span>
               )}
+              {leadingDirectMention && directMentionWorkspaceOptions.length > 0 && (() => {
+                const currentWs = directMentionWorkspaceOverride ?? directMentionResolved?.workspace ?? "";
+                const sourceText = directMentionResolved?.source === "home"
+                  ? "个人主目录 Home"
+                  : directMentionResolved?.source === "prompt"
+                    ? "正文提及"
+                    : directMentionResolved?.source === "explicit"
+                      ? "@项目指定"
+                      : directMentionResolved?.source === "selected"
+                        ? "已手动指定"
+                        : directMentionResolved?.source === "route"
+                          ? "挂载项目"
+                          : "待确认";
+                const hasCurrentOption = !currentWs || directMentionWorkspaceOptions.some((opt) => opt.workspace === currentWs);
+                const fallbackBase = currentWs ? (currentWs.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) || currentWs) : "";
+                return (
+                  <label
+                    className="composer-skill-chip composer-direct-ws-chip"
+                    title={currentWs ? `本次直呼将前往：${currentWs}（来源：${sourceText}），点击可临时切换` : "当前未匹配到唯一工作区，可点击指定或由大管家追问确认"}
+                  >
+                    <Folder size={12} aria-hidden="true" />
+                    <select
+                      aria-label="选择本次直呼目标工作区"
+                      className="composer-direct-ws-select"
+                      value={currentWs}
+                      onChange={(event) => setDirectMentionWorkspaceOverride(event.target.value || undefined)}
+                    >
+                      <option value="">自动 / 待确认</option>
+                      {!hasCurrentOption && currentWs && (
+                        <option value={currentWs}>{fallbackBase}</option>
+                      )}
+                      {directMentionWorkspaceOptions.map((opt) => (
+                        <option key={opt.workspace} value={opt.workspace}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </label>
+                );
+              })()}
               {galleryContext && (
                 <span
                   className="composer-skill-chip is-gallery"

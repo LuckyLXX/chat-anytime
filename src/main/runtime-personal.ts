@@ -301,6 +301,8 @@ export interface PersonalRosterGroup {
 }
 
 export interface PersonalToolContext {
+  /** 个人日常主目录（Home，可选）：未指定业务项目时的日常默认落点。 */
+  homeWorkspace?: () => string | undefined;
   /** 读取已配置的工作区分组（含组内成员画像与分组记忆标题）。 */
   listGroups?: () => PersonalRosterGroup[];
   /** 读取显式项目路由表（置顶返回，最高优先级）。 */
@@ -413,6 +415,12 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         });
         const expandedWorkspaceView = Boolean(keyword) && workspaces.length > 0 && workspaces.length <= 3;
         const lines: string[] = [];
+        const homeWs = ctx.homeWorkspace?.()?.trim();
+        if (homeWs) {
+          lines.push(`个人日常主目录（Home）：${homeWs}`);
+          lines.push("（日常问答、写文档/日报、整理飞书附件或未指定业务项目时优先派往此目录；涉及特定业务仓库时按下方挂载项目派单）");
+          lines.push("");
+        }
         if (groups.length > 0) {
           lines.push(`工作区分组（同组共享分组记忆/资源与读写边界，共 ${groups.length} 组）：`);
           for (const group of groups) {

@@ -762,6 +762,8 @@ export interface PersonalModeSettings {
   callbackDigestIntervalSeconds?: number;
   /** 显式项目路由表（由 roster_list 置顶返回）。 */
   routes?: PersonalDispatchRoute[];
+  /** 个人日常主目录（Home，可选）：日常问答、文档整理与飞书收件箱的默认落点；未指定业务项目时优先使用，不依赖工程页历史目录。 */
+  homeWorkspace?: string;
   /** 可调度专业助手白名单（空/缺省 = 全部未归档专业助手）。 */
   allowedAgentIds?: string[];
   /** 是否允许 Personal 模式下同时保持多条已启用 IM 通道并行在线（默认 false，沿用单一 Bot 收敛；开启后按来源通道原路回发）。 */
@@ -4159,7 +4161,7 @@ export type RuntimeCommand =
   | { type: "session.delete"; path: string }
   /** 批量硬删（归档区清理出口）。单条删除仍走 session.delete（语义不变）。 */
   | { type: "session.deleteMany"; paths: string[] }
-  | { type: "session.prompt"; text: string; attachments?: PromptAttachment[]; sessionId?: string }
+  | { type: "session.prompt"; text: string; attachments?: PromptAttachment[]; sessionId?: string; directWorkspace?: string }
   /**
    * 斜杠调用（Skill / 自定义命令，可多个混搭）：invocations 决定要展开什么，
    * text 是同时作为每个 Skill「用户要求」与每个命令 $ARGUMENTS 的共享文本

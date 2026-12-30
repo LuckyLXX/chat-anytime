@@ -660,5 +660,9 @@ describe("shared/personal", () => {
       morningBriefingEnabled: true,
       todoReminderLeadMinutes: 120
     });
+
+    // Home 主目录字段归一化
+    expect(normalizePersonalSettings({ enabled: true, homeWorkspace: "  D:\\Work\\日常工作区  " })?.homeWorkspace).toBe("D:\\Work\\日常工作区");
+    expect(normalizePersonalSettings({ enabled: true, homeWorkspace: "   " })?.homeWorkspace).toBeUndefined();
   });
 });

@@ -378,4 +378,29 @@ describe("PersonalSettings · 对外通道关闭态", () => {
       quietHoursEnd: "08:00"
     });
   });
+
+  it("Home + Mounts: 支持将最近工作区一键设为个人主目录 Home 并随 personal.save 落盘", async () => {
+    useDesktopStore.setState({
+      snapshot: {
+        ...useDesktopStore.getState().snapshot,
+        recentWorkspaces: [{ path: "D:/Work/日常工作区", openedAt: 1 }]
+      }
+    });
+    render(makeSettings({ enabled: true, primaryChannelId: "feishu", workerAccessMode: "workspace" }));
+
+    const quickBtn = Array.from(container.querySelectorAll<HTMLButtonElement>(".personal-route-quick-chip"))
+      .find((btn) => btn.textContent?.includes("日常工作区"));
+    expect(quickBtn).toBeDefined();
+    act(() => quickBtn!.click());
+
+    const input = container.querySelector<HTMLInputElement>('input[aria-label="个人日常主目录"]');
+    expect(input?.value).toBe("D:/Work/日常工作区");
+
+    await act(async () => {
+      saveButton().click();
+    });
+    const saved = sent.at(-1) as { type: string; settings: PersonalModeSettings };
+    expect(saved.type).toBe("personal.save");
+    expect(saved.settings.homeWorkspace).toBe("D:/Work/日常工作区");
+  });
 });

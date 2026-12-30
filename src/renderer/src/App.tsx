@@ -2510,6 +2510,28 @@ export function App(): ReactNode {
   }, []);
   const personalMentionContext = useMemo(() => {
     if (!personalModeActive || !isViewingPersonalMain) return undefined;
+    const knownWorkspaces: Array<{ name: string; aliases?: readonly string[]; workspace: string }> = [];
+    const seenKnown = new Set<string>();
+    const addKnown = (ws: string | undefined, name?: string, aliases?: readonly string[]): void => {
+      const clean = ws?.trim();
+      if (!clean) return;
+      const key = clean.replaceAll("\\", "/").replace(/\/+$/u, "").toLowerCase();
+      if (seenKnown.has(key)) return;
+      seenKnown.add(key);
+      const label = name?.trim() || clean.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) || clean;
+      knownWorkspaces.push({ name: label, ...(aliases?.length ? { aliases } : {}), workspace: clean });
+    };
+    for (const group of workspaceGroups) {
+      const groupTarget = group.homeWorkspace?.trim() || (group.workspaces.length === 1 ? group.workspaces[0] : undefined);
+      if (groupTarget) addKnown(groupTarget, group.name, group.aliases);
+      for (const member of group.workspaces) addKnown(member);
+    }
+    for (const recent of recentWorkspaces) {
+      if (!recent.missing) addKnown(recent.path);
+    }
+    for (const wsPath of Object.values(settings.agentWorkspaces ?? {})) {
+      addKnown(wsPath);
+    }
     return {
       agents: settings.agents.map((agent) => ({
         id: agent.id,
@@ -2535,6 +2557,9 @@ export function App(): ReactNode {
           workspace: task.workspace,
           enabled: task.enabled
         })),
+      homeWorkspace: personalSettings?.homeWorkspace,
+      agentWorkspaces: settings.agentWorkspaces,
+      knownWorkspaces,
       allowedAgentIds: personalSettings?.allowedAgentIds,
       personalAgentId: personalSettings?.agentId || PERSONAL_BUILTIN_AGENT_ID,
       onOpenDirectSideChat: openPersonalDirectSideChat,
@@ -2545,9 +2570,12 @@ export function App(): ReactNode {
     isViewingPersonalMain,
     settings.agents,
     settings.agentWorkspaces,
+    personalSettings?.homeWorkspace,
     personalSettings?.routes,
     personalSettings?.allowedAgentIds,
     personalSettings?.agentId,
+    workspaceGroups,
+    recentWorkspaces,
     automation,
     openPersonalDirectSideChat,
     openPersonalDirectRun

@@ -143,8 +143,8 @@ export interface ImWsLike {
 export interface ImGatewayDeps {
   /** userData 目录（`pidesktop-im.json` 落在这里）。 */
   userDataDir: string;
-  /** 可选飞书入站图/文件下载目录（缺省落 `<userDataDir>/im-inbox`；生产环境为 `<agentDir>/personal-home/inbox`）。 */
-  inboxDir?: string;
+  /** 可选飞书入站图/文件下载目录（缺省落 `<userDataDir>/im-inbox`；支持动态回调以跟随个人主目录 Home）。 */
+  inboxDir?: string | (() => string);
   getSettings: () => DesktopSettings | undefined;
   /** 取通道密钥（credentials.json 解密后的明文；缺省表示未保存）。带 kind 才能区分 `im.feishu.<id>` 与 `im.custom.<id>`。 */
   getSecret: (channel: { id: string; kind: ImChannelKind }) => string | undefined;
@@ -1335,7 +1335,8 @@ export class ImGateway {
     const imgMeta = att.kind === "image" ? inferImageMimeAndExt(contentType) : undefined;
     const safeName = sanitizeImInboxFileName(att.fileName, imgMeta?.ext ?? ".bin");
     const dateFolder = new Date(this.now()).toISOString().slice(0, 10);
-    const inboxRoot = resolve(this.deps.inboxDir?.trim() || join(this.deps.userDataDir, "im-inbox"));
+    const configuredInbox = typeof this.deps.inboxDir === "function" ? this.deps.inboxDir() : this.deps.inboxDir;
+    const inboxRoot = resolve(configuredInbox?.trim() || join(this.deps.userDataDir, "im-inbox"));
     const targetDir = join(inboxRoot, dateFolder);
     const finalName = `${this.now()}-${safeName}`;
     const savedPath = resolve(targetDir, finalName);

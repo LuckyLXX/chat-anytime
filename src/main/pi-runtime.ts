@@ -4079,6 +4079,7 @@ function personalToolContextFor(
     source: "personal"
   });
   return {
+    homeWorkspace: () => settings?.personal?.homeWorkspace,
     listGroups: () => {
       const intelSnap = getPersonalDispatchIntelSnapshot();
       return workspaceGroups.map((group) => {
@@ -4850,7 +4851,8 @@ async function tryHandlePersonalDirectMention(
   record: SessionRuntimeRecord,
   rawText: string,
   source: "desktop" | "im",
-  attachments?: PromptAttachment[]
+  attachments?: PromptAttachment[],
+  selectedWorkspace?: string
 ): Promise<boolean> {
   if (!record.personalMode || !settings?.personal?.enabled) return false;
   const trimmed = rawText.trim();
@@ -4962,6 +4964,8 @@ async function tryHandlePersonalDirectMention(
     const targetWorkspace = resolveDirectMentionWorkspace({
       agentId: targetAgent.id,
       explicitRoute: parsed.route,
+      selectedWorkspace,
+      homeWorkspace: settings.personal.homeWorkspace,
       prompt: parsed.prompt,
       knownWorkspaces,
       agentWorkspaces: settings.agentWorkspaces,
@@ -11704,7 +11708,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       const record = resolveTargetRecord(command.sessionId);
       assertSessionWritable(record);
       if (record.personalMode && command.text.trimStart().startsWith("@") && !runActive(record)) {
-        const handledDirect = await tryHandlePersonalDirectMention(record, command.text, "desktop", command.attachments);
+        const handledDirect = await tryHandlePersonalDirectMention(record, command.text, "desktop", command.attachments, command.directWorkspace);
         if (handledDirect) break;
       }
       if (!record.session.model) throw new Error("请先配置并选择模型，再发送消息");

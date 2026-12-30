@@ -147,6 +147,7 @@ interface PersonalDraft {
   proactiveMode: PersonalProactiveMode;
   callbackPolicy: PersonalCallbackPolicy;
   callbackDigestIntervalSeconds: number;
+  homeWorkspace: string;
   routes: PersonalRouteDraft[];
   allowedAgentIds: string[];
 }
@@ -274,6 +275,7 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
     callbackDigestIntervalSeconds: effectivePersonalDigestIntervalSeconds(personal),
+    homeWorkspace: personal?.homeWorkspace ?? "",
     routes: routesToDraft(personal?.routes),
     allowedAgentIds: [...(personal?.allowedAgentIds ?? [])]
   };
@@ -347,6 +349,7 @@ export function PersonalSettings({
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
     callbackDigestIntervalSeconds: effectivePersonalDigestIntervalSeconds(personal),
+    homeWorkspace: personal?.homeWorkspace ?? "",
     routes: personal?.routes ?? [],
     allowedAgentIds: personal?.allowedAgentIds ?? []
   });
@@ -409,6 +412,7 @@ export function PersonalSettings({
       ...(draft.callbackPolicy === "digest" && draft.callbackDigestIntervalSeconds !== PERSONAL_DEFAULT_DIGEST_INTERVAL_SECONDS
         ? { callbackDigestIntervalSeconds: draft.callbackDigestIntervalSeconds }
         : {}),
+      ...(draft.homeWorkspace.trim() ? { homeWorkspace: draft.homeWorkspace.trim() } : {}),
       ...(normalizedRoutes.length > 0 ? { routes: normalizedRoutes } : {}),
       ...(draft.allowedAgentIds.length > 0 ? { allowedAgentIds: draft.allowedAgentIds } : {}),
       ...(personal?.mainSessionPath ? { mainSessionPath: personal.mainSessionPath } : {})
@@ -545,6 +549,12 @@ export function PersonalSettings({
       ...cur,
       routes: cur.routes.filter((route) => route.id !== routeId)
     }));
+  }
+
+  async function pickHomeWorkspace(): Promise<void> {
+    const picked = await window.piDesktop.chooseWorkspace();
+    if (!picked) return;
+    setDraft((cur) => ({ ...cur, homeWorkspace: picked }));
   }
 
   async function pickRouteWorkspace(routeId: string): Promise<void> {
@@ -769,8 +779,8 @@ export function PersonalSettings({
 
         <section className="agent-card" aria-label="记忆与个人主线">
           <div className="agent-card-head">
-            <strong>记忆与个人主线</strong>
-            <small>总控专属长期记忆与跨助手置顶偏好；桌面端与外部主 Bot 实时共享同一条主线会话</small>
+            <strong>个人主目录（Home）、记忆与主线</strong>
+            <small>1 个个人日常主目录（Home）+ 按需挂载业务项目；总控专属记忆与主线在桌面和外部主 Bot 实时共享</small>
             {onOpenMemoryCenter && (
               <span className="agent-card-actions">
                 <button type="button" className="secondary-button compact-button" onClick={onOpenMemoryCenter}>
@@ -781,6 +791,56 @@ export function PersonalSettings({
             )}
           </div>
           <div className="agent-card-body">
+            <label className="agent-field personal-route-ws-field">
+              <span>个人日常主目录（Home · 推荐设为你的日常工作区）</span>
+              <div className="personal-route-ws-input">
+                <input
+                  aria-label="个人日常主目录"
+                  value={draft.homeWorkspace}
+                  placeholder="留空则沿用内置目录；推荐选择常用日常文件夹（如 日常工作区）"
+                  onChange={(event) => setDraft((cur) => ({ ...cur, homeWorkspace: event.target.value }))}
+                />
+                <button
+                  type="button"
+                  className="secondary-button compact-button"
+                  title="浏览文件夹作为个人主目录 Home"
+                  onClick={() => void pickHomeWorkspace()}
+                >
+                  <FolderOpen size={13} />
+                  <span>选择</span>
+                </button>
+                {draft.homeWorkspace.trim() && (
+                  <button
+                    type="button"
+                    className="secondary-button compact-button"
+                    title="清空个人主目录设置"
+                    onClick={() => setDraft((cur) => ({ ...cur, homeWorkspace: "" }))}
+                  >
+                    <span>清空</span>
+                  </button>
+                )}
+              </div>
+            </label>
+            {recentWorkspaces.filter((item) => !item.missing).length > 0 && !draft.homeWorkspace.trim() && (
+              <div className="personal-route-quick">
+                <span>一键设为 Home：</span>
+                {recentWorkspaces.filter((item) => !item.missing).slice(0, 5).map((ws) => (
+                  <button
+                    key={ws.path}
+                    type="button"
+                    className="personal-route-quick-chip"
+                    title={ws.path}
+                    onClick={() => setDraft((cur) => ({ ...cur, homeWorkspace: ws.path }))}
+                  >
+                    <FolderOpen size={11} />
+                    <span>{workspaceBasename(ws.path)}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            <p className="agent-hint">
+              日常问答、文档/日报整理与飞书收到的图/文件（<code>inbox/</code>）均默认落入个人主目录 Home；<code>@助手</code> 未指定业务项目时也优先走 Home，不再误入工程页上次打开的仓库。
+            </p>
             <p className="agent-hint">
               总控记录的记忆归档于个人专属库；标记为「置顶」的个人核心偏好（最多 400 字冻结快照）会在总控派发后台任务时自动带给专职助手，不影响工程工作台原生会话的前缀缓存。
             </p>
@@ -1101,8 +1161,8 @@ export function PersonalSettings({
 
         <section className="agent-card" aria-label="专职助手花名册与项目路由">
           <div className="agent-card-head">
-            <strong>专职助手 @直呼花名册与项目路由</strong>
-            <small>管理可调度与可 @直呼的专职助手，以及项目路由别名（按需加载，不占常驻前缀缓存）</small>
+            <strong>专职助手 @直呼花名册与按需挂载项目（Mounts）</strong>
+            <small>管理可调度与可 @直呼的专职助手，以及按需挂载的业务项目路由（日常杂事走 Home，业务代码走 Mounts，按需加载不占前缀缓存）</small>
             <span className="agent-card-actions">
               <button type="button" className="secondary-button compact-button" onClick={() => addRoute()}>
                 <Plus size={12} />

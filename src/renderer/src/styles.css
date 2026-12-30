@@ -7526,6 +7526,31 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   background: var(--surface);
   color: var(--accent-text);
 }
+.composer-skill-chip.composer-direct-ws-chip {
+  max-width: min(220px, 100%);
+  gap: 5px;
+  padding: 2px 6px 2px 8px;
+  border-color: var(--border);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+.composer-skill-chip.composer-direct-ws-chip .composer-direct-ws-select {
+  max-width: 170px;
+  height: 18px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  outline: none;
+  text-overflow: ellipsis;
+}
+.composer-skill-chip.composer-direct-ws-chip .composer-direct-ws-select option {
+  background: var(--surface);
+  color: var(--text);
+}
 .personal-mode-entry,
 .personal-topbar-btn {
   display: inline-flex;

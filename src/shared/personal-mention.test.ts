@@ -5,6 +5,7 @@ import {
   filterDirectMentionAgents,
   parsePersonalDirectMention,
   resolveDirectMentionWorkspace,
+  resolveDirectMentionWorkspaceWithReason,
   type PersonalMentionCandidates
 } from "./personal-mention.js";
 import { PERSONAL_BUILTIN_AGENT_ID } from "./personal.js";
@@ -164,6 +165,26 @@ describe("personal-mention", () => {
       personalHomeDir: "D:/agent/personal-home",
       isDirectory: (p) => new Set(["D:/Work/daily", "D:/Projects/pay-svc", "D:/Projects/production-inspection-checklist"]).has(p)
     })).toBeUndefined();
+
+    // 7) Home + Mounts: configured homeWorkspace wins over stale Engineering agentWorkspaces cache
+    expect(resolveDirectMentionWorkspaceWithReason({
+      agentId: "gougou",
+      prompt: "在干嘛呢",
+      homeWorkspace: "D:/Work/日常工作区",
+      agentWorkspaces: { gougou: "D:/Projects/production-inspection-checklist" },
+      personalHomeDir: "D:/agent/personal-home",
+      isDirectory: (p) => new Set(["D:/Work/日常工作区", "D:/Projects/production-inspection-checklist"]).has(p)
+    })).toEqual({ workspace: "D:/Work/日常工作区", source: "home" });
+
+    // 8) Manual selectedWorkspace in composer pill wins over homeWorkspace & prompt fallback
+    expect(resolveDirectMentionWorkspaceWithReason({
+      agentId: "gougou",
+      prompt: "帮我看看代码",
+      selectedWorkspace: "D:/Projects/pay-svc",
+      homeWorkspace: "D:/Work/日常工作区",
+      personalHomeDir: "D:/agent/personal-home",
+      isDirectory: (p) => new Set(["D:/Work/日常工作区", "D:/Projects/pay-svc"]).has(p)
+    })).toEqual({ workspace: "D:/Projects/pay-svc", source: "selected" });
   });
 
   it("detects leading agent for composer pill and builds grouped menu items", () => {
