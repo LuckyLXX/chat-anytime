@@ -158,19 +158,21 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
     expect(img?.getAttribute("src")).toBe(customAvatar);
   });
 
-  it("P1.4: 带 directAgent 署名的回复气泡使用专职助手头像、名牌，并支持进入完整对话与拉进专属支线", () => {
+  it("P1.4: 带 directAgent 署名的回复气泡使用专职助手头像（不串用总控头像）、名牌与状态栏，并隐藏不适用的重生成/分叉钮", () => {
     const directMsg: ChatMessage = {
       id: "direct-1",
       uuid: "direct-1",
       role: "assistant",
       timestamp: 3000,
-      blocks: [{ type: "text", text: "已补充 Meta Muse 更新章节。" }],
+      blocks: [{ type: "text", text: "你好，我在呢。有啥事儿说就行。" }],
       directAgent: {
         id: "lige",
         name: "离歌",
         taskId: "task-99",
         runId: "run-99",
-        workspace: "D:/Work/daily"
+        workspace: "D:/Work/daily",
+        stage: "result",
+        statusLabel: "已完成"
       }
     };
     const onOpenDirectRun = vi.fn();
@@ -182,6 +184,7 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
           message={directMsg}
           executions={[]}
           assistantName="黄土豆大管家"
+          assistantAvatar="data:image/png;base64,iVBORw0KGgo="
           onOpenArtifact={noop}
           onOpenFile={noop}
           onOpenDiff={noop}
@@ -195,10 +198,15 @@ describe("ConversationPane 后台任务回报胶囊与角色头像", () => {
         />
       );
     });
-    expect(container.querySelector(".pi-avatar")?.textContent).toBe("离");
+    // 专职助手未配自定义图片时渲染自身首字「离」，严禁回落到总控自定义图片头像
+    const avatar = container.querySelector(".pi-avatar");
+    expect(avatar?.textContent).toBe("离");
+    expect(avatar?.querySelector("img")).toBeNull();
     expect(container.querySelector(".direct-agent-name")?.textContent).toBe("离歌");
     expect(container.querySelector(".direct-agent-badge")?.textContent).toBe("专职助手");
     expect(container.querySelector(".direct-agent-ws")?.textContent).toBe("daily");
+    expect(container.querySelector(".direct-agent-status")?.textContent).toContain("已完成");
+    expect(container.querySelector('[data-control="regenerate"]')).toBeNull();
 
     const buttons = [...container.querySelectorAll<HTMLButtonElement>(".direct-agent-action-btn")];
     expect(buttons.map((b) => b.textContent)).toEqual(["进入完整对话", "拉进专属支线"]);

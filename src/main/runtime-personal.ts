@@ -784,7 +784,10 @@ export interface PersonalTaskCallbackInput {
   durationMs: number;
   round?: number;
   changedFiles?: readonly string[];
+  /** 后台助手最后一条回复的截断预览（用于总控汇总与 IM 极简推送）。 */
   preview?: string;
+  /** 后台助手最后一条完整原始回复文本（用于 `@助手` 直呼时原样呈现专职助手答复，不丢失格式或截断）。 */
+  fullText?: string;
   error?: string;
   /** 后台助手通过 worker_report 声明的结构化结局。 */
   workerOutcome?: PersonalWorkerOutcome;

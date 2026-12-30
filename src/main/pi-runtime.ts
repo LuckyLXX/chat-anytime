@@ -3202,6 +3202,7 @@ async function runBackgroundAutomationTask(task: AutomationTask, trigger: Automa
       ...(workerReport?.handbackReason ? { handbackReason: workerReport.handbackReason } : {}),
       ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
       ...(mergedPreview ? { preview: mergedPreview } : {}),
+      ...(rawFinalText.trim() ? { fullText: rawFinalText.trim() } : {}),
       ...(finalError ? { error: finalError } : {})
     };
     const settledQuestion = workerReport?.humanQuestion?.trim();
@@ -5009,9 +5010,11 @@ async function tryHandlePersonalDirectMention(
     name: parsed.agent.name,
     ...(parsed.agent.avatar ? { avatar: parsed.agent.avatar } : {}),
     taskId: dispatched.task.id,
-    workspace: targetWorkspace
+    workspace: targetWorkspace,
+    stage: "dispatch" as const,
+    statusLabel: "处理中"
   };
-  const ackText = `已直连 **${parsed.agent.name}** 在 **${wsLabel}** 隔离执行，完成后我会直接在这里汇报结果。`;
+  const ackText = `正在 **${wsLabel}** 隔离处理中，完成后结果会直接显示在这里…`;
   await appendPersonalDirectMentionEntry(record, { kind: "direct-mention-user", text: trimmed, timestamp: baseTs });
   await appendPersonalDirectMentionEntry(
     record,
@@ -5125,23 +5128,17 @@ async function deliverPersonalTaskCallback(
       }
     } else if (payload.error) {
       bodyLines.push(`在 **${wsName}** 执行失败：${payload.error}`);
+    } else if (payload.fullText?.trim()) {
+      bodyLines.push(payload.fullText.trim());
     } else if (payload.preview?.trim()) {
       bodyLines.push(payload.preview.trim());
     } else {
       bodyLines.push(`已在 **${wsName}** ${statusText}。`);
     }
-    const metaBits: string[] = [`工作区：\`${wsName}\``];
-    if (payload.changedFiles && payload.changedFiles.length > 0) {
-      metaBits.push(`改动 ${payload.changedFiles.length} 个文件`);
-    }
-    if (payload.worktreeBranch) {
-      metaBits.push(`分支 \`${payload.worktreeBranch}\``);
-    }
-    bodyLines.push("", `> ${statusText} · ${metaBits.join(" · ")}`);
     const replyBody = bodyLines.join("\n");
     const summaryNote = [
       `[专职助手直呼回报] ${replyTo.directAgent.name} 在「${wsName}」处理「${payload.taskName}」结果：${statusText}`,
-      `摘要：${(payload.humanQuestion || payload.error || payload.preview || "无正文").replace(/\s+/gu, " ").slice(0, 220)}`
+      `摘要：${(payload.humanQuestion || payload.error || payload.preview || payload.fullText || "无正文").replace(/\s+/gu, " ").slice(0, 220)}`
     ].join("\n");
     await appendPersonalDirectMentionEntry(
       target,
@@ -5155,7 +5152,11 @@ async function deliverPersonalTaskCallback(
           ...(directProfile?.avatar ? { avatar: directProfile.avatar } : {}),
           taskId: payload.taskId,
           runId: payload.runId,
-          workspace: payload.workspace
+          workspace: payload.workspace,
+          stage: "result",
+          statusLabel: statusText,
+          ...(payload.changedFiles && payload.changedFiles.length > 0 ? { changedFileCount: payload.changedFiles.length } : {}),
+          ...(payload.worktreeBranch ? { worktreeBranch: payload.worktreeBranch } : {})
         }
       },
       summaryNote

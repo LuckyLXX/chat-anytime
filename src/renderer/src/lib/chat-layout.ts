@@ -7,14 +7,34 @@ export interface AssistantToolLayout {
 }
 
 /**
- * 把消息流切成「源分组」：连续 assistant 归为一组（最终合并成单条可视化回复），
- * 其余角色各自成组。分组的角色由首条消息决定——只有 assistant 会向后合并。
+ * 把消息流切成「源分组」：连续普通 assistant 归为一组（最终合并成单条可视化回复），
+ * 其余角色及带 `directAgent` 署名的专职 Bot 气泡 / 控制消息各自独立成组（绝不把过渡提示与最终回复粘连）。
+ * 同 `taskId` 下收到 `stage !== "dispatch"` 的最终回报时，自动隐去早先的 `stage === "dispatch"` 过渡态气泡。
  */
 function toSourceGroups(messages: ChatMessage[]): ChatMessage[][] {
+  const settledDirectTaskIds = new Set<string>();
+  for (const message of messages) {
+    const da = message.directAgent;
+    if (da?.taskId && (da.stage === "result" || Boolean(da.runId))) {
+      settledDirectTaskIds.add(da.taskId);
+    }
+  }
   const groups: ChatMessage[][] = [];
   for (const message of messages) {
+    const da = message.directAgent;
+    if (da?.taskId && settledDirectTaskIds.has(da.taskId) && (da.stage === "dispatch" || (!da.stage && !da.runId))) {
+      continue;
+    }
     const previous = groups.at(-1);
-    if (message.role === "assistant" && previous && previous[0]!.role === "assistant") previous.push(message);
+    const prevFirst = previous?.[0];
+    const canMergeAssistant =
+      message.role === "assistant"
+      && prevFirst?.role === "assistant"
+      && !message.directAgent
+      && !prevFirst.directAgent
+      && !message.control
+      && !prevFirst.control;
+    if (canMergeAssistant && previous) previous.push(message);
     else groups.push([message]);
   }
   return groups;

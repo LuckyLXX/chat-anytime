@@ -941,6 +941,12 @@ export interface ChatMessageDirectAgent {
   runId?: string;
   sessionId?: string;
   workspace?: string;
+  /** dispatch=刚直连派发中的过渡态；result=专职助手已返回最终结果（同 taskId 的 dispatch 过渡气泡会自动被替换）。 */
+  stage?: "dispatch" | "result";
+  /** 简洁状态标签（如「处理中」「已完成」「待拍板」「执行异常」），展示在头部栏而非污染回复正文。 */
+  statusLabel?: string;
+  changedFileCount?: number;
+  worktreeBranch?: string;
 }
 
 export interface ChatMessage {

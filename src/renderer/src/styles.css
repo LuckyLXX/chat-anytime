@@ -7446,6 +7446,25 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   font-size: 11px;
   color: var(--text-muted);
 }
+.direct-agent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 18px;
+}
+.direct-agent-status.is-running {
+  color: var(--accent-text);
+  background: var(--accent-soft);
+}
+.message-assistant.is-direct-dispatch .assistant-share-content {
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
 .direct-agent-actions {
   display: inline-flex;
   align-items: center;

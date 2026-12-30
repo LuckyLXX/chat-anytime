@@ -1995,13 +1995,15 @@ export const MessageView = memo(function MessageView({ message, executions, work
   }
 
   const effectiveAssistantName = message.directAgent?.name ?? assistantName;
-  const effectiveAssistantAvatar = message.directAgent?.avatar ?? assistantAvatar;
+  // 专职助手气泡严禁回落到总控主头像（没配自定义图片时应渲染专职助手首字徽标）。
+  const effectiveAssistantAvatar = message.directAgent ? message.directAgent.avatar : assistantAvatar;
   const directWorkspaceName = message.directAgent?.workspace
     ? message.directAgent.workspace.split(/[\\/]/u).filter(Boolean).at(-1) ?? message.directAgent.workspace
     : undefined;
+  const isDirectDispatching = message.directAgent?.stage === "dispatch";
 
   return (
-    <article ref={rootRef} className={`message message-assistant${message.directAgent ? " is-direct-agent" : ""}`} data-role="assistant" data-turn-key={turnKey} data-revealed={revealed || undefined}>
+    <article ref={rootRef} className={`message message-assistant${message.directAgent ? " is-direct-agent" : ""}${isDirectDispatching ? " is-direct-dispatch" : ""}`} data-role="assistant" data-turn-key={turnKey} data-revealed={revealed || undefined}>
       <AgentAvatar name={effectiveAssistantName} avatar={effectiveAssistantAvatar} className="message-avatar pi-avatar" part="avatar" />
       <div className="message-body message-bubble" data-part="bubble">
         {message.directAgent && (
@@ -2010,6 +2012,14 @@ export const MessageView = memo(function MessageView({ message, executions, work
               <strong className="direct-agent-name">{message.directAgent.name}</strong>
               <span className="direct-agent-badge">专职助手</span>
               {directWorkspaceName && <span className="direct-agent-ws" title={message.directAgent.workspace}>{directWorkspaceName}</span>}
+              {message.directAgent.statusLabel && (
+                <span className={`direct-agent-status${isDirectDispatching ? " is-running" : ""}`}>
+                  {isDirectDispatching ? <LoaderCircle size={11} className="spinning" /> : null}
+                  {message.directAgent.statusLabel}
+                  {message.directAgent.changedFileCount ? ` · 改动 ${message.directAgent.changedFileCount} 文件` : ""}
+                  {message.directAgent.worktreeBranch ? ` · ${message.directAgent.worktreeBranch}` : ""}
+                </span>
+              )}
             </span>
             <span className="direct-agent-actions">
               {(message.directAgent.runId || message.directAgent.taskId) && onOpenDirectRun && (
@@ -2047,8 +2057,10 @@ export const MessageView = memo(function MessageView({ message, executions, work
           {timeLabel && <time className="message-time" title={timeFull}>{timeLabel}</time>}
           {!isControlMessage && !message.streaming && !busy && (
             <div className="message-actions" data-part="actions">
-              <button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button>
-              {onFork && turnIndex !== undefined && (
+              {!message.directAgent && (
+                <button type="button" data-control="regenerate" title="重新生成" aria-label="重新生成回复" onClick={() => onRegenerate(message)}><RefreshCw size={13} /></button>
+              )}
+              {!message.directAgent && onFork && turnIndex !== undefined && (
                 <ForkMenuButton
                   title="从此节点分叉"
                   ariaLabel="从此回复后创建新分支"
