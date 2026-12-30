@@ -6,7 +6,7 @@ import type { CalendarTodo, DesktopSettings, PermissionRequest, RuntimeCommand, 
 import { formatDateKey, shiftDateKey } from "../../../shared/calendar-todo";
 import { useDesktopStore } from "../store";
 import { digestGreeting } from "../lib/today-digest";
-import { TodayDigestView } from "./TodayDigestView";
+import { PersonalDigestStrip, TodayDigestView } from "./TodayDigestView";
 
 const baseSettings: DesktopSettings = {
   workspace: "D:\\projects\\alpha",
@@ -233,5 +233,70 @@ describe("TodayDigestView", () => {
     expect(container.textContent).toContain("所有待拍板事项已清空");
     expect(container.textContent).toContain("未来 7 天暂无待办");
     expect(container.textContent).toContain("暂无最近活跃的工作区");
+  });
+
+  it("PersonalDigestStrip hides when clear and collapses/expands live decisions and due todos", () => {
+    const onOpenInbox = vi.fn();
+    const onOpenCalendar = vi.fn();
+    const onOpenToday = vi.fn();
+
+    act(() => {
+      root.render(
+        <PersonalDigestStrip
+          onOpenInbox={onOpenInbox}
+          onOpenCalendar={onOpenCalendar}
+          onOpenToday={onOpenToday}
+        />
+      );
+    });
+    expect(container.querySelector(".personal-digest-strip")).toBeNull();
+
+    const todayKey = formatDateKey(Date.now());
+    act(() => {
+      useDesktopStore.setState({
+        permissions: [
+          {
+            id: "perm-strip-1",
+            toolName: "bash",
+            summary: "npm run release",
+            args: { command: "npm run release" },
+            risk: "command",
+            principal: { kind: "session", sessionId: "s-alpha" }
+          } as unknown as PermissionRequest
+        ],
+        calendarTodos: [
+          { id: "td-strip-1", title: "发版前核对", dueDate: todayKey, dueTime: "15:00", priority: "high", status: "todo", source: "manual", createdAt: 1, updatedAt: 1 }
+        ]
+      });
+    });
+
+    act(() => {
+      root.render(
+        <PersonalDigestStrip
+          onOpenInbox={onOpenInbox}
+          onOpenCalendar={onOpenCalendar}
+          onOpenToday={onOpenToday}
+        />
+      );
+    });
+    expect(container.querySelector(".personal-digest-strip")).not.toBeNull();
+    expect(container.textContent).toContain("需拍板 1");
+    expect(container.textContent).toContain("今日待办 1");
+    // 默认折叠，不展示明细列表
+    expect(container.querySelector(".personal-digest-strip-body")).toBeNull();
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>(".personal-digest-strip-toggle")!.click();
+    });
+    const items = [...container.querySelectorAll<HTMLButtonElement>(".personal-digest-strip-item")];
+    expect(items).toHaveLength(2);
+    expect(items[0]?.textContent).toContain("npm run release");
+    expect(items[1]?.textContent).toContain("发版前核对");
+
+    act(() => items[0]!.click());
+    expect(onOpenInbox).toHaveBeenCalledWith({ kind: "permission", id: "perm-strip-1" });
+
+    act(() => items[1]!.click());
+    expect(onOpenCalendar).toHaveBeenCalledTimes(1);
   });
 });

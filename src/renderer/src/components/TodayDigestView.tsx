@@ -6,6 +6,8 @@ import {
   CalendarDays,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Folder,
   HelpCircle,
   Inbox,
@@ -391,6 +393,190 @@ export function TodayDigestView({
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+export interface PersonalDigestStripProps {
+  permissions?: PermissionRequest[];
+  onOpenInbox(selection?: UnifiedInboxSelection): void;
+  onOpenCalendar(): void;
+  onOpenToday(): void;
+}
+
+/**
+ * 个人主线对话顶部折叠简报条：与 `TodayDigestView` 共用同一份决策与待办数据源，
+ * 默认折叠为 32px 单行汇总条；全部清零时自动隐藏，不抢占对话区。
+ */
+export function PersonalDigestStrip({
+  permissions: permissionsProp,
+  onOpenInbox,
+  onOpenCalendar,
+  onOpenToday
+}: PersonalDigestStripProps): ReactNode {
+  const automation = useDesktopStore((state) => state.automation);
+  const runs = useDesktopStore((state) => state.automationRuns);
+  const storePermissions = useDesktopStore((state) => state.permissions);
+  const questions = useDesktopStore((state) => state.questions);
+  const calendarTodos = useDesktopStore((state) => state.calendarTodos);
+  const snapshot = useDesktopStore((state) => state.snapshot);
+  const paneStates = useDesktopStore((state) => state.paneStates);
+  const parkedPanels = useDesktopStore((state) => state.parkedPanels);
+  const dismissedInboxKeys = useDesktopStore((state) => state.dismissedInboxKeys);
+  const settings = useDesktopStore((state) => state.settings);
+
+  const [expanded, setExpanded] = useState(false);
+  const permissions = permissionsProp ?? storePermissions;
+  const todayKey = formatDateKey(Date.now());
+
+  const personalRoutes = useMemo(() => settings.personal?.routes ?? [], [settings.personal?.routes]);
+  const agentNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const agent of settings.agents) names.set(agent.id, agent.name);
+    return names;
+  }, [settings.agents]);
+  const dismissedSet = useMemo(() => new Set(dismissedInboxKeys), [dismissedInboxKeys]);
+
+  const decisionData = useMemo(
+    () => collectDigestDecisions({
+      permissions,
+      questions,
+      snapshot,
+      paneStates,
+      parkedPanels,
+      automation,
+      runs,
+      agentNames,
+      personalRoutes,
+      dismissedKeys: dismissedSet
+    }),
+    [permissions, questions, snapshot, paneStates, parkedPanels, automation, runs, agentNames, personalRoutes, dismissedSet]
+  );
+
+  const todosSummary = useMemo(
+    () => collectDigestTodos(calendarTodos, todayKey, 3),
+    [calendarTodos, todayKey]
+  );
+
+  const decisionCount = decisionData.items.length;
+  const dueTodayCount = todosSummary.dueTodayCount;
+  const briefingCount = decisionData.otherUnreadCount;
+  if (decisionCount === 0 && dueTodayCount === 0 && briefingCount === 0) {
+    return null;
+  }
+
+  const urgentTodos = todosSummary.items.filter((todo) => Boolean(todo.dueDate && todo.dueDate <= todayKey));
+  const previewDecisions = decisionData.items.slice(0, 3);
+  const previewTodos = urgentTodos.slice(0, Math.max(0, 3 - previewDecisions.length));
+
+  return (
+    <div className={`personal-digest-strip${expanded ? " is-expanded" : ""}`} role="region" aria-label="今日驾驶舱简报">
+      <div className="personal-digest-strip-bar">
+        <button
+          type="button"
+          className="personal-digest-strip-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          title={expanded ? "收起今日简报明细" : "展开今日需拍板与到期事项"}
+        >
+          <Sun size={13} aria-hidden="true" />
+          <span className="personal-digest-strip-label">今日简报</span>
+          <span className="personal-digest-strip-chips">
+            {decisionCount > 0 && (
+              <span className="personal-digest-chip is-danger">需拍板 {decisionCount}</span>
+            )}
+            {dueTodayCount > 0 && (
+              <span className="personal-digest-chip is-accent">今日待办 {dueTodayCount}</span>
+            )}
+            {briefingCount > 0 && (
+              <span className="personal-digest-chip is-muted">未读简报 {briefingCount}</span>
+            )}
+          </span>
+          {expanded ? <ChevronUp size={13} aria-hidden="true" /> : <ChevronDown size={13} aria-hidden="true" />}
+        </button>
+
+        <div className="personal-digest-strip-actions">
+          {decisionCount + briefingCount > 0 && (
+            <button
+              type="button"
+              className="personal-digest-strip-link"
+              onClick={() => onOpenInbox()}
+            >
+              <Inbox size={12} aria-hidden="true" />
+              <span>收件箱</span>
+            </button>
+          )}
+          {dueTodayCount > 0 && (
+            <button
+              type="button"
+              className="personal-digest-strip-link"
+              onClick={onOpenCalendar}
+            >
+              <CalendarDays size={12} aria-hidden="true" />
+              <span>日历</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="personal-digest-strip-link"
+            onClick={onOpenToday}
+          >
+            <span>驾驶舱</span>
+            <ArrowRight size={11} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="personal-digest-strip-body">
+          {previewDecisions.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              className="personal-digest-strip-item"
+              onClick={() => onOpenInbox(item.selection)}
+            >
+              <span className={`personal-digest-item-badge is-${item.tone}`}>
+                {decisionIcon(item.kind)}
+                <span>{item.badge}</span>
+              </span>
+              <span className="personal-digest-item-title">{item.title}</span>
+              {item.meta && <span className="personal-digest-item-meta">{item.meta}</span>}
+              <ArrowRight size={12} className="personal-digest-item-arrow" aria-hidden="true" />
+            </button>
+          ))}
+          {previewTodos.map((todo) => (
+            <button
+              key={todo.id}
+              type="button"
+              className="personal-digest-strip-item"
+              onClick={onOpenCalendar}
+            >
+              <span className="personal-digest-item-badge is-accent">
+                <CalendarDays size={11} aria-hidden="true" />
+                <span>{todo.dueDate && todo.dueDate < todayKey ? "逾期" : "今日"}</span>
+              </span>
+              <span className="personal-digest-item-title">{todo.title}</span>
+              <span className="personal-digest-item-meta">{formatTodoWhen(todo, todayKey)}</span>
+              <ArrowRight size={12} className="personal-digest-item-arrow" aria-hidden="true" />
+            </button>
+          ))}
+          {previewDecisions.length === 0 && previewTodos.length === 0 && briefingCount > 0 && (
+            <button
+              type="button"
+              className="personal-digest-strip-item"
+              onClick={() => onOpenInbox()}
+            >
+              <span className="personal-digest-item-badge is-muted">
+                <Inbox size={11} aria-hidden="true" />
+                <span>未读简报</span>
+              </span>
+              <span className="personal-digest-item-title">有 {briefingCount} 条定时简报或已完成汇报待查阅</span>
+              <ArrowRight size={12} className="personal-digest-item-arrow" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

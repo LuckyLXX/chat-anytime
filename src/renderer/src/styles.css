@@ -7715,10 +7715,179 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   min-width: 0;
   min-height: 0;
 }
-.personal-chat-stage > :not(.personal-worker-banner):not(.personal-batch-banner) {
+.personal-chat-stage > :not(.personal-worker-banner):not(.personal-batch-banner):not(.personal-digest-strip) {
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+.personal-digest-strip {
+  flex: 0 0 auto;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  font-size: 12px;
+}
+[data-theme-wallpaper="true"] .personal-digest-strip {
+  background: color-mix(in oklab, var(--surface) 88%, transparent);
+  backdrop-filter: blur(12px);
+}
+.personal-digest-strip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 4px 14px;
+}
+.personal-digest-strip-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 140ms ease;
+}
+.personal-digest-strip-toggle:hover {
+  background: var(--surface-raised);
+}
+.personal-digest-strip-label {
+  font-weight: 600;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.personal-digest-strip-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.personal-digest-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.personal-digest-chip.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+.personal-digest-chip.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.personal-digest-chip.is-muted {
+  background: var(--surface-raised);
+  color: var(--text-muted);
+}
+.personal-digest-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.personal-digest-strip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+.personal-digest-strip-link:hover {
+  background: var(--surface-raised);
+  border-color: var(--border);
+  color: var(--text);
+}
+.personal-digest-strip-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 14px 8px;
+  border-top: 1px solid var(--border);
+}
+.personal-digest-strip-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.personal-digest-strip-item:hover {
+  background: var(--surface-raised);
+  border-color: var(--border);
+}
+.personal-digest-item-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.personal-digest-item-badge.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+}
+.personal-digest-item-badge.is-warning,
+.personal-digest-item-badge.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.personal-digest-item-badge.is-muted {
+  background: var(--surface-muted);
+  color: var(--text-muted);
+}
+.personal-digest-item-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.personal-digest-item-meta {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+}
+.personal-digest-item-arrow {
+  color: var(--text-muted);
+  flex: 0 0 auto;
 }
 .personal-worker-banner,
 .personal-batch-banner {

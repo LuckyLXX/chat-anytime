@@ -612,4 +612,53 @@ describe("shared/personal", () => {
       isDirectory
     })).toBeUndefined();
   });
+
+  it("normalizes proactiveRhythm (all default OFF omitted, HH:mm validated, lead minutes clamped)", () => {
+    // 默认全关不落空壳
+    expect(normalizePersonalSettings({
+      enabled: true,
+      proactiveRhythm: {
+        morningBriefingEnabled: false,
+        todoReminderEnabled: false,
+        quietHoursEnabled: false
+      }
+    })).toEqual({ enabled: true });
+
+    const configured = normalizePersonalSettings({
+      enabled: true,
+      proactiveRhythm: {
+        morningBriefingEnabled: true,
+        morningBriefingTime: "08:45",
+        todoReminderEnabled: true,
+        todoReminderLeadMinutes: 2,
+        quietHoursEnabled: true,
+        quietHoursStart: "23:00",
+        quietHoursEnd: "07:30"
+      }
+    });
+    expect(configured?.proactiveRhythm).toEqual({
+      morningBriefingEnabled: true,
+      morningBriefingTime: "08:45",
+      todoReminderEnabled: true,
+      todoReminderLeadMinutes: 5,
+      quietHoursEnabled: true,
+      quietHoursStart: "23:00",
+      quietHoursEnd: "07:30"
+    });
+
+    // 非法时间格式会被过滤
+    const invalidTimes = normalizePersonalSettings({
+      enabled: true,
+      proactiveRhythm: {
+        morningBriefingEnabled: true,
+        morningBriefingTime: "25:99",
+        todoReminderLeadMinutes: 999,
+        quietHoursStart: "bad"
+      }
+    });
+    expect(invalidTimes?.proactiveRhythm).toEqual({
+      morningBriefingEnabled: true,
+      todoReminderLeadMinutes: 120
+    });
+  });
 });

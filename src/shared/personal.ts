@@ -16,6 +16,7 @@ import type {
   PersonalModeSettings,
   PersonalObserveProposal,
   PersonalProactiveMode,
+  PersonalProactiveRhythmSettings,
   PersonalRuntimeStatus,
   PersonalWorkerOutcome,
   ThinkingLevel
@@ -168,6 +169,47 @@ function normalizePersonalRoutes(value: unknown): PersonalDispatchRoute[] | unde
   return routes.length > 0 ? routes : undefined;
 }
 
+const HHMM_RE = /^([01]\d|2[0-3]):([0-5]\d)$/u;
+
+function normalizeHhmm(value: unknown): string | undefined {
+  const clean = trimmed(value);
+  return clean && HHMM_RE.test(clean) ? clean : undefined;
+}
+
+function normalizeProactiveRhythm(value: unknown): PersonalProactiveRhythmSettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const morningBriefingEnabled = raw.morningBriefingEnabled === true ? true : undefined;
+  const morningBriefingTime = normalizeHhmm(raw.morningBriefingTime);
+  const todoReminderEnabled = raw.todoReminderEnabled === true ? true : undefined;
+  const todoReminderLeadMinutes = typeof raw.todoReminderLeadMinutes === "number" && Number.isFinite(raw.todoReminderLeadMinutes)
+    ? Math.max(5, Math.min(120, Math.round(raw.todoReminderLeadMinutes)))
+    : undefined;
+  const quietHoursEnabled = raw.quietHoursEnabled === true ? true : undefined;
+  const quietHoursStart = normalizeHhmm(raw.quietHoursStart);
+  const quietHoursEnd = normalizeHhmm(raw.quietHoursEnd);
+  if (
+    !morningBriefingEnabled
+    && !morningBriefingTime
+    && !todoReminderEnabled
+    && todoReminderLeadMinutes === undefined
+    && !quietHoursEnabled
+    && !quietHoursStart
+    && !quietHoursEnd
+  ) {
+    return undefined;
+  }
+  return {
+    ...(morningBriefingEnabled ? { morningBriefingEnabled: true } : {}),
+    ...(morningBriefingTime ? { morningBriefingTime } : {}),
+    ...(todoReminderEnabled ? { todoReminderEnabled: true } : {}),
+    ...(todoReminderLeadMinutes !== undefined ? { todoReminderLeadMinutes } : {}),
+    ...(quietHoursEnabled ? { quietHoursEnabled: true } : {}),
+    ...(quietHoursStart ? { quietHoursStart } : {}),
+    ...(quietHoursEnd ? { quietHoursEnd } : {})
+  };
+}
+
 function normalizeAllowedAgentIds(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const seen = new Set<string>();
@@ -271,6 +313,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   const routes = normalizePersonalRoutes(raw.routes);
   const allowedAgentIds = normalizeAllowedAgentIds(raw.allowedAgentIds);
   const autoStartHidden = raw.autoStartHidden === true ? true : undefined;
+  const proactiveRhythm = normalizeProactiveRhythm(raw.proactiveRhythm);
   const mainSessionPath = trimmed(raw.mainSessionPath);
   if (
     !enabled
@@ -291,6 +334,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && !routes
     && !allowedAgentIds
     && !autoStartHidden
+    && !proactiveRhythm
     && !mainSessionPath
   ) {
     return undefined;
@@ -314,6 +358,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(routes ? { routes } : {}),
     ...(allowedAgentIds ? { allowedAgentIds } : {}),
     ...(autoStartHidden ? { autoStartHidden: true } : {}),
+    ...(proactiveRhythm ? { proactiveRhythm } : {}),
     ...(mainSessionPath ? { mainSessionPath } : {})
   };
 }

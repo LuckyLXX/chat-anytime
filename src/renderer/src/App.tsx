@@ -138,7 +138,7 @@ import {
   sessionNoticeKey,
   type UnifiedInboxSelection
 } from "./lib/workbench-inbox";
-import { TodayDigestView } from "./components/TodayDigestView";
+import { PersonalDigestStrip, TodayDigestView } from "./components/TodayDigestView";
 import { countDueTodayCalendarTodos, formatDateKey } from "../../shared/calendar-todo";
 import { buildGalleryDevContext, GALLERY_KIND_LABELS, galleryAbsolutePath, galleryRunMode, galleryRunPlan, galleryServiceLive, isManagedGalleryApp, panelMode, workspaceLabel, GALLERY_SERVICE_WAIT_MS, type GalleryApp, type GalleryDraft, type GalleryKind, type GalleryPanelOptions, type GalleryServiceRecord } from "../../shared/gallery";
 import { composePanelContextSubmission } from "../../shared/panel";
@@ -5655,6 +5655,14 @@ export function App(): ReactNode {
           {personalModeActive ? (
             <div className={`personal-mode-layout${previewVisible ? " preview-open" : personalDrawerOpen ? " drawer-open" : ""}`}>
               <div className="personal-chat-stage">
+                {isViewingPersonalMain && activePersonalSessionRole === "main" && !isChatEmpty && (
+                  <PersonalDigestStrip
+                    permissions={permissions}
+                    onOpenInbox={(selection) => openAutomationCenter({ tab: "overview", ...(selection ? { selection } : {}) })}
+                    onOpenCalendar={() => openAutomationCenter({ tab: "calendar" })}
+                    onOpenToday={() => openAutomationCenter({ tab: "today" })}
+                  />
+                )}
                 {isViewingPersonalMain && (personalStatus?.activeBatches?.length ?? 0) > 0 && (() => {
                   const batches = personalStatus!.activeBatches!;
                   const total = batches.reduce((acc, b) => acc + b.total, 0);

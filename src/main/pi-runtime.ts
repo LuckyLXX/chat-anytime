@@ -363,6 +363,14 @@ import { readComputerMode, writeComputerMode } from "./computer-mode-store.js";
 import { ComputerAppGrantStore } from "./computer-app-grants.js";
 import { computerAppPermissionScope, isPermissionDenied, permissionScope } from "./permissions.js";
 import { personalPermissionRulesPath, PersonalPermissionRulesStore } from "./personal-permission-rules.js";
+import {
+  buildMorningBriefingDigest,
+  DEFAULT_TODO_REMINDER_LEAD_MINUTES,
+  findDueSoonCalendarTodos,
+  isMorningBriefingWindowOpen,
+  PersonalProactiveGate,
+  personalProactiveStatePath
+} from "./personal-proactive.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
 import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabled, upsertHookConfig, validateHookRule, type ConfiguredHook } from "./hooks-config.js";
@@ -6491,6 +6499,93 @@ function emitPersonalPermissionRules(): void {
   post({ type: "personal.rules", rules: ensurePersonalPermissionRulesStore().list() });
 }
 
+let personalProactiveGate: PersonalProactiveGate | undefined;
+let personalProactiveTimer: ReturnType<typeof setInterval> | undefined;
+const PERSONAL_PROACTIVE_TICK_MS = 60_000;
+const PERSONAL_PROACTIVE_DAY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function ensurePersonalProactiveGate(): PersonalProactiveGate {
+  if (!personalProactiveGate) {
+    personalProactiveGate = new PersonalProactiveGate(personalProactiveStatePath(getAgentDir()));
+  }
+  return personalProactiveGate;
+}
+
+function stopPersonalProactiveTicker(): void {
+  if (personalProactiveTimer) {
+    clearInterval(personalProactiveTimer);
+    personalProactiveTimer = undefined;
+  }
+}
+
+/** 纯代码低打扰主动节律扫描（默认全 OFF；零 LLM Token；受 Quiet Hours 与持久化指纹去重门控）。 */
+function runPersonalProactiveTick(nowMs = Date.now()): void {
+  const personal = settings?.personal;
+  if (!personal?.enabled) return;
+  const rhythm = personal.proactiveRhythm;
+  if (!rhythm?.morningBriefingEnabled && !rhythm?.todoReminderEnabled) return;
+  const gate = ensurePersonalProactiveGate();
+  const todos = getCalendarTodoStore().list();
+
+  // 1) 个人日历待办到期提前提醒
+  if (rhythm.todoReminderEnabled) {
+    const dueSoon = findDueSoonCalendarTodos(todos, nowMs, rhythm.todoReminderLeadMinutes ?? DEFAULT_TODO_REMINDER_LEAD_MINUTES);
+    for (const hit of dueSoon) {
+      if (!gate.shouldEmit({ fingerprint: hit.fingerprint, cooldownMs: PERSONAL_PROACTIVE_DAY_COOLDOWN_MS, rhythm, nowMs })) {
+        continue;
+      }
+      gate.markEmitted(hit.fingerprint, nowMs);
+      const when = hit.minutesLeft <= 1 ? "即将到期" : `还有约 ${hit.minutesLeft} 分钟到期`;
+      const body = [
+        `⏰ **${hit.todo.title}**（${hit.todo.dueDate} ${hit.todo.dueTime} · ${when}）`,
+        ...(hit.todo.note?.trim() ? [hit.todo.note.trim().slice(0, 140)] : [])
+      ].join("\n");
+      post({ type: "log", level: "info", message: `待办提醒：${hit.todo.title}（${when}）` });
+      post({
+        type: "im.proactive",
+        title: `待办提醒 · ${hit.todo.title}`,
+        text: body,
+        tone: "neutral"
+      });
+    }
+  }
+
+  // 2) 每日早间 1 条纯代码简报（无变化彻底静默）
+  if (rhythm.morningBriefingEnabled && isMorningBriefingWindowOpen(nowMs, rhythm)) {
+    const digest = buildMorningBriefingDigest({
+      nowMs,
+      todos,
+      runs: automationRuns,
+      pendingProposalCount: personalReliability?.getState().observeProposals.length ?? 0
+    });
+    if (digest && gate.shouldEmit({ fingerprint: digest.fingerprint, cooldownMs: PERSONAL_PROACTIVE_DAY_COOLDOWN_MS, rhythm, nowMs })) {
+      gate.markEmitted(digest.fingerprint, nowMs);
+      post({
+        type: "im.proactive",
+        title: digest.title,
+        text: digest.text,
+        tone: "answer"
+      });
+    }
+  }
+}
+
+/** 仅当 Personal 已开启且至少启用一项主动节律时启动 60s 轻量轮询（默认 OFF = 零定时器）。 */
+function reconcilePersonalProactiveTicker(): void {
+  const personal = settings?.personal;
+  const rhythm = personal?.proactiveRhythm;
+  const active = Boolean(personal?.enabled && (rhythm?.morningBriefingEnabled || rhythm?.todoReminderEnabled));
+  if (!active) {
+    stopPersonalProactiveTicker();
+    return;
+  }
+  if (!personalProactiveTimer) {
+    personalProactiveTimer = setInterval(() => runPersonalProactiveTick(), PERSONAL_PROACTIVE_TICK_MS);
+    (personalProactiveTimer as unknown as { unref?: () => void }).unref?.();
+    runPersonalProactiveTick();
+  }
+}
+
 function emitComputerAppGrants(): void {
   post({ type: "computer.appGrants", grants: ensureComputerAppGrantStore().list() });
 }
@@ -10083,6 +10178,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   // 把总控主线按冷路径重复拉起。
   automationScheduler.start();
   automationScheduler.reportMissed();
+  reconcilePersonalProactiveTicker();
 }
 
 async function runResourceOperation(label: string, operation: () => Promise<void>): Promise<void> {
@@ -13440,6 +13536,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         || (prev?.defaultThinkingLevel ?? "") !== (next?.defaultThinkingLevel ?? "")
         || (prev?.divMode ?? "") !== (next?.divMode ?? "");
       if (settings) settings.personal = next;
+      reconcilePersonalProactiveTicker();
       // 若用户将回报聚合策略切为「逐条即时汇报」，立刻排空此前积压的批次待汇报项。
       if (effectivePersonalCallbackPolicy(next) === "immediate") {
         checkPersonalBatchDigests();
@@ -14521,6 +14618,7 @@ function shutdownRuntime(): void {
   } catch {
     // best-effort
   }
+  stopPersonalProactiveTicker();
   for (const record of [...liveSessions.values()]) {
     try {
       disposeRecord(record, { cacheForReopen: false, keepBrowserTab: true, shuttingDown: true });

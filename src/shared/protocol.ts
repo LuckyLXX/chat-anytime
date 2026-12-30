@@ -703,6 +703,24 @@ export interface PersonalDispatchIntelWorkspace {
   activity: number;
 }
 
+/** Personal 主动节律配置（全项默认 OFF：未显式开启时零定时器、零 Token 消耗）。 */
+export interface PersonalProactiveRhythmSettings {
+  /** 是否启用每日早间 1 条 IM 简报推送（默认 false，纯代码探针无变化静默）。 */
+  morningBriefingEnabled?: boolean;
+  /** 早间简报推送时刻 `HH:mm`（默认 `"08:30"`）。 */
+  morningBriefingTime?: string;
+  /** 是否启用个人日历待办（calendar_todo）到期前提醒（默认 false）。 */
+  todoReminderEnabled?: boolean;
+  /** 个人待办提前多少分钟提醒（默认 15，范围 5–120）。 */
+  todoReminderLeadMinutes?: number;
+  /** 是否启用免打扰时段 Quiet Hours（默认 false，时段内静默拦截非紧急主动推送）。 */
+  quietHoursEnabled?: boolean;
+  /** 免打扰开始时刻 `HH:mm`（默认 `"22:30"`，支持跨午夜）。 */
+  quietHoursStart?: string;
+  /** 免打扰结束时刻 `HH:mm`（默认 `"08:00"`）。 */
+  quietHoursEnd?: string;
+}
+
 export interface PersonalModeSettings {
   /** 是否开启 Personal Agent 模式。 */
   enabled: boolean;
@@ -744,6 +762,8 @@ export interface PersonalModeSettings {
   allowedAgentIds?: string[];
   /** 是否开机静默启动到托盘（默认 false；开启后登录系统时仅托盘常驻，不弹主窗口）。 */
   autoStartHidden?: boolean;
+  /** 低打扰主动节律配置（早间简报 / 待办到期提醒 / 免打扰时段，默认全 OFF）。 */
+  proactiveRhythm?: PersonalProactiveRhythmSettings;
   /** 个人总控主线会话文件路径（桌面 Personal 模式与外部单一 Bot 共用同一条主线）。 */
   mainSessionPath?: string;
 }
