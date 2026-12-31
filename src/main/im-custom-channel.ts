@@ -5,6 +5,12 @@ import type { ImChannelConfig, ImCustomHost } from "../shared/protocol.js";
 import { IM_CUSTOM_DEFAULT_HOST } from "../shared/im.js";
 import type { ImApiResult } from "./im-feishu-api.js";
 import type { ImEventNormalization, ImInboundMessage } from "./im-feishu-channel.js";
+import {
+  formatDingTalkOutbound,
+  formatWeComOutbound,
+  normalizeEnterpriseInbound,
+  type EnterpriseImProvider
+} from "./im-enterprise-adapters.js";
 
 /**
  * 自定义通道（2026-11-12，IM 通道 P2）：给内网工作软件用的通用接入点。
@@ -37,12 +43,63 @@ export const IM_CUSTOM_REPLY_LIMIT = 200;
 export const IM_CUSTOM_REPLY_PAGE = 50;
 /** 回调超时：对方服务器慢不该把网关卡住（我们不等它成功，只是尽力投递）。 */
 export const IM_CUSTOM_CALLBACK_TIMEOUT_MS = 8_000;
+/** 回调瞬时失败（网络抖动 / 429 / 5xx）最大重试次数（含首次）。 */
+export const IM_CUSTOM_CALLBACK_MAX_ATTEMPTS = 3;
+/** 回调指数退避基准间隔（ms）：500ms → 1000ms。 */
+export const IM_CUSTOM_CALLBACK_BASE_BACKOFF_MS = 500;
+/** 内联 Base64 附件体积上限（超出仅回传元信息，避免撑爆 JSON 回调）。 */
+export const IM_CUSTOM_MAX_INLINE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
 /** 记住多少个 peer 的 replyUrl（每 peer 只留最近一条）。 */
 export const IM_CUSTOM_REPLY_URL_LIMIT = 200;
 
 export const IM_CUSTOM_MESSAGES_PATH = "/v1/messages";
 export const IM_CUSTOM_REPLIES_PATH = "/v1/replies";
 export const IM_CUSTOM_HEALTH_PATH = "/v1/health";
+export const IM_CUSTOM_ADAPTERS_PREFIX = "/v1/adapters/";
+
+export interface CustomChannelAttachment {
+  kind: "image" | "file";
+  name: string;
+  path?: string;
+  url?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  contentBase64?: string;
+}
+
+export interface CustomChannelActionButton {
+  label: string;
+  value: string;
+  style?: "primary" | "danger" | "default";
+}
+
+/** 从出站纯文本里提取结构化交互按钮（如权限审批 `/allow CODE` / `/deny CODE`），方便企业桥接渲染原生按钮。 */
+export function extractCustomActionsFromText(text: string): CustomChannelActionButton[] {
+  const buttons: CustomChannelActionButton[] = [];
+  const seen = new Set<string>();
+  const pushBtn = (btn: CustomChannelActionButton): void => {
+    if (seen.has(btn.value)) return;
+    seen.add(btn.value);
+    buttons.push(btn);
+  };
+  const allowMatch = /\/allow\s+([A-Za-z0-9_-]{3,24})/u.exec(text);
+  if (allowMatch?.[1]) {
+    pushBtn({ label: "允许一次", value: `/allow ${allowMatch[1]}`, style: "primary" });
+  }
+  const denyMatch = /\/deny\s+([A-Za-z0-9_-]{3,24})/u.exec(text);
+  if (denyMatch?.[1]) {
+    pushBtn({ label: "拒绝", value: `/deny ${denyMatch[1]}`, style: "danger" });
+  }
+  const approveMatch = /\/approve\s+([A-Za-z0-9_-]{3,40})/u.exec(text);
+  if (approveMatch?.[1]) {
+    pushBtn({ label: "批准执行", value: `/approve ${approveMatch[1]}`, style: "primary" });
+  }
+  const rejectMatch = /\/reject\s+([A-Za-z0-9_-]{3,40})/u.exec(text);
+  if (rejectMatch?.[1]) {
+    pushBtn({ label: "忽略", value: `/reject ${rejectMatch[1]}`, style: "danger" });
+  }
+  return buttons;
+}
 
 /** 通道对外地址（脚本要拼的 base，含 /v1）。 */
 export function customChannelEndpoint(host: ImCustomHost, port: number): string {
@@ -57,10 +114,44 @@ function recordOf(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
 
+function resolveInboundActionText(rawAction: unknown): string | undefined {
+  if (typeof rawAction === "string") return trimmed(rawAction);
+  const obj = recordOf(rawAction);
+  if (!obj) return undefined;
+  const directValue = trimmed(obj.value);
+  if (directValue) return directValue;
+  const kind = trimmed(obj.kind)?.toLowerCase();
+  const code = trimmed(obj.code);
+  const decision = trimmed(obj.decision)?.toLowerCase();
+  if ((kind === "permission" || kind === "perm") && code) {
+    if (decision === "deny" || decision === "deny-always") return `/deny ${code}`;
+    if (decision === "allow" || decision === "allow-once" || decision === "allow-always") return `/allow ${code}`;
+  }
+  return undefined;
+}
+
+function formatInboundAttachments(rawAttachments: unknown): string[] {
+  if (!Array.isArray(rawAttachments)) return [];
+  const lines: string[] = [];
+  for (const item of rawAttachments.slice(0, 10)) {
+    const rec = recordOf(item);
+    if (!rec) continue;
+    const ref = trimmed(rec.path) || trimmed(rec.url);
+    if (!ref) continue;
+    const kind = rec.kind === "image" ? "图片" : "文件";
+    const name = trimmed(rec.name) || ref.split(/[\\/]/u).pop() || kind;
+    lines.push(`[附件(${kind}): ${name} | ${ref}]`);
+  }
+  return lines;
+}
+
 /**
  * 入站请求体 → 归一化消息（与飞书事件同一个出口形状，网关侧零分支）。
  *
- * 只收文本：图片/文件走「脚本先存盘、再把路径写进 text」的路子（P2 边界，见文档）。
+ * v2 支持：
+ * - 纯文本 `text`；
+ * - 结构化按钮回调 `action`（如 `"/allow ABC123"` 或 `{ kind: "permission", code, decision }`）；
+ * - 可选 `attachments` 数组（本地路径或 URL，附加为可读附件索引行）。
  */
 export function normalizeCustomMessage(body: unknown): ImEventNormalization {
   const root = recordOf(body);
@@ -68,9 +159,22 @@ export function normalizeCustomMessage(body: unknown): ImEventNormalization {
   const peerId = trimmed(root.peerId);
   if (!peerId) return { kind: "ignore", reason: "缺少 peerId（发送人标识）" };
   if (peerId.length > 120) return { kind: "ignore", reason: "peerId 超过 120 字" };
+  const actionText = resolveInboundActionText(root.action);
   const rawText = root.text;
-  if (typeof rawText !== "string") return { kind: "ignore", reason: "text 必须是字符串" };
-  const text = rawText.length > IM_CUSTOM_MAX_TEXT_CHARS ? rawText.slice(0, IM_CUSTOM_MAX_TEXT_CHARS) : rawText;
+  let baseText: string;
+  if (typeof rawText === "string") {
+    baseText = rawText;
+  } else if (rawText === undefined && actionText) {
+    baseText = actionText;
+  } else {
+    return { kind: "ignore", reason: "text 必须是字符串" };
+  }
+  if (!baseText.trim() && actionText) baseText = actionText;
+  const attachmentLines = formatInboundAttachments(root.attachments);
+  const combined = attachmentLines.length > 0
+    ? [baseText.trim(), ...attachmentLines].filter(Boolean).join("\n")
+    : baseText;
+  const text = combined.length > IM_CUSTOM_MAX_TEXT_CHARS ? combined.slice(0, IM_CUSTOM_MAX_TEXT_CHARS) : combined;
   const messageId = trimmed(root.messageId)?.slice(0, 200) || `custom-${randomUUID()}`;
   const replyUrl = trimmed(root.replyUrl);
   if (replyUrl && !/^https?:\/\/\S{1,2000}$/iu.test(replyUrl)) {
@@ -96,6 +200,8 @@ export interface CustomOutbound {
   peerId: string;
   text: string;
   at: number;
+  actions?: CustomChannelActionButton[];
+  attachments?: CustomChannelAttachment[];
 }
 
 /** 定长环形出站队列：轮询方落后就丢最旧的，绝不无限涨内存。 */
@@ -179,6 +285,10 @@ export interface CustomChannelApi {
   sendText(chatId: string, text: string): Promise<ImApiResult<{ messageId: string }>>;
   sendCard(chatId: string, card: unknown): Promise<ImApiResult<{ messageId: string }>>;
   patchCard(messageId: string, card: unknown, sentAt?: number): Promise<ImApiResult<{ messageId: string }>>;
+  uploadImage?(buffer: Buffer, fileName?: string): Promise<ImApiResult<{ imageKey: string }>>;
+  uploadFile?(buffer: Buffer, fileName: string, fileType?: string): Promise<ImApiResult<{ fileKey: string }>>;
+  sendImage?(chatId: string, imageKey: string): Promise<ImApiResult<{ messageId: string }>>;
+  sendFile?(chatId: string, fileKey: string): Promise<ImApiResult<{ messageId: string }>>;
 }
 
 export interface CustomChannelWs {
@@ -199,6 +309,8 @@ export interface CustomChannelTransportOptions {
   onLog?: (level: "info" | "warn", message: string) => void;
   now?: () => number;
   fetchImpl?: typeof fetch;
+  /** 可注入退避等待（单测用 0ms 零延迟验证指数退避）。 */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface CustomChannelTransport {
@@ -218,18 +330,24 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
   const { config, token } = options;
   const now = options.now ?? (() => Date.now());
   const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    (timer as unknown as { unref?: () => void }).unref?.();
+  }));
   const host: ImCustomHost = config.host ?? IM_CUSTOM_DEFAULT_HOST;
   const desiredPort = config.port ?? 0;
   const outbox = new CustomOutbox();
-  /** 每个 peer 最近一次的回复地址与消息 id（答案按 peer 路由，一条会话同一时刻只有一个回合）。 */
-  const replyUrls = new Map<string, { url: string; messageId: string }>();
+  /** 每个 peer 最近一次的回复地址、消息 id 与可选企业格式（wecom / dingtalk）。 */
+  const replyUrls = new Map<string, { url: string; messageId: string; format?: EnterpriseImProvider }>();
+  /** 出站媒体临时暂存（uploadImage/uploadFile → sendImage/sendFile 消费后即清理，最多留 20 条）。 */
+  const stagedMedia = new Map<string, CustomChannelAttachment>();
   let server: Server | undefined;
   let listening = false;
   let endpoint: string | undefined;
 
   const log = (level: "info" | "warn", message: string): void => options.onLog?.(level, message);
 
-  const rememberReplyUrl = (peerId: string, entry: { url: string; messageId: string }): void => {
+  const rememberReplyUrl = (peerId: string, entry: { url: string; messageId: string; format?: EnterpriseImProvider }): void => {
     replyUrls.delete(peerId);
     replyUrls.set(peerId, entry);
     while (replyUrls.size > IM_CUSTOM_REPLY_URL_LIMIT) {
@@ -239,22 +357,77 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
     }
   };
 
-  const deliverCallback = async (url: string, peerId: string, text: string, messageId: string): Promise<void> => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), IM_CUSTOM_CALLBACK_TIMEOUT_MS);
-    (timer as unknown as { unref?: () => void }).unref?.();
-    try {
-      const response = await fetchImpl(url, {
-        method: "POST",
-        headers: { "content-type": "application/json; charset=utf-8", "x-pidesktop-channel": config.id },
-        body: JSON.stringify({ channelId: config.id, peerId, text, messageId, at: now() }),
-        signal: controller.signal
-      });
-      if (!response.ok) log("warn", `回调 ${url} 返回 ${response.status}（答案仍在 /v1/replies 里）`);
-    } catch (error) {
-      log("warn", `回调 ${url} 失败：${error instanceof Error ? error.message : String(error)}（答案仍在 /v1/replies 里）`);
-    } finally {
-      clearTimeout(timer);
+  const stageAttachment = (prefix: "img" | "file", attachment: CustomChannelAttachment): string => {
+    const key = `${prefix}-${randomUUID()}`;
+    stagedMedia.set(key, attachment);
+    while (stagedMedia.size > 20) {
+      const oldest = stagedMedia.keys().next().value;
+      if (!oldest) break;
+      stagedMedia.delete(oldest);
+    }
+    return key;
+  };
+
+  const parseRetryAfterMs = (response: Response): number | undefined => {
+    const raw = response.headers?.get?.("retry-after")?.trim();
+    if (!raw) return undefined;
+    const secs = Number(raw);
+    if (Number.isFinite(secs) && secs >= 0) return Math.min(30_000, Math.round(secs * 1000));
+    return undefined;
+  };
+
+  const deliverCallback = async (
+    url: string,
+    peerId: string,
+    text: string,
+    messageId: string,
+    extras?: { actions?: CustomChannelActionButton[]; attachments?: CustomChannelAttachment[]; format?: EnterpriseImProvider }
+  ): Promise<void> => {
+    const formatted = extras?.format === "wecom"
+      ? formatWeComOutbound({ text, actions: extras.actions, attachments: extras.attachments })
+      : extras?.format === "dingtalk"
+        ? formatDingTalkOutbound({ text, actions: extras.actions, attachments: extras.attachments })
+        : undefined;
+    const payload = JSON.stringify({
+      channelId: config.id,
+      peerId,
+      text,
+      messageId,
+      at: now(),
+      ...(extras?.actions && extras.actions.length > 0 ? { actions: extras.actions } : {}),
+      ...(extras?.attachments && extras.attachments.length > 0 ? { attachments: extras.attachments } : {}),
+      ...(formatted ? { formatted } : {})
+    });
+
+    for (let attempt = 1; attempt <= IM_CUSTOM_CALLBACK_MAX_ATTEMPTS; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), IM_CUSTOM_CALLBACK_TIMEOUT_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
+      try {
+        const response = await fetchImpl(url, {
+          method: "POST",
+          headers: { "content-type": "application/json; charset=utf-8", "x-pidesktop-channel": config.id },
+          body: payload,
+          signal: controller.signal
+        });
+        if (response.ok) return;
+        const retryable = response.status === 429 || response.status >= 500;
+        if (!retryable || attempt >= IM_CUSTOM_CALLBACK_MAX_ATTEMPTS) {
+          log("warn", `回调 ${url} 返回 ${response.status}（第 ${attempt} 次尝试，答案仍在 /v1/replies 里）`);
+          return;
+        }
+        const delayMs = parseRetryAfterMs(response) ?? IM_CUSTOM_CALLBACK_BASE_BACKOFF_MS * (2 ** (attempt - 1));
+        await sleep(delayMs);
+      } catch (error) {
+        if (attempt >= IM_CUSTOM_CALLBACK_MAX_ATTEMPTS) {
+          log("warn", `回调 ${url} 失败：${error instanceof Error ? error.message : String(error)}（第 ${attempt} 次尝试，答案仍在 /v1/replies 里）`);
+          return;
+        }
+        const delayMs = IM_CUSTOM_CALLBACK_BASE_BACKOFF_MS * (2 ** (attempt - 1));
+        await sleep(delayMs);
+      } finally {
+        clearTimeout(timer);
+      }
     }
   };
 
@@ -263,13 +436,72 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
     botInfo: async () => ({ ok: true, data: { name: config.label || `自定义通道 ${config.id}` } }),
     sendText: async (chatId, text) => {
       const entry = outbox.push({ peerId: chatId, text, at: now() });
+      const actions = extractCustomActionsFromText(text);
+      if (actions.length > 0) entry.actions = actions;
       const reply = replyUrls.get(chatId);
-      if (reply) void deliverCallback(reply.url, chatId, text, reply.messageId);
+      if (reply) {
+        void deliverCallback(reply.url, chatId, text, reply.messageId, {
+          ...(actions.length > 0 ? { actions } : {}),
+          ...(reply.format ? { format: reply.format } : {})
+        });
+      }
       return { ok: true, data: { messageId: `custom-out-${entry.seq}` } };
     },
     // 卡片一律「不支持」：网关会自动退到纯文本（回执卡 → 无回执、审批卡 → 文本审批码）。
     sendCard: async () => ({ ok: false, message: "自定义通道不支持卡片，请改用纯文本" }),
-    patchCard: async () => ({ ok: false, message: "自定义通道不支持卡片，请改用纯文本" })
+    patchCard: async () => ({ ok: false, message: "自定义通道不支持卡片，请改用纯文本" }),
+    uploadImage: async (buffer, fileName) => {
+      const name = fileName?.trim() || "image.png";
+      const attachment: CustomChannelAttachment = {
+        kind: "image",
+        name,
+        sizeBytes: buffer.length,
+        ...(buffer.length <= IM_CUSTOM_MAX_INLINE_ATTACHMENT_BYTES ? { contentBase64: buffer.toString("base64") } : {})
+      };
+      return { ok: true, data: { imageKey: stageAttachment("img", attachment) } };
+    },
+    uploadFile: async (buffer, fileName) => {
+      const name = fileName.trim() || "attachment.bin";
+      const attachment: CustomChannelAttachment = {
+        kind: "file",
+        name,
+        sizeBytes: buffer.length,
+        ...(buffer.length <= IM_CUSTOM_MAX_INLINE_ATTACHMENT_BYTES ? { contentBase64: buffer.toString("base64") } : {})
+      };
+      return { ok: true, data: { fileKey: stageAttachment("file", attachment) } };
+    },
+    sendImage: async (chatId, imageKey) => {
+      const attachment = stagedMedia.get(imageKey);
+      if (!attachment) return { ok: false, message: "图片资源已过期或不存在" };
+      stagedMedia.delete(imageKey);
+      const text = `[图片] ${attachment.name}`;
+      const entry = outbox.push({ peerId: chatId, text, at: now() });
+      entry.attachments = [attachment];
+      const reply = replyUrls.get(chatId);
+      if (reply) {
+        void deliverCallback(reply.url, chatId, text, reply.messageId, {
+          attachments: [attachment],
+          ...(reply.format ? { format: reply.format } : {})
+        });
+      }
+      return { ok: true, data: { messageId: `custom-out-${entry.seq}` } };
+    },
+    sendFile: async (chatId, fileKey) => {
+      const attachment = stagedMedia.get(fileKey);
+      if (!attachment) return { ok: false, message: "文件资源已过期或不存在" };
+      stagedMedia.delete(fileKey);
+      const text = `[文件] ${attachment.name}`;
+      const entry = outbox.push({ peerId: chatId, text, at: now() });
+      entry.attachments = [attachment];
+      const reply = replyUrls.get(chatId);
+      if (reply) {
+        void deliverCallback(reply.url, chatId, text, reply.messageId, {
+          attachments: [attachment],
+          ...(reply.format ? { format: reply.format } : {})
+        });
+      }
+      return { ok: true, data: { messageId: `custom-out-${entry.seq}` } };
+    }
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -294,15 +526,23 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
       const since = Number(url.searchParams.get("since") ?? "0");
       const cursor = Number.isFinite(since) && since >= 0 ? Math.round(since) : 0;
       const peerId = url.searchParams.get("peerId")?.trim() || undefined;
-      const limit = Number(url.searchParams.get("limit") ?? "");
+      const rawLimit = url.searchParams.get("limit")?.trim();
+      const limit = rawLimit ? Number(rawLimit) : Number.NaN;
       sendJson(res, 200, {
         ok: true,
-        items: outbox.since(cursor, peerId, Number.isFinite(limit) ? limit : undefined),
+        items: outbox.since(cursor, peerId, Number.isFinite(limit) && limit > 0 ? limit : undefined),
         next: outbox.cursor
       });
       return;
     }
-    if (req.method === "POST" && url.pathname === IM_CUSTOM_MESSAGES_PATH) {
+    if (req.method === "POST" && (url.pathname === IM_CUSTOM_MESSAGES_PATH || url.pathname.startsWith(IM_CUSTOM_ADAPTERS_PREFIX))) {
+      const adapterSegment = url.pathname.startsWith(IM_CUSTOM_ADAPTERS_PREFIX)
+        ? url.pathname.slice(IM_CUSTOM_ADAPTERS_PREFIX.length).toLowerCase()
+        : undefined;
+      if (adapterSegment !== undefined && adapterSegment !== "wecom" && adapterSegment !== "dingtalk") {
+        sendJson(res, 404, { ok: false, error: `不支持的企业通道适配器：${adapterSegment}（可用：wecom · dingtalk）` });
+        return;
+      }
       const body = await readBody(req, IM_CUSTOM_MAX_BODY_BYTES);
       if (!body.ok) {
         sendJson(res, 413, { ok: false, error: `请求体超过 ${IM_CUSTOM_MAX_BODY_BYTES} 字节` });
@@ -315,16 +555,32 @@ export function createCustomChannelTransport(options: CustomChannelTransportOpti
         sendJson(res, 400, { ok: false, error: "请求体不是合法 JSON" });
         return;
       }
-      const normalized = normalizeCustomMessage(parsed);
+      const root = recordOf(parsed);
+      const declaredProvider = adapterSegment ?? (trimmed(root?.provider)?.toLowerCase() as EnterpriseImProvider | undefined);
+      const enterpriseProvider: EnterpriseImProvider | undefined = declaredProvider === "wecom" || declaredProvider === "dingtalk"
+        ? declaredProvider
+        : undefined;
+      const normalized = enterpriseProvider
+        ? normalizeEnterpriseInbound(enterpriseProvider, parsed, { allowGroup: config.groupEnabled === true })
+        : normalizeCustomMessage(parsed);
       if (normalized.kind === "ignore") {
         log("info", `忽略自定义通道消息：${normalized.reason}`);
         options.onIgnored?.(normalized.reason);
         sendJson(res, 400, { ok: false, error: normalized.reason });
         return;
       }
-      const root = recordOf(parsed);
       const replyUrl = trimmed(root?.replyUrl);
-      if (replyUrl) rememberReplyUrl(normalized.message.openId, { url: replyUrl, messageId: normalized.message.messageId });
+      const rawReplyFormat = trimmed(root?.replyFormat)?.toLowerCase();
+      const replyFormat: EnterpriseImProvider | undefined = rawReplyFormat === "wecom" || rawReplyFormat === "dingtalk"
+        ? rawReplyFormat
+        : enterpriseProvider;
+      if (replyUrl && /^https?:\/\/\S{1,2000}$/iu.test(replyUrl)) {
+        rememberReplyUrl(normalized.message.openId, {
+          url: replyUrl,
+          messageId: normalized.message.messageId,
+          ...(replyFormat ? { format: replyFormat } : {})
+        });
+      }
       options.onMessage(normalized.message);
       sendJson(res, 202, { ok: true, messageId: normalized.message.messageId, peerId: normalized.message.openId });
       return;

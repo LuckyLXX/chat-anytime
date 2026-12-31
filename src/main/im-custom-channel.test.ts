@@ -5,6 +5,7 @@ import {
   createCustomChannelTransport,
   customChannelEndpoint,
   CustomOutbox,
+  extractCustomActionsFromText,
   IM_CUSTOM_MAX_TEXT_CHARS,
   IM_CUSTOM_REPLY_LIMIT,
   normalizeCustomMessage,
@@ -118,6 +119,41 @@ describe("normalizeCustomMessage", () => {
     const second = normalizeCustomMessage({ peerId: "a", text: "hi" });
     expect(first.kind === "message" && first.message.messageId).toMatch(/^custom-/u);
     expect(first.kind === "message" && second.kind === "message" && first.message.messageId !== second.message.messageId).toBe(true);
+  });
+
+  it("P3.2 v2 支持结构化按钮回调 action 与入站附件 attachments", () => {
+    const byAction = normalizeCustomMessage({
+      peerId: "zhangsan",
+      action: { kind: "permission", code: "AB12CD", decision: "allow-once" }
+    });
+    expect(byAction.kind === "message" && byAction.message.text).toBe("/allow AB12CD");
+
+    const byActionValue = normalizeCustomMessage({
+      peerId: "zhangsan",
+      action: "/deny XY99"
+    });
+    expect(byActionValue.kind === "message" && byActionValue.message.text).toBe("/deny XY99");
+
+    const withAttachments = normalizeCustomMessage({
+      peerId: "zhangsan",
+      text: "请帮我看这份报错截图",
+      attachments: [
+        { kind: "image", name: "err.png", path: "D:\\tmp\\err.png" },
+        { kind: "file", name: "trace.log", url: "https://files.corp/trace.log" }
+      ]
+    });
+    expect(withAttachments.kind).toBe("message");
+    if (withAttachments.kind === "message") {
+      expect(withAttachments.message.text).toContain("请帮我看这份报错截图");
+      expect(withAttachments.message.text).toContain("[附件(图片): err.png | D:\\tmp\\err.png]");
+      expect(withAttachments.message.text).toContain("[附件(文件): trace.log | https://files.corp/trace.log]");
+    }
+
+    const actions = extractCustomActionsFromText("需要确认：发送 /allow K8P2 允许一次，或 /deny K8P2 拒绝。");
+    expect(actions).toEqual([
+      { label: "允许一次", value: "/allow K8P2", style: "primary" },
+      { label: "拒绝", value: "/deny K8P2", style: "danger" }
+    ]);
   });
 });
 
@@ -238,6 +274,71 @@ describe("自定义通道服务", () => {
     harness.dispose();
     expect(harness.statuses).toContain("stopped");
     await expect(call(`${base}/health?token=token-123`)).rejects.toBeTruthy();
+  });
+
+  it("P3.2 v2 回调遇 503/429 自动退避重试、附带结构化按钮与出站附件，并支持 /v1/adapters/wecom 入站", async () => {
+    const callbackPayloads: Array<Record<string, unknown>> = [];
+    const sleepCalls: number[] = [];
+    let attempt = 0;
+    const messages: ImInboundMessage[] = [];
+    const transport = createCustomChannelTransport({
+      config: channelConfig(),
+      token: "token-v2",
+      onMessage: (m) => messages.push(m),
+      onStatus: () => undefined,
+      sleep: async (ms) => { sleepCalls.push(ms); },
+      fetchImpl: (async (_url: string | URL | Request, init?: RequestInit) => {
+        attempt += 1;
+        if (init?.body) callbackPayloads.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        if (attempt === 1) return { ok: false, status: 503, headers: new Headers() } as Response;
+        if (attempt === 2) return { ok: false, status: 429, headers: new Headers({ "retry-after": "2" }) } as Response;
+        return { ok: true, status: 200, headers: new Headers() } as Response;
+      }) as unknown as typeof fetch
+    });
+    await transport.ws.start();
+    try {
+      const base = transport.ws.endpoint()!;
+      // 1) 通过企业适配器路由收一条企微入站消息（带 replyUrl）
+      const inbound = await call(`${base}/adapters/wecom`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer token-v2" },
+        body: JSON.stringify({
+          msgid: "wc-1",
+          from: { userid: "li_si" },
+          msgtype: "text",
+          text: { content: "帮我检查线上构建" },
+          replyUrl: "http://127.0.0.1:9/wecom-cb"
+        })
+      });
+      expect(inbound.status).toBe(202);
+      expect(messages).toHaveLength(1);
+      expect(messages[0]).toMatchObject({ openId: "li_si", text: "帮我检查线上构建" });
+
+      // 2) 出站发送含审批码文本 → 触发 503 + 429(Retry-After:2) + 200 三次投递，且带 actions & formatted 企微卡片
+      await transport.api.sendText("li_si", "需要确认：发送 /allow Q9W8 允许一次，或 /deny Q9W8 拒绝。");
+      await new Promise((resolve) => { setTimeout(resolve, 20); });
+      expect(attempt).toBe(3);
+      expect(sleepCalls).toEqual([500, 2000]);
+      const delivered = callbackPayloads[callbackPayloads.length - 1]!;
+      expect(delivered.actions).toEqual([
+        { label: "允许一次", value: "/allow Q9W8", style: "primary" },
+        { label: "拒绝", value: "/deny Q9W8", style: "danger" }
+      ]);
+      expect(delivered.formatted).toMatchObject({ msgtype: "template_card" });
+
+      // 3) 出站图片附件 → uploadImage + sendImage 进 outbox 且回调携带 attachments
+      const up = await transport.api.uploadImage!(Buffer.from("png-bytes"), "chart.png");
+      expect(up.ok).toBe(true);
+      if (up.ok) {
+        const sentImg = await transport.api.sendImage!("li_si", up.data.imageKey);
+        expect(sentImg.ok).toBe(true);
+      }
+      const replies = await call(`${base}/replies?since=0&token=token-v2`);
+      const items = replies.body.items as Array<{ text: string; attachments?: Array<{ kind: string; name: string; contentBase64?: string }> }>;
+      expect(items.some((item) => item.attachments?.[0]?.name === "chart.png" && item.attachments?.[0]?.contentBase64 === Buffer.from("png-bytes").toString("base64"))).toBe(true);
+    } finally {
+      transport.ws.dispose();
+    }
   });
 });
 
