@@ -8670,6 +8670,112 @@ html[data-ui-motion="off"] .remote-mobile-page .remote-mobile-switch::after { tr
   padding: 14px 16px 20px;
   overflow-y: auto;
 }
+.personal-settings-tabs-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  padding: 8px 16px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.personal-settings .personal-advanced-fold {
+  margin-top: 2px;
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+}
+.personal-settings .personal-advanced-fold summary {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.personal-settings .personal-advanced-fold[open] summary {
+  margin-bottom: 8px;
+  color: var(--text);
+}
+.personal-settings .personal-rhythm-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid color-mix(in oklab, var(--border) 60%, transparent);
+}
+.personal-settings .personal-rhythm-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.personal-settings .personal-rhythm-control {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 110px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.personal-settings .personal-rhythm-time-range {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+.personal-settings .personal-route-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.personal-settings .personal-route-summary-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.personal-settings .personal-route-summary-main strong {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.personal-settings .personal-route-summary-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--text-muted);
+  font-size: 10px;
+  font-style: normal;
+  white-space: nowrap;
+}
+.personal-settings .personal-route-summary-path,
+.personal-settings .personal-route-summary-meta {
+  color: var(--text-muted);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.personal-settings .personal-route-summary-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+.personal-settings .personal-route-details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
 .personal-settings-error {
   padding: 8px 10px;
   border: 1px solid var(--danger-border);
