@@ -2314,7 +2314,11 @@ html[data-ui-motion="off"] .memory-center, html[data-ui-motion="off"] .ui-presen
 .memory-organize-toggle { display: flex; align-items: flex-start; gap: 7px; font-size: 11.5px; line-height: 1.45; color: var(--text-muted); cursor: pointer; }
 .memory-organize-toggle input { margin-top: 2px; flex: 0 0 auto; accent-color: var(--accent); }
 .memory-organize-model-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--text-muted); }
-.memory-organize-model-row select { max-width: 210px; padding: 3px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-muted); color: var(--text); font-size: 11.5px; }
+.memory-organize-model-row > span { flex: 0 0 auto; white-space: nowrap; }
+.memory-organize-model-picker { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; justify-content: flex-end; }
+.memory-organize-model-picker select { min-width: 0; max-width: 220px; width: 100%; padding: 3px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-muted); color: var(--text); font-size: 11.5px; }
+.memory-organize-model-reset { flex: 0 0 auto; padding: 3px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-muted); color: var(--text-muted); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.memory-organize-model-reset:hover { border-color: var(--border-strong); color: var(--text); }
 .memory-organize-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .memory-organize-actions button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-muted); color: var(--text); font-size: 11.5px; cursor: pointer; }
 .memory-organize-actions button.primary { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 550; }

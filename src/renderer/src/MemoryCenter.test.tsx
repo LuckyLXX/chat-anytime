@@ -176,4 +176,58 @@ describe("MemoryCenter (v5)", () => {
     await act(async () => { undoBtn.click(); });
     expect(sendMock).toHaveBeenCalledWith({ type: "memory.organize.undo", batchId: "org_batch_1" });
   });
+
+  it("filters semantic organize model picker via selectableCatalogModels and groups by provider using ModelSelect", async () => {
+    useDesktopStore.setState({
+      providers: [
+        { id: "openai", name: "OpenAI 官方", configured: true },
+        { id: "disabled-prov", name: "停用服务", configured: true }
+      ],
+      models: [
+        { provider: "openai", id: "gpt-4o-mini", name: "GPT-4o Mini", configured: true, enabled: true, providerEnabled: true, input: ["text"], imageInput: false },
+        { provider: "openai", id: "unconfigured", name: "未配置模型", configured: false, enabled: true, providerEnabled: true, input: ["text"], imageInput: false },
+        { provider: "openai", id: "disabled-model", name: "未勾选模型", configured: true, enabled: false, providerEnabled: true, input: ["text"], imageInput: false },
+        { provider: "disabled-prov", id: "hidden-m", name: "停用服务模型", configured: true, enabled: true, providerEnabled: false, input: ["text"], imageInput: false }
+      ],
+      settings: {
+        ...useDesktopStore.getState().settings,
+        memory: { enabled: true, autoOrganize: { enabled: true } }
+      }
+    });
+
+    act(() => {
+      root.render(<MemoryCenter onClose={vi.fn()} />);
+    });
+    const tabs = [...container.querySelectorAll('[role="tab"]')];
+    act(() => { (tabs[2] as HTMLButtonElement).click(); });
+
+    const select = container.querySelector(".memory-organize-model-picker select") as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    const optgroups = [...select.querySelectorAll("optgroup")].map((g) => g.label);
+    expect(optgroups).toEqual(["OpenAI 官方"]);
+    const optionValues = [...select.querySelectorAll("option")].map((o) => o.value);
+    expect(optionValues).toEqual(["", "openai/gpt-4o-mini"]);
+
+    // 选中模型后保存，再点「恢复默认」清空覆盖
+    await act(async () => {
+      select.value = "openai/gpt-4o-mini";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+      type: "memory.save",
+      memory: expect.objectContaining({
+        autoOrganize: expect.objectContaining({ model: { provider: "openai", id: "gpt-4o-mini" } })
+      })
+    }));
+
+    const resetBtn = container.querySelector(".memory-organize-model-reset") as HTMLButtonElement;
+    expect(resetBtn).not.toBeNull();
+    await act(async () => { resetBtn.click(); });
+    expect(sendMock).toHaveBeenLastCalledWith(expect.objectContaining({
+      type: "memory.save",
+      memory: expect.objectContaining({
+        autoOrganize: expect.objectContaining({ model: undefined })
+      })
+    }));
+  });
 });

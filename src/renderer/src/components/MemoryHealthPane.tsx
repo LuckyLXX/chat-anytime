@@ -1,8 +1,10 @@
 import { Activity, Archive, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { MemoryEntry, MemoryHealth, MemoryLibrary, MemorySettings } from "../../../shared/protocol";
 import { formatMemoryChars } from "../lib/memory-format";
+import { selectableCatalogModels } from "../lib/model-list";
 import { useDesktopStore } from "../store";
+import { ModelSelect } from "./ModelSelect";
 
 const KIND_LABEL: Record<string, string> = {
   "index-pressure": "索引预算",
@@ -44,14 +46,20 @@ export function MemoryHealthPane({ health, entries, libraryName, libraryTarget, 
   const currentMemory = useDesktopStore((state) => state.memory);
   const memorySettings = useDesktopStore((state) => state.settings.memory);
   const models = useDesktopStore((state) => state.models);
+  const providers = useDesktopStore((state) => state.providers);
   const organizeStatus = useDesktopStore((state) => state.memoryOrganizeStatus);
+
+  const configuredModels = useMemo(
+    () => selectableCatalogModels(models).filter((model) => model.configured),
+    [models]
+  );
 
   const list = entries ?? currentMemory;
   const memoryEnabled = memorySettings?.enabled !== false;
   const autoOrganizeEnabled = memorySettings?.autoOrganize?.enabled !== false;
   const historySearchEnabled = memorySettings?.historySearchEnabled !== false;
-  const selectedModelKey = memorySettings?.autoOrganize?.model
-    ? `${memorySettings.autoOrganize.model.provider}::${memorySettings.autoOrganize.model.id}`
+  const selectedModelValue = memorySettings?.autoOrganize?.model
+    ? `${memorySettings.autoOrganize.model.provider}/${memorySettings.autoOrganize.model.id}`
     : "";
 
   function saveMemorySettings(patch: Partial<MemorySettings>): void {
@@ -124,49 +132,63 @@ export function MemoryHealthPane({ health, entries, libraryName, libraryTarget, 
             <span>允许 AI 自主检索历史对话（助手支持跨工作区与跨分组，个人总控支持全局查全员）</span>
           </label>
         </div>
-        {autoOrganizeEnabled && models.length > 0 && (
-          <label className="memory-organize-model-row">
+        {autoOrganizeEnabled && (configuredModels.length > 0 || Boolean(selectedModelValue)) && (
+          <div className="memory-organize-model-row">
             <span>语义整理模型</span>
-            <select
-              value={selectedModelKey}
-              onChange={(event) => {
-                const raw = event.target.value;
-                const model = raw
-                  ? (() => {
-                      const sep = raw.indexOf("::");
-                      return sep > 0 ? { provider: raw.slice(0, sep), id: raw.slice(sep + 2) } : undefined;
-                    })()
-                  : undefined;
-                saveMemorySettings({
-                  autoOrganize: {
-                    ...(memorySettings?.autoOrganize ?? {}),
-                    enabled: autoOrganizeEnabled,
-                    ...(model ? { model } : { model: undefined })
-                  }
-                });
-              }}
-            >
-              <option value="">跟随当前默认模型</option>
-              {models.map((item) => (
-                <option key={`${item.provider}::${item.id}`} value={`${item.provider}::${item.id}`}>
-                  {item.name}（{item.provider}）
-                </option>
-              ))}
-            </select>
-          </label>
+            <div className="memory-organize-model-picker">
+              <ModelSelect
+                models={configuredModels}
+                providers={providers}
+                value={selectedModelValue}
+                placeholder="跟随当前默认模型"
+                emptyMessage="暂无已配置模型"
+                disabled={!memoryEnabled}
+                onChange={(value) => {
+                  const slash = value.indexOf("/");
+                  const model = value && slash > 0
+                    ? { provider: value.slice(0, slash), id: value.slice(slash + 1) }
+                    : undefined;
+                  saveMemorySettings({
+                    autoOrganize: {
+                      ...(memorySettings?.autoOrganize ?? {}),
+                      enabled: autoOrganizeEnabled,
+                      model
+                    }
+                  });
+                }}
+              />
+              {selectedModelValue && (
+                <button
+                  type="button"
+                  className="memory-organize-model-reset"
+                  disabled={!memoryEnabled}
+                  onClick={() => saveMemorySettings({
+                    autoOrganize: {
+                      ...(memorySettings?.autoOrganize ?? {}),
+                      enabled: autoOrganizeEnabled,
+                      model: undefined
+                    }
+                  })}
+                >
+                  恢复默认
+                </button>
+              )}
+            </div>
+          </div>
         )}
         <div className="memory-organize-actions">
           <button
             type="button"
             className="primary"
             disabled={!memoryEnabled || organizeStatus?.running === true}
+            title={libraryName ? `立即整理「${libraryName}」` : "立即整理"}
             onClick={() => runOrganize(libraryTarget ? "current" : "all")}
           >
             <Sparkles size={12} />
             <span>
               {organizeStatus?.running
                 ? `正在整理${organizeStatus.runningLibraryName ? ` ${organizeStatus.runningLibraryName}` : ""}…`
-                : libraryName ? `立即整理「${libraryName}」` : "立即整理"}
+                : libraryTarget ? "立即整理当前库" : "立即整理"}
             </span>
           </button>
           {libraryTarget && (
