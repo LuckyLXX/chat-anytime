@@ -735,6 +735,28 @@ export interface PersonalAutonomySettings {
   foregroundQuickReadEnabled?: boolean;
 }
 
+/** P3.4 深度自治运行态与最近执行回执（推送至设置页，让开关效果可观测、可验证、可撤销）。 */
+export interface PersonalAutonomyStatus {
+  quickReadActive: boolean;
+  quickReadRoots: string[];
+  lastFlush?: {
+    at: number;
+    savedCount: number;
+    candidateCount: number;
+    titles: string[];
+    source: "compact" | "manual";
+  };
+  lastDream?: {
+    at: number;
+    scanned: number;
+    archivedCount: number;
+    source: "idle" | "manual";
+  };
+  canUndoDream: boolean;
+  undoableCount: number;
+  lastActionNotice?: { at: number; ok: boolean; text: string };
+}
+
 export interface PersonalModeSettings {
   /** 是否开启 Personal Agent 模式。 */
   enabled: boolean;
@@ -4485,7 +4507,9 @@ export type RuntimeCommand =
   | { type: "im.steer"; sessionId: string; text: string }
   /** 主进程 powerMonitor 锁屏/解锁信号（P3.3：锁屏时挂起桌面 GUI 工具，解锁后自动唤醒待解锁队列）。 */
   | { type: "system.screenLock"; locked: boolean }
-  /** P3.4 手动触发/撤销个人总控空闲期记忆去重整理（Dream）。 */
+  /** P3.4 手动触发/撤销/查询个人总控深度自治状态（压缩前刷盘 / 空闲记忆整理 / 前台速览）。 */
+  | { type: "personal.autonomy.get" }
+  | { type: "personal.flush.run" }
   | { type: "personal.dream.run" }
   | { type: "personal.dream.undo" }
   | { type: "im.abort"; sessionId: string }
@@ -4705,6 +4729,7 @@ export type RuntimeMessage =
   | { type: "personal.intel"; workspaces: PersonalDispatchIntelWorkspace[] }
   /** Personal 总控通过三键审批习得的持久放行规则快照（响应 personal.rules.get / revoke / clear）。 */
   | { type: "personal.rules"; rules: PersonalPermissionRule[] }
+  | { type: "personal.autonomy"; status: PersonalAutonomyStatus }
   /** IM 「测试连接」结果（响应 im.channel.test；requestId 原样带回）。 */
   | { type: "im.test-result"; requestId: string; ok: boolean; message: string; botName?: string; latencyMs?: number }
   /**

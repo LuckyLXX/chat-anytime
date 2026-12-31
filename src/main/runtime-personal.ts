@@ -814,14 +814,13 @@ export function buildPersonalQuickReadTool(deps: { allowedRoots: () => string[] 
   return defineTool({
     name: "personal_quick_read",
     label: "速览个人主目录/收件箱文件",
-    description: "只读查看个人主目录（Home）或收件箱中的单个文本文件或目录列表（绝不修改文件）。",
-    promptSnippet: "personal_quick_read: 只读速览 Home 或收件箱内的单个文本文件/目录",
+    description: "只读查看个人主目录（Home）或收件箱中的单个文本文件或目录列表（无需派单即可直接查看，绝不修改文件）。",
+    promptSnippet: "personal_quick_read: 直接只读速览个人主目录（Home）或收件箱内的文件/目录，无需派单",
     parameters: Type.Object({
-      path: Type.String({ description: "目标文件或目录路径（可填相对个人主目录的路径，或绝对路径）" })
+      path: Type.Optional(Type.String({ description: "目标文件或目录路径（留空或填 . 表示列出个人主目录，也可填相对路径或绝对路径）" }))
     }),
     execute: async (_id, params) => {
-      const rawPath = trimmedString((params as { path?: unknown }).path);
-      if (!rawPath) throw new Error("请提供要查看的文件或目录路径");
+      const rawPath = trimmedString((params as { path?: unknown }).path) || ".";
       const rawRoots = deps.allowedRoots().map((r) => r.trim()).filter(Boolean);
       const validRoots: string[] = [];
       for (const root of rawRoots) {

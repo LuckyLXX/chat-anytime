@@ -363,4 +363,48 @@ describe("PersonalSettings · 4 分段轻量布局与设置闭环", () => {
     });
     expect(sent).toContainEqual({ type: "personal.rules.revoke", id: "prule-1" });
   });
+
+  it("「安全与权限」深度自治项展示实时生效态、可读目录、可测试按钮与执行回执", async () => {
+    useDesktopStore.setState({
+      personalAutonomy: {
+        quickReadActive: true,
+        quickReadRoots: ["D:/Work/日常工作区"],
+        lastFlush: { at: 1_700_000_000_000, savedCount: 1, candidateCount: 1, titles: ["周报用要点列表"], source: "manual" },
+        lastDream: { at: 1_700_000_000_000, scanned: 12, archivedCount: 2, source: "manual" },
+        canUndoDream: true,
+        undoableCount: 2,
+        lastActionNotice: { at: 1_700_000_000_000, ok: true, text: "扫描 12 条活跃记忆，已可逆归档 2 条高度重复项" }
+      }
+    });
+    render(makeSettings({
+      enabled: true,
+      primaryChannelId: "feishu",
+      workerAccessMode: "workspace",
+      autonomy: {
+        preCompactionFlushEnabled: true,
+        idleMemoryDreamEnabled: true,
+        foregroundQuickReadEnabled: true
+      }
+    }));
+
+    await act(async () => {
+      switchTab("安全与权限");
+      await Promise.resolve();
+    });
+
+    expect(sent).toContainEqual({ type: "personal.autonomy.get" });
+    expect(container.textContent).toContain("工具已激活");
+    expect(container.textContent).toContain("D:/Work/日常工作区");
+    expect(container.textContent).toContain("扫描 12 条活跃记忆，已可逆归档 2 条高度重复项");
+    expect(container.textContent).toContain("撤销上次归档（2）");
+
+    await act(async () => {
+      buttonByText("立即从当前主线刷盘").click();
+      buttonByText("立即扫描去重").click();
+      buttonByText("撤销上次归档（2）").click();
+    });
+    expect(sent).toContainEqual({ type: "personal.flush.run" });
+    expect(sent).toContainEqual({ type: "personal.dream.run" });
+    expect(sent).toContainEqual({ type: "personal.dream.undo" });
+  });
 });

@@ -305,6 +305,7 @@ export function PersonalSettings({
   const recentWorkspaces = useDesktopStore((state) => state.snapshot.recentWorkspaces);
   const personalIntel = useDesktopStore((state) => state.personalIntel);
   const personalRules = useDesktopStore((state) => state.personalRules);
+  const personalAutonomy = useDesktopStore((state) => state.personalAutonomy);
   const personal = settings.personal;
   const personalEnabled = personal?.enabled === true;
 
@@ -315,6 +316,11 @@ export function PersonalSettings({
   const [savedNotice, setSavedNotice] = useState(false);
   const [resettingThread, setResettingThread] = useState(false);
   const [intelExpanded, setIntelExpanded] = useState(false);
+  const [autonomyExpanded, setAutonomyExpanded] = useState(() => Boolean(
+    personal?.autonomy?.preCompactionFlushEnabled
+    || personal?.autonomy?.idleMemoryDreamEnabled
+    || personal?.autonomy?.foregroundQuickReadEnabled
+  ));
   const [intelLoading, setIntelLoading] = useState(false);
   const [intelResetting, setIntelResetting] = useState(false);
   const [rulesLoading, setRulesLoading] = useState(false);
@@ -364,10 +370,11 @@ export function PersonalSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncKey]);
 
-  // 切入「安全与权限」分段时自动加载已习得的放行规则，免去额外展开点击。
+  // 切入「安全与权限」分段时自动加载已习得的放行规则与深度自治状态，免去额外展开点击。
   useEffect(() => {
     if (section !== "safety") return;
     void requestPermissionRules();
+    void window.piDesktop.send({ type: "personal.autonomy.get" }).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section]);
 
@@ -1621,7 +1628,11 @@ export function PersonalSettings({
             </section>
 
             <section className="agent-card" aria-label="深度自治实验项">
-              <details className="personal-advanced-fold">
+              <details
+                className="personal-advanced-fold"
+                open={autonomyExpanded}
+                onToggle={(event) => setAutonomyExpanded(event.currentTarget.open)}
+              >
                 <summary className="agent-card-head" style={{ cursor: "pointer" }}>
                   <strong><Sparkles size={13} /> 深度自治实验项（默认全关）</strong>
                   <small>
@@ -1630,67 +1641,136 @@ export function PersonalSettings({
                       draft.idleMemoryDreamEnabled,
                       draft.foregroundQuickReadEnabled
                     ].filter(Boolean).length > 0
-                      ? `已开启 ${[draft.preCompactionFlushEnabled, draft.idleMemoryDreamEnabled, draft.foregroundQuickReadEnabled].filter(Boolean).length} 项`
+                      ? `已勾选 ${[draft.preCompactionFlushEnabled, draft.idleMemoryDreamEnabled, draft.foregroundQuickReadEnabled].filter(Boolean).length} 项 · 修改后请点右上角「保存配置」`
                       : "关闭时零定时器、零工具注入、零前缀 Token 开销"}
                   </small>
                 </summary>
                 <div className="agent-card-body">
-                  <div className="personal-rhythm-row">
-                    <label className="personal-rhythm-switch">
-                      <input
-                        type="checkbox"
-                        checked={draft.preCompactionFlushEnabled}
-                        onChange={(event) => setDraft((cur) => ({ ...cur, preCompactionFlushEnabled: event.target.checked }))}
-                      />
-                      <span>
-                        <strong>压缩前记忆刷盘</strong>
-                        <small>上下文压缩前确定性提炼你明确交代的长期偏好存入个人记忆（零额外模型调用）</small>
+                  {personalAutonomy?.lastActionNotice && (
+                    <div
+                      className={`personal-autonomy-notice${personalAutonomy.lastActionNotice.ok ? " is-ok" : " is-warn"}`}
+                      role="status"
+                    >
+                      <span>{personalAutonomy.lastActionNotice.text}</span>
+                      <small>{new Date(personalAutonomy.lastActionNotice.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}</small>
+                    </div>
+                  )}
+
+                  <div className="personal-autonomy-item">
+                    <div className="personal-autonomy-head">
+                      <label className="personal-rhythm-switch">
+                        <input
+                          type="checkbox"
+                          checked={draft.preCompactionFlushEnabled}
+                          onChange={(event) => setDraft((cur) => ({ ...cur, preCompactionFlushEnabled: event.target.checked }))}
+                        />
+                        <span>
+                          <strong>压缩前记忆刷盘</strong>
+                          <small>上下文压缩（/compact 或自动压缩）前，确定性提炼你以「记住 / 以后 / 默认 / 不要再…」交代的长期偏好存入个人记忆（零额外模型调用）</small>
+                        </span>
+                      </label>
+                      <span className={`personal-autonomy-pill${personal?.autonomy?.preCompactionFlushEnabled ? " is-on" : draft.preCompactionFlushEnabled ? " is-pending" : ""}`}>
+                        {personal?.autonomy?.preCompactionFlushEnabled ? "已生效" : draft.preCompactionFlushEnabled ? "待保存生效" : "未开启"}
                       </span>
-                    </label>
+                    </div>
+                    <div className="personal-autonomy-meta">
+                      <small>
+                        {personalAutonomy?.lastFlush
+                          ? `上次刷盘（${new Date(personalAutonomy.lastFlush.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}）：保存 ${personalAutonomy.lastFlush.savedCount} 条 / 识别 ${personalAutonomy.lastFlush.candidateCount} 条${personalAutonomy.lastFlush.titles.length > 0 ? `（${personalAutonomy.lastFlush.titles.join(" / ")}）` : ""}`
+                          : "尚未触发过；下次压缩时会在聊天区压缩回执中显示保存条数，也可立刻点击右侧按钮试跑"}
+                      </small>
+                      <div className="personal-autonomy-actions">
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          onClick={() => void window.piDesktop.send({ type: "personal.flush.run" })}
+                        >
+                          <span>立即从当前主线刷盘</span>
+                        </button>
+                        {onOpenMemoryCenter && (
+                          <button
+                            type="button"
+                            className="secondary-button compact-button"
+                            onClick={onOpenMemoryCenter}
+                          >
+                            <span>查看记忆</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="personal-rhythm-row">
-                    <label className="personal-rhythm-switch">
-                      <input
-                        type="checkbox"
-                        checked={draft.idleMemoryDreamEnabled}
-                        onChange={(event) => setDraft((cur) => ({ ...cur, idleMemoryDreamEnabled: event.target.checked }))}
-                      />
-                      <span>
-                        <strong>空闲期记忆去重整理（可逆）</strong>
-                        <small>每日空闲时自动软归档高度重复的非置顶记忆，随时可一键撤销恢复</small>
+
+                  <div className="personal-autonomy-item">
+                    <div className="personal-autonomy-head">
+                      <label className="personal-rhythm-switch">
+                        <input
+                          type="checkbox"
+                          checked={draft.idleMemoryDreamEnabled}
+                          onChange={(event) => setDraft((cur) => ({ ...cur, idleMemoryDreamEnabled: event.target.checked }))}
+                        />
+                        <span>
+                          <strong>空闲期记忆去重整理（可逆）</strong>
+                          <small>每日空闲时自动扫描个人记忆库，将高度重复的非置顶条目做软归档，随时可一键无损撤销</small>
+                        </span>
+                      </label>
+                      <span className={`personal-autonomy-pill${personal?.autonomy?.idleMemoryDreamEnabled ? " is-on" : draft.idleMemoryDreamEnabled ? " is-pending" : ""}`}>
+                        {personal?.autonomy?.idleMemoryDreamEnabled ? "已生效" : draft.idleMemoryDreamEnabled ? "待保存生效" : "未开启"}
                       </span>
-                    </label>
-                    {draft.idleMemoryDreamEnabled && (
-                      <div className="personal-rhythm-time-range">
+                    </div>
+                    <div className="personal-autonomy-meta">
+                      <small>
+                        {personalAutonomy?.lastDream
+                          ? `上次整理（${new Date(personalAutonomy.lastDream.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}）：扫描 ${personalAutonomy.lastDream.scanned} 条，归档 ${personalAutonomy.lastDream.archivedCount} 条`
+                          : "尚未运行过；可直接点击右侧「立即扫描去重」查看扫描与归档结果"}
+                      </small>
+                      <div className="personal-autonomy-actions">
                         <button
                           type="button"
                           className="secondary-button compact-button"
                           onClick={() => void window.piDesktop.send({ type: "personal.dream.run" })}
                         >
-                          <span>立即整理</span>
+                          <span>立即扫描去重</span>
                         </button>
                         <button
                           type="button"
                           className="secondary-button compact-button"
+                          disabled={!personalAutonomy?.canUndoDream}
                           onClick={() => void window.piDesktop.send({ type: "personal.dream.undo" })}
                         >
-                          <span>撤销上次</span>
+                          <span>
+                            {personalAutonomy?.canUndoDream
+                              ? `撤销上次归档（${personalAutonomy.undoableCount}）`
+                              : "暂无可撤销项"}
+                          </span>
                         </button>
                       </div>
-                    )}
+                    </div>
                   </div>
-                  <div className="personal-rhythm-row">
-                    <label className="personal-rhythm-switch">
-                      <input
-                        type="checkbox"
-                        checked={draft.foregroundQuickReadEnabled}
-                        onChange={(event) => setDraft((cur) => ({ ...cur, foregroundQuickReadEnabled: event.target.checked }))}
-                      />
-                      <span>
-                        <strong>前台总控只读速览 Home / 收件箱</strong>
-                        <small>开启后允许大管家直接只读查看个人主目录与收件箱文本（严禁修改与越界；默认关闭零前缀开销）</small>
+
+                  <div className="personal-autonomy-item">
+                    <div className="personal-autonomy-head">
+                      <label className="personal-rhythm-switch">
+                        <input
+                          type="checkbox"
+                          checked={draft.foregroundQuickReadEnabled}
+                          onChange={(event) => setDraft((cur) => ({ ...cur, foregroundQuickReadEnabled: event.target.checked }))}
+                        />
+                        <span>
+                          <strong>前台总控只读速览 Home / 收件箱</strong>
+                          <small>开启并保存后，为主线大管家激活 `personal_quick_read` 只读工具，可直接速览个人主目录与收件箱文本（严禁修改与越界；关闭时零前缀开销）</small>
+                        </span>
+                      </label>
+                      <span className={`personal-autonomy-pill${personalAutonomy?.quickReadActive ? " is-on" : draft.foregroundQuickReadEnabled ? " is-pending" : ""}`}>
+                        {personalAutonomy?.quickReadActive ? "工具已激活" : draft.foregroundQuickReadEnabled ? "待保存生效" : "未开启"}
                       </span>
-                    </label>
+                    </div>
+                    <div className="personal-autonomy-meta">
+                      <small>
+                        {personalAutonomy?.quickReadRoots && personalAutonomy.quickReadRoots.length > 0
+                          ? `当前可读范围：${personalAutonomy.quickReadRoots.join(" · ")}（实测：回主线直接问「看看主目录里有哪些文件」即可触发）`
+                          : "提示：请先在「基础」页签设置个人日常主目录（Home），开启保存后大管家即可直接速览其中文件"}
+                      </small>
+                    </div>
                   </div>
                 </div>
               </details>

@@ -377,9 +377,13 @@ import {
 import { PersonalLockQueueStore, personalLockQueuePath } from "./personal-lock-queue.js";
 import {
   flushPreCompactionMemories,
+  personalAutonomyStatePath,
   personalDreamUndoPath,
+  readDreamUndoSummary,
+  readPersonalAutonomyState,
   runIdleMemoryDream,
-  undoLastMemoryDream
+  undoLastMemoryDream,
+  writePersonalAutonomyState
 } from "./personal-autonomy.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
@@ -6613,6 +6617,40 @@ function ensurePersonalProactiveGate(): PersonalProactiveGate {
   return personalProactiveGate;
 }
 
+function personalQuickReadAllowedRoots(): string[] {
+  const roots: string[] = [];
+  const seen = new Set<string>();
+  const add = (dir: string | undefined): void => {
+    const clean = dir?.trim();
+    if (!clean) return;
+    const key = normalizePersonalWorkspaceKey(clean);
+    if (seen.has(key)) return;
+    seen.add(key);
+    roots.push(clean);
+  };
+  add(settings?.personal?.homeWorkspace);
+  add(personalHomeDir());
+  return roots;
+}
+
+function emitPersonalAutonomyStatus(lastActionNotice?: { at: number; ok: boolean; text: string }): void {
+  const agentDir = getAgentDir();
+  const persisted = readPersonalAutonomyState(personalAutonomyStatePath(agentDir));
+  const undo = readDreamUndoSummary(personalDreamUndoPath(agentDir));
+  post({
+    type: "personal.autonomy",
+    status: {
+      quickReadActive: settings?.personal?.autonomy?.foregroundQuickReadEnabled === true,
+      quickReadRoots: personalQuickReadAllowedRoots(),
+      ...(persisted.lastFlush ? { lastFlush: persisted.lastFlush } : {}),
+      ...(persisted.lastDream ? { lastDream: persisted.lastDream } : {}),
+      canUndoDream: undo.canUndo,
+      undoableCount: undo.count,
+      ...(lastActionNotice ? { lastActionNotice } : {})
+    }
+  });
+}
+
 function stopPersonalProactiveTicker(): void {
   if (personalProactiveTimer) {
     clearInterval(personalProactiveTimer);
@@ -6683,6 +6721,10 @@ function runPersonalProactiveTick(nowMs = Date.now()): void {
         const store = agentMemoryStoreFor(personalAgent.id);
         const res = runIdleMemoryDream(store, personalDreamUndoPath(getAgentDir()), () => nowMs);
         gate.markEmitted(dreamFp, nowMs);
+        writePersonalAutonomyState(personalAutonomyStatePath(getAgentDir()), {
+          lastDream: { at: nowMs, scanned: res.scanned, archivedCount: res.archivedCount, source: "idle" }
+        });
+        emitPersonalAutonomyStatus();
         if (res.archivedCount > 0) {
           post({ type: "log", level: "info", message: `空闲记忆整理：共扫描 ${res.scanned} 条，可逆软归档 ${res.archivedCount} 条重复记忆` });
         }
@@ -8223,6 +8265,16 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
       if (record.personalMode && settings?.personal?.autonomy?.preCompactionFlushEnabled === true) {
         try {
           const flushed = flushPreCompactionMemories(record.memoryStore, record.session.state.messages as unknown as readonly unknown[]);
+          writePersonalAutonomyState(personalAutonomyStatePath(getAgentDir()), {
+            lastFlush: {
+              at: Date.now(),
+              savedCount: flushed.savedCount,
+              candidateCount: flushed.candidateCount,
+              titles: flushed.titles,
+              source: "compact"
+            }
+          });
+          emitPersonalAutonomyStatus();
           if (flushed.savedCount > 0) {
             post({ type: "log", level: "info", message: `压缩前记忆刷盘：已保存 ${flushed.savedCount} 条长期偏好（${flushed.titles.join(" / ")}）` });
           }
@@ -9538,15 +9590,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     personalToolContextFor(recordAgent.id, automationSessionInfo, () => recordBox?.im?.sessionKey)
   );
   const personalQuickReadTools: ToolDefinition[] = options.personalMode
-    ? [runtimePersonal.buildPersonalQuickReadTool({
-        allowedRoots: () => {
-          const roots: string[] = [];
-          const homeWs = settings?.personal?.homeWorkspace?.trim();
-          if (homeWs) roots.push(homeWs);
-          roots.push(personalHomeDir());
-          return roots;
-        }
-      })]
+    ? [runtimePersonal.buildPersonalQuickReadTool({ allowedRoots: () => personalQuickReadAllowedRoots() })]
     : [];
   const workerReportTools: ToolDefinition[] = options.onWorkerReport
     ? [runtimePersonal.buildPersonalWorkerReportTool((payload) => recordBox?.onWorkerReport?.(payload))]
@@ -12575,10 +12619,22 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       appendCompactControlMessage(record, "compact-command", command.instructions ? `/compact ${command.instructions}` : "/compact");
       emitState();
       emitPaneStateFor(record);
+      let preFlushNote = "";
       if (record.personalMode && settings?.personal?.autonomy?.preCompactionFlushEnabled === true) {
         try {
           const flushed = flushPreCompactionMemories(record.memoryStore, record.session.state.messages as unknown as readonly unknown[]);
+          writePersonalAutonomyState(personalAutonomyStatePath(getAgentDir()), {
+            lastFlush: {
+              at: Date.now(),
+              savedCount: flushed.savedCount,
+              candidateCount: flushed.candidateCount,
+              titles: flushed.titles,
+              source: "compact"
+            }
+          });
+          emitPersonalAutonomyStatus();
           if (flushed.savedCount > 0) {
+            preFlushNote = `\n压缩前记忆刷盘：已保存 ${flushed.savedCount} 条长期偏好（${flushed.titles.join(" / ")}）`;
             post({ type: "log", level: "info", message: `压缩前记忆刷盘：已保存 ${flushed.savedCount} 条长期偏好（${flushed.titles.join(" / ")}）` });
           }
         } catch {
@@ -12587,7 +12643,7 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       }
       void runManualCompaction(() => record.session.compact(command.instructions)).then((outcome) => {
         if (!liveSessions.has(record.session.sessionId)) return;
-        appendCompactControlMessage(record, "compact-result", outcome.message);
+        appendCompactControlMessage(record, "compact-result", preFlushNote ? `${outcome.message}${preFlushNote}` : outcome.message);
         completeTurn(record);
         record.busy = false;
         record.status = outcome.status;
@@ -13763,11 +13819,13 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           if (!candidate.personalMode) continue;
           try {
             candidate.session.setActiveToolsByName(toolNamesFor(candidate, !hasImageInput(candidate.session.model)));
+            refreshContextBreakdown(candidate);
           } catch {
             /* 会话已关闭时忽略 */
           }
         }
       }
+      emitPersonalAutonomyStatus();
       // 若用户将回报聚合策略切为「逐条即时汇报」，立刻排空此前积压的批次待汇报项。
       if (effectivePersonalCallbackPolicy(next) === "immediate") {
         checkPersonalBatchDigests();
@@ -14037,30 +14095,72 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       startImTurn(record, command.text);
       break;
     }
+    case "personal.autonomy.get": {
+      emitPersonalAutonomyStatus();
+      break;
+    }
+    case "personal.flush.run": {
+      const targetRecord = (activeRuntime?.personalMode ? activeRuntime : undefined)
+        ?? [...liveSessions.values()].find((candidate) => candidate.personalMode);
+      if (!targetRecord) {
+        emitPersonalAutonomyStatus({
+          at: Date.now(),
+          ok: false,
+          text: "当前没有活跃的个人总控会话，请先切入总控并聊几句后再试"
+        });
+        break;
+      }
+      const flushed = flushPreCompactionMemories(
+        targetRecord.memoryStore,
+        targetRecord.session.state.messages as unknown as readonly unknown[]
+      );
+      const nowMs = Date.now();
+      writePersonalAutonomyState(personalAutonomyStatePath(getAgentDir()), {
+        lastFlush: {
+          at: nowMs,
+          savedCount: flushed.savedCount,
+          candidateCount: flushed.candidateCount,
+          titles: flushed.titles,
+          source: "manual"
+        }
+      });
+      const text = flushed.savedCount > 0
+        ? `已从当前主线提取并保存 ${flushed.savedCount} 条长期偏好：${flushed.titles.join(" / ")}`
+        : flushed.candidateCount > 0
+          ? `识别到 ${flushed.candidateCount} 条偏好原话，但记忆库中已存在同类记录（已自动去重）`
+          : "当前主线暂未发现以「记住 / 以后 / 默认 / 不要再…」表达的长期偏好原话";
+      if (flushed.savedCount > 0) emitState();
+      emitPersonalAutonomyStatus({ at: nowMs, ok: true, text });
+      post({ type: "log", level: "info", message: `手动记忆刷盘：${text}` });
+      break;
+    }
     case "personal.dream.run": {
       const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
       const store = agentMemoryStoreFor(personalAgent.id);
-      const res = runIdleMemoryDream(store, personalDreamUndoPath(getAgentDir()));
-      post({
-        type: "log",
-        level: "info",
-        message: res.archivedCount > 0
-          ? `个人记忆整理完成：扫描 ${res.scanned} 条，可逆归档 ${res.archivedCount} 条高度重复记忆`
-          : `个人记忆整理完成：扫描 ${res.scanned} 条，未发现高度重复记忆`
+      const nowMs = Date.now();
+      const res = runIdleMemoryDream(store, personalDreamUndoPath(getAgentDir()), () => nowMs);
+      writePersonalAutonomyState(personalAutonomyStatePath(getAgentDir()), {
+        lastDream: { at: nowMs, scanned: res.scanned, archivedCount: res.archivedCount, source: "manual" }
       });
+      const text = res.archivedCount > 0
+        ? `扫描 ${res.scanned} 条活跃记忆，已可逆归档 ${res.archivedCount} 条高度重复项（随时可点撤销恢复）`
+        : `扫描 ${res.scanned} 条活跃记忆，库内很干净，暂无高度重复项`;
+      if (res.archivedCount > 0) emitState();
+      emitPersonalAutonomyStatus({ at: nowMs, ok: true, text });
+      post({ type: "log", level: "info", message: `个人记忆整理完成：${text}` });
       break;
     }
     case "personal.dream.undo": {
       const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
       const store = agentMemoryStoreFor(personalAgent.id);
+      const nowMs = Date.now();
       const undone = undoLastMemoryDream(store, personalDreamUndoPath(getAgentDir()));
-      post({
-        type: "log",
-        level: "info",
-        message: undone.restoredCount > 0
-          ? `已撤销上次记忆整理，恢复 ${undone.restoredCount} 条记忆`
-          : "暂无可撤销的记忆整理快照"
-      });
+      const text = undone.restoredCount > 0
+        ? `已撤销上次记忆整理，无损恢复 ${undone.restoredCount} 条记忆`
+        : "暂无可撤销的记忆整理快照";
+      if (undone.restoredCount > 0) emitState();
+      emitPersonalAutonomyStatus({ at: nowMs, ok: undone.restoredCount > 0, text });
+      post({ type: "log", level: "info", message: text });
       break;
     }
     case "system.screenLock": {

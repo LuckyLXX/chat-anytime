@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { MemoryEntry, MemoryKind } from "../shared/memory.js";
+import type { PersonalAutonomyStatus } from "../shared/protocol.js";
 import { tokenSimilarity, tokenizeMemorySimilarity } from "../shared/memory-health.js";
 import type { MemoryStore } from "./memory-store.js";
 import { writeJsonAtomic } from "./settings-store.js";
@@ -45,6 +46,64 @@ export interface UndoMemoryDreamResult {
 
 export function personalDreamUndoPath(agentDir: string): string {
   return join(agentDir, "pidesktop-personal", "dream-undo.json");
+}
+
+export function personalAutonomyStatePath(agentDir: string): string {
+  return join(agentDir, "pidesktop-personal", "autonomy-state.json");
+}
+
+export interface PersistedPersonalAutonomyState {
+  version: 1;
+  lastFlush?: PersonalAutonomyStatus["lastFlush"];
+  lastDream?: PersonalAutonomyStatus["lastDream"];
+}
+
+export function readPersonalAutonomyState(filePath: string): PersistedPersonalAutonomyState {
+  if (!existsSync(filePath)) return { version: 1 };
+  try {
+    const raw = JSON.parse(readFileSync(filePath, "utf8")) as Partial<PersistedPersonalAutonomyState>;
+    return {
+      version: 1,
+      ...(raw?.lastFlush && typeof raw.lastFlush === "object" ? { lastFlush: raw.lastFlush } : {}),
+      ...(raw?.lastDream && typeof raw.lastDream === "object" ? { lastDream: raw.lastDream } : {})
+    };
+  } catch {
+    return { version: 1 };
+  }
+}
+
+export function writePersonalAutonomyState(
+  filePath: string,
+  patch: Partial<Pick<PersistedPersonalAutonomyState, "lastFlush" | "lastDream">>
+): PersistedPersonalAutonomyState {
+  const next: PersistedPersonalAutonomyState = {
+    ...readPersonalAutonomyState(filePath),
+    ...patch,
+    version: 1
+  };
+  try {
+    writeJsonAtomic(filePath, next);
+  } catch {
+    /* 写盘失败不中断主流程 */
+  }
+  return next;
+}
+
+export function readDreamUndoSummary(undoFilePath: string): { canUndo: boolean; count: number; runAt?: number } {
+  if (!existsSync(undoFilePath)) return { canUndo: false, count: 0 };
+  try {
+    const snapshot = JSON.parse(readFileSync(undoFilePath, "utf8")) as Partial<DreamUndoSnapshot>;
+    const ids = Array.isArray(snapshot.archivedIds)
+      ? snapshot.archivedIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+      : [];
+    return {
+      canUndo: ids.length > 0,
+      count: ids.length,
+      ...(typeof snapshot.runAt === "number" ? { runAt: snapshot.runAt } : {})
+    };
+  } catch {
+    return { canUndo: false, count: 0 };
+  }
 }
 
 const DURABLE_PREF_PATTERNS: ReadonlyArray<{ re: RegExp; kind: MemoryKind }> = [
@@ -118,7 +177,7 @@ export function extractPreCompactionMemoryCandidates(messages: readonly unknown[
 export function flushPreCompactionMemories(
   store: MemoryStore,
   messages: readonly unknown[]
-): { savedCount: number; titles: string[] } {
+): { savedCount: number; candidateCount: number; titles: string[] } {
   const candidates = extractPreCompactionMemoryCandidates(messages);
   const titles: string[] = [];
   for (const item of candidates) {
@@ -133,7 +192,7 @@ export function flushPreCompactionMemories(
       titles.push(outcome.entry.title);
     }
   }
-  return { savedCount: titles.length, titles };
+  return { savedCount: titles.length, candidateCount: candidates.length, titles };
 }
 
 function entryStrengthCompare(a: MemoryEntry, b: MemoryEntry): number {

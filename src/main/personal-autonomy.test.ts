@@ -6,9 +6,13 @@ import { createMemoryStore, type MemoryStore } from "./memory-store.js";
 import {
   extractPreCompactionMemoryCandidates,
   flushPreCompactionMemories,
+  personalAutonomyStatePath,
   personalDreamUndoPath,
+  readDreamUndoSummary,
+  readPersonalAutonomyState,
   runIdleMemoryDream,
-  undoLastMemoryDream
+  undoLastMemoryDream,
+  writePersonalAutonomyState
 } from "./personal-autonomy.js";
 
 const tempDirs: string[] = [];
@@ -47,11 +51,20 @@ describe("personal-autonomy (P3.4)", () => {
     const msgs = [{ role: "user", content: "以后所有周报统一用三段式清单输出" }];
     const first = flushPreCompactionMemories(store, msgs);
     expect(first.savedCount).toBe(1);
+    expect(first.candidateCount).toBe(1);
 
-    // 重复压缩同一句不会反复写入重复记忆
+    // 重复压缩同一句不会反复写入重复记忆，但准确汇报 candidateCount
     const second = flushPreCompactionMemories(store, msgs);
     expect(second.savedCount).toBe(0);
+    expect(second.candidateCount).toBe(1);
     expect(store.list({ status: "active" })).toHaveLength(1);
+
+    // 持久化最近一次执行记录与撤销摘要
+    const stateFile = personalAutonomyStatePath(dir);
+    writePersonalAutonomyState(stateFile, {
+      lastFlush: { at: 1234, savedCount: 1, candidateCount: 1, titles: first.titles, source: "manual" }
+    });
+    expect(readPersonalAutonomyState(stateFile).lastFlush?.savedCount).toBe(1);
   });
 
   it("deduplicates near-identical non-pinned memories in idle Dream and supports lossless undo", () => {
@@ -105,6 +118,7 @@ describe("personal-autonomy (P3.4)", () => {
     const dream = runIdleMemoryDream(store, undoPath, () => 5000);
     expect(dream.scanned).toBe(4);
     expect(dream.archivedCount).toBe(2);
+    expect(readDreamUndoSummary(undoPath)).toMatchObject({ canUndo: true, count: 2, runAt: 5000 });
     const remaining = store.list({ status: "active" });
     expect(remaining).toHaveLength(2);
     expect(remaining.some((entry) => entry.pinned)).toBe(true);
@@ -112,6 +126,7 @@ describe("personal-autonomy (P3.4)", () => {
     // 一键撤销：完整恢复被归档的 2 条冗余记忆
     const undone = undoLastMemoryDream(store, undoPath);
     expect(undone.restoredCount).toBe(2);
+    expect(readDreamUndoSummary(undoPath)).toMatchObject({ canUndo: false, count: 0 });
     expect(store.list({ status: "active" })).toHaveLength(4);
 
     // 重复撤销安全幂等
