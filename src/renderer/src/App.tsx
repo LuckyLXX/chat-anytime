@@ -2508,6 +2508,38 @@ export function App(): ReactNode {
       });
     }
   }, []);
+  const [personalSshHosts, setPersonalSshHosts] = useState<Array<{ id: string; name: string; host: string; port: number; username: string; groupName?: string }>>([]);
+  useEffect(() => {
+    if (!personalModeActive || settings.ssh?.enabled === false) {
+      setPersonalSshHosts([]);
+      return;
+    }
+    let cancelled = false;
+    const loadSsh = async (): Promise<void> => {
+      try {
+        const res = await window.piDesktop.ssh?.({ type: "hosts" });
+        if (cancelled || !res || res.kind !== "hosts") return;
+        const groupNameById = new Map(res.groups.map((g) => [g.id, g.name]));
+        setPersonalSshHosts(res.hosts.map((h) => ({
+          id: h.id,
+          name: h.name,
+          host: h.host,
+          port: h.port,
+          username: h.username,
+          ...(h.groupId && groupNameById.get(h.groupId) ? { groupName: groupNameById.get(h.groupId) } : {})
+        })));
+      } catch {
+        if (!cancelled) setPersonalSshHosts([]);
+      }
+    };
+    void loadSsh();
+    const off = window.piDesktop.onSshHostsChanged?.(() => { void loadSsh(); });
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, [personalModeActive, settings.ssh?.enabled]);
+
   const personalMentionContext = useMemo(() => {
     if (!personalModeActive || !isViewingPersonalMain) return undefined;
     const knownWorkspaces: Array<{ name: string; aliases?: readonly string[]; workspace: string }> = [];
@@ -2557,6 +2589,7 @@ export function App(): ReactNode {
           workspace: task.workspace,
           enabled: task.enabled
         })),
+      ...(personalSshHosts.length > 0 ? { sshHosts: personalSshHosts } : {}),
       homeWorkspace: personalSettings?.homeWorkspace,
       agentWorkspaces: settings.agentWorkspaces,
       knownWorkspaces,
@@ -2574,6 +2607,7 @@ export function App(): ReactNode {
     personalSettings?.routes,
     personalSettings?.allowedAgentIds,
     personalSettings?.agentId,
+    personalSshHosts,
     workspaceGroups,
     recentWorkspaces,
     automation,

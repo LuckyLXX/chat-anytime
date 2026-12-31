@@ -300,6 +300,16 @@ export interface PersonalRosterGroup {
   members: PersonalRosterWorkspace[];
 }
 
+export interface PersonalRosterSshHost {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  groupName?: string;
+  connected?: boolean;
+}
+
 export interface PersonalToolContext {
   /** 个人日常主目录（Home，可选）：未指定业务项目时的日常默认落点。 */
   homeWorkspace?: () => string | undefined;
@@ -313,6 +323,8 @@ export interface PersonalToolContext {
   listAgents: () => PersonalRosterAgent[];
   /** 读取已知工作区列表（路由工作区 + 最近工作区 + 默认工作区）。 */
   listWorkspaces: () => PersonalRosterWorkspace[];
+  /** 可选读取已配置的 SSH 主机清单（P3.3：仅在 SSH 总闸开启且存在主机时追加展示，零工具描述开销）。 */
+  listSshHosts?: () => Promise<PersonalRosterSshHost[]> | PersonalRosterSshHost[];
   /** 当前 Personal 模式派发后台任务的默认访问权限。 */
   workerAccessMode: () => AccessMode;
   /** 按 runId 或 taskId 查询单次运行记录；缺省返回最新一条。 */
@@ -358,6 +370,17 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
         const allRoutes = ctx.listRoutes?.() ?? [];
         const allAgents = ctx.listAgents();
         const allWorkspaces = ctx.listWorkspaces();
+        let allSshHosts: PersonalRosterSshHost[] = [];
+        if (ctx.listSshHosts) {
+          try {
+            allSshHosts = (await ctx.listSshHosts()) ?? [];
+          } catch {
+            allSshHosts = [];
+          }
+        }
+        const sshHosts = keyword
+          ? allSshHosts.filter((host) => `${host.name} ${host.host} ${host.username} ${host.groupName ?? ""}`.toLowerCase().includes(keyword))
+          : allSshHosts;
         const agentNameById = new Map(allAgents.map((agent) => [agent.id, agent.name]));
         const allowList = ctx.allowedAgentIds?.();
         const groups = keyword
@@ -503,12 +526,24 @@ export function buildPersonalTools(ctx: PersonalToolContext): ToolDefinition[] {
             lines.push(formatCompactWorkspaceLine(ws));
           }
         }
+        if (sshHosts.length > 0) {
+          lines.push("");
+          lines.push(`可用 SSH 主机（共 ${sshHosts.length} 台，派单至开启 ssh 工具的助手即可远程巡检/排障）：`);
+          for (const host of sshHosts.slice(0, 12)) {
+            const groupTag = host.groupName ? `[${host.groupName}] ` : "";
+            const connTag = host.connected ? " [已连接]" : "";
+            lines.push(`- ${groupTag}${host.name}（${host.username}@${host.host}:${host.port}）${connTag}`);
+          }
+          if (sshHosts.length > 12) {
+            lines.push(`- …其余 ${sshHosts.length - 12} 台，可传 filter 关键词缩小范围`);
+          }
+        }
         lines.push("");
         lines.push(`后台派发默认权限上限：${ctx.workerAccessMode()}（只可降权不可提权；高风险命令走审批回传）。`);
         lines.push("常用=派单+工作台使用按时间衰减；成功率=验收通过/(通过+打回+退单)。");
         return {
           content: [{ type: "text", text: lines.join("\n") }],
-          details: { groupCount: groups.length, routeCount: routes.length, agentCount: agents.length, workspaceCount: workspaces.length }
+          details: { groupCount: groups.length, routeCount: routes.length, agentCount: agents.length, workspaceCount: workspaces.length, sshHostCount: sshHosts.length }
         };
       }
     }),

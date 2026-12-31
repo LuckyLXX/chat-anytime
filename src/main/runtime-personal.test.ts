@@ -180,6 +180,24 @@ describe("runtime-personal", () => {
     expect(compactText).toContain("常用:coder(12次·92%)/qa(2次·⚠)");
     expect(compactText).not.toContain("近期热区：");
 
+    // P3.3: SSH 主机纳管进 roster_list，零前缀开销（工具描述不变）
+    const toolsWithSsh = buildPersonalTools({
+      listAgents: () => [{ id: "ops", name: "运维助手", description: "巡检" }],
+      listWorkspaces: () => [],
+      listSshHosts: async () => [
+        { id: "h1", name: "prod-api-01", host: "10.1.1.8", port: 22, username: "deploy", groupName: "生产集群", connected: true }
+      ],
+      workerAccessMode: () => "workspace",
+      findRun: () => undefined,
+      followupTask: () => ({ delivery: "queued", taskId: "t1", taskName: "demo" }),
+      cancelTask: () => ({ stopped: true, message: "ok" })
+    });
+    expect(toolsWithSsh.reduce((sum, tool) => sum + estimateToolTokens(tool), 0)).toBeLessThan(950);
+    const sshRosterTool = toolsWithSsh.find((t) => t.name === "roster_list")!;
+    const sshOut = await (sshRosterTool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>)("c-ssh", {});
+    expect(sshOut.content[0]!.text).toContain("可用 SSH 主机");
+    expect(sshOut.content[0]!.text).toContain("[生产集群] prod-api-01（deploy@10.1.1.8:22） [已连接]");
+
     const result = await call("task_result", { runId: "run-1" });
     expect(result.content[0]!.text).toContain("修复登录单测");
     expect(result.content[0]!.text).toContain("src/auth.ts");

@@ -40,6 +40,7 @@ import {
   Puzzle,
   Quote,
   RefreshCw,
+  Server,
   Share2,
   ShieldAlert,
   ShieldCheck,
@@ -4625,7 +4626,9 @@ export const ConversationPane = memo(function ConversationPane({
                             ? <AgentAvatar name={item.agent.name} avatar={item.agent.avatar} className="personal-mention-avatar" />
                             : item.kind === "route"
                               ? <Folder size={14} className="mention-folder-icon" />
-                              : <Clock size={14} />}
+                              : item.kind === "ssh"
+                                ? <Server size={14} />
+                                : <Clock size={14} />}
                         </span>
                         <span className="slash-menu-copy">
                           <strong>@{item.label}</strong>

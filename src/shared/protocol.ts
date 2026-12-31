@@ -4471,6 +4471,8 @@ export type RuntimeCommand =
   | { type: "im.prompt"; sessionId: string; text: string; attachments?: PromptAttachment[] }
   /** 运行中热插话：不打断当前回合，走 SDK steer 直接把补充要求注入正在执行的任务。 */
   | { type: "im.steer"; sessionId: string; text: string }
+  /** 主进程 powerMonitor 锁屏/解锁信号（P3.3：锁屏时挂起桌面 GUI 工具，解锁后自动唤醒待解锁队列）。 */
+  | { type: "system.screenLock"; locked: boolean }
   | { type: "im.abort"; sessionId: string }
   /** Personal Agent 模式配置（主进程落盘 + 重建 IM 单一入口，同时转发 utility 切换/恢复主线）。 */
   | { type: "personal.save"; settings: PersonalModeSettings }

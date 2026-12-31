@@ -374,6 +374,7 @@ import {
   PersonalProactiveGate,
   personalProactiveStatePath
 } from "./personal-proactive.js";
+import { PersonalLockQueueStore, personalLockQueuePath } from "./personal-lock-queue.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
 import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabled, upsertHookConfig, validateHookRule, type ConfiguredHook } from "./hooks-config.js";
@@ -4208,6 +4209,26 @@ function personalToolContextFor(
       }
       return results;
     },
+    listSshHosts: async () => {
+      if (settings?.ssh?.enabled === false) return [];
+      try {
+        const res = await requestSshAutomation(session.id, { op: "hosts" }, 2_500);
+        if (!res.ok || res.data.kind !== "hosts") return [];
+        const groupNameById = new Map(res.data.groups.map((g) => [g.id, g.name]));
+        const connectedIds = new Set(res.data.connections.map((c) => c.hostId));
+        return res.data.hosts.map((h) => ({
+          id: h.id,
+          name: h.name,
+          host: h.host,
+          port: h.port,
+          username: h.username,
+          ...(h.groupId && groupNameById.get(h.groupId) ? { groupName: groupNameById.get(h.groupId) } : {}),
+          ...(connectedIds.has(h.id) ? { connected: true } : {})
+        }));
+      } catch {
+        return [];
+      }
+    },
     workerAccessMode: () => effectivePersonalWorkerAccessMode(settings?.personal),
     findRun: ({ runId, taskId }) => resolvePersonalTargetRun(automationRuns, {
       runId,
@@ -6565,8 +6586,17 @@ function emitPersonalPermissionRules(): void {
 
 let personalProactiveGate: PersonalProactiveGate | undefined;
 let personalProactiveTimer: ReturnType<typeof setInterval> | undefined;
+let screenLocked = false;
+let personalLockQueue: PersonalLockQueueStore | undefined;
 const PERSONAL_PROACTIVE_TICK_MS = 60_000;
 const PERSONAL_PROACTIVE_DAY_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+function ensurePersonalLockQueue(): PersonalLockQueueStore {
+  if (!personalLockQueue) {
+    personalLockQueue = new PersonalLockQueueStore(personalLockQueuePath(getAgentDir()));
+  }
+  return personalLockQueue;
+}
 
 function ensurePersonalProactiveGate(): PersonalProactiveGate {
   if (!personalProactiveGate) {
@@ -9479,6 +9509,32 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     workspace: () => recordWorkspace || undefined,
     locateHelperExe: () => runtimeComputer.locateDesktopHelperExe(),
     saveScreenshot: (data, mimeType) => saveBrowserScreenshot(recordWorkspace, data, mimeType, "computer"),
+    screenLocked: () => screenLocked,
+    onScreenLocked: (op) => {
+      if (!recordSessionId) return;
+      const imKey = recordBox?.im?.sessionKey;
+      const queued = ensurePersonalLockQueue().enqueue({
+        sessionId: recordSessionId,
+        agentId: recordAgent.id,
+        workspace: recordWorkspace,
+        toolName: op,
+        reason: `锁屏期间尝试调用桌面工具 ${op}`,
+        ...(imKey ? { imSessionKey: imKey } : {})
+      });
+      if (queued.created) {
+        post({ type: "log", level: "info", message: `桌面锁屏中，已将 ${recordAgent.name} 的桌面操作（${op}）挂入待解锁队列` });
+        if (imKey || settings?.personal?.enabled) {
+          post({
+            type: "im.proactive",
+            ...(imKey ? { sessionKey: imKey } : {}),
+            sessionId: recordSessionId,
+            title: "桌面锁屏 · 已挂起等待解锁",
+            text: `本机当前处于锁屏状态，无法执行桌面操作（${op}）。已为你记入待解锁队列，电脑解锁后会自动提醒恢复。`,
+            tone: "neutral"
+          });
+        }
+      }
+    },
     // 桌面共驾视觉覆盖层（main 进程 ComputerOverlayController）：目标窗口高亮边框 + 点击涟漪 + 状态胶囊
     notify: (signal) => post({ type: "computer-overlay.request", ...signal }),
     // M3-1：后台窗口实时画中画预览推流（纯本地 UI，不进模型上下文、零 Token 消耗）
@@ -13906,6 +13962,39 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         break;
       }
       startImTurn(record, command.text);
+      break;
+    }
+    case "system.screenLock": {
+      screenLocked = command.locked;
+      if (!command.locked) {
+        const drained = ensurePersonalLockQueue().drain();
+        if (drained.length > 0) {
+          const lines = drained.map((item, idx) => `${idx + 1}. 工具 \`${item.toolName}\`（${item.reason}）`);
+          post({ type: "log", level: "info", message: `桌面已解锁，取出 ${drained.length} 条锁屏待解锁任务` });
+          for (const item of drained) {
+            const targetRecord = liveSessions.get(item.sessionId);
+            if (targetRecord && !runActive(targetRecord)) {
+              const resumePrompt = `[系统通知] 电脑现已解锁，刚才在锁屏期间被挂起的桌面操作（${item.toolName}）现可继续执行。请检查当前状态并按原目标继续完成。`;
+              if (item.imSessionKey || targetRecord.im) {
+                startImTurn(targetRecord, resumePrompt);
+              } else {
+                void targetRecord.session.prompt(resumePrompt).catch((error) => {
+                  post({ type: "log", level: "warn", message: `解锁后恢复会话失败：${errorText(error)}` });
+                });
+              }
+            }
+          }
+          if (settings?.personal?.enabled || drained.some((item) => item.imSessionKey)) {
+            post({
+              type: "im.proactive",
+              ...(drained[0]?.imSessionKey ? { sessionKey: drained[0].imSessionKey } : {}),
+              title: `桌面已解锁 · ${drained.length} 条挂起任务待续`,
+              text: `电脑已解锁，锁屏期间挂起的桌面操作已恢复/就绪：\n${lines.join("\n")}`,
+              tone: "answer"
+            });
+          }
+        }
+      }
       break;
     }
     case "im.abort": {

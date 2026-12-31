@@ -3356,6 +3356,13 @@ app.whenReady().then(() => {
     imGateway?.onPowerResume();
     refreshTrayStatus();
   });
+  // P3.3 锁屏/解锁信号：通知运行时挂起锁屏期间的桌面 GUI 调用，并在解锁后唤醒待解锁队列。
+  powerMonitor.on("lock-screen", () => {
+    if (runtimeProcess) sendToRuntime({ type: "system.screenLock", locked: true });
+  });
+  powerMonitor.on("unlock-screen", () => {
+    if (runtimeProcess) sendToRuntime({ type: "system.screenLock", locked: false });
+  });
   // 启动期间（ready 之前）到达的「又点了一次图标」：窗口现在已经建好，补一次前置。
   singleInstance.flushPendingActivation();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else showMainWindow(); });

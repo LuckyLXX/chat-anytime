@@ -34,10 +34,20 @@ export interface PersonalMentionRuleCandidate {
   enabled?: boolean;
 }
 
+export interface PersonalMentionSshHostCandidate {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  username: string;
+  groupName?: string;
+}
+
 export interface PersonalMentionCandidates {
   agents: readonly PersonalMentionAgentCandidate[];
   routes?: readonly PersonalMentionRouteCandidate[];
   rules?: readonly PersonalMentionRuleCandidate[];
+  sshHosts?: readonly PersonalMentionSshHostCandidate[];
   allowedAgentIds?: readonly string[];
   personalAgentId?: string;
 }
@@ -62,10 +72,11 @@ export type ParsedPersonalDirectMention =
 export type PersonalMentionMenuItem =
   | { kind: "agent"; key: string; label: string; insertText: string; description: string; agent: PersonalMentionAgentCandidate }
   | { kind: "route"; key: string; label: string; insertText: string; description: string; route: PersonalMentionRouteCandidate }
+  | { kind: "ssh"; key: string; label: string; insertText: string; description: string; sshHost: PersonalMentionSshHostCandidate }
   | { kind: "rule"; key: string; label: string; insertText: string; description: string; rule: PersonalMentionRuleCandidate };
 
 export interface PersonalMentionMenuGroup {
-  key: "agent" | "route" | "rule";
+  key: "agent" | "route" | "ssh" | "rule";
   title: string;
   items: PersonalMentionMenuItem[];
 }
@@ -467,6 +478,29 @@ export function buildPersonalMentionMenuGroups(
       }));
     if (routes.length > 0) {
       groups.push({ key: "route", title: "项目路由", items: routes });
+    }
+
+    const sshPrefixOnly = cleanQuery.startsWith("主机:") || cleanQuery.startsWith("主机：") || cleanQuery.startsWith("ssh:");
+    const sshSubQuery = sshPrefixOnly ? cleanQuery.replace(/^(?:主机|ssh)\s*[:：]\s*/u, "") : cleanQuery;
+    const sshHosts = (candidates.sshHosts ?? [])
+      .filter((host) => {
+        if (!sshSubQuery) return true;
+        return host.name.toLowerCase().includes(sshSubQuery)
+          || host.host.toLowerCase().includes(sshSubQuery)
+          || host.username.toLowerCase().includes(sshSubQuery)
+          || (host.groupName?.toLowerCase().includes(sshSubQuery) ?? false);
+      })
+      .slice(0, 8)
+      .map<PersonalMentionMenuItem>((sshHost) => ({
+        kind: "ssh",
+        key: `ssh:${sshHost.id}`,
+        label: `主机:${sshHost.name}`,
+        insertText: `@主机:${sshHost.name} `,
+        description: `${sshHost.groupName ? `[${sshHost.groupName}] ` : ""}${sshHost.username}@${sshHost.host}:${sshHost.port}`,
+        sshHost
+      }));
+    if (sshHosts.length > 0) {
+      groups.push({ key: "ssh", title: "SSH 主机", items: sshHosts });
     }
   }
 

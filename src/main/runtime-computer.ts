@@ -69,6 +69,10 @@ export interface ComputerToolDeps {
   authorizeCodeTool?: (toolName: string, args: Record<string, unknown>) => Promise<{ allowed: boolean; reason?: string }>;
   /** Injectable helper caller for unit tests. */
   callHelper?: DesktopHelperCaller;
+  /** P3.3 锁屏检测（来自主进程 powerMonitor）；锁屏时拦截桌面 GUI 操作避免黑屏硬撞。 */
+  screenLocked?: () => boolean;
+  /** 锁屏拦截回调：供运行时将远程/后台桌面任务入队 `deferredUntilUnlock`。 */
+  onScreenLocked?: (op: string) => void;
 }
 
 /**
@@ -260,6 +264,10 @@ export function buildComputerTools(deps: ComputerToolDeps): ToolDefinition[] {
     options: { timeoutMs?: number } = {}
   ): Promise<DesktopHelperOutcome> {
     if (!deps.enabled()) throw new Error(DISABLED_TEXT);
+    if (deps.screenLocked?.()) {
+      deps.onScreenLocked?.(op);
+      throw new Error("当前桌面处于锁屏状态，桌面 GUI 操作已挂起；电脑解锁后会自动提醒并恢复待办任务。");
+    }
     if (deps.callHelper) {
       try {
         return await deps.callHelper(op, args, options);
@@ -780,6 +788,10 @@ export function buildComputerCodeTool(
     options: { timeoutMs?: number } = {}
   ): Promise<DesktopHelperOutcome> {
     if (!deps.enabled()) throw new Error(DISABLED_TEXT);
+    if (deps.screenLocked?.()) {
+      deps.onScreenLocked?.(op);
+      throw new Error("当前桌面处于锁屏状态，桌面 GUI 操作已挂起；电脑解锁后会自动提醒并恢复待办任务。");
+    }
     if (deps.callHelper) {
       try {
         return await deps.callHelper(op, args, options);

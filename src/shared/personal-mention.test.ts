@@ -198,5 +198,26 @@ describe("personal-mention", () => {
     const ruleOnly = buildPersonalMentionMenuGroups("规则:新闻", CANDIDATES);
     expect(ruleOnly.map((g) => g.key)).toEqual(["rule"]);
     expect(ruleOnly[0]!.items[0]!.insertText).toBe("@规则:AI每日新闻日报 ");
+
+    // P3.3: SSH hosts appear in @ menu when provided and filter cleanly by name/host/group
+    const withSsh = buildPersonalMentionMenuGroups("", {
+      ...CANDIDATES,
+      sshHosts: [
+        { id: "h1", name: "prod-web-01", host: "10.0.1.10", port: 22, username: "ops", groupName: "生产环境" },
+        { id: "h2", name: "db-staging", host: "10.0.2.20", port: 2222, username: "dba" }
+      ]
+    });
+    expect(withSsh.map((g) => g.key)).toEqual(["agent", "route", "ssh", "rule"]);
+    const sshGroup = withSsh.find((g) => g.key === "ssh")!;
+    expect(sshGroup.items[0]).toMatchObject({ label: "主机:prod-web-01", insertText: "@主机:prod-web-01 " });
+
+    const filteredSsh = buildPersonalMentionMenuGroups("主机:prod", {
+      ...CANDIDATES,
+      sshHosts: [
+        { id: "h1", name: "prod-web-01", host: "10.0.1.10", port: 22, username: "ops", groupName: "生产环境" },
+        { id: "h2", name: "db-staging", host: "10.0.2.20", port: 2222, username: "dba" }
+      ]
+    });
+    expect(filteredSsh.find((g) => g.key === "ssh")?.items.map((i) => i.label)).toEqual(["主机:prod-web-01"]);
   });
 });
