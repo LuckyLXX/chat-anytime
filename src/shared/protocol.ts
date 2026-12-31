@@ -725,6 +725,16 @@ export interface PersonalProactiveRhythmSettings {
   quietHoursEnd?: string;
 }
 
+/** 个人总控深度自治实验能力（P3.4，全部默认 OFF；关闭时零定时器、零工具注入、零前缀开销）。 */
+export interface PersonalAutonomySettings {
+  /** 上下文压缩前确定性提炼用户明确偏好并刷盘至个人记忆库（默认 false，零额外模型调用）。 */
+  preCompactionFlushEnabled?: boolean;
+  /** 空闲期对个人记忆库执行可逆去重软归档整理（默认 false，附带一键撤销快照）。 */
+  idleMemoryDreamEnabled?: boolean;
+  /** 允许前台总控只读速览个人主目录（Home）与收件箱文本文件（默认 false；关闭时不激活工具、零前缀开销）。 */
+  foregroundQuickReadEnabled?: boolean;
+}
+
 export interface PersonalModeSettings {
   /** 是否开启 Personal Agent 模式。 */
   enabled: boolean;
@@ -772,6 +782,8 @@ export interface PersonalModeSettings {
   autoStartHidden?: boolean;
   /** 低打扰主动节律配置（早间简报 / 待办到期提醒 / 免打扰时段，默认全 OFF）。 */
   proactiveRhythm?: PersonalProactiveRhythmSettings;
+  /** 深度自治实验能力（压缩前刷盘 / 空闲记忆整理 / 前台只读速览，默认全 OFF）。 */
+  autonomy?: PersonalAutonomySettings;
   /** 个人总控主线会话文件路径（桌面 Personal 模式与外部单一 Bot 共用同一条主线）。 */
   mainSessionPath?: string;
 }
@@ -4473,6 +4485,9 @@ export type RuntimeCommand =
   | { type: "im.steer"; sessionId: string; text: string }
   /** 主进程 powerMonitor 锁屏/解锁信号（P3.3：锁屏时挂起桌面 GUI 工具，解锁后自动唤醒待解锁队列）。 */
   | { type: "system.screenLock"; locked: boolean }
+  /** P3.4 手动触发/撤销个人总控空闲期记忆去重整理（Dream）。 */
+  | { type: "personal.dream.run" }
+  | { type: "personal.dream.undo" }
   | { type: "im.abort"; sessionId: string }
   /** Personal Agent 模式配置（主进程落盘 + 重建 IM 单一入口，同时转发 utility 切换/恢复主线）。 */
   | { type: "personal.save"; settings: PersonalModeSettings }

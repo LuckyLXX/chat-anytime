@@ -29,6 +29,7 @@ import type {
   DivBubbleMode,
   ImChannelConfig,
   ModelOption,
+  PersonalAutonomySettings,
   PersonalCallbackPolicy,
   PersonalDispatchIntelAgent,
   PersonalDispatchIntelWorkspace,
@@ -141,6 +142,9 @@ interface PersonalDraft {
   quietHoursEnabled: boolean;
   quietHoursStart: string;
   quietHoursEnd: string;
+  preCompactionFlushEnabled: boolean;
+  idleMemoryDreamEnabled: boolean;
+  foregroundQuickReadEnabled: boolean;
   workerAccessMode: AccessMode;
   proactiveMode: PersonalProactiveMode;
   callbackPolicy: PersonalCallbackPolicy;
@@ -269,6 +273,9 @@ function draftFromSettings(personal?: PersonalModeSettings): PersonalDraft {
     quietHoursEnabled: personal?.proactiveRhythm?.quietHoursEnabled === true,
     quietHoursStart: personal?.proactiveRhythm?.quietHoursStart ?? "22:30",
     quietHoursEnd: personal?.proactiveRhythm?.quietHoursEnd ?? "08:00",
+    preCompactionFlushEnabled: personal?.autonomy?.preCompactionFlushEnabled === true,
+    idleMemoryDreamEnabled: personal?.autonomy?.idleMemoryDreamEnabled === true,
+    foregroundQuickReadEnabled: personal?.autonomy?.foregroundQuickReadEnabled === true,
     workerAccessMode: effectivePersonalWorkerAccessMode(personal),
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
@@ -343,6 +350,7 @@ export function PersonalSettings({
     multiChannelEnabled: personal?.multiChannelEnabled === true,
     autoStartHidden: personal?.autoStartHidden === true,
     proactiveRhythm: personal?.proactiveRhythm ?? null,
+    autonomy: personal?.autonomy ?? null,
     workerAccessMode: personal?.workerAccessMode ?? "",
     proactiveMode: effectivePersonalProactiveMode(personal),
     callbackPolicy: effectivePersonalCallbackPolicy(personal),
@@ -399,6 +407,15 @@ export function PersonalSettings({
           ...(draft.quietHoursEnabled ? { quietHoursEnabled: true, quietHoursStart: draft.quietHoursStart || "22:30", quietHoursEnd: draft.quietHoursEnd || "08:00" } : {})
         }
       : undefined;
+    const autonomy: PersonalAutonomySettings | undefined = (
+      draft.preCompactionFlushEnabled || draft.idleMemoryDreamEnabled || draft.foregroundQuickReadEnabled
+    )
+      ? {
+          ...(draft.preCompactionFlushEnabled ? { preCompactionFlushEnabled: true } : {}),
+          ...(draft.idleMemoryDreamEnabled ? { idleMemoryDreamEnabled: true } : {}),
+          ...(draft.foregroundQuickReadEnabled ? { foregroundQuickReadEnabled: true } : {})
+        }
+      : undefined;
     return {
       enabled: true,
       ...(draft.name.trim() ? { name: draft.name.trim() } : {}),
@@ -414,6 +431,7 @@ export function PersonalSettings({
       ...(draft.multiChannelEnabled ? { multiChannelEnabled: true } : {}),
       ...(draft.autoStartHidden ? { autoStartHidden: true } : {}),
       ...(proactiveRhythm ? { proactiveRhythm } : {}),
+      ...(autonomy ? { autonomy } : {}),
       workerAccessMode: draft.workerAccessMode,
       ...(draft.proactiveMode !== "auto" ? { proactiveMode: draft.proactiveMode } : {}),
       ...(draft.callbackPolicy !== "digest" ? { callbackPolicy: draft.callbackPolicy } : {}),
@@ -1600,6 +1618,82 @@ export function PersonalSettings({
                   </div>
                 )}
               </div>
+            </section>
+
+            <section className="agent-card" aria-label="深度自治实验项">
+              <details className="personal-advanced-fold">
+                <summary className="agent-card-head" style={{ cursor: "pointer" }}>
+                  <strong><Sparkles size={13} /> 深度自治实验项（默认全关）</strong>
+                  <small>
+                    {[
+                      draft.preCompactionFlushEnabled,
+                      draft.idleMemoryDreamEnabled,
+                      draft.foregroundQuickReadEnabled
+                    ].filter(Boolean).length > 0
+                      ? `已开启 ${[draft.preCompactionFlushEnabled, draft.idleMemoryDreamEnabled, draft.foregroundQuickReadEnabled].filter(Boolean).length} 项`
+                      : "关闭时零定时器、零工具注入、零前缀 Token 开销"}
+                  </small>
+                </summary>
+                <div className="agent-card-body">
+                  <div className="personal-rhythm-row">
+                    <label className="personal-rhythm-switch">
+                      <input
+                        type="checkbox"
+                        checked={draft.preCompactionFlushEnabled}
+                        onChange={(event) => setDraft((cur) => ({ ...cur, preCompactionFlushEnabled: event.target.checked }))}
+                      />
+                      <span>
+                        <strong>压缩前记忆刷盘</strong>
+                        <small>上下文压缩前确定性提炼你明确交代的长期偏好存入个人记忆（零额外模型调用）</small>
+                      </span>
+                    </label>
+                  </div>
+                  <div className="personal-rhythm-row">
+                    <label className="personal-rhythm-switch">
+                      <input
+                        type="checkbox"
+                        checked={draft.idleMemoryDreamEnabled}
+                        onChange={(event) => setDraft((cur) => ({ ...cur, idleMemoryDreamEnabled: event.target.checked }))}
+                      />
+                      <span>
+                        <strong>空闲期记忆去重整理（可逆）</strong>
+                        <small>每日空闲时自动软归档高度重复的非置顶记忆，随时可一键撤销恢复</small>
+                      </span>
+                    </label>
+                    {draft.idleMemoryDreamEnabled && (
+                      <div className="personal-rhythm-time-range">
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          onClick={() => void window.piDesktop.send({ type: "personal.dream.run" })}
+                        >
+                          <span>立即整理</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button compact-button"
+                          onClick={() => void window.piDesktop.send({ type: "personal.dream.undo" })}
+                        >
+                          <span>撤销上次</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="personal-rhythm-row">
+                    <label className="personal-rhythm-switch">
+                      <input
+                        type="checkbox"
+                        checked={draft.foregroundQuickReadEnabled}
+                        onChange={(event) => setDraft((cur) => ({ ...cur, foregroundQuickReadEnabled: event.target.checked }))}
+                      />
+                      <span>
+                        <strong>前台总控只读速览 Home / 收件箱</strong>
+                        <small>开启后允许大管家直接只读查看个人主目录与收件箱文本（严禁修改与越界；默认关闭零前缀开销）</small>
+                      </span>
+                    </label>
+                  </div>
+                </div>
+              </details>
             </section>
           </>
         )}

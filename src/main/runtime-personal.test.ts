@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  buildPersonalQuickReadTool,
   buildPersonalTools,
   buildPersonalWorkerReportTool,
   createPersonalConciergeAgent,
@@ -242,6 +243,49 @@ describe("runtime-personal", () => {
       includeVision: true
     });
     expect(withVision).toContain("recognize_images");
+  });
+
+  it("P3.4 personal_quick_read stays OFF by default (zero prefix cost) and enforces Home/Inbox boundary when enabled", async () => {
+    const stub = (name: string) => ({ name }) as never;
+    const homeDir = mkdtempSync(join(tmpdir(), "pidesktop-quick-home-"));
+    const outsideDir = mkdtempSync(join(tmpdir(), "pidesktop-quick-out-"));
+    try {
+      const okFile = join(homeDir, "memo.md");
+      const secretFile = join(outsideDir, "secret.txt");
+      writeFileSync(okFile, "今日备忘：完成 Phase 3 收口", "utf8");
+      writeFileSync(secretFile, "outside secret", "utf8");
+      const quickReadTool = buildPersonalQuickReadTool({ allowedRoots: () => [homeDir] });
+
+      const offNames = personalSessionToolNames({
+        personalTools: [stub("roster_list")],
+        automationTools: [stub("task_dispatch")],
+        memoryTools: [stub("memory_read")],
+        visionTools: [],
+        quickReadTools: [quickReadTool],
+        includeVision: false,
+        includeQuickRead: false
+      });
+      expect(offNames).not.toContain("personal_quick_read");
+
+      const onNames = personalSessionToolNames({
+        personalTools: [stub("roster_list")],
+        automationTools: [stub("task_dispatch")],
+        memoryTools: [stub("memory_read")],
+        visionTools: [],
+        quickReadTools: [quickReadTool],
+        includeVision: false,
+        includeQuickRead: true
+      });
+      expect(onNames).toContain("personal_quick_read");
+
+      const execQuick = quickReadTool.execute as unknown as (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }>;
+      const okOut = await execQuick("q1", { path: "memo.md" });
+      expect(okOut.content[0]!.text).toContain("今日备忘：完成 Phase 3 收口");
+      await expect(execQuick("q2", { path: secretFile })).rejects.toThrow("安全边界拦截");
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+      rmSync(outsideDir, { recursive: true, force: true });
+    }
   });
 
   it("formats callback prompt and proactive IM notice cleanly", () => {

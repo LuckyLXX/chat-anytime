@@ -11,6 +11,7 @@ import type {
   ImStatus,
   MessageBlock,
   PermissionRequest,
+  PersonalAutonomySettings,
   PersonalCallbackPolicy,
   PersonalDispatchRoute,
   PersonalModeSettings,
@@ -210,6 +211,22 @@ function normalizeProactiveRhythm(value: unknown): PersonalProactiveRhythmSettin
   };
 }
 
+function normalizeAutonomy(value: unknown): PersonalAutonomySettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as Record<string, unknown>;
+  const preCompactionFlushEnabled = raw.preCompactionFlushEnabled === true;
+  const idleMemoryDreamEnabled = raw.idleMemoryDreamEnabled === true;
+  const foregroundQuickReadEnabled = raw.foregroundQuickReadEnabled === true;
+  if (!preCompactionFlushEnabled && !idleMemoryDreamEnabled && !foregroundQuickReadEnabled) {
+    return undefined;
+  }
+  return {
+    ...(preCompactionFlushEnabled ? { preCompactionFlushEnabled: true } : {}),
+    ...(idleMemoryDreamEnabled ? { idleMemoryDreamEnabled: true } : {}),
+    ...(foregroundQuickReadEnabled ? { foregroundQuickReadEnabled: true } : {})
+  };
+}
+
 function normalizeAllowedAgentIds(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const seen = new Set<string>();
@@ -316,6 +333,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
   const multiChannelEnabled = raw.multiChannelEnabled === true ? true : undefined;
   const autoStartHidden = raw.autoStartHidden === true ? true : undefined;
   const proactiveRhythm = normalizeProactiveRhythm(raw.proactiveRhythm);
+  const autonomy = normalizeAutonomy(raw.autonomy);
   const mainSessionPath = trimmed(raw.mainSessionPath);
   if (
     !enabled
@@ -339,6 +357,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     && !multiChannelEnabled
     && !autoStartHidden
     && !proactiveRhythm
+    && !autonomy
     && !mainSessionPath
   ) {
     return undefined;
@@ -365,6 +384,7 @@ export function normalizePersonalSettings(value: unknown): PersonalModeSettings 
     ...(multiChannelEnabled ? { multiChannelEnabled: true } : {}),
     ...(autoStartHidden ? { autoStartHidden: true } : {}),
     ...(proactiveRhythm ? { proactiveRhythm } : {}),
+    ...(autonomy ? { autonomy } : {}),
     ...(mainSessionPath ? { mainSessionPath } : {})
   };
 }

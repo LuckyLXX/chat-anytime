@@ -1,4 +1,5 @@
-import { basename } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -797,6 +798,77 @@ export function buildPersonalWorkerReportTool(
 }
 
 /**
+ * P3.4 可选前台只读速览工具（默认 OFF，关闭时不进活动工具集 = 零前缀开销）：
+ * 严格限定仅可只读查看用户「个人主目录（Home）」与「收件箱（inbox）」内的文本文件，
+ * 拒绝任何路径穿越/符号链接越界、拒绝二进制大文件，最大返回 8KB 内容。
+ */
+const QUICK_READ_MAX_BYTES = 128 * 1024;
+const QUICK_READ_MAX_CHARS = 8_000;
+
+function isPathInsideRoot(candidateReal: string, rootReal: string): boolean {
+  const rel = relative(rootReal, candidateReal);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel) && !rel.startsWith(`..${sep}`));
+}
+
+export function buildPersonalQuickReadTool(deps: { allowedRoots: () => string[] }): ToolDefinition {
+  return defineTool({
+    name: "personal_quick_read",
+    label: "速览个人主目录/收件箱文件",
+    description: "只读查看个人主目录（Home）或收件箱中的单个文本文件或目录列表（绝不修改文件）。",
+    promptSnippet: "personal_quick_read: 只读速览 Home 或收件箱内的单个文本文件/目录",
+    parameters: Type.Object({
+      path: Type.String({ description: "目标文件或目录路径（可填相对个人主目录的路径，或绝对路径）" })
+    }),
+    execute: async (_id, params) => {
+      const rawPath = trimmedString((params as { path?: unknown }).path);
+      if (!rawPath) throw new Error("请提供要查看的文件或目录路径");
+      const rawRoots = deps.allowedRoots().map((r) => r.trim()).filter(Boolean);
+      const validRoots: string[] = [];
+      for (const root of rawRoots) {
+        try {
+          if (existsSync(root) && statSync(root).isDirectory()) {
+            validRoots.push(realpathSync(root));
+          }
+        } catch {
+          /* 跳过不可访问目录 */
+        }
+      }
+      if (validRoots.length === 0) {
+        throw new Error("尚未配置可用的个人主目录（Home）或收件箱目录，请先在个人总控设置中指定 Home 目录。");
+      }
+      const candidate = isAbsolute(rawPath) ? resolve(rawPath) : resolve(validRoots[0]!, rawPath);
+      if (!existsSync(candidate)) {
+        throw new Error(`找不到目标路径：${rawPath}`);
+      }
+      const candidateReal = realpathSync(candidate);
+      if (!validRoots.some((root) => isPathInsideRoot(candidateReal, root))) {
+        throw new Error("安全边界拦截：personal_quick_read 仅允许只读访问个人主目录（Home）与收件箱目录内文件；业务仓库请通过 task_dispatch 派发专职助手读取。");
+      }
+      const st = statSync(candidateReal);
+      if (st.isDirectory()) {
+        const entries = readdirSync(candidateReal, { withFileTypes: true })
+          .slice(0, 60)
+          .map((e) => `${e.isDirectory() ? "[DIR] " : ""}${e.name}`);
+        return {
+          content: [{ type: "text" as const, text: `目录 ${candidateReal}（共 ${entries.length} 项）：\n${entries.join("\n") || "(空目录)"}` }],
+          details: { kind: "dir", path: candidateReal, count: entries.length } as Record<string, unknown>
+        };
+      }
+      if (st.size > QUICK_READ_MAX_BYTES) {
+        throw new Error(`文件过大（${Math.round(st.size / 1024)} KB > 128 KB），请通过 task_dispatch 派发专职助手分段分析。`);
+      }
+      const raw = readFileSync(candidateReal, "utf8");
+      const truncated = raw.length > QUICK_READ_MAX_CHARS;
+      const body = truncated ? `${raw.slice(0, QUICK_READ_MAX_CHARS)}\n…（已截断，仅展示前 ${QUICK_READ_MAX_CHARS} 字）` : raw;
+      return {
+        content: [{ type: "text" as const, text: `文件 ${candidateReal}：\n${body}` }],
+        details: { kind: "file", path: candidateReal, bytes: st.size, truncated } as Record<string, unknown>
+      };
+    }
+  });
+}
+
+/**
  * Personal 模式主线会话的活动工具集：严格只保留轻量编排、派发、定时、记忆与按需视觉工具，
  * 屏蔽代码/Shell/浏览器/SSH/电脑控制/设计/MCP/团队/提问，确保前缀轻且总控不亲自卡死在重任务里。
  */
@@ -806,10 +878,13 @@ export function personalSessionToolNames(input: {
   memoryTools: readonly ToolDefinition[];
   visionTools: readonly ToolDefinition[];
   calendarTools?: readonly ToolDefinition[];
+  quickReadTools?: readonly ToolDefinition[];
   includeVision: boolean;
+  includeQuickRead?: boolean;
 }): string[] {
   return [
     ...input.personalTools.map((tool) => tool.name),
+    ...(input.includeQuickRead && input.quickReadTools ? input.quickReadTools.map((tool) => tool.name) : []),
     ...input.automationTools.map((tool) => tool.name),
     ...input.memoryTools.map((tool) => tool.name),
     ...(input.calendarTools ? input.calendarTools.map((tool) => tool.name) : []),

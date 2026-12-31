@@ -375,6 +375,12 @@ import {
   personalProactiveStatePath
 } from "./personal-proactive.js";
 import { PersonalLockQueueStore, personalLockQueuePath } from "./personal-lock-queue.js";
+import {
+  flushPreCompactionMemories,
+  personalDreamUndoPath,
+  runIdleMemoryDream,
+  undoLastMemoryDream
+} from "./personal-autonomy.js";
 import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoint-store.js";
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
 import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabled, upsertHookConfig, validateHookRule, type ConfiguredHook } from "./hooks-config.js";
@@ -664,6 +670,8 @@ interface SessionRuntimeRecord {
   computerCodeRunner?: runtimeComputer.ComputerCodeRunner;
   automationTools: ToolDefinition[];
   personalTools: ToolDefinition[];
+  /** P3.4 可选前台只读速览工具（默认不激活 = 零前缀开销；仅 autonomy.foregroundQuickReadEnabled 时激活）。 */
+  personalQuickReadTools: ToolDefinition[];
   /** Personal 后台派发会话专属的轻量结构化回报工具（仅派单会话非空，普通会话零成本）。 */
   workerReportTools: ToolDefinition[];
   /** 作品发布工具（gallery_publish）；单个轻量定义，无条件激活。 */
@@ -6617,12 +6625,13 @@ function runPersonalProactiveTick(nowMs = Date.now()): void {
   const personal = settings?.personal;
   if (!personal?.enabled) return;
   const rhythm = personal.proactiveRhythm;
-  if (!rhythm?.morningBriefingEnabled && !rhythm?.todoReminderEnabled) return;
+  const dreamEnabled = personal.autonomy?.idleMemoryDreamEnabled === true;
+  if (!rhythm?.morningBriefingEnabled && !rhythm?.todoReminderEnabled && !dreamEnabled) return;
   const gate = ensurePersonalProactiveGate();
   const todos = getCalendarTodoStore().list();
 
   // 1) 个人日历待办到期提前提醒
-  if (rhythm.todoReminderEnabled) {
+  if (rhythm?.todoReminderEnabled) {
     const dueSoon = findDueSoonCalendarTodos(todos, nowMs, rhythm.todoReminderLeadMinutes ?? DEFAULT_TODO_REMINDER_LEAD_MINUTES);
     for (const hit of dueSoon) {
       if (!gate.shouldEmit({ fingerprint: hit.fingerprint, cooldownMs: PERSONAL_PROACTIVE_DAY_COOLDOWN_MS, rhythm, nowMs })) {
@@ -6645,7 +6654,7 @@ function runPersonalProactiveTick(nowMs = Date.now()): void {
   }
 
   // 2) 每日早间 1 条纯代码简报（无变化彻底静默）
-  if (rhythm.morningBriefingEnabled && isMorningBriefingWindowOpen(nowMs, rhythm)) {
+  if (rhythm?.morningBriefingEnabled && isMorningBriefingWindowOpen(nowMs, rhythm)) {
     const digest = buildMorningBriefingDigest({
       nowMs,
       todos,
@@ -6662,13 +6671,32 @@ function runPersonalProactiveTick(nowMs = Date.now()): void {
       });
     }
   }
+
+  // 3) P3.4 空闲期记忆去重整理（默认 OFF；每日最多 1 次，且仅在所有会话空闲时运行）
+  if (dreamEnabled) {
+    const anyBusy = [...liveSessions.values()].some((rec) => runActive(rec));
+    if (!anyBusy) {
+      const todayKey = new Date(nowMs).toISOString().slice(0, 10);
+      const dreamFp = `idle-dream:${todayKey}`;
+      if (gate.shouldEmit({ fingerprint: dreamFp, cooldownMs: PERSONAL_PROACTIVE_DAY_COOLDOWN_MS, rhythm, nowMs })) {
+        const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], personal);
+        const store = agentMemoryStoreFor(personalAgent.id);
+        const res = runIdleMemoryDream(store, personalDreamUndoPath(getAgentDir()), () => nowMs);
+        gate.markEmitted(dreamFp, nowMs);
+        if (res.archivedCount > 0) {
+          post({ type: "log", level: "info", message: `空闲记忆整理：共扫描 ${res.scanned} 条，可逆软归档 ${res.archivedCount} 条重复记忆` });
+        }
+      }
+    }
+  }
 }
 
-/** 仅当 Personal 已开启且至少启用一项主动节律时启动 60s 轻量轮询（默认 OFF = 零定时器）。 */
+/** 仅当 Personal 已开启且至少启用一项主动节律或空闲整理时启动 60s 轻量轮询（默认 OFF = 零定时器）。 */
 function reconcilePersonalProactiveTicker(): void {
   const personal = settings?.personal;
   const rhythm = personal?.proactiveRhythm;
-  const active = Boolean(personal?.enabled && (rhythm?.morningBriefingEnabled || rhythm?.todoReminderEnabled));
+  const dreamEnabled = personal?.autonomy?.idleMemoryDreamEnabled === true;
+  const active = Boolean(personal?.enabled && (rhythm?.morningBriefingEnabled || rhythm?.todoReminderEnabled || dreamEnabled));
   if (!active) {
     stopPersonalProactiveTicker();
     return;
@@ -7334,7 +7362,7 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "computerCodeTools" | "automationTools" | "personalTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "computerCodeModeEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "computerCodeTools" | "automationTools" | "personalTools" | "personalQuickReadTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "computerCodeModeEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
   if (record.personalMode) {
     return runtimePersonal.personalSessionToolNames({
       personalTools: record.personalTools,
@@ -7342,7 +7370,9 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
       memoryTools: record.memoryTools,
       visionTools: record.visionTools,
       calendarTools: record.agent.toolOverrides?.calendar !== false ? record.calendarTools : [],
-      includeVision
+      quickReadTools: record.personalQuickReadTools,
+      includeVision,
+      includeQuickRead: settings?.personal?.autonomy?.foregroundQuickReadEnabled === true
     });
   }
   const builtin = Object.entries(record.agent.tools ?? {}).filter(([, enabled]) => enabled).map(([name]) => name);
@@ -8190,6 +8220,16 @@ function handleSessionEvent(record: SessionRuntimeRecord, event: AgentSessionEve
     }
     case "compaction_start":
       record.status = "正在压缩上下文";
+      if (record.personalMode && settings?.personal?.autonomy?.preCompactionFlushEnabled === true) {
+        try {
+          const flushed = flushPreCompactionMemories(record.memoryStore, record.session.state.messages as unknown as readonly unknown[]);
+          if (flushed.savedCount > 0) {
+            post({ type: "log", level: "info", message: `压缩前记忆刷盘：已保存 ${flushed.savedCount} 条长期偏好（${flushed.titles.join(" / ")}）` });
+          }
+        } catch {
+          /* 刷盘失败不阻断压缩 */
+        }
+      }
       break;
     case "compaction_end": {
       // 手动 /compact 的失败已由 runManualCompaction 的控制消息兜底；这里只暴露
@@ -9497,6 +9537,17 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
   const personalTools = runtimePersonal.buildPersonalTools(
     personalToolContextFor(recordAgent.id, automationSessionInfo, () => recordBox?.im?.sessionKey)
   );
+  const personalQuickReadTools: ToolDefinition[] = options.personalMode
+    ? [runtimePersonal.buildPersonalQuickReadTool({
+        allowedRoots: () => {
+          const roots: string[] = [];
+          const homeWs = settings?.personal?.homeWorkspace?.trim();
+          if (homeWs) roots.push(homeWs);
+          roots.push(personalHomeDir());
+          return roots;
+        }
+      })]
+    : [];
   const workerReportTools: ToolDefinition[] = options.onWorkerReport
     ? [runtimePersonal.buildPersonalWorkerReportTool((payload) => recordBox?.onWorkerReport?.(payload))]
     : [];
@@ -9635,7 +9686,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     onChanged: emitCalendarTodos,
     isEnabled: () => recordAgent.toolOverrides?.calendar !== false
   });
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...computerCodeTools, ...automationTools, ...calendarTools, ...personalTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...computerCodeTools, ...automationTools, ...calendarTools, ...personalTools, ...personalQuickReadTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -9766,6 +9817,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       computerCodeRunner,
       automationTools,
       personalTools,
+      personalQuickReadTools,
       workerReportTools,
       galleryTools,
       calendarTools,
@@ -12523,6 +12575,16 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       appendCompactControlMessage(record, "compact-command", command.instructions ? `/compact ${command.instructions}` : "/compact");
       emitState();
       emitPaneStateFor(record);
+      if (record.personalMode && settings?.personal?.autonomy?.preCompactionFlushEnabled === true) {
+        try {
+          const flushed = flushPreCompactionMemories(record.memoryStore, record.session.state.messages as unknown as readonly unknown[]);
+          if (flushed.savedCount > 0) {
+            post({ type: "log", level: "info", message: `压缩前记忆刷盘：已保存 ${flushed.savedCount} 条长期偏好（${flushed.titles.join(" / ")}）` });
+          }
+        } catch {
+          /* 刷盘失败不阻断压缩 */
+        }
+      }
       void runManualCompaction(() => record.session.compact(command.instructions)).then((outcome) => {
         if (!liveSessions.has(record.session.sessionId)) return;
         appendCompactControlMessage(record, "compact-result", outcome.message);
@@ -13695,6 +13757,17 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         || (prev?.divMode ?? "") !== (next?.divMode ?? "");
       if (settings) settings.personal = next;
       reconcilePersonalProactiveTicker();
+      const quickReadFlipped = (prev?.autonomy?.foregroundQuickReadEnabled === true) !== (next?.autonomy?.foregroundQuickReadEnabled === true);
+      if (quickReadFlipped) {
+        for (const candidate of liveSessions.values()) {
+          if (!candidate.personalMode) continue;
+          try {
+            candidate.session.setActiveToolsByName(toolNamesFor(candidate, !hasImageInput(candidate.session.model)));
+          } catch {
+            /* 会话已关闭时忽略 */
+          }
+        }
+      }
       // 若用户将回报聚合策略切为「逐条即时汇报」，立刻排空此前积压的批次待汇报项。
       if (effectivePersonalCallbackPolicy(next) === "immediate") {
         checkPersonalBatchDigests();
@@ -13962,6 +14035,32 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
         break;
       }
       startImTurn(record, command.text);
+      break;
+    }
+    case "personal.dream.run": {
+      const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
+      const store = agentMemoryStoreFor(personalAgent.id);
+      const res = runIdleMemoryDream(store, personalDreamUndoPath(getAgentDir()));
+      post({
+        type: "log",
+        level: "info",
+        message: res.archivedCount > 0
+          ? `个人记忆整理完成：扫描 ${res.scanned} 条，可逆归档 ${res.archivedCount} 条高度重复记忆`
+          : `个人记忆整理完成：扫描 ${res.scanned} 条，未发现高度重复记忆`
+      });
+      break;
+    }
+    case "personal.dream.undo": {
+      const personalAgent = runtimePersonal.resolvePersonalAgent(settings?.agents ?? [], settings?.personal);
+      const store = agentMemoryStoreFor(personalAgent.id);
+      const undone = undoLastMemoryDream(store, personalDreamUndoPath(getAgentDir()));
+      post({
+        type: "log",
+        level: "info",
+        message: undone.restoredCount > 0
+          ? `已撤销上次记忆整理，恢复 ${undone.restoredCount} 条记忆`
+          : "暂无可撤销的记忆整理快照"
+      });
       break;
     }
     case "system.screenLock": {

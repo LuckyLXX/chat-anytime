@@ -107,6 +107,18 @@ describe("shared/personal", () => {
       ],
       allowedAgentIds: ["coder", "researcher"]
     });
+    // P3.4 autonomy: 全部 false 时自动省略（默认全 OFF，零配置噪音），开启任一项才保留
+    expect(normalizePersonalSettings({
+      enabled: true,
+      autonomy: { preCompactionFlushEnabled: false, idleMemoryDreamEnabled: false, foregroundQuickReadEnabled: false }
+    })).toEqual({ enabled: true });
+    expect(normalizePersonalSettings({
+      enabled: true,
+      autonomy: { preCompactionFlushEnabled: true, idleMemoryDreamEnabled: false, foregroundQuickReadEnabled: true }
+    })).toEqual({
+      enabled: true,
+      autonomy: { preCompactionFlushEnabled: true, foregroundQuickReadEnabled: true }
+    });
   });
 
   it("filterPersonalDispatchAgents applies allowedAgentIds whitelist and excludes archived/concierge", () => {
