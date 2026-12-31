@@ -36,6 +36,7 @@ import type {
   HooksSettings,
   InterfaceTuning,
   JevSettings,
+  MemoryAutoOrganizeSettings,
   MemorySettings,
   ImSettings,
   SkillStoreIntranetSettings,
@@ -368,7 +369,30 @@ export function normalizeVision(value: unknown): VisionSettings | undefined {
 /** 字段缺省视为启用；消费方统一用 `settings.memory?.enabled !== false` 判断。 */
 export function normalizeMemory(value: unknown): MemorySettings | undefined {
   if (!value || typeof value !== "object") return undefined;
-  return { enabled: (value as Record<string, unknown>).enabled !== false };
+  const source = value as Record<string, unknown>;
+  const enabled = source.enabled !== false;
+  const historySearchEnabled = typeof source.historySearchEnabled === "boolean" ? source.historySearchEnabled : undefined;
+  let autoOrganize: MemoryAutoOrganizeSettings | undefined;
+  if (source.autoOrganize && typeof source.autoOrganize === "object" && !Array.isArray(source.autoOrganize)) {
+    const rawAuto = source.autoOrganize as Record<string, unknown>;
+    const autoEnabled = rawAuto.enabled !== false;
+    const llmEnabled = typeof rawAuto.llmEnabled === "boolean" ? rawAuto.llmEnabled : undefined;
+    const model = normalizeDefaultModel(rawAuto.model);
+    const rawCooldown = typeof rawAuto.cooldownHours === "number" && Number.isFinite(rawAuto.cooldownHours)
+      ? Math.min(168, Math.max(1, Math.round(rawAuto.cooldownHours)))
+      : undefined;
+    autoOrganize = {
+      enabled: autoEnabled,
+      ...(llmEnabled !== undefined ? { llmEnabled } : {}),
+      ...(model ? { model } : {}),
+      ...(rawCooldown !== undefined ? { cooldownHours: rawCooldown } : {})
+    };
+  }
+  return {
+    enabled,
+    ...(historySearchEnabled !== undefined ? { historySearchEnabled } : {}),
+    ...(autoOrganize ? { autoOrganize } : {})
+  };
 }
 
 /** 钩子总开关，语义与 memory 相同：缺省视为启用。 */

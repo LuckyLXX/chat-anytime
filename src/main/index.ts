@@ -10,7 +10,7 @@ import appIconPath from "./assets/icon.ico?asset";
 import { resolveBundledDrawioDir, resolveBundledGalleryDir, resolveBundledSkillsDir, resolveBundledSubagentsDir, resolveBundledThemesDir, resolveBundledToolsDir } from "./bundled-skills.js";
 import { BUNDLED_GALLERY_THUMB_PREFIX, readBundledGalleryThumb } from "./bundled-gallery.js";
 import { isDrawioAssetUrl, serveDrawioAsset } from "./drawio-protocol.js";
-import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeThemeMarket, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
+import { migrateSettings, mergeBrowserSettings, normalizeGalleryMarket, normalizeIntranetStore, normalizeJev, normalizeMemory, normalizeThemeMarket, normalizeVision, withBrowserDownloadPrefs } from "./settings.js";
 import { normalizeCodexCliSettings } from "../shared/codex.js";
 import { normalizeCompactionSettings } from "../shared/compaction.js";
 import { normalizePastedTextFoldSettings } from "../shared/pasted-text.js";
@@ -804,7 +804,7 @@ function updateSettings(command: RuntimeCommand): void {
       settings.personal = normalizePersonalSettings(command.settings);
       break;
     case "memory.save":
-      settings.memory = command.memory;
+      settings.memory = normalizeMemory(command.memory) ?? { enabled: true };
       break;
     case "hooks.settings":
       settings.hooks = command.hooks;
@@ -825,7 +825,7 @@ function updateSettings(command: RuntimeCommand): void {
   persistSettings().schedule(diffSettings(previous, settings));
   // 两份配置都由主进程独占写盘：保存后回推**权威**快照（含归一化结果），否则渲染端
   // 只能保留自己提交的那份，关闭设置弹窗时回滚基线一覆盖就“保存成功、重进就没了”。
-  if (command.type === "settings.save" || command.type === "codex.settings.save" || command.type === "antigravity.settings.save") {
+  if (command.type === "settings.save" || command.type === "codex.settings.save" || command.type === "antigravity.settings.save" || command.type === "memory.save") {
     mainWindow?.webContents.send("runtime:message", { type: "settings", settings: rendererSettings() } satisfies RuntimeMessage);
   }
   if (command.type === "personal.save") {

@@ -464,9 +464,25 @@ export interface VisionSettings {
   prompt?: string;
 }
 
-/** 长期记忆总开关：关闭后不注入索引快照、memory_* 工具返回停用提示（工具保持注册，无需重建会话）。 */
+/** 内置无感自动记忆整理配置（L1 零 Token 确定性巡检 + L2 按需 AI 语义精整）。 */
+export interface MemoryAutoOrganizeSettings {
+  /** 是否开启后台空闲自动整理（默认开启；显式 false 时彻底关闭并零定时器）。 */
+  enabled: boolean;
+  /** 是否允许 L2 按需 AI 语义精整（清理代码实现细节、合并重叠、处理失效锚点；默认随 enabled 开启）。 */
+  llmEnabled?: boolean;
+  /** 可选指定 L2 整理专用模型（推荐便宜/轻量模型）；缺省跟随当前默认模型。 */
+  model?: { provider: string; id: string };
+  /** 单库两次 L2 整理的最小冷却小时数（默认 24，范围 1–168）。 */
+  cooldownHours?: number;
+}
+
+/** 长期记忆总开关与自治配置：字段缺省视为启用（消费方用 `!== false` 判断）。 */
 export interface MemorySettings {
   enabled: boolean;
+  /** 是否允许 AI 使用 history_search / history_read 查询历史对话（默认开启；显式 false 摘除工具）。 */
+  historySearchEnabled?: boolean;
+  /** 内置无感自动记忆整理（覆盖全部项目库、分组库与助手库）。 */
+  autoOrganize?: MemoryAutoOrganizeSettings;
 }
 
 /**
@@ -3697,6 +3713,47 @@ export interface MemoryOverview {
   at: number;
 }
 
+export type MemoryOrganizeActionKind = "archive" | "supersede" | "update" | "unpin";
+
+export interface MemoryOrganizeActionSummary {
+  action: MemoryOrganizeActionKind;
+  entryId: string;
+  title: string;
+  reason: string;
+  replacementId?: string;
+  replacementTitle?: string;
+}
+
+export interface MemoryOrganizeBatchSummary {
+  id: string;
+  at: number;
+  source: "idle" | "manual";
+  tier: "l1" | "l2" | "l1+l2";
+  libraryId: string;
+  libraryName: string;
+  library: MemoryLibrary;
+  agentId?: string;
+  workspace?: string;
+  groupId?: string;
+  scanned: number;
+  archivedCount: number;
+  supersededCount: number;
+  updatedCount: number;
+  unpinnedCount: number;
+  model?: string;
+  backupPath?: string;
+  undoneAt?: number;
+  actions: MemoryOrganizeActionSummary[];
+}
+
+export interface MemoryOrganizeStatus {
+  running: boolean;
+  runningLibraryName?: string;
+  lastRunAt?: number;
+  lastNotice?: { at: number; ok: boolean; text: string };
+  recentBatches: MemoryOrganizeBatchSummary[];
+}
+
 /**
  * A background process left running by a bash tool execution (e.g. a dev
  * server started with `nohup ... &` / `( ... & )`). Tracked by the utility
@@ -4369,6 +4426,12 @@ export type RuntimeCommand =
   | { type: "memory.overview" }
   /** 导出指定库或当前可见库为可读 Markdown（结果经 memory.export-result 推送）。 */
   | { type: "memory.export"; library?: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string }
+  /** 查询内置自动记忆整理的运行状态与可撤销批次记录。 */
+  | { type: "memory.organize.status" }
+  /** 手动立即执行内置记忆整理（指定单个库，或省略目标整理全部库）。 */
+  | { type: "memory.organize.run"; library?: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string; forceLlm?: boolean }
+  /** 无损撤销最近某次内置记忆整理批次（恢复归档/取代/修改/取消置顶条目）。 */
+  | { type: "memory.organize.undo"; batchId: string }
   | { type: "subagent.save"; subagent: SubagentDefinition; sessionId?: string }
   | { type: "subagent.delete"; id: string; scope: SubagentScope; sessionId?: string }
   /** 仅改内置子智能体的执行模型（内置定义本体只读）；model 缺省 = 回到继承默认模型。 */
@@ -4707,6 +4770,8 @@ export type RuntimeMessage =
   | { type: "memory.overview"; overview: MemoryOverview }
   /** 响应 memory.export：可读 Markdown 导出文本。 */
   | { type: "memory.export-result"; markdown: string; libraryName: string }
+  /** 响应 memory.organize.*：内置自动记忆整理的运行态与最近可撤销批次列表。 */
+  | { type: "memory.organize-status"; status: MemoryOrganizeStatus }
   /** IM 通道状态变化（主进程推送；bootstrap 也带一份当前快照）。 */
   | { type: "im.status"; status: ImStatus }
   /**

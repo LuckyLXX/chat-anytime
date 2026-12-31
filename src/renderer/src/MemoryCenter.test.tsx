@@ -121,4 +121,59 @@ describe("MemoryCenter (v5)", () => {
     act(() => { (tabs[2] as HTMLButtonElement).click(); });
     expect(container.textContent).toContain("记忆库健康，无需处理");
   });
+
+  it("supports toggling auto-organize/history search, running organize, and undoing a batch", async () => {
+    useDesktopStore.setState({
+      memoryOrganizeStatus: {
+        running: false,
+        lastRunAt: Date.UTC(2026, 11, 31, 9, 0),
+        recentBatches: [
+          {
+            id: "org_batch_1",
+            at: Date.UTC(2026, 11, 31, 9, 0),
+            source: "idle",
+            tier: "l1+l2",
+            libraryId: "project:D:\\repo\\PiDesktop",
+            libraryName: "项目库 · PiDesktop",
+            library: "project",
+            workspace: "D:\\repo\\PiDesktop",
+            scanned: 6,
+            archivedCount: 2,
+            supersededCount: 1,
+            updatedCount: 0,
+            unpinnedCount: 0,
+            actions: []
+          }
+        ]
+      }
+    });
+    act(() => {
+      root.render(<MemoryCenter onClose={vi.fn()} />);
+    });
+    expect(sendMock).toHaveBeenCalledWith({ type: "memory.organize.status" });
+
+    const tabs = [...container.querySelectorAll('[role="tab"]')];
+    act(() => { (tabs[2] as HTMLButtonElement).click(); });
+
+    const checkboxes = [...container.querySelectorAll<HTMLInputElement>('.memory-organize-toggle input[type="checkbox"]')];
+    expect(checkboxes).toHaveLength(2);
+    await act(async () => { checkboxes[1]!.click(); });
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+      type: "memory.save",
+      memory: expect.objectContaining({ historySearchEnabled: false })
+    }));
+
+    const runBtn = container.querySelector(".memory-organize-actions button.primary") as HTMLButtonElement;
+    await act(async () => { runBtn.click(); });
+    expect(sendMock).toHaveBeenCalledWith(expect.objectContaining({
+      type: "memory.organize.run",
+      library: "project",
+      workspace: "D:\\repo\\PiDesktop",
+      forceLlm: true
+    }));
+
+    const undoBtn = container.querySelector(".memory-organize-batch-meta button") as HTMLButtonElement;
+    await act(async () => { undoBtn.click(); });
+    expect(sendMock).toHaveBeenCalledWith({ type: "memory.organize.undo", batchId: "org_batch_1" });
+  });
 });

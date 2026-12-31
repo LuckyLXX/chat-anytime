@@ -698,3 +698,41 @@ describe("上下文自动压缩配置（settings.compaction）", () => {
     ).toEqual({ enabled: true, mode: "tokens", reserveTokens: 16384 });
   });
 });
+
+describe("长期记忆与无感自动整理配置（settings.memory）", () => {
+  it("保留 historySearchEnabled 与 autoOrganize 子配置并钳制冷却小时数", () => {
+    const migrated = migrateSettings({
+      memory: {
+        enabled: true,
+        historySearchEnabled: false,
+        autoOrganize: {
+          enabled: true,
+          llmEnabled: true,
+          model: { provider: "openai", id: "gpt-4o-mini" },
+          cooldownHours: 999
+        }
+      }
+    });
+    expect(migrated.settings.memory).toEqual({
+      enabled: true,
+      historySearchEnabled: false,
+      autoOrganize: {
+        enabled: true,
+        llmEnabled: true,
+        model: { provider: "openai", id: "gpt-4o-mini" },
+        cooldownHours: 168
+      }
+    });
+
+    const disabled = migrateSettings({
+      memory: {
+        enabled: true,
+        autoOrganize: { enabled: false, model: { provider: "", id: "bad" }, cooldownHours: 0 }
+      }
+    });
+    expect(disabled.settings.memory).toEqual({
+      enabled: true,
+      autoOrganize: { enabled: false, cooldownHours: 1 }
+    });
+  });
+});

@@ -2228,6 +2228,33 @@ export function createDemoApi(): DesktopApi {
           emit({ type: "memory.export-result", markdown: "# 演示记忆库\n\n（暂无条目）\n", libraryName: "演示库" });
           break;
         }
+        case "memory.organize.status": {
+          emit({ type: "memory.organize-status", status: { running: false, recentBatches: [] } });
+          break;
+        }
+        case "memory.organize.run": {
+          emit({
+            type: "memory.organize-status",
+            status: {
+              running: false,
+              lastRunAt: Date.now(),
+              lastNotice: { at: Date.now(), ok: true, text: "演示模式下暂无需要整理的记忆条目" },
+              recentBatches: []
+            }
+          });
+          break;
+        }
+        case "memory.organize.undo": {
+          emit({
+            type: "memory.organize-status",
+            status: {
+              running: false,
+              lastNotice: { at: Date.now(), ok: false, text: "演示模式下无可撤销整理批次" },
+              recentBatches: []
+            }
+          });
+          break;
+        }
         case "mcp.server.save": {
           // 与主进程同口径：按 original 迁移作用域、保留停用态。
           const draft = command.server;

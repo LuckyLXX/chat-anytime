@@ -127,6 +127,7 @@ export function MemoryCenter({ onClose, initialEntryId }: {
 
   function requestOverview(): void {
     void window.piDesktop.send({ type: "memory.overview" });
+    void window.piDesktop.send({ type: "memory.organize.status" });
   }
 
   useEffect(() => {
@@ -516,6 +517,8 @@ export function MemoryCenter({ onClose, initialEntryId }: {
             <MemoryHealthPane
               health={focusLibrary?.health}
               entries={focusLibrary?.entries}
+              libraryName={focusLibrary?.name}
+              libraryTarget={focusLibrary ? libraryTarget(focusLibrary) : undefined}
               onRefresh={requestOverview}
               onSelect={(entry) => {
                 if (focusLibrary) setSelected({ libraryId: focusLibrary.id, entryId: entry.id });

@@ -280,7 +280,7 @@ import { planSessionOpen } from "./session-open-plan.js";
 import { SessionManagerCache } from "./session-manager-cache.js";
 import { SessionOpenCoordinator, sessionOpenPathKey, type SessionOpenIntentTicket } from "./session-open-coordinator.js";
 import { isDesktopConfiguredProvider } from "./model-catalog.js";
-import { BUILTIN_TOOLS, createDefaultAgent, defaultTools, ensureDefaultWorkspaceDir, isPositiveInt, mergeBrowserSettings, mergeProviderModels, resolveDefaultWorkspace, resolveStartupWorkspace } from "./settings.js";
+import { BUILTIN_TOOLS, createDefaultAgent, defaultTools, ensureDefaultWorkspaceDir, isPositiveInt, mergeBrowserSettings, mergeProviderModels, normalizeMemory, resolveDefaultWorkspace, resolveStartupWorkspace } from "./settings.js";
 import { buildMultiInvocationPrompt, composeInvocationBody, parseInvocationPrompt, sameInvocations, type InvocationSegment } from "./invocation-prompt.js";
 import {
   PI_DESKTOP_ARTIFACTS_ENTRY_TYPE,
@@ -319,6 +319,20 @@ import {
   type SessionTextIndex
 } from "./session-text-index.js";
 import * as runtimeMemoryTools from "./runtime-memory-tools.js";
+import * as runtimeSessionHistoryTools from "./runtime-session-history-tools.js";
+import {
+  assessLibraryForL2,
+  memoryBackupRootDir,
+  memoryOrganizeHistoryPath,
+  organizeMemoryLibrary,
+  readMemoryOrganizeState,
+  toMemoryOrganizeStatus,
+  undoMemoryOrganizeBatch,
+  writeMemoryOrganizeState,
+  type MemoryOrganizeLibraryTarget,
+  type MemoryOrganizeLlmCaller,
+  type PersistedMemoryOrganizeBatch
+} from "./memory-auto-organizer.js";
 import {
   MEMORY_KINDS,
   MEMORY_SNAPSHOT_AGENT_CHARS,
@@ -658,6 +672,7 @@ interface SessionRuntimeRecord {
   subagentTools: ToolDefinition[];
   todoTools: ToolDefinition[];
   memoryTools: ToolDefinition[];
+  historyTools: ToolDefinition[];
   questionTools: ToolDefinition[];
   planTools: ToolDefinition[];
   /** 无人值守（后台自动化）会话：不暴露 ask_question，避免提问挂起。 */
@@ -5703,6 +5718,26 @@ function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+/** 增量同步指定会话集合的纯文本检索索引（UI 侧栏搜索与 AI history_* 工具共用同一份内存缓存）。 */
+async function ensureSessionTextIndexSynced(
+  sessions: readonly SessionSummary[],
+  isCancelled?: () => boolean
+): Promise<SessionTextIndex> {
+  if (!sessionTextIndex) sessionTextIndex = loadSessionTextIndex(sessionTextIndexPath());
+  let changed = false;
+  for (const session of sessions) {
+    if (isCancelled?.()) return sessionTextIndex;
+    if (updateSessionTextEntry(sessionTextIndex, session.path)) changed = true;
+    await yieldToEventLoop();
+  }
+  if (isCancelled?.()) return sessionTextIndex;
+  if (changed) {
+    pruneSessionTextIndex(sessionTextIndex, MAX_INDEX_CHARS);
+    scheduleSessionTextIndexSave();
+  }
+  return sessionTextIndex;
+}
+
 function sessionPlansPath(agentId: string, sessionId: string): string {
   return join(getAgentDir(), "chatanytime-sessions", agentId, "plans", `${sessionId}.json`);
 }
@@ -6750,6 +6785,369 @@ function reconcilePersonalProactiveTicker(): void {
   }
 }
 
+// ── 内置无感自动记忆整理（L1 零 Token 确定性维护 + L2 按需 AI 语义精整，全库覆盖）──
+const MEMORY_ORGANIZE_INITIAL_DELAY_MS = 2 * 60_000;
+const MEMORY_ORGANIZE_TICK_MS = 30 * 60_000;
+const MEMORY_ORGANIZE_IDLE_MAX_L2_LIBS = 2;
+let memoryOrganizeStartupTimer: ReturnType<typeof setTimeout> | undefined;
+let memoryOrganizeIntervalTimer: ReturnType<typeof setInterval> | undefined;
+let memoryOrganizeRunning = false;
+let memoryOrganizeRunningLibraryName: string | undefined;
+let memoryOrganizeLastNotice: { at: number; ok: boolean; text: string } | undefined;
+
+function stopMemoryAutoOrganizeTicker(): void {
+  if (memoryOrganizeStartupTimer) {
+    clearTimeout(memoryOrganizeStartupTimer);
+    memoryOrganizeStartupTimer = undefined;
+  }
+  if (memoryOrganizeIntervalTimer) {
+    clearInterval(memoryOrganizeIntervalTimer);
+    memoryOrganizeIntervalTimer = undefined;
+  }
+}
+
+function isMemoryAutoOrganizeEnabled(): boolean {
+  return settings?.memory?.enabled !== false && settings?.memory?.autoOrganize?.enabled !== false;
+}
+
+function emitMemoryOrganizeStatus(lastNotice?: { at: number; ok: boolean; text: string }): void {
+  if (lastNotice) memoryOrganizeLastNotice = lastNotice;
+  const state = readMemoryOrganizeState(memoryOrganizeHistoryPath(getAgentDir()));
+  post({
+    type: "memory.organize-status",
+    status: toMemoryOrganizeStatus(state, {
+      running: memoryOrganizeRunning,
+      runningLibraryName: memoryOrganizeRunningLibraryName,
+      lastNotice: memoryOrganizeLastNotice
+    })
+  });
+}
+
+function resolveMemoryOrganizeModel(): Model<Api> | undefined {
+  if (!modelRuntime) return undefined;
+  const configured = settings?.memory?.autoOrganize?.model;
+  const candidates = [configured, selectedModel, settings?.model];
+  for (const ref of candidates) {
+    if (!ref?.provider || !ref?.id) continue;
+    if (!isModelEnabled(ref.provider, ref.id, settings?.providers)) continue;
+    const resolved = modelRuntime.getModel(ref.provider, ref.id);
+    if (resolved) return applyModelOverrides(resolved);
+  }
+  const fallback = pickFallbackModel(modelRuntime.getModels(), settings?.providers, providerConfigured);
+  return fallback ? applyModelOverrides(fallback) : undefined;
+}
+
+function createMemoryOrganizeLlmCaller(): MemoryOrganizeLlmCaller | undefined {
+  const targetModel = resolveMemoryOrganizeModel();
+  if (!targetModel || !modelRuntime) return undefined;
+  const runtime = modelRuntime;
+  const modelLabel = `${targetModel.provider}/${targetModel.id}`;
+  return async ({ systemPrompt, userPayload, timeoutMs }) => {
+    const controller = new AbortController();
+    let rejectTimeout: ((error: Error) => void) | undefined;
+    const timeoutPromise = new Promise<never>((_, reject) => { rejectTimeout = reject; });
+    const timer = setTimeout(() => {
+      controller.abort();
+      rejectTimeout?.(new Error("内置记忆整理模型请求超时"));
+    }, timeoutMs);
+    timer.unref?.();
+    try {
+      const response = await Promise.race([
+        runtime.completeSimple(targetModel, {
+          systemPrompt,
+          messages: [{ role: "user", content: userPayload, timestamp: Date.now() }]
+        }, { signal: controller.signal }),
+        timeoutPromise
+      ]);
+      return { rawText: assistantText(response), modelLabel };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+interface ManagedOrganizeTarget extends MemoryOrganizeLibraryTarget {
+  close?: () => void;
+}
+
+function collectMemoryOrganizeTargets(filter?: {
+  library?: MemoryLibrary;
+  agentId?: string;
+  workspace?: string;
+  groupId?: string;
+}): ManagedOrganizeTarget[] {
+  const targets: ManagedOrganizeTarget[] = [];
+  const nameOf = new Map((settings?.agents ?? []).map((agent) => [agent.id, agent.name]));
+
+  // 1) 助手库
+  if (!filter?.library || filter.library === "agent") {
+    const dbPath = agentMemoryDbPathFor(getAgentDir());
+    const agentIds = new Set<string>(listStoredMemoryAgentIds(dbPath));
+    const current = currentAgentId();
+    if (current) agentIds.add(current);
+    if (filter?.agentId) {
+      agentIds.clear();
+      agentIds.add(filter.agentId);
+    }
+    for (const agentId of agentIds) {
+      if (!agentId) continue;
+      const store = agentMemoryStoreFor(agentId);
+      if (store.countActive() === 0 && !filter?.library) continue;
+      targets.push({
+        id: agentId,
+        name: nameOf.get(agentId) ?? agentId,
+        library: "agent",
+        agentId,
+        store,
+        indexBudget: MEMORY_SNAPSHOT_AGENT_CHARS
+      });
+    }
+  }
+
+  // 2) 分组库
+  if (!filter?.library || filter.library === "group") {
+    for (const group of workspaceGroups) {
+      if (filter?.groupId && group.id !== filter.groupId) continue;
+      const dbFile = workspaceGroupMemoryDbPath(getAgentDir(), group.id);
+      if (!existsSync(dbFile) && !groupMemoryStores.has(group.id) && !filter?.groupId) continue;
+      const store = groupMemoryStoreFor(group.id, group.name);
+      if (!store) continue;
+      if (store.countActive() === 0 && !filter?.library) continue;
+      targets.push({
+        id: `${GROUP_ROW_PREFIX}${group.id}`,
+        name: `分组库 · ${group.name}`,
+        library: "group",
+        groupId: group.id,
+        store,
+        indexBudget: MEMORY_SNAPSHOT_GROUP_HOME_CHARS
+      });
+    }
+  }
+
+  // 3) 项目库
+  if (!filter?.library || filter.library === "project") {
+    const groupHomeKeys = new Set<string>();
+    for (const group of workspaceGroups) {
+      if (group.homeWorkspace) groupHomeKeys.add(normalizeWorkspaceGroupPathKey(group.homeWorkspace));
+    }
+    const seenWorkspaces = new Map<string, string>();
+    const addWs = (raw: string | undefined): void => {
+      const trimmed = raw?.trim();
+      if (!trimmed) return;
+      const resolved = resolve(trimmed);
+      if (groupHomeKeys.has(normalizeWorkspaceGroupPathKey(resolved))) return;
+      const key = resolved.toLowerCase();
+      if (!seenWorkspaces.has(key)) seenWorkspaces.set(key, resolved);
+    };
+    if (filter?.workspace?.trim()) {
+      addWs(filter.workspace);
+    } else {
+      addWs(activeRuntime?.workspace ?? workspace);
+      for (const group of workspaceGroups) {
+        for (const member of group.workspaces) addWs(member);
+      }
+      for (const item of recentWorkspaces) addWs(item.path);
+      for (const session of currentSessions) addWs(session.workspace);
+    }
+
+    const activeWsRaw = activeRuntime?.workspace ?? workspace;
+    const activeWsKey = activeWsRaw ? resolve(activeWsRaw).toLowerCase() : "";
+    for (const [key, workspacePath] of seenWorkspaces) {
+      const isActiveWs = key === activeWsKey;
+      const dbPath = workspaceMemoryDbPathFor(workspacePath);
+      if (!existsSync(dbPath) && !workspaceMemoryStores.has(key)) continue;
+      const cached = isActiveWs ? workspaceMemoryStoreFor(workspacePath) : workspaceMemoryStores.get(key);
+      const tempStore = cached
+        ? undefined
+        : createMemoryStore({ dbPath, library: "project", workspace: workspacePath });
+      const store = cached ?? tempStore;
+      if (!store) continue;
+      if (store.countActive() === 0 && !filter?.library) {
+        tempStore?.close();
+        continue;
+      }
+      const label = basename(workspacePath) || workspacePath;
+      targets.push({
+        id: `${PROJECT_ROW_PREFIX}${workspacePath}`,
+        name: `项目库 · ${label}`,
+        library: "project",
+        workspace: workspacePath,
+        store,
+        indexBudget: MEMORY_SNAPSHOT_PROJECT_CHARS,
+        anchorExists: anchorCheckerFor(workspacePath),
+        ...(tempStore ? { close: () => tempStore.close() } : {})
+      });
+    }
+  }
+
+  return targets;
+}
+
+function resolveBatchStoreHandle(batch: PersistedMemoryOrganizeBatch): { store?: MemoryStore; close?: () => void } {
+  if (batch.library === "agent" && batch.agentId) {
+    return { store: agentMemoryStoreFor(batch.agentId) };
+  }
+  if (batch.library === "group" && batch.groupId) {
+    return { store: groupMemoryStoreFor(batch.groupId) };
+  }
+  if (batch.library === "project" && batch.workspace) {
+    const key = resolve(batch.workspace).toLowerCase();
+    const cached = workspaceMemoryStores.get(key);
+    if (cached) return { store: cached };
+    const dbPath = workspaceMemoryDbPathFor(batch.workspace);
+    if (!existsSync(dbPath)) return {};
+    const temp = createMemoryStore({ dbPath, library: "project", workspace: batch.workspace });
+    return { store: temp, close: () => temp.close() };
+  }
+  return {};
+}
+
+async function runMemoryAutoOrganizePass(options: {
+  source: "idle" | "manual";
+  filter?: { library?: MemoryLibrary; agentId?: string; workspace?: string; groupId?: string };
+  forceLlm?: boolean;
+}): Promise<void> {
+  if (memoryOrganizeRunning) {
+    if (options.source === "manual") {
+      emitMemoryOrganizeStatus({ at: Date.now(), ok: false, text: "记忆整理正在后台运行中，请稍候" });
+    }
+    return;
+  }
+  if (options.source === "idle") {
+    if (!isMemoryAutoOrganizeEnabled()) return;
+    const anyBusy = [...liveSessions.values()].some((rec) => runActive(rec));
+    if (anyBusy) return;
+  }
+  if (settings?.memory?.enabled === false) {
+    if (options.source === "manual") {
+      emitMemoryOrganizeStatus({ at: Date.now(), ok: false, text: "长期记忆功能已停用，无法执行整理" });
+    }
+    return;
+  }
+
+  memoryOrganizeRunning = true;
+  memoryOrganizeRunningLibraryName = undefined;
+  if (options.source === "manual") emitMemoryOrganizeStatus();
+
+  const targets = collectMemoryOrganizeTargets(options.filter);
+  const nowMs = Date.now();
+  const historyFile = memoryOrganizeHistoryPath(getAgentDir());
+  const backupRoot = memoryBackupRootDir(getAgentDir());
+  const state = readMemoryOrganizeState(historyFile);
+  const llmEnabled = settings?.memory?.autoOrganize?.llmEnabled !== false;
+  const cooldownHours = settings?.memory?.autoOrganize?.cooldownHours;
+  const llmCaller = llmEnabled ? createMemoryOrganizeLlmCaller() : undefined;
+
+  let totalScanned = 0;
+  let totalArchived = 0;
+  let totalSuperseded = 0;
+  let totalUpdated = 0;
+  let totalUnpinned = 0;
+  let touchedLibs = 0;
+  let lastL2Error: string | undefined;
+
+  try {
+    // 空闲模式按脏紧迫度排序，单轮最多对最脏的 2 个库运行 L2（其余库仍执行 0 Token 的 L1 去重）。
+    const ranked = targets.map((target) => ({
+      target,
+      assessment: assessLibraryForL2(target, state.cursors[target.id], {
+        nowMs,
+        cooldownHours,
+        forceLlm: options.forceLlm
+      })
+    }));
+    ranked.sort((a, b) => b.assessment.urgency - a.assessment.urgency);
+    let l2Budget = options.source === "manual" ? Number.POSITIVE_INFINITY : MEMORY_ORGANIZE_IDLE_MAX_L2_LIBS;
+
+    for (const item of ranked) {
+      if (options.source === "idle" && [...liveSessions.values()].some((rec) => runActive(rec))) {
+        break;
+      }
+      const allowL2 = Boolean(llmEnabled && llmCaller && item.assessment.shouldRunL2 && l2Budget > 0);
+      memoryOrganizeRunningLibraryName = item.target.name;
+      if (options.source === "manual") emitMemoryOrganizeStatus();
+      const { result, nextCursor } = await organizeMemoryLibrary({
+        target: item.target,
+        source: options.source,
+        llmEnabled: allowL2,
+        llmCaller: allowL2 ? llmCaller : undefined,
+        forceLlm: options.forceLlm,
+        cooldownHours,
+        backupRootDir: backupRoot,
+        cursor: state.cursors[item.target.id],
+        now: () => Date.now()
+      });
+      state.cursors[item.target.id] = nextCursor;
+      totalScanned += result.scanned;
+      if (result.l2Attempted) l2Budget -= 1;
+      if (result.l2Error) lastL2Error = result.l2Error;
+      if (result.batch) {
+        state.batches.unshift(result.batch);
+        touchedLibs += 1;
+        totalArchived += result.batch.archivedCount;
+        totalSuperseded += result.batch.supersededCount;
+        totalUpdated += result.batch.updatedCount;
+        totalUnpinned += result.batch.unpinnedCount;
+      }
+    }
+
+    state.lastRunAt = Date.now();
+    writeMemoryOrganizeState(historyFile, state);
+
+    const totalChanges = totalArchived + totalSuperseded + totalUpdated + totalUnpinned;
+    if (totalChanges > 0) {
+      const parts: string[] = [];
+      if (totalArchived > 0) parts.push(`归档 ${totalArchived} 条`);
+      if (totalSuperseded > 0) parts.push(`合并取代 ${totalSuperseded} 组`);
+      if (totalUpdated > 0) parts.push(`精炼 ${totalUpdated} 条`);
+      if (totalUnpinned > 0) parts.push(`取消低频置顶 ${totalUnpinned} 条`);
+      const text = `${options.source === "idle" ? "空闲自动整理" : "记忆整理"}完成（${touchedLibs} 个库）：${parts.join("、")}（已自动备份，可随时撤销）`;
+      memoryOrganizeLastNotice = { at: Date.now(), ok: true, text };
+      post({ type: "log", level: "info", message: text });
+      refreshMemory();
+      post({ type: "memory.overview", overview: buildMemoryOverview() });
+    } else if (options.source === "manual") {
+      const text = lastL2Error
+        ? `已扫描 ${totalScanned} 条活跃记忆（L2 语义整理暂未完成：${lastL2Error}）`
+        : targets.length === 0
+          ? "暂无可整理的活跃记忆条目"
+          : `已扫描 ${totalScanned} 条活跃记忆，库内均是高价值原子事实，无需清理`;
+      memoryOrganizeLastNotice = { at: Date.now(), ok: !lastL2Error, text };
+    }
+  } catch (error) {
+    const message = errorText(error);
+    if (options.source === "manual") {
+      memoryOrganizeLastNotice = { at: Date.now(), ok: false, text: `记忆整理失败：${message}` };
+    }
+    post({ type: "log", level: "warn", message: `内置记忆整理异常：${message}` });
+  } finally {
+    for (const target of targets) {
+      try { target.close?.(); } catch { /* ignore */ }
+    }
+    memoryOrganizeRunning = false;
+    memoryOrganizeRunningLibraryName = undefined;
+    emitMemoryOrganizeStatus();
+  }
+}
+
+function reconcileMemoryAutoOrganizeTicker(): void {
+  if (!isMemoryAutoOrganizeEnabled()) {
+    stopMemoryAutoOrganizeTicker();
+    return;
+  }
+  if (!memoryOrganizeStartupTimer && !memoryOrganizeIntervalTimer) {
+    memoryOrganizeStartupTimer = setTimeout(() => {
+      memoryOrganizeStartupTimer = undefined;
+      void runMemoryAutoOrganizePass({ source: "idle" });
+    }, MEMORY_ORGANIZE_INITIAL_DELAY_MS);
+    memoryOrganizeStartupTimer.unref?.();
+    memoryOrganizeIntervalTimer = setInterval(() => {
+      void runMemoryAutoOrganizePass({ source: "idle" });
+    }, MEMORY_ORGANIZE_TICK_MS);
+    memoryOrganizeIntervalTimer.unref?.();
+  }
+}
+
 function emitComputerAppGrants(): void {
   post({ type: "computer.appGrants", grants: ensureComputerAppGrantStore().list() });
 }
@@ -7386,10 +7784,10 @@ function wrapModelRuntimeForVision(runtime: ModelRuntime): ModelRuntime {
  * MCP tools are NOT here: they register through Pi's built-in MCP extension
  * (mcp-bridge), living in the session tool registry instead.
  */
-function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "galleryTools" | "jevTools" | "teamTools" | "calendarTools">): ToolDefinition[] {
+function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "todoTools" | "memoryTools" | "historyTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "automationTools" | "galleryTools" | "jevTools" | "teamTools" | "calendarTools">): ToolDefinition[] {
   // teamTools **注册常驻**（定义固定不变）：是否进活动集只由 toolNamesFor 按
   // 会话级 teamMode 决定，不在这里分叉。
-  return [...record.subagentTools, ...record.todoTools, ...record.memoryTools, ...record.questionTools, ...record.planTools, ...record.visionTools, ...record.browserTools, ...record.sshTools, ...record.computerTools, ...record.automationTools, ...record.calendarTools, ...record.galleryTools, ...record.jevTools, ...record.teamTools];
+  return [...record.subagentTools, ...record.todoTools, ...record.memoryTools, ...record.historyTools, ...record.questionTools, ...record.planTools, ...record.visionTools, ...record.browserTools, ...record.sshTools, ...record.computerTools, ...record.automationTools, ...record.calendarTools, ...record.galleryTools, ...record.jevTools, ...record.teamTools];
 }
 
 /**
@@ -7404,12 +7802,14 @@ function buildRecordTools(record: Pick<SessionRuntimeRecord, "subagentTools" | "
  * capability toggle (下架), not a per-call gate. Browser/SSH families use the
  * same capability-toggle semantics (master switch AND agent-level overlay).
  */
-function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "computerCodeTools" | "automationTools" | "personalTools" | "personalQuickReadTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "computerCodeModeEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "subagentTools" | "todoTools" | "memoryTools" | "historyTools" | "questionTools" | "planTools" | "visionTools" | "browserTools" | "sshTools" | "computerTools" | "computerCodeTools" | "automationTools" | "personalTools" | "personalQuickReadTools" | "workerReportTools" | "personalMode" | "galleryTools" | "jevTools" | "computerMode" | "teamMode" | "teamTools" | "calendarTools" | "computerGlobalEnabled" | "computerCodeModeEnabled" | "jevGlobalEnabled" | "unattended">, includeVision: boolean): string[] {
+  const historyActive = settings?.memory?.enabled !== false && settings?.memory?.historySearchEnabled !== false;
   if (record.personalMode) {
     return runtimePersonal.personalSessionToolNames({
       personalTools: record.personalTools,
       automationTools: record.automationTools,
       memoryTools: record.memoryTools,
+      historyTools: historyActive ? record.historyTools : [],
       visionTools: record.visionTools,
       calendarTools: record.agent.toolOverrides?.calendar !== false ? record.calendarTools : [],
       quickReadTools: record.personalQuickReadTools,
@@ -7450,6 +7850,7 @@ function toolNamesFor(record: Pick<SessionRuntimeRecord, "agent" | "session" | "
     ...record.subagentTools.map((tool) => tool.name),
     ...record.todoTools.map((tool) => tool.name),
     ...record.memoryTools.map((tool) => tool.name),
+    ...(historyActive ? record.historyTools.map((tool) => tool.name) : []),
     // 无人值守会话不暴露提问工具：ask_question 会走 questionBroker 挂起且不可见。
     ...(record.unattended ? [] : record.questionTools.map((tool) => tool.name)),
     ...record.planTools.map((tool) => tool.name),
@@ -9463,6 +9864,18 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     },
     enabled: () => settings?.memory?.enabled !== false
   });
+  const historyTools = runtimeSessionHistoryTools.buildSessionHistoryTools({
+    personalMode: Boolean(options.personalMode),
+    currentAgentId: recordAgent.id,
+    currentWorkspace: recordWorkspace,
+    currentSessionId: () => recordSessionId || undefined,
+    mainSessionPath: () => settings?.personal?.mainSessionPath,
+    listSessions: () => currentSessions,
+    listGroups: () => workspaceGroups,
+    listAgents: () => (settings?.agents ?? []).map((agent) => ({ id: agent.id, name: agent.name })),
+    ensureIndexSynced: (targets) => ensureSessionTextIndexSynced(targets),
+    enabled: () => settings?.memory?.enabled !== false && settings?.memory?.historySearchEnabled !== false
+  });
   // 计划模式：会话级状态从磁盘恢复（enabled 保留，narrate 从空开始——
   // 完整指引仅在新进入时注入，恢复的会话由 agent_start 安排短提醒）。
   const recordPlanState: runtimePlanTools.PlanModeState = {
@@ -9730,7 +10143,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
     onChanged: emitCalendarTodos,
     isEnabled: () => recordAgent.toolOverrides?.calendar !== false
   });
-  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...computerCodeTools, ...automationTools, ...calendarTools, ...personalTools, ...personalQuickReadTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
+  const recordCustomTools: ToolDefinition[] = [shellKill.tools[0]!, shellKill.tools[1]!, ...subagentTools, ...todoTools, ...memoryTools, ...historyTools, ...questionTools, ...planTools, ...visionTools, ...browserTools, ...sshTools, ...computerTools, ...computerCodeTools, ...automationTools, ...calendarTools, ...personalTools, ...personalQuickReadTools, ...workerReportTools, ...galleryTools, ...jevTools, ...teamTools];
   // 工具装配的最后一个同步段之后、进入 SDK 之前：过期请求在这里停下。
   if (await abandonCheckpoint()) {
     discardUncommitted();
@@ -9849,6 +10262,7 @@ async function createSession(sessionManager?: SessionManager, options: { reactiv
       subagentTools,
       todoTools,
       memoryTools,
+      historyTools,
       questionTools,
       planTools,
       extensionApi: undefined,
@@ -10395,6 +10809,7 @@ async function initialize(command: Extract<RuntimeCommand, { type: "initialize" 
   automationScheduler.start();
   automationScheduler.reportMissed();
   reconcilePersonalProactiveTicker();
+  reconcileMemoryAutoOrganizeTicker();
 }
 
 async function runResourceOperation(label: string, operation: () => Promise<void>): Promise<void> {
@@ -13008,8 +13423,23 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
       break;
     }
     case "memory.save": {
-      // 快照/治理块按会话冻结，开关自下一个会话生效；工具 execute 实时判断。
-      if (settings) settings.memory = command.memory;
+      // 快照/治理块按会话冻结，开关自下一个会话生效；工具 execute 与历史检索活动集实时同步。
+      if (settings) {
+        const prevHistory = settings.memory?.enabled !== false && settings.memory?.historySearchEnabled !== false;
+        settings.memory = normalizeMemory(command.memory) ?? { enabled: true };
+        const nextHistory = settings.memory.enabled !== false && settings.memory?.historySearchEnabled !== false;
+        if (prevHistory !== nextHistory) {
+          for (const candidate of liveSessions.values()) {
+            try {
+              reconcileActiveTools(candidate);
+            } catch {
+              /* 会话销毁边界忽略 */
+            }
+          }
+        }
+        reconcileMemoryAutoOrganizeTicker();
+        emitMemoryOrganizeStatus();
+      }
       break;
     }
     case "agent.select": {
@@ -13788,6 +14218,50 @@ async function handleCommand(command: RuntimeCommand): Promise<void> {
           ? `分组库 · ${targetStore.groupName ?? targetStore.groupId ?? "group"}`
           : `助手库 · ${targetStore.agentId}`;
       post({ type: "memory.export-result", markdown: targetStore.exportMarkdown(libraryName), libraryName });
+      break;
+    }
+    case "memory.organize.status": {
+      emitMemoryOrganizeStatus();
+      break;
+    }
+    case "memory.organize.run": {
+      await runMemoryAutoOrganizePass({
+        source: "manual",
+        filter: command.library ? {
+          library: command.library,
+          ...(command.agentId ? { agentId: command.agentId } : {}),
+          ...(command.workspace ? { workspace: command.workspace } : {}),
+          ...(command.groupId ? { groupId: command.groupId } : {})
+        } : undefined,
+        forceLlm: command.forceLlm !== false
+      });
+      break;
+    }
+    case "memory.organize.undo": {
+      const historyFile = memoryOrganizeHistoryPath(getAgentDir());
+      const state = readMemoryOrganizeState(historyFile);
+      const closeHandles: Array<() => void> = [];
+      try {
+        const outcome = undoMemoryOrganizeBatch(state, command.batchId, (batch) => {
+          const handle = resolveBatchStoreHandle(batch);
+          if (handle.close) closeHandles.push(handle.close);
+          return handle.store;
+        });
+        if (outcome.ok) {
+          writeMemoryOrganizeState(historyFile, state);
+          const text = `已撤销「${outcome.libraryName ?? "记忆库"}」整理：无损恢复 ${outcome.restoredCount} 条记忆${outcome.removedCreatedCount > 0 ? `，收回 ${outcome.removedCreatedCount} 条合并条` : ""}`;
+          refreshMemory();
+          post({ type: "memory.overview", overview: buildMemoryOverview() });
+          emitMemoryOrganizeStatus({ at: Date.now(), ok: true, text });
+          post({ type: "log", level: "info", message: text });
+        } else {
+          emitMemoryOrganizeStatus({ at: Date.now(), ok: false, text: outcome.error ?? "撤销失败" });
+        }
+      } finally {
+        for (const close of closeHandles) {
+          try { close(); } catch { /* ignore */ }
+        }
+      }
       break;
     }
     case "background.kill":
@@ -15025,6 +15499,7 @@ function shutdownRuntime(): void {
     // best-effort
   }
   stopPersonalProactiveTicker();
+  stopMemoryAutoOrganizeTicker();
   for (const record of [...liveSessions.values()]) {
     try {
       disposeRecord(record, { cacheForReopen: false, keepBrowserTab: true, shuttingDown: true });

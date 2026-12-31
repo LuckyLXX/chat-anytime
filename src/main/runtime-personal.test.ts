@@ -239,10 +239,13 @@ describe("runtime-personal", () => {
       personalTools: [stub("roster_list")],
       automationTools: [stub("task_dispatch")],
       memoryTools: [stub("memory_read")],
+      historyTools: [stub("history_search"), stub("history_read")],
       visionTools: [stub("recognize_images")],
       includeVision: true
     });
     expect(withVision).toContain("recognize_images");
+    expect(withVision).toContain("history_search");
+    expect(withVision).toContain("history_read");
   });
 
   it("P3.4 personal_quick_read stays OFF by default (zero prefix cost) and enforces Home/Inbox boundary when enabled", async () => {

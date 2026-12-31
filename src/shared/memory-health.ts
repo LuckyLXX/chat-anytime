@@ -10,16 +10,18 @@ import {
 /**
  * 记忆库健康检查 v5（纯函数，无直接 IO）。
  *
- * 只关注真正有行动价值的四类信号：
+ * 只关注真正有行动价值的五类信号：
  * 1. missing-anchor：记忆锚定的代码路径在工作区已不存在（最精准的过时信号）；
- * 2. unused：创建超过 60 天且 0 命中的非置顶条目（可能是噪音）；
- * 3. duplicate：同库活跃条目之间标题/关键词高度重叠；
- * 4. index-pressure / pinned-pressure：冻结索引或常驻置顶接近上限。
+ * 2. code-detail-suspect：疑似代码实现细节/文件清单/改动流水（可直接读源码推得，不应进长期记忆）；
+ * 3. unused：创建超过 60 天且 0 命中的非置顶条目（可能是噪音）；
+ * 4. duplicate：同库活跃条目之间标题/关键词高度重叠；
+ * 5. index-pressure / pinned-pressure：冻结索引或常驻置顶接近上限。
  */
 export type MemoryHealthIssueKind =
   | "index-pressure"
   | "pinned-pressure"
   | "missing-anchor"
+  | "code-detail-suspect"
   | "unused"
   | "duplicate";
 
@@ -91,6 +93,38 @@ export function tokenSimilarity(left: Set<string>, right: Set<string>): number {
   return (2 * intersection) / (left.size + right.size);
 }
 
+const CODE_FILE_PATH_RE = /\b(?:src|lib|app|packages|resources|scripts|test|tests|components|pages|server|client)\/[A-Za-z0-9_./-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|kt|css|scss|vue|svelte|json|sql|sh)\b/gu;
+const CODE_INVENTORY_PHRASE_RE = /(?:文件清单|目录结构|模块结构|代码结构|改动流水|修改了以下文件|新增了以下文件|涉及以下文件|实现细节|包含以下(?:方法|函数|字段|接口|文件|组件)|类结构|函数签名|导出(?:了|以下)(?:函数|方法|类|常量)|文件位于|行号\s*\d+|第\s*\d+\s*[-–~]\s*\d+\s*行)/u;
+const TRANSIENT_CHANGELOG_RE = /(?:本次改动|本轮已完成|已修复完毕|刚刚修改了|临时进度|待合并|已完成以下改造)/u;
+const IMPLEMENTATION_WALKTHROUGH_RE = /(?:调用了|接收参数|返回对象|内部通过|透传给|封装了|定义在|注册在)/u;
+
+/**
+ * 启发式识别「疑似代码实现细节 / 文件清单 / 改动流水」噪音条目（纯函数，无 IO）。
+ *
+ * 原则：代码与 git 是最终事实源；用户偏好（preference）、不可试错流程（workflow）、
+ * 以及写明了被否决方案（rejected）的架构决策不受此启发式误伤。
+ */
+export function detectCodeDetailSuspect(entry: MemoryEntry): string | undefined {
+  if (entry.kind === "preference" || entry.kind === "workflow") return undefined;
+  if (entry.kind === "decision" && Boolean(entry.rejected?.trim())) return undefined;
+  const combined = `${entry.title}\n${entry.body}`;
+  if (TRANSIENT_CHANGELOG_RE.test(combined)) {
+    return "包含一次性改动流水/临时进度措辞，可直接查阅 git 历史。";
+  }
+  if (CODE_INVENTORY_PHRASE_RE.test(combined)) {
+    return "疑似代码结构复述或文件清单，可直接查阅源码而非占用长期记忆。";
+  }
+  const uniquePaths = new Set([...combined.matchAll(CODE_FILE_PATH_RE)].map((m) => m[0]!.toLowerCase()));
+  if (uniquePaths.size >= 4 && entry.kind !== "pitfall") {
+    return `正文罗列了 ${uniquePaths.size} 个源码文件路径，疑似代码清单而非原子经验。`;
+  }
+  const codeSpans = combined.match(/`[A-Za-z_][A-Za-z0-9_.()]{2,}`/gu) ?? [];
+  if (codeSpans.length >= 6 && IMPLEMENTATION_WALKTHROUGH_RE.test(combined) && entry.kind !== "pitfall") {
+    return "正文包含大量代码符号与实现流程复述，可直接看源码确认。";
+  }
+  return undefined;
+}
+
 export function analyzeMemoryHealth(entries: readonly MemoryEntry[], input: MemoryHealthInput): MemoryHealth {
   const budget = input.indexBudget ?? MEMORY_SNAPSHOT_BUDGET_CHARS;
   const now = input.now ?? Date.now();
@@ -159,6 +193,18 @@ export function analyzeMemoryHealth(entries: readonly MemoryEntry[], input: Memo
           suggestion: "核实该事实是否已随代码移除；若已失效请归档，否则更新锚点路径。"
         });
       }
+    }
+
+    const codeDetailReason = detectCodeDetailSuspect(entry);
+    if (codeDetailReason) {
+      issues.push({
+        kind: "code-detail-suspect",
+        severity: "info",
+        entryId: entry.id,
+        title: entry.title,
+        message: codeDetailReason,
+        suggestion: "代码实现细节可直接看原文件；若不含跨会话决策/踩坑经验请归档，否则提炼为结论与坑点。"
+      });
     }
 
     const ageDays = Math.max(0, Math.floor((now - entry.createdAt) / 86_400_000));

@@ -35,6 +35,7 @@ import type {
   IntranetUpdateState,
   MemoryEntry,
   MemoryHealth,
+  MemoryOrganizeStatus,
   MemoryOverview,
   ModelOption,
   PermissionRequest,
@@ -1034,6 +1035,8 @@ interface DesktopState {
   memoryOverview?: MemoryOverview;
   /** 记忆中心最近一次导出 Markdown 结果（响应 memory.export-result）。 */
   memoryExport?: { markdown: string; libraryName: string; at: number };
+  /** 内置无感自动记忆整理的运行态与最近可撤销批次（响应 memory.organize-status）。 */
+  memoryOrganizeStatus?: MemoryOrganizeStatus;
   /** 全部角色的自动化定时任务与派发任务列表（automation 推送/目录下发维护）。 */
   automation: AutomationTask[];
   /** 全角色自动化运行历史（automation-runs 推送全量替换）。 */
@@ -1409,6 +1412,7 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
   memoryHealth: undefined,
   memoryOverview: undefined,
   memoryExport: undefined,
+  memoryOrganizeStatus: undefined,
   automation: [],
   automationRuns: [],
   automationConfig: { ...DEFAULT_AUTOMATION_CONFIG },
@@ -1914,6 +1918,9 @@ export const useDesktopStore = create<DesktopState>((set, get) => ({
             at: Date.now()
           }
         });
+        break;
+      case "memory.organize-status":
+        set({ memoryOrganizeStatus: message.status });
         break;
       case "catalog":
         set({ models: message.models, providers: message.providers });

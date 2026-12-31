@@ -848,7 +848,7 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
           conn
             .prepare(
               `UPDATE memories
-               SET kind = ?, title = ?, body = ?, rejected = ?, evidence = ?, anchors_json = ?, keywords_json = ?, pinned = ?, status = ?, updated_at = ?
+               SET kind = ?, title = ?, body = ?, rejected = ?, evidence = ?, anchors_json = ?, keywords_json = ?, pinned = ?, status = ?, superseded_by = CASE WHEN ? = 'active' THEN NULL ELSE superseded_by END, updated_at = ?
                WHERE id = ? AND scope = ? AND agent_id = ?`
             )
             .run(
@@ -860,6 +860,7 @@ export function createMemoryStore(options: MemoryStoreOptions): MemoryStore {
               JSON.stringify(updated.anchors),
               JSON.stringify(updated.keywords),
               updated.pinned ? 1 : 0,
+              updated.status,
               updated.status,
               updated.updatedAt,
               updated.id,

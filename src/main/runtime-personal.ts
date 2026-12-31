@@ -875,6 +875,7 @@ export function personalSessionToolNames(input: {
   personalTools: readonly ToolDefinition[];
   automationTools: readonly ToolDefinition[];
   memoryTools: readonly ToolDefinition[];
+  historyTools?: readonly ToolDefinition[];
   visionTools: readonly ToolDefinition[];
   calendarTools?: readonly ToolDefinition[];
   quickReadTools?: readonly ToolDefinition[];
@@ -886,6 +887,7 @@ export function personalSessionToolNames(input: {
     ...(input.includeQuickRead && input.quickReadTools ? input.quickReadTools.map((tool) => tool.name) : []),
     ...input.automationTools.map((tool) => tool.name),
     ...input.memoryTools.map((tool) => tool.name),
+    ...(input.historyTools ? input.historyTools.map((tool) => tool.name) : []),
     ...(input.calendarTools ? input.calendarTools.map((tool) => tool.name) : []),
     ...(input.includeVision ? input.visionTools.map((tool) => tool.name) : [])
   ];

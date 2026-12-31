@@ -92,4 +92,43 @@ describe("analyzeMemoryHealth (v5)", () => {
     expect(health.superseded).toBe(1);
     expect(health.issues).toHaveLength(0);
   });
+
+  it("flags code implementation detail / file inventory noise while sparing preferences, workflows, and decisions with rejected alternatives", () => {
+    const entries = [
+      makeEntry({
+        id: "mem_code_inv",
+        kind: "fact",
+        title: "设置页模块结构与文件清单",
+        body: "修改了以下文件：src/main/a.ts、src/main/b.ts、src/renderer/src/c.tsx、src/shared/d.ts，内部通过 foo() 调用了 bar()。"
+      }),
+      makeEntry({
+        id: "mem_changelog",
+        kind: "fact",
+        title: "本次改动记录",
+        body: "本轮已完成按钮样式微调与日志补齐。"
+      }),
+      makeEntry({
+        id: "mem_pref",
+        kind: "preference",
+        title: "代码风格偏好",
+        body: "修改了以下文件这类报告一律用简洁中文，不要列文件清单。"
+      }),
+      makeEntry({
+        id: "mem_decision",
+        kind: "decision",
+        title: "模块结构采用单仓多进程边界",
+        body: "主进程与 utility 进程通过 IPC 通信，避免 Electron 绑定污染。",
+        rejected: "同进程混跑会导致 Pi SDK 阻塞 UI 线程。"
+      }),
+      makeEntry({
+        id: "mem_pitfall",
+        kind: "pitfall",
+        title: "Windows 路径大小写坑",
+        body: "在 src/main/a.ts、src/main/b.ts、src/main/c.ts、src/main/d.ts 混用盘符大小写会导致缓存失配。"
+      })
+    ];
+    const health = analyzeMemoryHealth(entries, { indexChars: 300, indexBudget: 1400, now });
+    const suspects = health.issues.filter((issue) => issue.kind === "code-detail-suspect").map((issue) => issue.entryId);
+    expect(suspects).toEqual(["mem_code_inv", "mem_changelog"]);
+  });
 });
