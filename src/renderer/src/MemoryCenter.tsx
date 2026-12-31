@@ -46,7 +46,8 @@ import {
 } from "./lib/memory-format";
 import { useDesktopStore } from "./store";
 
-type DetailTab = "entry" | "index" | "health";
+type CenterView = "library" | "health";
+type DetailTab = "entry" | "index";
 
 interface EntryDraft {
   id?: string;
@@ -113,6 +114,7 @@ export function MemoryCenter({ onClose, initialEntryId }: {
   const [kindFilter, setKindFilter] = useState<MemoryKindFilter>("all");
   const [statusFilter, setStatusFilter] = useState<MemoryStatusFilter>("active");
   const [selected, setSelected] = useState<{ libraryId: string; entryId: string }>();
+  const [centerView, setCenterView] = useState<CenterView>("library");
   const [detailTab, setDetailTab] = useState<DetailTab>("entry");
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<EntryDraft>();
@@ -256,6 +258,7 @@ export function MemoryCenter({ onClose, initialEntryId }: {
     setSelected(undefined);
     setDraft(emptyDraftFor(target.id));
     setEditing(true);
+    setCenterView("library");
     setDetailTab("entry");
     setError(undefined);
     setSaved(false);
@@ -366,10 +369,20 @@ export function MemoryCenter({ onClose, initialEntryId }: {
     const issue = lib.health.issues.find((item) => item.entryId === entryId);
     if (!issue) return undefined;
     if (issue.kind === "missing-anchor") return "锚点失效";
+    if (issue.kind === "code-detail-suspect") return "代码细节";
     if (issue.kind === "duplicate") return "疑似重复";
     if (issue.kind === "unused") return "未命中";
     return undefined;
   };
+
+  const totalHealthIssues = useMemo(
+    () => libraries.reduce((sum, lib) => sum + lib.health.issues.length, 0),
+    [libraries]
+  );
+  const hasHealthWarnings = useMemo(
+    () => libraries.some((lib) => lib.health.issues.some((issue) => issue.severity === "warn")),
+    [libraries]
+  );
 
   const focusIndex = focusLibrary?.index;
 
@@ -391,6 +404,31 @@ export function MemoryCenter({ onClose, initialEntryId }: {
             </p>
           </div>
         </div>
+        <div className="memory-center-view-tabs" role="tablist" aria-label="记忆中心一级视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={centerView === "library"}
+            className={centerView === "library" ? "active" : ""}
+            onClick={() => setCenterView("library")}
+          >
+            <Brain size={13} />
+            <span>记忆库</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={centerView === "health"}
+            className={centerView === "health" ? "active" : ""}
+            onClick={() => { setCenterView("health"); requestOverview(); }}
+          >
+            <Activity size={13} />
+            <span>健康与自动整理</span>
+            {totalHealthIssues > 0 && (
+              <em className={`memory-center-tab-badge${hasHealthWarnings ? " warn" : ""}`}>{totalHealthIssues}</em>
+            )}
+          </button>
+        </div>
         <div className="memory-center-head-actions">
           {!memoryEnabled && <span className="memory-center-disabled">记忆已停用</span>}
           <button type="button" className="memory-center-new-btn" data-control="memory-center-new" onClick={() => startNewEntry()} title="新建原子记忆">
@@ -406,6 +444,27 @@ export function MemoryCenter({ onClose, initialEntryId }: {
         </div>
       </header>
 
+      {centerView === "health" ? (
+        <MemoryHealthPane
+          libraries={libraries}
+          initialLibraryId={focusLibrary?.id}
+          onRefresh={requestOverview}
+          onSelect={(entry, targetLibId) => {
+            const libId = targetLibId ?? focusLibrary?.id;
+            if (libId) setSelected({ libraryId: libId, entryId: entry.id });
+            if (entry.status !== "active") setStatusFilter("all");
+            setEditing(false);
+            setDraft(undefined);
+            setDetailTab("entry");
+            setCenterView("library");
+          }}
+          onArchive={(entry, lib) => {
+            const targetLib = lib ?? focusLibrary;
+            if (!targetLib) return;
+            void send({ type: "memory.update", id: entry.id, status: "archived", ...libraryTarget(targetLib) }).then(requestOverview);
+          }}
+        />
+      ) : (
       <div className="memory-center-body">
         <section className="memory-center-list">
           <div className="memory-center-toolbar">
@@ -503,34 +562,12 @@ export function MemoryCenter({ onClose, initialEntryId }: {
         </section>
 
         <aside className="memory-center-detail">
-          <div className="memory-center-detail-tabs" role="tablist" aria-label="记忆中心视图">
+          <div className="memory-center-detail-tabs" role="tablist" aria-label="记忆详情视图">
             <button type="button" role="tab" aria-selected={detailTab === "entry"} className={detailTab === "entry" ? "active" : ""} onClick={() => setDetailTab("entry")}><FileText size={13} />条目详情</button>
             <button type="button" role="tab" aria-selected={detailTab === "index"} className={detailTab === "index" ? "active" : ""} onClick={() => { setDetailTab("index"); requestOverview(); }}><Brain size={13} />模型索引</button>
-            <button type="button" role="tab" aria-selected={detailTab === "health"} className={detailTab === "health" ? "active" : ""} onClick={() => { setDetailTab("health"); requestOverview(); }}>
-              <Activity size={13} />
-              健康
-              {(focusLibrary?.health.issues.length ?? 0) > 0 && <em className="memory-center-tab-badge">{focusLibrary!.health.issues.length}</em>}
-            </button>
           </div>
 
-          {detailTab === "health" ? (
-            <MemoryHealthPane
-              health={focusLibrary?.health}
-              entries={focusLibrary?.entries}
-              libraryName={focusLibrary?.name}
-              libraryTarget={focusLibrary ? libraryTarget(focusLibrary) : undefined}
-              onRefresh={requestOverview}
-              onSelect={(entry) => {
-                if (focusLibrary) setSelected({ libraryId: focusLibrary.id, entryId: entry.id });
-                setEditing(false);
-                setDetailTab("entry");
-              }}
-              onArchive={(entry) => {
-                if (!focusLibrary) return;
-                void send({ type: "memory.update", id: entry.id, status: "archived", ...libraryTarget(focusLibrary) }).then(requestOverview);
-              }}
-            />
-          ) : detailTab === "index" ? (
+          {detailTab === "index" ? (
             <div className="memory-center-index">
               <p className="memory-center-index-note">
                 {focusLibrary
@@ -726,6 +763,7 @@ export function MemoryCenter({ onClose, initialEntryId }: {
           )}
         </aside>
       </div>
+      )}
     </div>
   );
 }

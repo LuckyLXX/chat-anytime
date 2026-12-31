@@ -32,4 +32,11 @@ describe("memory panel card layout", () => {
     expect(ruleBody(".mg-lane-nodes")).toContain("flex-direction: column");
     expect(ruleBody(".mg-node-body")).toContain("grid-template-columns");
   });
+
+  it("pairs memory index preview text and surface tokens consistently across light/dark themes", () => {
+    const indexPre = ruleBody(".memory-center-index-pre");
+    expect(indexPre).toContain("color: var(--text)");
+    expect(indexPre).toContain("background: var(--surface-muted)");
+    expect(indexPre).not.toContain("var(--code-surface)");
+  });
 });

@@ -114,15 +114,18 @@ describe("MemoryCenter (v5)", () => {
       library: "project"
     }));
 
-    const tabs = [...container.querySelectorAll('[role="tab"]')];
-    act(() => { (tabs[1] as HTMLButtonElement).click(); });
+    const detailTabs = [...container.querySelectorAll('.memory-center-detail-tabs [role="tab"]')];
+    expect(detailTabs).toHaveLength(2);
+    act(() => { (detailTabs[1] as HTMLButtonElement).click(); });
     expect(container.textContent).toContain("[mem_a1][踩坑]");
 
-    act(() => { (tabs[2] as HTMLButtonElement).click(); });
+    const viewTabs = [...container.querySelectorAll('.memory-center-view-tabs [role="tab"]')];
+    expect(viewTabs).toHaveLength(2);
+    act(() => { (viewTabs[1] as HTMLButtonElement).click(); });
     expect(container.textContent).toContain("记忆库健康，无需处理");
   });
 
-  it("supports toggling auto-organize/history search, running organize, and undoing a batch", async () => {
+  it("supports toggling auto-organize/history search, running organize, and undoing a batch in top-level Health view", async () => {
     useDesktopStore.setState({
       memoryOrganizeStatus: {
         running: false,
@@ -152,8 +155,8 @@ describe("MemoryCenter (v5)", () => {
     });
     expect(sendMock).toHaveBeenCalledWith({ type: "memory.organize.status" });
 
-    const tabs = [...container.querySelectorAll('[role="tab"]')];
-    act(() => { (tabs[2] as HTMLButtonElement).click(); });
+    const viewTabs = [...container.querySelectorAll('.memory-center-view-tabs [role="tab"]')];
+    act(() => { (viewTabs[1] as HTMLButtonElement).click(); });
 
     const checkboxes = [...container.querySelectorAll<HTMLInputElement>('.memory-organize-toggle input[type="checkbox"]')];
     expect(checkboxes).toHaveLength(2);
@@ -198,8 +201,8 @@ describe("MemoryCenter (v5)", () => {
     act(() => {
       root.render(<MemoryCenter onClose={vi.fn()} />);
     });
-    const tabs = [...container.querySelectorAll('[role="tab"]')];
-    act(() => { (tabs[2] as HTMLButtonElement).click(); });
+    const viewTabs = [...container.querySelectorAll('.memory-center-view-tabs [role="tab"]')];
+    act(() => { (viewTabs[1] as HTMLButtonElement).click(); });
 
     const select = container.querySelector(".memory-organize-model-picker select") as HTMLSelectElement;
     expect(select).not.toBeNull();

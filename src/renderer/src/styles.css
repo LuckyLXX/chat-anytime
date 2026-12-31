@@ -2128,6 +2128,11 @@ html[data-ui-motion="off"] .memory-center, html[data-ui-motion="off"] .ui-presen
 .memory-center-stat-pill { padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); background: var(--surface-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .memory-center-stat-pill.accent { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); }
 .memory-center-stat-pill.muted { color: var(--text-muted); }
+.memory-center-view-tabs { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-muted); }
+.memory-center-view-tabs button { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; font-size: 12.5px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: color .12s ease, background .12s ease; }
+.memory-center-view-tabs button:hover { color: var(--text); }
+.memory-center-view-tabs button.active { color: var(--accent-text); background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / 8%); font-weight: 600; }
+.memory-center-tab-badge.warn { background: var(--warning-soft); color: var(--warning-text, var(--warning)); border: 1px solid var(--warning-border, var(--warning)); }
 .memory-center-head-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; }
 .memory-center-head-actions .memory-center-new-btn { display: inline-flex; align-items: center; gap: 5px; height: 30px; width: auto; padding: 0 12px; border: 1px solid var(--accent); border-radius: 7px; color: var(--accent-text); background: var(--accent-soft); font-size: 12.5px; font-weight: 550; white-space: nowrap; cursor: pointer; transition: background .12s ease, border-color .12s ease; }
 .memory-center-head-actions .memory-center-new-btn:hover { border-color: var(--accent-hover, var(--accent)); color: var(--text); background: var(--accent-soft); }
@@ -2286,7 +2291,22 @@ html[data-ui-motion="off"] .memory-center, html[data-ui-motion="off"] .ui-presen
 .memory-center-index-note { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.6; }
 .memory-center-index-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text-muted); font-size: 12px; }
 .memory-center-index-meta button { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--surface); font-size: 11.5px; cursor: pointer; }
-.memory-center-index-pre { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--code-surface); font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-center-index-pre { flex: 1; min-height: 0; margin: 0; overflow: auto; padding: 14px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); background: var(--surface-muted); font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memory-health-workspace { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); flex: 1; min-height: 0; }
+.memory-health-governance { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; padding: 18px 20px; border-right: 1px solid var(--border); background: var(--surface-muted); }
+.memory-health-governance > * { flex: 0 0 auto; }
+.memory-health-diagnostics { display: flex; flex-direction: column; gap: 12px; min-height: 0; overflow-y: auto; padding: 18px 22px; }
+.memory-health-diagnostics > * { flex: 0 0 auto; }
+.memory-health-scope-bar { display: flex; flex-wrap: wrap; gap: 6px; }
+.memory-health-scope-bar button { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); color: var(--text-muted); font-size: 11.5px; cursor: pointer; transition: border-color .12s ease, color .12s ease, background .12s ease; }
+.memory-health-scope-bar button:hover { border-color: var(--border-strong); color: var(--text); }
+.memory-health-scope-bar button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-text); font-weight: 550; }
+.memory-health-scope-bar button em { padding: 0 5px; border-radius: 999px; background: var(--surface-muted); color: var(--text); font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; }
+.memory-health-lib-tag { flex: 0 0 auto; padding: 1px 6px; border-radius: 5px; background: var(--surface-muted); color: var(--text-muted); font-size: 10px; }
+.memory-organize-count { font-size: 11px; color: var(--text-muted); font-weight: 500; }
+.memory-organize-batch-details { margin-top: 3px; font-size: 10.5px; color: var(--text-muted); }
+.memory-organize-batch-details summary { cursor: pointer; color: var(--accent-text); }
+.memory-organize-batch-details ul { margin: 5px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; line-height: 1.45; }
 .memory-center-health { display: flex; flex: 1; flex-direction: column; gap: 10px; min-height: 0; overflow-y: auto; padding: 16px 20px; }
 .memory-center-health > * { flex: 0 0 auto; }
 .memory-center-health-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--text); font-size: 13px; font-weight: 550; }
@@ -2334,6 +2354,7 @@ html[data-ui-motion="off"] .memory-center, html[data-ui-motion="off"] .ui-presen
 .memory-organize-batch-meta button { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border: 1px solid var(--border-strong); border-radius: 5px; background: var(--surface); color: var(--text); font-size: 10.5px; cursor: pointer; }
 .memory-organize-batch-meta button:hover { border-color: var(--accent); }
 @media (max-width: 1080px) { .memory-center-body { grid-template-columns: minmax(0, 1fr) 280px; } }
+@media (max-width: 960px) { .memory-health-workspace { grid-template-columns: minmax(0, 1fr); overflow-y: auto; } .memory-health-governance { border-right: 0; border-bottom: 1px solid var(--border); overflow-y: visible; } .memory-health-diagnostics { overflow-y: visible; } }
 @media (max-width: 900px) { .memory-center-body { grid-template-columns: minmax(0, 1fr); } .memory-center-detail { display: none; } }
 
 .task-panel-section-title { display: flex; align-items: center; gap: 6px; color: var(--warning); font-size: 10px; font-weight: 650; }
