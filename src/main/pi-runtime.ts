@@ -269,6 +269,8 @@ import {
 } from "./personal-dispatch-intel.js";
 import { cleanupPersonalWorktree, preparePersonalWorktree } from "./personal-worktree.js";
 import {
+  computeWebhookFunnelFingerprint,
+  evaluateWebhookFunnel,
   formatWebhookPromptForDirectTask,
   formatWebhookPromptForPersonal,
   matchPersonalRouteForWebhook,
@@ -368,6 +370,7 @@ import {
   DEFAULT_TODO_REMINDER_LEAD_MINUTES,
   findDueSoonCalendarTodos,
   isMorningBriefingWindowOpen,
+  isWithinQuietHours,
   PersonalProactiveGate,
   personalProactiveStatePath
 } from "./personal-proactive.js";
@@ -5477,8 +5480,29 @@ async function pumpPendingWebhookDispatches(): Promise<void> {
 async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNormalizedEvent): Promise<void> {
   const deliveryIds = event.deliveryIds?.length ? event.deliveryIds : [event.deliveryId];
   const summary = summarizeWebhookEvent(event);
+  // P3.1 零 Token 防骚扰漏斗：冷却去重 + Quiet Hours 降噪（P0 紧急告警仍直通）
+  const nowMs = Date.now();
+  const proactiveGate = ensurePersonalProactiveGate();
+  const funnelCandidateFp = computeWebhookFunnelFingerprint(rule, event);
+  const funnelDecision = evaluateWebhookFunnel({
+    rule,
+    event,
+    lastEmittedAt: proactiveGate.lastEmittedAt(funnelCandidateFp),
+    inQuietHours: isWithinQuietHours(nowMs, settings?.personal?.proactiveRhythm),
+    nowMs
+  });
+  if (funnelDecision.action === "suppress") {
+    reportWebhookOutcome(deliveryIds, "filtered", funnelDecision.reason);
+    post({ type: "log", level: "info", message: `Webhook「${rule.name}」${funnelDecision.reason}：${summary}` });
+    return;
+  }
+  if ((rule.cooldownSeconds ?? 0) > 0) {
+    proactiveGate.markEmitted(funnelDecision.fingerprint, nowMs);
+  }
   const matchedRoute = matchPersonalRouteForWebhook(rule, event, settings?.personal?.routes);
-  const resolvedWorkspace = rule.workspace?.trim() || matchedRoute?.workspace;
+  const resolvedWorkspace = rule.workspace?.trim()
+    || matchedRoute?.workspace
+    || (rule.provider === "generic" ? settings?.personal?.homeWorkspace?.trim() : undefined);
   const resolvedAgentId = rule.agentId?.trim() || matchedRoute?.agentId;
   const resolvedAgent = resolvedAgentId ? settings?.agents.find((agent) => agent.id === resolvedAgentId && !agent.archived) : undefined;
   const globalCeiling = effectivePersonalWorkerAccessMode(settings?.personal);
@@ -5531,7 +5555,7 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
       post({ type: "log", level: "info", message: `Webhook「${rule.name}」已生成拟派单建议卡（观察模式）：${summary}` });
       return;
     }
-    const replyTo = personalEnabled
+    const replyTo = personalEnabled && funnelDecision.action !== "downgrade-silent"
       ? resolveLivePersonalReplyTarget({ sessionId: "personal-main", source: "personal" })
       : undefined;
     try {
@@ -5574,7 +5598,7 @@ async function handleIncomingWebhookEvent(rule: WebhookRule, event: WebhookNorma
     return;
   }
 
-  const silentTriage = rule.deliveryMode === "personal-silent";
+  const silentTriage = rule.deliveryMode === "personal-silent" || funnelDecision.action === "downgrade-silent";
   let prompt = formatWebhookPromptForPersonal({
     rule,
     event,

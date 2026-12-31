@@ -3369,6 +3369,17 @@ export type WebhookHost = "127.0.0.1" | "0.0.0.0";
 export type WebhookAuthMode = "gitee-sign" | "token" | "hmac-sha256" | "none";
 export type WebhookDeliveryMode = "personal-main" | "personal-silent" | "direct";
 export type WebhookEventType = "push" | "merge_request" | "tag" | "note" | "ping" | "generic";
+export type WebhookSeverity = "p0" | "p1" | "info";
+
+/** 通用 JSON Webhook 字段提取点路径（例如 `alerts.0.labels.alertname`）。 */
+export interface WebhookGenericFieldMap {
+  titlePath?: string;
+  bodyPath?: string;
+  severityPath?: string;
+  fingerprintPath?: string;
+  sourcePath?: string;
+  urlPath?: string;
+}
 
 export interface WebhookRule {
   /** 规则 ID（组成接入路径 `/webhooks/<id>`；仅限字母/数字/下划线/短横线）。 */
@@ -3402,6 +3413,12 @@ export interface WebhookRule {
   autoFetchWorktree: boolean;
   /** 同仓库同分支连续推送防抖合并秒数（0–120，缺省 10）。 */
   debounceSeconds: number;
+  /** 同指纹告警/事件冷却抑制秒数（0–86400，缺省 0 = 关闭防骚扰冷却）。 */
+  cooldownSeconds?: number;
+  /** 是否遵循个人总控免打扰时段（Quiet Hours，缺省 false；开启后非 P0 事件在免打扰时段降噪静默，P0 紧急告警仍直通）。 */
+  respectQuietHours?: boolean;
+  /** 通用 JSON Webhook 可选字段映射（监控告警 / 工单 / CI / 邮件网关）。 */
+  fieldMap?: WebhookGenericFieldMap;
   /** 可选分诊/审查补充指令。 */
   instruction?: string;
 }
@@ -3448,6 +3465,12 @@ export interface WebhookNormalizedEvent {
   sender?: string;
   commits?: WebhookCommitSummary[];
   changedFiles?: string[];
+  /** 通用事件严重等级（p0=紧急直通 / p1=重要 / info=常规）。 */
+  severity?: WebhookSeverity;
+  /** 通用事件防骚扰指纹（用于跨请求冷却去重）。 */
+  fingerprint?: string;
+  /** 通用事件来源系统/服务名（如 Prometheus / Sentry / 工单系统）。 */
+  sourceLabel?: string;
   receivedAt: number;
   /** 原始 JSON 载荷落盘路径（避免大 JSON 塞进模型上下文）。 */
   payloadPath?: string;

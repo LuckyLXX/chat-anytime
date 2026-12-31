@@ -3,13 +3,17 @@ import {
   branchMatchesPatterns,
   coalesceWebhookEvents,
   computeWebhookDedupeKey,
+  computeWebhookFunnelFingerprint,
   evaluateWebhookFilter,
+  evaluateWebhookFunnel,
   formatWebhookPromptForDirectTask,
   formatWebhookPromptForPersonal,
   matchPersonalRouteForWebhook,
   normalizeWebhookConfig,
   normalizeWebhookPayload,
   normalizeWebhookRule,
+  normalizeWebhookSeverity,
+  readJsonDotPath,
   summarizeWebhookEvent,
   WEBHOOK_DEFAULT_PORT
 } from "./webhook.js";
@@ -287,5 +291,154 @@ describe("shared/webhook", () => {
     expect(githubIssueComment.commentBody).toBe("/review");
     expect(githubIssueComment.prNumber).toBe(15);
     expect(evaluateWebhookFilter(githubRule, githubIssueComment)).toEqual({ allow: true });
+  });
+
+  it("P3.1 通用 Webhook 解析 Alertmanager / Sentry / 自定义 fieldMap 并阻止原型链访问", () => {
+    expect(readJsonDotPath({ alerts: [{ labels: { alertname: "HighCPU" } }] }, "alerts.0.labels.alertname")).toBe("HighCPU");
+    expect(readJsonDotPath({ a: 1 }, "__proto__.polluted")).toBeUndefined();
+    expect(readJsonDotPath({ a: 1 }, "constructor.prototype")).toBeUndefined();
+    expect(normalizeWebhookSeverity("critical")).toBe("p0");
+    expect(normalizeWebhookSeverity("P1")).toBe("p1");
+    expect(normalizeWebhookSeverity("info")).toBe("info");
+
+    const alertRule = normalizeWebhookRule({
+      id: "ops-alerts",
+      name: "监控告警",
+      provider: "generic",
+      events: ["generic"],
+      branches: ["main"],
+      cooldownSeconds: 300,
+      respectQuietHours: true
+    })!;
+    expect(alertRule.cooldownSeconds).toBe(300);
+    expect(alertRule.respectQuietHours).toBe(true);
+
+    const alertEvent = normalizeWebhookPayload({
+      rule: alertRule,
+      deliveryId: "am-1",
+      headers: {},
+      receivedAt: 10_000,
+      body: {
+        status: "firing",
+        groupKey: "grp-order-5xx",
+        commonLabels: { service: "order-svc", alertname: "Order5xxSpike", severity: "critical" },
+        commonAnnotations: { description: "订单接口 5xx 超过 5%" },
+        externalURL: "https://alerts.corp/order-5xx"
+      }
+    });
+    expect(alertEvent.eventType).toBe("generic");
+    expect(alertEvent.severity).toBe("p0");
+    expect(alertEvent.sourceLabel).toBe("order-svc");
+    expect(alertEvent.prTitle).toBe("Order5xxSpike");
+    expect(alertEvent.fingerprint).toBe("grp-order-5xx");
+    // 无分支 generic 告警不被默认分支规则误杀
+    expect(evaluateWebhookFilter(alertRule, alertEvent)).toEqual({ allow: true });
+    expect(summarizeWebhookEvent(alertEvent)).toContain("[P0]");
+    expect(summarizeWebhookEvent(alertEvent)).toContain("order-svc");
+
+    const routes: PersonalDispatchRoute[] = [
+      { id: "r1", name: "订单服务", aliases: ["order-svc"], workspace: "D:\\work\\order-svc", agentId: "ops" }
+    ];
+    expect(matchPersonalRouteForWebhook(alertRule, alertEvent, routes)?.id).toBe("r1");
+
+    const customRule = normalizeWebhookRule({
+      id: "custom-ticket",
+      name: "工单系统",
+      provider: "generic",
+      events: ["generic"],
+      fieldMap: {
+        titlePath: "ticket.subject",
+        bodyPath: "ticket.detail",
+        severityPath: "ticket.level",
+        fingerprintPath: "ticket.key",
+        sourcePath: "ticket.system",
+        urlPath: "ticket.link"
+      }
+    })!;
+    const ticketEvent = normalizeWebhookPayload({
+      rule: customRule,
+      deliveryId: "tk-1",
+      headers: {},
+      receivedAt: 20_000,
+      body: {
+        ticket: {
+          key: "INC-902",
+          system: "itsm",
+          level: "high",
+          subject: "数据库连接池耗尽",
+          detail: "主库活跃连接 98%",
+          link: "https://itsm.corp/INC-902"
+        }
+      }
+    });
+    expect(ticketEvent.fingerprint).toBe("INC-902");
+    expect(ticketEvent.severity).toBe("p1");
+    expect(ticketEvent.sourceLabel).toBe("itsm");
+    expect(ticketEvent.prTitle).toBe("数据库连接池耗尽");
+    const prompt = formatWebhookPromptForPersonal({
+      rule: customRule,
+      event: ticketEvent,
+      resolvedWorkspace: "D:\\home",
+      effectiveAccessMode: "read-only"
+    });
+    expect(prompt).toContain("<untrusted_webhook_data>");
+    expect(prompt).toContain("外部告警/工单/系统事件");
+    expect(prompt).toContain("数据库连接池耗尽");
+  });
+
+  it("P3.1 防骚扰漏斗：冷却期内零 Token 抑制、Quiet Hours 降噪且 P0 紧急告警直通", () => {
+    const rule = normalizeWebhookRule({
+      id: "ops-funnel",
+      name: "运维漏斗",
+      provider: "generic",
+      events: ["generic"],
+      cooldownSeconds: 300,
+      respectQuietHours: true
+    })!;
+    const p1Event = normalizeWebhookPayload({
+      rule,
+      deliveryId: "ev-1",
+      headers: {},
+      receivedAt: 100_000,
+      body: { title: "磁盘 85%", severity: "warning", fingerprint: "disk-85", source: "node-1" }
+    });
+    const fp = computeWebhookFunnelFingerprint(rule, p1Event);
+    expect(fp).toBe("webhook:ops-funnel:disk-85");
+
+    // 冷却期命中 -> suppress
+    const suppressed = evaluateWebhookFunnel({
+      rule,
+      event: p1Event,
+      lastEmittedAt: 100_000,
+      inQuietHours: false,
+      nowMs: 160_000
+    });
+    expect(suppressed.action).toBe("suppress");
+
+    // 冷却已过 + Quiet Hours + P1 -> downgrade-silent
+    const downgraded = evaluateWebhookFunnel({
+      rule,
+      event: p1Event,
+      lastEmittedAt: 100_000,
+      inQuietHours: true,
+      nowMs: 450_000
+    });
+    expect(downgraded.action).toBe("downgrade-silent");
+
+    // Quiet Hours + P0 -> pass with urgentBypass
+    const p0Event = normalizeWebhookPayload({
+      rule,
+      deliveryId: "ev-2",
+      headers: {},
+      receivedAt: 450_000,
+      body: { title: "核心交易不可用", severity: "critical", fingerprint: "core-down", source: "pay-core" }
+    });
+    const urgent = evaluateWebhookFunnel({
+      rule,
+      event: p0Event,
+      inQuietHours: true,
+      nowMs: 450_000
+    });
+    expect(urgent).toMatchObject({ action: "pass", urgentBypass: true });
   });
 });

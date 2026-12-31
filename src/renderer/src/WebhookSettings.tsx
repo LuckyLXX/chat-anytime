@@ -72,6 +72,8 @@ interface RuleDraft {
   accessMode: AccessMode;
   autoFetchWorktree: boolean;
   debounceSeconds: string;
+  cooldownSeconds: string;
+  respectQuietHours: boolean;
   instruction: string;
 }
 
@@ -96,6 +98,8 @@ function createEmptyDraft(): RuleDraft {
     accessMode: "read-only",
     autoFetchWorktree: true,
     debounceSeconds: String(WEBHOOK_DEFAULT_DEBOUNCE_SECONDS),
+    cooldownSeconds: "0",
+    respectQuietHours: false,
     instruction: ""
   };
 }
@@ -121,6 +125,8 @@ function ruleToDraft(rule: WebhookRule): RuleDraft {
     accessMode: rule.accessMode,
     autoFetchWorktree: rule.autoFetchWorktree !== false,
     debounceSeconds: String(rule.debounceSeconds ?? WEBHOOK_DEFAULT_DEBOUNCE_SECONDS),
+    cooldownSeconds: String(rule.cooldownSeconds ?? 0),
+    respectQuietHours: rule.respectQuietHours === true,
     instruction: rule.instruction ?? ""
   };
 }
@@ -227,6 +233,8 @@ export function WebhookSettings(): ReactNode {
     const branches = splitCsv(draft.branchesText);
     const ignorePatterns = splitCsv(draft.ignoreText);
     const parsedDebounce = Number(draft.debounceSeconds);
+    const parsedCooldown = Number(draft.cooldownSeconds);
+    const normalizedCooldown = Number.isFinite(parsedCooldown) ? Math.max(0, Math.min(86_400, Math.round(parsedCooldown))) : 0;
     const rule: WebhookRule = {
       id: cleanId,
       name: draft.name.trim() || cleanId,
@@ -245,6 +253,8 @@ export function WebhookSettings(): ReactNode {
       accessMode: draft.accessMode,
       autoFetchWorktree: draft.autoFetchWorktree,
       debounceSeconds: Number.isFinite(parsedDebounce) ? Math.max(0, Math.min(120, Math.round(parsedDebounce))) : WEBHOOK_DEFAULT_DEBOUNCE_SECONDS,
+      ...(normalizedCooldown > 0 ? { cooldownSeconds: normalizedCooldown } : {}),
+      ...(draft.respectQuietHours ? { respectQuietHours: true } : {}),
       ...(draft.instruction.trim() ? { instruction: draft.instruction.trim() } : {})
     };
     void window.piDesktop.send({
@@ -639,6 +649,16 @@ export function WebhookSettings(): ReactNode {
                       onChange={(e) => setDraft({ ...draft, debounceSeconds: e.target.value })}
                     />
                   </label>
+                  <label className="webhook-field">
+                    <span>同指纹事件冷却抑制（秒，0=关闭）</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={86400}
+                      value={draft.cooldownSeconds}
+                      onChange={(e) => setDraft({ ...draft, cooldownSeconds: e.target.value })}
+                    />
+                  </label>
                 </div>
 
                 <div className="webhook-form-grid">
@@ -725,6 +745,19 @@ export function WebhookSettings(): ReactNode {
                     className="webhook-switch"
                     checked={draft.autoFetchWorktree}
                     onChange={(e) => setDraft({ ...draft, autoFetchWorktree: e.target.checked })}
+                  />
+                </label>
+
+                <label className="webhook-switch-card">
+                  <span className="webhook-switch-copy">
+                    <strong>免打扰时段自动静默降噪（防骚扰漏斗）</strong>
+                    <small>在个人总控免打扰时段内，常规/P1 事件静默归入后台分诊或收件箱；仅 P0/critical 紧急告警直通打断</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="webhook-switch"
+                    checked={draft.respectQuietHours}
+                    onChange={(e) => setDraft({ ...draft, respectQuietHours: e.target.checked })}
                   />
                 </label>
 

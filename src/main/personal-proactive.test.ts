@@ -108,6 +108,8 @@ describe("personal-proactive (P2.1)", () => {
 
     // Reload persisted state in new instance
     const gate2 = new PersonalProactiveGate(stateFile, () => dayTime + 30_000);
+    expect(gate2.lastEmittedAt("fp-1")).toBe(dayTime);
+    expect(gate2.lastEmittedAt("fp-missing")).toBeUndefined();
     expect(gate2.shouldEmit({ fingerprint: "fp-1", cooldownMs: 60_000, rhythm, nowMs: dayTime + 30_000 })).toBe(false);
     expect(gate2.shouldEmit({ fingerprint: "fp-1", cooldownMs: 60_000, rhythm, nowMs: dayTime + 61_000 })).toBe(true);
   });

@@ -270,6 +270,10 @@ export class PersonalProactiveGate {
     return true;
   }
 
+  lastEmittedAt(fingerprint: string): number | undefined {
+    return this.load().get(fingerprint);
+  }
+
   markEmitted(fingerprint: string, nowMs = this.now()): void {
     const map = this.load();
     map.delete(fingerprint);
