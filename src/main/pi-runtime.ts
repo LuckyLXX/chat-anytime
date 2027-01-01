@@ -403,9 +403,13 @@ import { checkpointPathFor, readCheckpoints, sweepCheckpoints } from "./checkpoi
 import { createCheckpointExtension, rollbackPlan } from "./runtime-checkpoint.js";
 import { hookActionPreview, readConfiguredHooks, removeHookConfig, setHookDisabled, upsertHookConfig, validateHookRule, type ConfiguredHook } from "./hooks-config.js";
 import { applyHookSaveTrust, evaluateHookTrust, pruneTrust, readHookTrust, revokeRule, trustRule, workspaceTrustKey, writeHookTrust, type HookTrustData } from "./hooks-trust.js";
+import { installSystemProxyFetch } from "./system-proxy-fetch.js";
 
 const parentPort = process.parentPort;
 if (!parentPort) throw new Error("CA 运行时必须作为 Electron 工具进程启动");
+
+// 让运行时进程的所有 HTTP(S) fetch 自动跟随操作系统系统代理（如 Clash 普通代理模式，开关/改端口实时生效）。
+installSystemProxyFetch();
 
 let modelRuntime: ModelRuntime | undefined;
 let workspace: string | undefined;

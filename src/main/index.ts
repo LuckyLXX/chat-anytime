@@ -43,6 +43,7 @@ import { createShellLauncher, GalleryServiceRunner, killProcessTree } from "./ga
 import { CodexProcessSupervisor } from "./codex-process.js";
 import { AntigravityProcessSupervisor } from "./antigravity-process.js";
 import { WebhookGateway } from "./webhook-gateway.js";
+import { installSystemProxyFetch } from "./system-proxy-fetch.js";
 import { webhookCredentialKey } from "../shared/webhook.js";
 import { galleryAbsolutePath, galleryEntryFromAbsolute, normalizeGalleryPanelOptions, type GalleryDataClearResult, type GalleryDataResult, type GalleryServiceRecord, type GalleryServiceStartRequest, type GalleryServiceStartResult } from "../shared/gallery.js";
 import { GALLERY_COVER_MIME } from "../shared/gallery-package.js";
@@ -3327,6 +3328,8 @@ app.whenReady().then(() => {
   // 任何平台上都不允许第二个 runtime / 窗口 / 托盘被建起来（实测 app.quit() 之后
   // whenReady 仍会 resolve，见 single-instance.ts）。
   if (!singleInstance.primary) return;
+  // 主进程网络请求同样接入 Chromium 网络栈以跟随系统代理（net.fetch 必须在 app.whenReady 后启用）。
+  installSystemProxyFetch();
   Menu.setApplicationMenu(null);
   registerPreviewFileProtocol();
   registerIpc();

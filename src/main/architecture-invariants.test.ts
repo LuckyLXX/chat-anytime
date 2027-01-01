@@ -164,6 +164,17 @@ describe("§4–§8 工具接口、代码高亮、安全与单 Composer 不变�
     expect(runtime).toContain("withCacheWarmingOff(SettingsManager.create(");
   });
 
+  it("运行时与主进程统一接入系统代理 fetch（自动跟随 Clash/OS 系统代理）", () => {
+    const runtime = stripComments(read("src/main/pi-runtime.ts"));
+    expect(runtime).toContain("installSystemProxyFetch()");
+
+    const mainIndex = stripComments(read("src/main/index.ts"));
+    const readyIdx = mainIndex.indexOf("app.whenReady().then(");
+    const installIdx = mainIndex.indexOf("installSystemProxyFetch()");
+    expect(readyIdx).toBeGreaterThan(-1);
+    expect(installIdx).toBeGreaterThan(readyIdx);
+  });
+
   it("MCP 销毁顺序：每次 session.dispose() 前必先 unregisterAll()，且桥接默认禁 codemode", () => {
     const runtime = stripComments(read("src/main/pi-runtime.ts"));
     const unregisterIdx = runtime.indexOf("record.mcpBridgeControl?.unregisterAll();");
